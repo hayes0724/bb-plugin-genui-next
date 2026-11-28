@@ -1,0 +1,135 @@
+---
+name: genui-next
+description: Drive the GenUI Next plugin's customizations from the `bb genui-next` CLI. Use when the user asks to set, change, check, or troubleshoot the animated background behind New thread and thread screens, or to add, switch, rename, or remove a background video or image.
+---
+
+# GenUI Next
+
+GenUI Next is a BB plugin for UI customizations. Each customization is a
+feature with its own `bb genui-next <feature>` command group and its own section
+on the GenUI Next settings page (Settings → Installed plugins → GenUI Next). One
+feature ships today: **background**.
+
+```
+bb genui-next <feature> <command> [options]
+bb genui-next --help
+bb genui-next background --help
+```
+
+Every command accepts `--json`. On failure it exits non-zero, prints readable
+text on stderr, and with `--json` also prints
+`{"ok":false,"error":{"code":"…","message":"…","hint":"…"}}` on stdout. Branch
+on `error.code`, not on the message.
+
+## Background
+
+A muted, looping video or a still image plays behind the New thread screen and
+behind a thread's timeline. The reading column stays opaque, the media shows in
+the margins, and the sidebar, top bar, and right panel stay solid. There is one
+active entry for the whole app. Every entry is downloaded or uploaded once and
+stored on the BB server; nothing streams from the source URL at playback time.
+
+### Commands
+
+| Command | Effect |
+| --- | --- |
+| `bb genui-next background status` | Settings, the active entry, and the library size. |
+| `bb genui-next background list` | Every entry, newest first: id, name, kind, size. `*` marks the active one. |
+| `bb genui-next background use <id-or-name>` | Make an entry the active background. A name is matched exactly, ignoring case. |
+| `bb genui-next background add <url> [--name <name>]` | Download a video or image, add it to the library, and make it active. |
+| `bb genui-next background rename <id-or-name> <name>` | Rename a library entry. |
+| `bb genui-next background remove <id-or-name>` | Delete an entry. Removing the active one leaves no background. |
+| `bb genui-next background enable` | Turn the background on (`enabled` = true). |
+| `bb genui-next background disable` | Turn it off. The library is kept. |
+| `bb genui-next background set <key> <value>` | Change one setting. See the table below. |
+| `bb genui-next background reset` | Restore every setting to its default. The library and the active entry are kept. |
+
+`add` takes up to 60 seconds. It accepts `http` and `https` URLs only, follows at
+most 5 redirects, and refuses loopback, link-local, and private-network
+addresses, so a URL that points at the BB server or the LAN fails. The type is
+decided from the file's first bytes, never from its extension or the remote
+`Content-Type`. `--name` is up to 120 characters; without it the name is the
+decoded last path segment of the URL without its extension, or `Background <n>`.
+
+Adding a file from disk is done in the settings page (drop a file or choose
+one); there is no CLI command for it.
+
+### Settings
+
+Set with `bb genui-next background set <key> <value>`. Booleans take
+`true`/`false` (also `on`/`off`, `yes`/`no`, `1`/`0`).
+
+| Key | Values | Default | Meaning |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `true` | Master switch. Off removes every layer; the library stays. |
+| `scope` | `all`, `new-thread` | `all` | Where the layer mounts: both screens, or only the New thread screen. |
+| `halfOnNewThread` | boolean | `false` | On New thread, fade the layer out between 35% and 55% of the screen height, so the lower half is plain. |
+| `opacity` | number 0.1–1 | `1` | Layer opacity. |
+| `glass` | number 0–1 | `0` | `0` keeps the reading column exactly as opaque as stock BB. Above `0` the column turns translucent (up to 45% at `1`) with a blur, so the media shows through it. |
+| `fit` | `cover`, `contain` | `cover` | How the media fills its area. |
+| `pauseOnBlur` | boolean | `true` | Pause the video while BB is not the focused window. A video always pauses while BB is hidden, whatever this is set to. |
+
+### Limits
+
+- Accepted types: `video/mp4`, `video/webm`, `image/png`, `image/jpeg`,
+  `image/webp`. GIF is not accepted.
+- At most 64 MB per file and 32 entries in the library.
+- Media is always muted. Reduced motion (the OS setting) pauses the video on its
+  current frame.
+- Only the first thread timeline in a split or side-chat view gets the layer, so
+  at most one thread video decodes at a time.
+- A video larger than 1920×1080 works but costs more GPU. The settings page warns
+  about it.
+
+### Error codes
+
+| Code | Meaning |
+| --- | --- |
+| `invalid_url` | Not an http or https URL, or it has a username or password. |
+| `blocked_host` | The host resolves to a loopback, link-local, or private address. |
+| `fetch_failed` | Unreachable, a non-2xx answer, or too many redirects. |
+| `timeout` | The download took longer than 60 seconds. |
+| `too_large` | The file is over 64 MB. |
+| `unsupported_type` | The bytes are not an accepted type. |
+| `library_full` | The library holds 32 entries; remove one first. |
+| `not_found` | No entry has that id or name. |
+| `ambiguous` | More than one entry has that name; use an id from `list`. |
+| `unknown_key` | `set` was given a key that is not a setting. |
+| `invalid` | A value outside its range or of the wrong type. |
+
+A failed command changes nothing: not the settings, not the library, not the
+active entry.
+
+## Procedure
+
+1. Run `bb genui-next background status` before you change anything.
+2. To show a new clip: `bb genui-next background add <url>`. It becomes active at
+   once, and the change reaches every open BB window within a couple of seconds.
+3. To switch among entries already in the library: `bb genui-next background list`,
+   then `use <id-or-name>`. Use ids, which never collide.
+4. If the user says the text is hard to read over the media, raise nothing
+   first: ask which screen. On a thread, check that `glass` is `0`. On the New
+   thread screen the text below the composer sits on the media; try
+   `halfOnNewThread true`, a lower `opacity`, or `scope new-thread`.
+5. If the background does not appear, run `status`: the master switch might be
+   off (`enable`) or nothing might be active (`use`). If both are fine, see the
+   next section.
+6. Report what you changed afterwards.
+
+## When the background does not show
+
+BB's markup is not a public API. GenUI Next finds two panels by their ids,
+`root-compose-main-panel` and `thread-detail-timeline-panel`, and styles a few
+classes inside the thread (`.thread-scrollbar`, `[data-scroll-footer]`, the
+reading column). A BB upgrade can rename them. When that happens the background
+silently stops appearing and nothing else breaks. It is not a data problem, so
+do not remove or re-add entries. Tell the user the selectors in
+`features/background/backdrop.ts` need re-checking against the new BB.
+
+## Rules
+
+- Change a feature only through `bb genui-next` or the settings page. Do not edit the
+  plugin's SQLite database.
+- Do not hand the user a URL you have not been asked to use, and never paste one
+  that points at a private network: the server refuses it anyway.
+- A background is the user's choice of look. Do not change it unprompted.

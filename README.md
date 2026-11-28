@@ -1,0 +1,227 @@
+# GenUI Next
+
+A BB plugin for UI customizations. Each customization is a feature with its own
+settings section and `bb genui-next <feature>` commands. One feature ships
+today:
+
+- **Background**: a muted, looping video or a still image behind the New
+  thread screen and behind each thread's timeline. The reading column stays
+  readable, the media shows in the margins, and the sidebar, top bar, and right
+  panel stay solid.
+
+More features are planned: a chat restyle, fonts, theme presets that set up the
+plugin from a theme, and generative UI blocks in replies. See
+[PLUGIN_OVERVIEW.md](PLUGIN_OVERVIEW.md).
+
+## Quick start
+
+```
+bb plugin install https://github.com/hayes0724/bb-plugin-genui-next --yes
+bb genui-next background add https://motionbgs.com/media/2062/cyberpunk-night-city.960x540.mp4
+```
+
+Within a few seconds the clip plays behind every thread and the New thread
+screen. Manage the library and every setting under Settings → Installed plugins
+→ GenUI Next → Background, or with `bb genui-next background …` (see
+`skills/genui-next/SKILL.md` for every command and setting). The clip is linked
+by URL as an example; the plugin downloads it to your BB server and never
+redistributes it.
+
+## Feature modules
+
+Every customization is a feature under `features/<name>/`. A feature exports
+
+- `registerXServer(bb)` from `features/<name>/server.ts`: its storage, RPC
+  methods, HTTP routes, and CLI commands. It returns `{ commands }`.
+- `registerXApp(app)` from `features/<name>/app.tsx`: its overlay, settings
+  section, and any other slots.
+
+The bundler needs static imports, so each feature is listed explicitly in two
+small registries: `features/server.ts` holds `serverFeatures` and
+`features/app.ts` holds `appFeatures`. The root `server.ts` and `app.tsx` loop
+over them in order. To add a feature, create its module and add one import and
+one entry to each registry it takes part in.
+
+The registries are separate on purpose. The browser bundle must never reach a
+module that imports Node builtins, and esbuild resolves every import before it
+can drop an unused one, so a single file holding both lists would pull each
+feature's server code into `dist/app.js` and fail the build.
+
+Each feature registers its own settings section, so the GenUI Next settings
+page lists one section per feature. A feature may also return optional preset
+hooks (defined with the theme feature) so the theme feature can apply, reset
+and read it.
+
+### Storage and migrations
+
+Every feature's SQLite statements live in one ordered list,
+`features/migrations.ts`, which the root `server.ts` runs once before any feature
+registers. `bb.storage.migrate` records applied statements by index in one table
+per plugin, so features cannot keep lists of their own: two lists would both
+start at index 0. Append only; never edit, reorder, merge, or drop a statement.
+Today the background owns indexes 0–5 and the next free index is 6. A feature
+never calls `bb.storage.migrate` itself.
+
+### Namespacing
+
+All features share one plugin id, so every name that lives in a shared
+namespace starts with the feature name:
+
+- RPC methods: `background.get`, `background.updateSettings`, and so on.
+- HTTP routes: `/background/media`, under `/api/v1/plugins/genui-next/http/`.
+- Realtime channels: `background:changed`.
+- SQLite tables and triggers: `background_media`, `background_state`,
+  `background_upload`, `background_upload_chunk`, `background_upload_cleanup`.
+- DOM attributes, classes and CSS variables: the `gnx` prefix, then the
+  feature: `data-gnx-bg-host`, `.gnx-bg-layer`, `--gnx-bg-opacity`.
+- Schedules: `expire-uploads` is the one exception today; prefix the next one.
+
+A new feature must follow the same rule, or its methods will collide with the
+next one added.
+
+## CLI shape
+
+A plugin has one CLI registration. `server.ts` registers `bb genui-next` once and
+merges every feature's command map, where a key such as `"background status"`
+becomes
+
+```
+bb genui-next <feature> <command> [options]
+bb genui-next background status --json
+```
+
+Every command accepts `--json`. A feature contributes keys under its own name;
+two features declaring the same key is a load error.
+
+## The background feature
+
+| File | Job |
+| --- | --- |
+| `features/background/model.ts` | Zod schemas, limits, the error type. Shared by server and app. |
+| `features/background/server.ts` | Storage (tables in `features/migrations.ts`), the RPC contract, the `/media` route, the CLI, the upload sweep. |
+| `features/background/download.ts` | Server-side URL fetch: size cap while streaming, redirect limit, private-network guard. |
+| `features/background/media.ts` | Magic-byte sniffing and the `Range` response. |
+| `features/background/backdrop.ts` | The framework-free DOM controller and its CSS. No React, no SDK. |
+| `features/background/app.tsx` | `BackgroundSync` (the overlay) and the registration. |
+| `features/background/editor.tsx` | The settings section: library, add by URL, upload, controls. |
+
+How it works, in the parts that are easy to get wrong:
+
+- **Native media, nothing per frame.** The layer holds one `<video>` or `<img>`.
+  There is no canvas, no CSS `filter` on the media, and no per-frame JavaScript;
+  the GPU decodes the video. A `MutationObserver` only inspects the nodes a
+  mutation added and does nothing at all while no background is wanted.
+- **Play policy.** A video plays only when the background is enabled, the page is
+  visible, the window is focused (unless `pauseOnBlur` is off), and the OS does
+  not ask for reduced motion. It is re-evaluated on every snapshot,
+  `visibilitychange`, window `focus` and `blur`, and when the reduced-motion
+  preference changes. A hidden window never decodes, whatever `pauseOnBlur` says.
+- **One thread video.** Only the first `#thread-detail-timeline-panel` in
+  document order gets a layer, so a split or side-chat view decodes one video.
+  BB reuses the same panel element across thread switches, so the video keeps
+  playing without a restart.
+- **Panel markers.** A panel that carries a layer gets `data-gnx-bg-host`; the
+  CSS keys on it, so a panel without a layer (a second one, scope `new-thread`, a
+  disabled background) is stock BB. The settings reach the CSS as variables on
+  that marker, because the reading column is not a descendant of the layer and
+  could never inherit them.
+- **Reading surface.** BB paints its reading column transparent, so the plugin
+  fills it with `--background` (exactly, at `glass` 0, in light and dark) and a
+  hairline ring. It also clears the footer's opaque wrapper and the gradient BB
+  fades into it, and starts the thread layer below the top bar, which lives inside
+  the panel and is only 92% opaque. `backdrop-filter` exists only while `glass`
+  is above 0.
+- **Storage.** Media bytes are SQLite BLOBs in the plugin database, never the
+  256 KB key-value store. A range request slices inside SQLite with `substr`, so
+  it never copies the whole file into JavaScript.
+- **Serving.** `GET` and `HEAD /api/v1/plugins/genui-next/http/background/media?id=<24 hex>`
+  answers `200`, `206`, `416`, or `404`, with
+  `Cache-Control: private, max-age=31536000, immutable`. An open-ended range
+  (`bytes=a-`, what Chromium sends first) is cut to 4 MiB per response; the media
+  element asks again for the rest.
+- **Upload.** The local-auth HTTP layer requires JSON bodies, so a file travels as
+  base64 chunks over RPC: `background.beginUpload`, then `background.appendChunk` for
+  chunk `0..n`, then `background.finishUpload`. Chunk `i` covers bytes `[i × 2 MiB, …)`, so every chunk but the
+  last must be exactly 2 MiB; that is how order is checked without extra state.
+  An in-flight upload expires after 15 minutes and a schedule sweeps it. Appending
+  writes one BLOB row per chunk; finish assembles the bytes once. Deleting or
+  expiring an upload also deletes its chunks. Upgrading drops unfinished uploads
+  from the old layout; completed library entries are preserved.
+- **Limits.** 64 MB per file, 32 entries, `video/mp4`, `video/webm`, `image/png`,
+  `image/jpeg`, `image/webp`, decided from magic bytes.
+
+### Fragility
+
+BB's markup is not a public API. The plugin depends on these hooks, all verified
+against BB 0.48.0:
+
+| Hook | Used for |
+| --- | --- |
+| `#root-compose-main-panel` | The New thread panel that gets a layer. |
+| `#thread-detail-timeline-panel` | The thread panel that gets a layer (the first one only). |
+| `.thread-scrollbar > div > .mx-auto` | The reading column. |
+| `[data-scroll-footer] > .bg-background > .mx-auto` | The footer column; the wrapper is made transparent. |
+| `[data-scroll-footer] [class*="bg-gradient"]` | BB's fade into the footer. |
+| `[data-markdown-preview] table`, `.tableWrapper`, `[class*="overflow-x-auto"]` | Tables stay opaque. |
+| `--bb-app-chrome-row-height` | Where the thread layer starts, below the top bar. |
+
+A BB upgrade that changes them makes the background silently stop appearing, or
+look slightly off at an edge. Nothing else breaks. Re-check the selectors in
+`features/background/backdrop.ts` against the new markup.
+
+## Develop
+
+```
+npm install
+npm test                          # vitest: shell, migrations, server, download, backdrop, overlay, editor
+npm run build                     # tsc --noEmit && bb plugin build .
+bb plugin install path:. --yes    # register this directory in place
+bb plugin reload genui-next       # after editing sources
+bb plugin dev                     # rebuild and reload on every save
+```
+
+`dist/` is git-ignored; bb rebuilds it on install.
+
+### Live checks
+
+`test/browser/` holds scripts for `bb browser-automation` (a headless Chrome on a
+BB host). They are how the criteria that need a real browser are checked:
+
+| Script | Checks |
+| --- | --- |
+| `perf.js` | A V8 CPU profile over real typing or scrolling, attributed to the plugin bundle by content, with a positive control. Reports frame intervals and the longest run of plugin code. |
+| `policy.js` | The play policy in real Chromium: reduced motion and focus are real, the hidden state is a simulated signal (headless Chrome cannot hide itself). |
+| `roundtrip.js` | Disabling the plugin on an open page leaves the DOM, head, and listeners exactly as a stock load. |
+| `columns.js` | The reading column in real light and dark mode, switched through the Theme Preview plugin. At glass 0 the column and footer equal `--background` and text contrast matches Theme Preview's own measurement; at the saved glass the column alpha matches the CSS formula. |
+| `chat.js` | For the upcoming chat feature: the count of every BB hook it relies on, its markers and root attributes, surface opacity and worst-case contrast, and with `TIMING = 1` thread-switch time. |
+
+Each script's header says how to run it. Check the two things a headless browser
+cannot do by hand in the desktop app: hide the window, and switch to another app,
+and watch the video stop.
+
+## Layout
+
+```
+package.json                  name bb-plugin-genui-next, plugin id "genui-next"
+server.ts                     runs the migrations, composes every feature's server registration
+app.tsx                       definePluginApp; composes every feature's app registration
+features/server.ts            serverFeatures registry
+features/app.ts               appFeatures registry
+features/migrations.ts        the one shared, append-only SQLite migration list
+features/background/          the background feature (table above)
+features/genui/               reserved for generative UI
+components/ui/, lib/          the vendored button, input, and checkbox the editor uses
+skills/genui-next/SKILL.md    what an agent needs to drive the CLI
+PLUGIN_OVERVIEW.md            what the plugin does, for users
+assets/icon.svg               plugin icon (monochrome glyph)
+test/browser/                 live-browser check scripts
+```
+
+### Browser harness targets
+
+The scripts in `test/browser` require the caller to prefix `const BASE =
+"<BB server URL>";`. The performance script also requires `THREAD_PATH` (a full
+thread route). Columns requires `THREAD_ID`. Chat requires `PROJECT` and
+`THREAD_ID`, or `TIMING_A` and `TIMING_B` when running its timing mode.
+Supply these declarations before the script body through the runner's `--script`
+argument. No server port, project, or thread is assumed.

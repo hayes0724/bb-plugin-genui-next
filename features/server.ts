@@ -1,0 +1,28 @@
+// The server-side feature registry. The bundler needs static imports, so each
+// feature is listed explicitly; adding a feature is one import and one entry
+// here (and in features/app.ts if it has UI). Root `server.ts` loops over the
+// array in order.
+//
+// The registries are split by side because the browser bundle must never reach
+// a module that imports Node builtins: one file holding both arrays would pull
+// every feature's server code into dist/app.js and fail the build.
+import type { BbPluginApi, PluginCliCommand } from "@get-bb/plugin-sdk";
+import { registerBackgroundServer } from "./background/server";
+
+/** What a feature's server registration hands back to `server.ts`. */
+export interface ServerFeatureRegistration {
+  /**
+   * CLI commands keyed by invocation path under `bb genui-next`, for example
+   * `"background status"`. A plugin has one CLI registration, so `server.ts`
+   * merges every feature's map and refuses a duplicate key.
+   */
+  commands: Record<string, PluginCliCommand>;
+}
+
+export type ServerFeature = (
+  bb: BbPluginApi,
+) => ServerFeatureRegistration | Promise<ServerFeatureRegistration>;
+
+export const serverFeatures: readonly ServerFeature[] = [
+  registerBackgroundServer,
+];
