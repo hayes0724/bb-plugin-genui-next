@@ -200,6 +200,13 @@ bb plugin dev                     # rebuild and reload on every save
 
 `dist/` is git-ignored; bb rebuilds it on install.
 
+### Continuous integration
+
+`.gitea/workflows/ci.yml` runs on every pull request and on pushes to `main`:
+`npm ci`, `npm test` and `npx tsc --noEmit` on the Node version pinned in
+`.nvmrc`. It needs no bb CLI. `bb plugin build` and the live checks run on a BB
+host.
+
 ### Live checks
 
 `test/browser/` holds scripts for `bb browser-automation` (a headless Chrome on a
@@ -226,6 +233,9 @@ app.tsx                       definePluginApp; composes every feature's app regi
 features/server.ts            serverFeatures registry
 features/app.ts               appFeatures registry
 features/migrations.ts        the one shared, append-only SQLite migration list
+features/migrations-harness.ts  test-only: frozen 0–5, append-only rules, populated upgrade fixture
+.gitea/workflows/ci.yml       pull request checks: npm ci, npm test, tsc --noEmit
+.nvmrc                        the Node version CI uses
 features/background/          the background feature (table above)
 features/genui/               reserved for generative UI
 components/ui/, lib/          the vendored button, input, and checkbox the editor uses
