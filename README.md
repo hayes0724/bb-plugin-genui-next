@@ -244,6 +244,13 @@ bb plugin dev                     # rebuild and reload on every save
 
 `dist/` is git-ignored; bb rebuilds it on install.
 
+Unit tests keep vitest's 5 s limit. A test file that loads a plugin entry,
+drives a fake host or renders the app calls `useIntegrationTimeouts()` from
+`features/test-timeouts.ts` at its top (30 s for tests and hooks), since those
+take several seconds on a busy host; a single such test in a unit file passes
+`INTEGRATION_TIMEOUT_MS` instead. `features/test-timeouts.test.ts` holds every
+test file to that rule.
+
 ### Continuous integration
 
 `.gitea/workflows/ci.yml` runs on every pull request and on pushes to `main`:
@@ -278,6 +285,7 @@ features/server.ts            serverFeatures registry
 features/app.ts               appFeatures registry
 features/migrations.ts        the one shared, append-only SQLite migration list
 features/migrations-harness.ts  test-only: frozen 0–5, append-only rules, populated upgrade fixture
+features/test-timeouts.ts     test-only: the time limit for integration-style tests
 .gitea/workflows/ci.yml       pull request checks: npm ci, npm test, tsc --noEmit
 .nvmrc                        the Node version CI uses
 features/background/          the background feature (table above)

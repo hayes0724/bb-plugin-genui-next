@@ -4,6 +4,7 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import plugin from "../../server";
 import { serverFeatures } from "../server";
 import { DEFAULT_SETTINGS, SETTING_KEYS } from "./model";
+import { INTEGRATION_TIMEOUT_MS } from "../test-timeouts";
 
 const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
 const skill = read("skills/genui-next/SKILL.md");
@@ -35,7 +36,7 @@ describe("skills/genui-next/SKILL.md", () => {
       expect(skill, `the skill mentions \`${path}\``).toContain(`\`${path}`);
     }
     await host.harness.lifecycle.dispose();
-  });
+  }, INTEGRATION_TIMEOUT_MS);
 
   it("documents every error code the CLI can raise", () => {
     for (const code of [

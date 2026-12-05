@@ -4,6 +4,9 @@ import { act } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { FOCUS_REFETCH_MS } from "./app";
 import { DEFAULT_SETTINGS, type Snapshot } from "./model";
+import { useIntegrationTimeouts } from "../test-timeouts";
+
+useIntegrationTimeouts();
 
 const A = "a".repeat(24);
 const B = "b".repeat(24);

@@ -11,6 +11,9 @@ import {
   type SettingsPatch,
   type Snapshot,
 } from "./model";
+import { useIntegrationTimeouts } from "../test-timeouts";
+
+useIntegrationTimeouts();
 
 const ID = (letter: string) => letter.repeat(24);
 

@@ -7,8 +7,15 @@ import plugin from "./server";
 import type { Snapshot } from "./features/background/model";
 import { SLIDER_DEBOUNCE_MS } from "./features/background/editor";
 import { mp4 } from "./features/background/test-helpers";
+import { INTEGRATION_TIMEOUT_MS, useIntegrationTimeouts } from "./features/test-timeouts";
+
+useIntegrationTimeouts();
 
 describe("plugin shell", () => {
+  it("runs with the integration time limit, set before its tests are declared", (context) => {
+    expect(context.task.timeout).toBe(INTEGRATION_TIMEOUT_MS);
+  });
+
   it("loads the server entry and registers the genui-next CLI", async () => {
     const { bb, harness } = createFakePluginHost({ pluginId: "genui-next" });
     await plugin(bb);

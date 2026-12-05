@@ -32,6 +32,9 @@ import {
   webm,
   webp,
 } from "./test-helpers";
+import { useIntegrationTimeouts } from "../test-timeouts";
+
+useIntegrationTimeouts();
 
 const CLIP = "https://example.com/media/cyberpunk-night-city.960x540.mp4";
 
