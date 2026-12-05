@@ -31,6 +31,11 @@
 // are compared by computed style on stable hooks. The listener check covers
 // window and document; a media-query listener cannot be enumerated here and
 // is covered by the backdrop's unit tests.
+//
+// Guards against passing for the wrong reason: the baseline requires the
+// route's BB hooks; `enabled` requires the video to decode and its time to
+// advance; and the plugin bundle identified while enabled is kept on the page,
+// so a `disabled` step fails if it can no longer attribute listeners to it.
 if (typeof BASE !== "string" || !/^https?:\/\//.test(BASE)) throw new Error("Prefix the script with const BASE = <BB server URL>;");
 if (typeof PARAMS !== "object" || PARAMS === null) throw new Error("Prefix the script with const PARAMS = { step, path, mediaId };");
 const STEP = PARAMS.step;
@@ -48,6 +53,21 @@ const expect = (check, ok, expected, actual) => {
   return ok;
 };
 const surface = PATH === "/" ? "[id=\"root-compose-main-panel\"]" : "[id=\"thread-detail-timeline-panel\"]";
+// BB surfaces compared by computed style. The route's required hooks must all
+// render before the baseline is taken, so a missing hook cannot drop out of
+// both captures unnoticed.
+const HOOKS = {
+  html: "html",
+  body: "body",
+  newThreadPanel: "[id=\"root-compose-main-panel\"]:not([data-roundtrip-probe])",
+  threadPanel: "[id=\"thread-detail-timeline-panel\"]",
+  readingColumn: "[id=\"thread-detail-timeline-panel\"] .thread-scrollbar > div > .mx-auto",
+  footerColumn: "[id=\"thread-detail-timeline-panel\"] [data-scroll-footer] > .bg-background > .mx-auto",
+  composer: "[data-app-composer]",
+};
+const REQUIRED_HOOKS = PATH === "/"
+  ? ["html", "body", "newThreadPanel", "composer"]
+  : ["html", "body", "threadPanel", "readingColumn", "footerColumn", "composer"];
 
 /** Polls `predicate` in the page until it is true or the deadline passes. */
 async function waitInPage(check, predicate, arg) {
@@ -67,6 +87,11 @@ const phase = {};
 if (STEP === "baseline") {
   await page.goto(BASE + PATH);
   phase.surface = await waitInPage("surface renders", (selector) => document.querySelector(selector) !== null, surface);
+  phase.hooks = await waitInPage(
+    `baseline: the route's BB hooks render (${REQUIRED_HOOKS.join(", ")})`,
+    (selectors) => selectors.every((selector) => document.querySelector(selector) !== null),
+    REQUIRED_HOOKS.map((name) => HOOKS[name]),
+  );
   await sleep(SETTLE_MS * 2);
 } else if (STEP === "enabled") {
   phase.mount = await waitInPage(
@@ -78,6 +103,30 @@ if (STEP === "baseline") {
     [surface, PARAMS.mediaId],
   );
   await sleep(SETTLE_MS);
+  // A mounted but stalled video (readyState 0, paused) is not a working
+  // background: the clip must decode and keep producing frames. A short clip
+  // loops, so its time may wrap between samples; the decoded-frame count only
+  // grows while it plays.
+  const sample = () =>
+    page.evaluate((selector) => {
+      const video = document.querySelector(`${selector} .gnx-bg-layer video`);
+      return video === null
+        ? null
+        : { readyState: video.readyState, paused: video.paused, time: video.currentTime, frames: video.getVideoPlaybackQuality().totalVideoFrames };
+    }, surface);
+  const first = await sample();
+  await sleep(800);
+  const second = await sample();
+  phase.playback = { first, second };
+  if (first !== null || second !== null) {
+    expect("enabled: background video decodes (readyState >= 2)", (second?.readyState ?? 0) >= 2, ">= 2", second?.readyState ?? null);
+    expect(
+      "enabled: background video plays (time moves and frames are decoded)",
+      first !== null && second !== null && !second.paused && second.time !== first.time && second.frames > first.frames,
+      "playing, time moving, frame count growing",
+      phase.playback,
+    );
+  }
 } else if (STEP === "disabled") {
   phase.unmount = await waitInPage("disabled: every owned element goes", () =>
     document.querySelector(".gnx-bg-layer, [data-gnx-bg-host], style[data-gnx-background]") === null,
@@ -137,6 +186,16 @@ for (const [scriptId, url] of scripts) {
   const { scriptSource } = await cdp.send("Debugger.getScriptSource", { scriptId });
   if (scriptSource.includes(MARKER)) pluginUrls.add(url);
 }
+// The bundle identity found while enabled is kept on the page. A later step
+// must still see those scripts, or "no plugin listeners" could only mean the
+// attribution was lost.
+const knownBundles = await page.evaluate(() => window.__gnxRoundtripBundles ?? []);
+const parsedUrls = new Set(scripts.values());
+const lostBundles = knownBundles.filter((url) => !parsedUrls.has(url));
+for (const url of knownBundles) pluginUrls.add(url);
+if (STEP === "enabled") {
+  await page.evaluate((urls) => { window.__gnxRoundtripBundles = urls; }, [...pluginUrls]);
+}
 const listenersOf = async (expression) => {
   const { result } = await cdp.send("Runtime.evaluate", { expression });
   const { listeners } = await cdp.send("DOMDebugger.getEventListeners", { objectId: result.objectId });
@@ -190,16 +249,7 @@ page.off("request", onRequest);
 const focusRefetches = requests.filter((url) => url.startsWith("rpc/background.get"));
 
 // ---- BB surfaces by computed style on stable hooks ---------------------------------
-const surfaces = await page.evaluate(() => {
-  const hooks = {
-    html: "html",
-    body: "body",
-    newThreadPanel: "[id=\"root-compose-main-panel\"]:not([data-roundtrip-probe])",
-    threadPanel: "[id=\"thread-detail-timeline-panel\"]",
-    readingColumn: "[id=\"thread-detail-timeline-panel\"] .thread-scrollbar > div > .mx-auto",
-    footerColumn: "[id=\"thread-detail-timeline-panel\"] [data-scroll-footer] > .bg-background > .mx-auto",
-    composer: "[data-app-composer]",
-  };
+const surfaces = await page.evaluate((hooks) => {
   const properties = ["background-color", "background-image", "backdrop-filter", "position", "isolation", "z-index", "opacity", "color"];
   const out = {};
   for (const [name, selector] of Object.entries(hooks)) {
@@ -209,7 +259,7 @@ const surfaces = await page.evaluate(() => {
     out[name] = Object.fromEntries(properties.map((property) => [property, style.getPropertyValue(property)]));
   }
   return out;
-});
+}, HOOKS);
 
 // ---- Diagnostics: kept, never asserted ------------------------------------------
 const diagnostics = await page.evaluate(async (selector) => {
@@ -247,6 +297,10 @@ if (STEP === "enabled") {
 } else {
   // Baseline, control and disabled: nothing owned is present.
   expect("no owned elements, styles, variables or media", ownedCount(owned) === 0, 0, owned);
+  expect("plugin bundle from the enabled phase still attributable", lostBundles.length === 0, "every known bundle parsed", lostBundles);
+  if (STEP === "disabled") {
+    expect("disabled: a bundle identity from an enabled phase exists", knownBundles.length > 0, "> 0 (run an enabled step first)", knownBundles.length);
+  }
   expect("no plugin listeners", pluginListenerCount === 0, 0, listenerReport);
   expect("observer does not decorate a new panel", !observer.strayPanelDecorated, false, observer.strayPanelDecorated);
   expect("focus does not reach the plugin", focusRefetches.length === 0, 0, requests);
