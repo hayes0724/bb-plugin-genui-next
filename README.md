@@ -65,20 +65,37 @@ never calls `bb.storage.migrate` itself.
 BB stores a hash of each statement's exact text and refuses to load the plugin
 when a recorded statement changes, so even a whitespace edit to an old
 statement breaks every installed database. `features/migrations.test.ts` keeps
-indexes 0–5 byte for byte against a frozen copy and checks every statement with
-the append-only rules: a supported `CREATE TABLE`, `CREATE INDEX`,
-`CREATE TRIGGER`, `ALTER TABLE`, `DROP`, `INSERT`, `UPDATE` or `DELETE` whose
-objects all start with a feature name.
+indexes 0–5 byte for byte against a frozen copy and checks every entry with the
+append-only rules in `features/migrations-harness.ts`. bb runs an entry with
+`exec`, so the rules cover every statement in it, trigger bodies included:
 
-`features/migrations-harness.ts` (test-only) seeds a database that ran 0–5 and
-holds two media entries with their bytes, an active id, non-default settings
-and an open upload. A new migration adds one upgrade test with three calls:
+- Each statement is a `CREATE TABLE`, `CREATE INDEX`, `CREATE TRIGGER`,
+  `ALTER TABLE`, `DROP`, `INSERT`, `UPDATE` or `DELETE`; a trigger body holds
+  only `INSERT`, `UPDATE`, `DELETE` or `SELECT`. Every object it creates or
+  writes, and every table after `FROM`, `JOIN`, `INTO` or `REFERENCES`, starts
+  with a feature name.
+- Each appended entry runs on a scratch database that holds the populated
+  fixture below. Whatever it changes in the schema must be feature-prefixed,
+  and it must not drop a table or column, delete rows or overwrite a stored
+  value (filling NULLs, as a backfill does, is fine) unless its index is in
+  `DESTRUCTIVE_MIGRATIONS` in `features/migrations.ts` with a reviewed reason
+  and the title of a test that upgrades the fixture through it and asserts
+  what is kept.
+
+`features/migrations-harness.ts` also seeds a fake host whose database ran
+0–5 and holds two media entries with their bytes, an active id, non-default
+settings and an open upload with its chunks. A new migration adds one upgrade
+test:
 
 ```ts
-const host = await upgradeHost(await seedBaselineHost()); // reload onto MIGRATIONS
-await expectSeedIntact(host);                              // rows, RPC snapshot, ranged GET
+const host = await upgradeHost(await seedBaselineHost()); // reload onto MIGRATIONS, then expectSeedIntact
 // then assert what the new migration added
 ```
+
+`upgradeHost` loads the root plugin and runs `expectSeedIntact`: every seeded
+row and its bytes (upload and chunks included), the RPC snapshot, and a ranged
+media read. Only the preservation test of a reviewed destructive migration
+passes `{ verify: false }` and asserts what it keeps itself.
 
 ### Namespacing
 

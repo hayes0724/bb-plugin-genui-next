@@ -1,10 +1,11 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
-import { MIGRATIONS } from "./migrations";
+import { DESTRUCTIVE_MIGRATIONS, MIGRATIONS } from "./migrations";
 import {
   BASELINE_MIGRATIONS,
   BASELINE_SEED,
   expectSeedIntact,
+  expectSeedRows,
   migrationListErrors,
   seedBaselineHost,
   upgradeHost,
@@ -27,8 +28,8 @@ async function seeded() {
   return host;
 }
 
-async function upgraded(host: UpgradeHost, migrations?: readonly string[]) {
-  const next = await upgradeHost(host, migrations);
+async function upgraded(host: UpgradeHost, migrations?: readonly string[], options?: { verify?: boolean }) {
+  const next = await upgradeHost(host, migrations, options);
   hosts.splice(hosts.indexOf(host), 1, next);
   return next;
 }
@@ -61,7 +62,20 @@ describe("features/migrations.ts", () => {
   });
 
   it("passes the append-only guard", () => {
-    expect(migrationListErrors(MIGRATIONS, featureDirs)).toEqual([]);
+    expect(migrationListErrors(MIGRATIONS, featureDirs, DESTRUCTIVE_MIGRATIONS)).toEqual([]);
+  });
+
+  it("names a reviewed reason and an existing preservation test for every destructive migration", () => {
+    const testSources = readdirSync(new URL("./", import.meta.url), { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile() && /\.test\.tsx?$/.test(entry.name))
+      .map((entry) => readFileSync(`${entry.parentPath}/${entry.name}`, "utf8"))
+      .join("\n");
+    for (const [index, allowance] of Object.entries(DESTRUCTIVE_MIGRATIONS)) {
+      expect(Number(index), `allowance ${index}`).toBeGreaterThanOrEqual(BASELINE_MIGRATIONS.length);
+      expect(Number(index), `allowance ${index}`).toBeLessThan(MIGRATIONS.length);
+      expect(allowance.reason.trim().length, `reason for ${index}`).toBeGreaterThan(0);
+      expect(testSources, `preservation test for ${index}`).toContain(`it(${JSON.stringify(allowance.preservationTest)}`);
+    }
   });
 
   it("is the only place migrations run", () => {
@@ -139,11 +153,124 @@ describe("append-only guard", () => {
   });
 });
 
+describe("append-only guard: every statement in an entry", () => {
+  const features = ["background", "theme", "fonts"];
+  const errorsFor = (statement: string, allowances = {}) =>
+    migrationListErrors([...BASELINE_MIGRATIONS, statement], features, allowances);
+
+  it("accepts the planned forms: snapshot table and backfill, media hash column and index, font storage", () => {
+    expect(
+      migrationListErrors(
+        [
+          ...BASELINE_MIGRATIONS,
+          "CREATE TABLE theme_snapshot (id INTEGER PRIMARY KEY, settings TEXT NOT NULL, created_at INTEGER NOT NULL)",
+          "INSERT INTO theme_snapshot (id, settings, created_at) SELECT 1, settings, 0 FROM background_state WHERE id = 1",
+          "ALTER TABLE background_media ADD COLUMN content_hash TEXT",
+          "UPDATE background_media SET content_hash = lower(hex(substr(bytes, 1, 16))) WHERE content_hash IS NULL",
+          "CREATE UNIQUE INDEX background_media_hash ON background_media (content_hash) WHERE content_hash IS NOT NULL",
+          `CREATE TABLE fonts_face (
+            id TEXT PRIMARY KEY,
+            family TEXT NOT NULL,
+            bytes BLOB NOT NULL REFERENCES fonts_face_source (id)
+          )`,
+          `CREATE TRIGGER fonts_face_touch AFTER UPDATE OF family ON fonts_face
+           BEGIN UPDATE fonts_face SET family = trim(NEW.family) WHERE id = NEW.id AND family <> trim(NEW.family); END`,
+        ],
+        features,
+      ),
+    ).toEqual([]);
+  });
+
+  it("rejects an unprefixed statement after a prefixed one in the same entry", () => {
+    expect(errorsFor("UPDATE background_media SET name = name; CREATE TABLE evil (x)")).toContainEqual(
+      expect.stringContaining("evil"),
+    );
+    expect(errorsFor("UPDATE background_media SET name = name /* note */; DROP TABLE evil")).toContainEqual(
+      expect.stringContaining("migration 6"),
+    );
+  });
+
+  it("is not fooled by semicolons or SQL inside strings and comments", () => {
+    expect(errorsFor("UPDATE background_media SET name = 'a; CREATE TABLE evil (x)' WHERE id = ''")).toEqual([]);
+    expect(errorsFor("-- CREATE TABLE evil (x);\nUPDATE background_media SET name = name")).toEqual([]);
+  });
+
+  it("checks trigger bodies", () => {
+    expect(
+      errorsFor(`CREATE TRIGGER background_media_audit AFTER DELETE ON background_media
+        BEGIN DELETE FROM audit_log WHERE id = OLD.id; END`),
+    ).toContainEqual(expect.stringContaining("audit_log"));
+    expect(
+      errorsFor(`CREATE TRIGGER background_media_audit AFTER DELETE ON background_media
+        BEGIN SELECT CASE WHEN OLD.size > 0 THEN 1 END; ATTACH DATABASE 'x' AS y; END`),
+    ).toContainEqual(expect.stringContaining("migration 6"));
+  });
+
+  it("checks tables read through FROM, JOIN and REFERENCES", () => {
+    expect(errorsFor("INSERT INTO background_state (id, settings) SELECT 2, value FROM other_settings")).toContainEqual(
+      expect.stringContaining("other_settings"),
+    );
+    expect(
+      errorsFor("UPDATE background_media SET name = (SELECT m.name FROM background_media m, legacy_names l WHERE l.id = m.id)"),
+    ).toContainEqual(expect.stringContaining("legacy_names"));
+    expect(errorsFor("CREATE TABLE background_x (id TEXT REFERENCES media (id))")).toContainEqual(
+      expect.stringContaining('"media"'),
+    );
+  });
+
+  it("rejects statements outside the supported forms", () => {
+    for (const statement of [
+      "ATTACH DATABASE 'other.db' AS other",
+      "PRAGMA writable_schema = 1",
+      "CREATE VIEW background_view AS SELECT 1",
+      "CREATE TEMP TABLE background_tmp (x)",
+      "BEGIN; UPDATE background_media SET name = name; COMMIT",
+      "VACUUM",
+    ]) {
+      expect(errorsFor(statement), statement).toContainEqual(expect.stringContaining("migration 6"));
+    }
+  });
+
+  it("rejects an entry that does not run on the populated schema", () => {
+    expect(errorsFor("ALTER TABLE background_media ADD COLUMN size INTEGER")).toContainEqual(
+      expect.stringContaining("does not run"),
+    );
+  });
+
+  it("requires a reviewed allowance for appends that drop, delete or overwrite data", () => {
+    for (const statement of [
+      "DROP TABLE background_upload",
+      "DROP TABLE IF EXISTS background_upload_chunk",
+      "DELETE FROM background_upload_chunk",
+      "DELETE FROM background_media WHERE 1",
+      "ALTER TABLE background_media DROP COLUMN source_url",
+      "UPDATE background_media SET bytes = zeroblob(0)",
+      "UPDATE background_state SET settings = '{}'",
+    ]) {
+      expect(errorsFor(statement), statement).toContainEqual(expect.stringContaining("needs a reviewed allowance"));
+      expect(
+        errorsFor(statement, { 6: { reason: "reviewed", preservationTest: "keeps what matters" } }),
+        statement,
+      ).toEqual([]);
+    }
+    // A targeted delete that removes nothing in the populated fixture is fine,
+    // and so is a rename or a backfill of a new column.
+    expect(errorsFor("DELETE FROM background_upload_chunk WHERE upload_id = 'gone'")).toEqual([]);
+    expect(errorsFor("ALTER TABLE background_media RENAME COLUMN source_url TO origin_url")).toEqual([]);
+    expect(
+      migrationListErrors(
+        [...BASELINE_MIGRATIONS, "ALTER TABLE background_media ADD COLUMN content_hash TEXT", "UPDATE background_media SET content_hash = hex(id)"],
+        features,
+      ),
+    ).toEqual([]);
+  });
+});
+
 describe("populated upgrade harness", () => {
   it("seeds migrations 0–5 with media bytes, an active id, settings and an open upload", async () => {
     const host = await seeded();
     expect(appliedIds(host)).toEqual([0, 1, 2, 3, 4, 5]);
-    await expectSeedIntact(host);
+    expectSeedRows(host);
   });
 
   it("loads the shipped plugin over the seeded database without losing data", async () => {
@@ -175,7 +302,20 @@ describe("populated upgrade harness", () => {
     const edited = [...BASELINE_MIGRATIONS];
     edited[1] = edited[1]!.replace("active_id TEXT", "active_id TEXT, extra TEXT");
     await expect(upgradeHost(host, edited)).rejects.toThrow(/migration 1 does not match/);
-    await expectSeedIntact(host);
+    expectSeedRows(host);
+  });
+
+  it("requires the plugin loaded for the RPC and ranged-read checks", async () => {
+    await expect(expectSeedIntact(await seeded())).rejects.toThrow(/plugin is not loaded/);
+  });
+
+  it("catches a dropped upload table that leaves media and settings intact", async () => {
+    const host = await upgraded(await seeded(), [...MIGRATIONS, "DROP TABLE background_upload"], { verify: false });
+    await expect(expectSeedIntact(host)).rejects.toThrow(/background_upload/);
+  });
+
+  it("verifies the seed on every upgrade unless told not to", async () => {
+    await expect(upgradeHost(await seeded(), [...MIGRATIONS, "DELETE FROM background_upload_chunk"])).rejects.toThrow();
   });
 
   it("exposes the seed so later migrations can assert against it", () => {
