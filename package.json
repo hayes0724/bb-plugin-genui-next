@@ -7,8 +7,8 @@
     "build": "tsc --noEmit && bb plugin build ."
   },
   "engines": {
-    "bb": ">=0.50",
-    "bbPluginSdk": ">=0.6.157"
+    "bb": ">=0.51",
+    "bbPluginSdk": ">=0.6.216"
   },
   "bb": {
     "name": "GenUI Next",
