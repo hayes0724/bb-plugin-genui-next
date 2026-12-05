@@ -191,11 +191,15 @@ can pass them as arguments or prefix them as `const` declarations, as
 `bb browser-automation run --script` takes them. Each ends with a
 `JSON.stringify(...)` of `{ probe, pass, failures: [{ check, expected, actual }], ... }`,
 waits with deadlines rather than fixed sleeps, and puts back anything it
-changes in `finally`.
+changes in `finally`. A runner toggles the plugin and seeds media and
+settings, and `policy.js` and `perf.js` write settings too, so run them
+against a disposable BB instance, never one people are using.
+`roundtrip.test.ts` runs the roundtrip probe's `enabled` step against a
+stub page in jsdom, as part of `npm test`.
 
 | Script | `PARAMS` | Checks |
 | --- | --- | --- |
-| `roundtrip.js` | `step` (`baseline`, `control`, `enabled`, `disabled`), `path`, `mediaId` | Turning the plugin on and off on one open page. `baseline` requires the route's BB hooks. `enabled` requires positive controls: the owned style, the host attribute, media that decodes and advances, listeners attributed to the plugin bundle through CDP, decoration of a new panel, and a refetch on focus. A later step must still find the bundle identified while enabled. `baseline`, `control` and `disabled` require none of them, and `control`/`disabled` compare BB surfaces by computed style against `baseline`. The panel hash and head entries are kept as diagnostics only. |
+| `roundtrip.js` | `step` (`baseline`, `control`, `enabled`, `disabled`), `path`, `mediaId`, `mediaKind` (`video`, `image`; required for `enabled`) | Turning the plugin on and off on one open page. `baseline` requires the route's BB hooks. `enabled` requires positive controls: the owned style, the host attribute, the expected entry mounted as the expected element (for a video, two samples showing it decoding, playing and producing frames), listeners attributed to the plugin bundle through CDP, decoration of a new panel, and a refetch on focus. A later step must still find the bundle identified while enabled. `baseline`, `control` and `disabled` require none of them, and `control`/`disabled` compare BB surfaces by computed style against `baseline`. The panel hash and head entries are kept as diagnostics only. |
 | `columns.js` | `path` (a thread), `modes` | The reading column in light and dark mode, switched with `prefers-color-scheme` emulation. The column alpha matches the CSS formula for the saved glass. At glass 0 the column and footer equal `--background` and text contrast equals the theme's own `--foreground` on `--background`. |
 | `policy.js` | `path` | The play policy in real Chromium. Reduced motion is real. Focus and blur are real only when Chromium actually unfocuses the page; a lone headless page usually stays focused, so the probe then simulates blur and reports `focusSignal: "simulated"`. The hidden state is always simulated (headless Chrome cannot hide itself). Puts `pauseOnBlur` back. |
 | `perf.js` | `phase` (`typing`, `scrolling`), `path`, `timeoutMs` | A V8 CPU profile over real typing or scrolling, attributed to the plugin bundle by content, with a positive control. Fails when a run of plugin code exceeds `maxPluginRunMs` (50). Puts `opacity` back. |
@@ -223,5 +227,5 @@ components/ui/, lib/          the vendored button, input, and checkbox the edito
 skills/genui-next/SKILL.md    what an agent needs to drive the CLI
 PLUGIN_OVERVIEW.md            what the plugin does, for users
 assets/icon.svg               plugin icon (monochrome glyph)
-test/browser/                 live-browser check scripts
+test/browser/                 live-browser check scripts, and a stub-page test of roundtrip
 ```

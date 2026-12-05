@@ -8,6 +8,7 @@
 //     step: "baseline" | "control" | "enabled" | "disabled",
 //     path: "/" or a thread route such as "/projects/<p>/threads/<t>",
 //     mediaId: "<id of the active background entry>",   // enabled positive control
+//     mediaKind: "video" | "image",                     // its kind, required for enabled
 //     timeoutMs: 25000,                                  // per wait, optional
 //   };
 //
@@ -33,14 +34,19 @@
 // is covered by the backdrop's unit tests.
 //
 // Guards against passing for the wrong reason: the baseline requires the
-// route's BB hooks; `enabled` requires the video to decode and its time to
-// advance; and the plugin bundle identified while enabled is kept on the page,
+// route's BB hooks; `enabled` requires the expected entry as the expected
+// element (`mediaKind`), and for a video two samples that show it decoding,
+// playing and producing frames; and the plugin bundle identified while enabled is kept on the page,
 // so a `disabled` step fails if it can no longer attribute listeners to it.
 if (typeof BASE !== "string" || !/^https?:\/\//.test(BASE)) throw new Error("Prefix the script with const BASE = <BB server URL>;");
 if (typeof PARAMS !== "object" || PARAMS === null) throw new Error("Prefix the script with const PARAMS = { step, path, mediaId };");
 const STEP = PARAMS.step;
 if (!["baseline", "control", "enabled", "disabled"].includes(STEP)) throw new Error(`PARAMS.step must be baseline, control, enabled or disabled, not ${STEP}`);
 const PATH = PARAMS.path ?? "/";
+const MEDIA_KIND = PARAMS.mediaKind;
+if (STEP === "enabled" && MEDIA_KIND !== "video" && MEDIA_KIND !== "image") {
+  throw new Error(`PARAMS.mediaKind must be "video" or "image" for the enabled step, not ${MEDIA_KIND}`);
+}
 const TIMEOUT_MS = PARAMS.timeoutMs ?? 25000;
 const SETTLE_MS = 1500;
 const MARKER = "data-gnx-background"; // only the plugin bundle contains it
@@ -94,13 +100,15 @@ if (STEP === "baseline") {
   );
   await sleep(SETTLE_MS * 2);
 } else if (STEP === "enabled") {
+  // The expected entry, as the expected element: a WebM fixture must mount as
+  // a <video>, so an <img> carrying the same id is not the positive control.
   phase.mount = await waitInPage(
     "enabled: background layer with the expected media mounts",
-    ([selector, mediaId]) => {
-      const media = document.querySelector(`${selector} .gnx-bg-layer video, ${selector} .gnx-bg-layer img`);
+    ([selector, mediaId, tag]) => {
+      const media = document.querySelector(`${selector} .gnx-bg-layer ${tag}`);
       return media !== null && (mediaId === undefined || (media.getAttribute("src") ?? "").includes(mediaId));
     },
-    [surface, PARAMS.mediaId],
+    [surface, PARAMS.mediaId, MEDIA_KIND === "video" ? "video" : "img"],
   );
   await sleep(SETTLE_MS);
   // A mounted but stalled video (readyState 0, paused) is not a working
@@ -114,11 +122,12 @@ if (STEP === "baseline") {
         ? null
         : { readyState: video.readyState, paused: video.paused, time: video.currentTime, frames: video.getVideoPlaybackQuality().totalVideoFrames };
     }, surface);
-  const first = await sample();
-  await sleep(800);
-  const second = await sample();
-  phase.playback = { first, second };
-  if (first !== null || second !== null) {
+  if (MEDIA_KIND === "video") {
+    // Both samples must exist: a missing video is a failure, never a skip.
+    const first = await sample();
+    await sleep(800);
+    const second = await sample();
+    phase.playback = { first, second };
     expect("enabled: background video decodes (readyState >= 2)", (second?.readyState ?? 0) >= 2, ">= 2", second?.readyState ?? null);
     expect(
       "enabled: background video plays (time moves and frames are decoded)",
