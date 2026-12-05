@@ -7,52 +7,40 @@
 // so the read sent last always reflects the latest change. An answer is
 // therefore only shown if nothing sent after it has been shown already.
 //
-// A change (a write that answers with a snapshot) is preferred over reads sent
-// while it was in flight: the server may have answered those either side of
-// it, and the change is what the person just did. Its own signal follows and
-// sends a read that settles any doubt. Among themselves, changes keep the order
-// they were sent in.
+// A change (a write that answers with a snapshot) takes its place the same
+// way: its reply is shown only if nothing sent after it has been shown. When
+// a read sent while the change was in flight won, the change's reply is only
+// an acknowledgement, so the editor reads once more after every change.
+//
+// The order is the order requests were sent, not the order the server
+// committed them; a server revision will replace it.
 
-/** Call with the answer's arrival: true when it may be shown, and records it. */
-export type Admit = () => boolean;
-
-/** Call when a request fails: true when no newer answer has been shown yet. */
-export type Current = () => boolean;
+export interface Ticket {
+  /** Call when the answer arrives: true when it may be shown, and records it. */
+  admit(): boolean;
+  /** For a failure: true while nothing sent after this has been shown. */
+  current(): boolean;
+}
 
 export interface SnapshotOrder {
-  /** Takes a place for a read about to be sent. */
-  read(): { admit: Admit; current: Current };
-  /** Takes a place for a write about to be sent. */
-  write(): { admit: Admit };
+  /** Takes a place for a request about to be sent. */
+  send(): Ticket;
 }
 
 export function createSnapshotOrder(): SnapshotOrder {
   let sent = 0;
-  // Reads sent at or before this place answer with something already outdated.
-  let readFloor = 0;
-  // Writes sent at or before this place were overtaken by a newer write's answer.
-  let writeFloor = 0;
+  // Answers to requests sent at or before this place are outdated.
+  let shown = 0;
   return {
-    read() {
+    send() {
       const place = ++sent;
       return {
         admit: () => {
-          if (place <= readFloor) return false;
-          readFloor = place;
+          if (place <= shown) return false;
+          shown = place;
           return true;
         },
-        current: () => place > readFloor,
-      };
-    },
-    write() {
-      const place = ++sent;
-      return {
-        admit: () => {
-          if (place <= writeFloor) return false;
-          writeFloor = place;
-          readFloor = sent;
-          return true;
-        },
+        current: () => place > shown,
       };
     },
   };

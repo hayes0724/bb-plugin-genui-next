@@ -136,8 +136,11 @@ How it works, in the parts that are easy to get wrong:
   every `background:changed`, and on reconnect (the overlay also on focus), and
   the answers can arrive in any order. A read's answer is shown only if no read
   sent after it has been shown, so a slow mount read cannot bring back an old
-  clip. The editor's own changes answer with a snapshot too; one wins over reads
-  sent while it was in flight, and the signal it publishes sends a fresh read.
+  clip. The editor's own changes answer with a snapshot too and follow the same
+  rule, so a late reply cannot undo a newer read; the editor reads once more
+  after every change, so it ends on the server's state even if a signal is
+  missed. Send order is not commit order, so a change that finishes late on the
+  server (a slow URL download) can still briefly show older state.
 - **Storage.** Media bytes are SQLite BLOBs in the plugin database, never the
   256 KB key-value store. A range request slices inside SQLite with `substr`, so
   it never copies the whole file into JavaScript.

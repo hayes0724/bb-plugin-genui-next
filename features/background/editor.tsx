@@ -24,7 +24,7 @@ import {
   type SettingsPatch,
   type Snapshot,
 } from "./model";
-import { createSnapshotOrder } from "./order";
+import { createSnapshotOrder, type Ticket } from "./order";
 import type { rpcContract } from "./server";
 
 /** Sliders save this long after the last change. */
@@ -555,9 +555,10 @@ export function BackgroundEditor() {
 
   const [order] = useState(createSnapshotOrder);
 
-  const refetch = useCallback(() => {
-    const { admit, current } = order.read();
-    rpc.call("background.get").then(
+  /** Reads the snapshot; settles (never rejects) once the answer is handled. */
+  const refetch = useCallback((): Promise<void> => {
+    const { admit, current } = order.send();
+    return rpc.call("background.get").then(
       (next) => {
         if (!admit()) return;
         setSnapshot(next);
@@ -568,8 +569,10 @@ export function BackgroundEditor() {
       },
     );
   }, [rpc, order]);
-  useEffect(refetch, [refetch]);
-  useRealtime(BACKGROUND_CHANGED_CHANNEL, refetch);
+  useEffect(() => {
+    void refetch();
+  }, [refetch]);
+  useRealtime(BACKGROUND_CHANGED_CHANNEL, () => void refetch());
 
   // Plugin signals are not replayed, so coming back to "connected" reads the
   // state again. The mount read covers a page that opens already connected.
@@ -578,14 +581,24 @@ export function BackgroundEditor() {
   useEffect(() => {
     const previous = lastConnection.current;
     lastConnection.current = connection;
-    if (connection === "connected" && previous !== "connected") refetch();
+    if (connection === "connected" && previous !== "connected") void refetch();
   }, [connection, refetch]);
 
-  /** Sends one change that answers with a fresh snapshot; shows it unless outdated. */
+  /**
+   * Sends one change that answers with a fresh snapshot. The reply is shown
+   * unless something sent after the change was shown first; either way a read
+   * follows, so the editor ends on the server's state even if the change's
+   * signal is missed. Settles after that read, so a slider keeps its draft
+   * until then.
+   */
   const change = async (run: () => Promise<Snapshot>) => {
-    const { admit } = order.write();
-    const next = await run();
-    if (admit()) setSnapshot(next);
+    const { admit } = order.send();
+    try {
+      const next = await run();
+      if (admit()) setSnapshot(next);
+    } finally {
+      await refetch();
+    }
   };
 
   const { settings, set, discard } = useSettingsDraft(snapshot, async (patch) => {
@@ -634,16 +647,21 @@ export function BackgroundEditor() {
     setUploadError(null);
     setUpload({ name: nameOf(file) || file.name, sent: 0, total: file.size });
     try {
-      // The upload's place among changes is taken when the file is finished.
-      let admit = () => false;
-      const next = await uploadFile(file, rpc, {
-        signal: controller.signal,
-        onProgress: (sent) => setUpload((current) => (current === null ? current : { ...current, sent })),
-        onFinishing: () => {
-          admit = order.write().admit;
-        },
-      });
-      if (admit()) setSnapshot(next);
+      // The upload takes its place when the file is finished, and is read
+      // back afterwards like any other change.
+      const finishing: { ticket?: Ticket } = {};
+      try {
+        const next = await uploadFile(file, rpc, {
+          signal: controller.signal,
+          onProgress: (sent) => setUpload((current) => (current === null ? current : { ...current, sent })),
+          onFinishing: () => {
+            finishing.ticket = order.send();
+          },
+        });
+        if (finishing.ticket?.admit() === true) setSnapshot(next);
+      } finally {
+        if (finishing.ticket !== undefined) void refetch();
+      }
     } catch (cause) {
       if (!(cause instanceof UploadCancelled)) setUploadError(messageOf(cause));
     } finally {

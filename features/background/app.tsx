@@ -36,7 +36,7 @@ export function BackgroundSync(): null {
     hasSnapshot.current = false;
     pending.current = false;
     const refetch = () => {
-      const { admit } = order.read();
+      const { admit } = order.send();
       inFlight += 1;
       pending.current = true;
       lastRequestAt = Date.now();
