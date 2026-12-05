@@ -809,14 +809,26 @@ export function expectSeedRows(host: UpgradeHost, { renamed = {}, activeId = BAS
 }
 
 /**
- * Ordinary writes over RPC that fire INSERT, UPDATE and DELETE on every
- * background table and leave BASELINE_SEED as it was: upload a still and
- * remove it, select the seeded active entry again, rename each seeded entry
- * to a new name and back, and save the seeded settings. Every seeded row is
- * checked in full after every call, against what that call changes on
- * purpose (the temporary name, the active entry), so an appended trigger
- * that loses data on these writes fails here even if a later call puts it
- * back. A refused call is reported after that check.
+ * Ordinary writes over RPC that leave BASELINE_SEED as it was: upload a
+ * still and remove it, select the seeded active entry again, rename each
+ * seeded entry to a new name and back, and save the seeded settings. They
+ * write each background table, though not with every statement kind:
+ * - background_upload: INSERT (beginUpload), UPDATE of received
+ *   (appendChunk), DELETE (finishUpload).
+ * - background_upload_chunk: INSERT (appendChunk); DELETE only through the
+ *   shipped cleanup trigger when finishUpload deletes the upload.
+ * - background_media: INSERT (finishUpload), UPDATE of name (rename), DELETE
+ *   (remove).
+ * - background_state: the existing row upserted with INSERT … ON CONFLICT DO
+ *   UPDATE (finishUpload, setActive, updateSettings), and UPDATE of
+ *   active_id (remove). It is never deleted.
+ * beginUpload's sweep deletes only expired uploads, and the seeded one is
+ * not, so it fires no row triggers.
+ *
+ * Every seeded row is checked in full after every call, against what that
+ * call changes on purpose (the temporary name, the active entry), so an
+ * appended trigger that loses data on these writes fails here even if a
+ * later call puts it back. A refused call is reported after that check.
  */
 async function writeTour(host: UpgradeHost): Promise<void> {
   const seed = BASELINE_SEED;
@@ -862,8 +874,8 @@ async function writeTour(host: UpgradeHost): Promise<void> {
 /**
  * Asserts BASELINE_SEED survived an upgrade: every row (expectSeedRows), the
  * snapshot over RPC and a ranged media read over HTTP, then a tour of
- * ordinary writes that fires any appended trigger, then all of it again. The
- * plugin must be loaded (upgradeHost does that).
+ * ordinary RPC writes (writeTour), then all of it again. The plugin must be
+ * loaded (upgradeHost does that).
  */
 export async function expectSeedIntact(host: UpgradeHost): Promise<void> {
   if (!host.harness.registrations.rpcMethods.includes("background.get")) {
