@@ -62,6 +62,58 @@ start at index 0. Append only; never edit, reorder, merge, or drop a statement.
 Today the background owns indexes 0–5 and the next free index is 6. A feature
 never calls `bb.storage.migrate` itself.
 
+BB stores a hash of each statement's exact text and refuses to load the plugin
+when a recorded statement changes, so even a whitespace edit to an old
+statement breaks every installed database. `features/migrations.test.ts` keeps
+indexes 0–5 byte for byte against a frozen copy and checks every entry with the
+append-only rules in `features/migrations-harness.ts`. bb runs an entry with
+`exec`, so the rules cover every statement in it, trigger bodies included:
+
+- Each statement is a `CREATE TABLE`, `CREATE INDEX`, `CREATE TRIGGER`,
+  `ALTER TABLE`, `DROP`, `INSERT`, `UPDATE` or `DELETE`; a trigger body holds
+  only `INSERT`, `UPDATE`, `DELETE` or `SELECT`. Every object it creates or
+  writes, and every table after `FROM`, `JOIN`, `INTO` or `REFERENCES`, starts
+  with a feature name.
+- A trigger runs later, on ordinary writes, so what it can lose is not
+  visible when its migration runs. Every appended entry that creates one needs
+  its index in `TRIGGER_MIGRATIONS` in `features/migrations.ts`, with a
+  reviewed reason and the title of a test that fires it on the populated
+  fixture and asserts what is kept. The cleanup trigger at index 5 shipped
+  before this rule.
+- Each appended entry runs on a scratch database that holds the populated
+  fixture below. Whatever it changes in the schema must be feature-prefixed,
+  and it must not drop a table or column, delete rows, move a row to another
+  key or overwrite a stored value (filling NULLs, as a backfill does, is fine)
+  unless its index is in `DESTRUCTIVE_MIGRATIONS` in `features/migrations.ts`
+  with a reviewed reason and the title of a test that upgrades the fixture
+  through it and asserts what is kept. Rows are matched by an identity read
+  from SQLite's metadata (the primary key, or the hidden rowid when a key
+  column may hold NULL), and every column is compared, integers losslessly
+  and with their types. An appended table may not name a column `rowid`,
+  `_rowid_`, `oid` or `__rowid`, or declare `INTEGER PRIMARY KEY DESC`, and a
+  table with no unambiguous identity fails the guard.
+
+`features/migrations-harness.ts` also seeds a fake host whose database ran
+0–5 and holds two media entries with their bytes, an active id, non-default
+settings and an open upload with two full chunks received and bytes still
+outstanding. A new migration adds one upgrade test:
+
+```ts
+const host = await upgradeHost(await seedBaselineHost()); // reload onto MIGRATIONS, then expectSeedIntact
+// then assert what the new migration added
+```
+
+`upgradeHost` loads the root plugin and runs `expectSeedIntact`: every seeded
+row and its bytes (upload and chunks included), the RPC snapshot, and a ranged
+media read, then the same again after a tour of ordinary writes over RPC
+(an upload and its removal, selecting the active entry, a real rename of each
+entry and back, a settings save) that checks every seeded field after every
+call, expecting only the temporary name and the active entry to change. That
+tour is the safety net for triggers: one that loses data on ordinary writes
+fails there even when it has a reviewed entry. Only the preservation test of a
+reviewed destructive migration passes `{ verify: false }` and asserts what it
+keeps itself.
+
 ### Namespacing
 
 All features share one plugin id, so every name that lives in a shared
@@ -192,6 +244,13 @@ bb plugin dev                     # rebuild and reload on every save
 
 `dist/` is git-ignored; bb rebuilds it on install.
 
+### Continuous integration
+
+`.gitea/workflows/ci.yml` runs on every pull request and on pushes to `main`:
+`npm ci`, `npm test` and `npx tsc --noEmit` on the Node version pinned in
+`.nvmrc`. It needs no bb CLI. `bb plugin build` and the live checks run on a BB
+host.
+
 ### Live checks
 
 `test/browser/` holds scripts for `bb browser-automation` (a headless Chrome on a
@@ -218,6 +277,9 @@ app.tsx                       definePluginApp; composes every feature's app regi
 features/server.ts            serverFeatures registry
 features/app.ts               appFeatures registry
 features/migrations.ts        the one shared, append-only SQLite migration list
+features/migrations-harness.ts  test-only: frozen 0–5, append-only rules, populated upgrade fixture
+.gitea/workflows/ci.yml       pull request checks: npm ci, npm test, tsc --noEmit
+.nvmrc                        the Node version CI uses
 features/background/          the background feature (table above)
 features/genui/               reserved for generative UI
 components/ui/, lib/          the vendored button, input, and checkbox the editor uses
