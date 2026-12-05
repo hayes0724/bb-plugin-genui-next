@@ -209,6 +209,71 @@ describe("BackgroundSync", () => {
     expect(get).toHaveBeenCalledTimes(1);
   });
 
+  it("never lets a late mount read replace a newer snapshot, across reconnect and a failed read", async () => {
+    const panel = addPanel("root-compose-main-panel");
+    let releaseFirst: () => void = () => {};
+    let fail = false;
+    const get = vi.fn((): Snapshot | Promise<Snapshot> => {
+      if (get.mock.calls.length === 1) {
+        // The mount read was answered by the server before the change, but arrives last.
+        const stale = snapshot(A);
+        return new Promise<Snapshot>((resolve) => { releaseFirst = () => resolve(stale); });
+      }
+      if (fail) throw new Error("server restarting");
+      return snapshot(B, 0.5);
+    });
+    const slot = await overlay({ get });
+    await flush();
+
+    await slot.behavior.emitRealtime("background:changed", null);
+    await flush();
+    const src = () => panel.querySelector("video")?.getAttribute("src");
+    expect(src()).toContain(B);
+
+    await slot.behavior.setRealtimeConnectionState("reconnecting");
+    await slot.behavior.setRealtimeConnectionState("connected");
+    await flush();
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(src()).toContain(B);
+
+    fail = true;
+    await slot.behavior.emitRealtime("background:changed", null);
+    await flush();
+    expect(get).toHaveBeenCalledTimes(4);
+
+    await act(async () => releaseFirst());
+    await flush();
+    expect(src()).toContain(B);
+    expect(document.querySelector("style[data-gnx-background]")?.textContent).toContain(
+      "--gnx-bg-opacity: 0.5",
+    );
+    slot.lifecycle.unmount();
+  });
+
+  it("applies reads in the order they were sent, whatever order they answer in", async () => {
+    const panel = addPanel("root-compose-main-panel");
+    const releases: Array<() => void> = [];
+    const answers = [snapshot(A), snapshot(A), snapshot(B)];
+    const get = vi.fn(() => {
+      const answer = answers[get.mock.calls.length - 1]!;
+      return new Promise<Snapshot>((resolve) => releases.push(() => resolve(answer)));
+    });
+    const slot = await overlay({ get });
+    await flush();
+    await slot.behavior.emitRealtime("background:changed", null);
+    await slot.behavior.emitRealtime("background:changed", null);
+    expect(releases).toHaveLength(3);
+
+    await act(async () => releases[2]!());
+    await flush();
+    expect(panel.querySelector("video")?.getAttribute("src")).toContain(B);
+    await act(async () => releases[1]!());
+    await act(async () => releases[0]!());
+    await flush();
+    expect(panel.querySelector("video")?.getAttribute("src")).toContain(B);
+    slot.lifecycle.unmount();
+  });
+
   it("does not apply a response that arrives after unmount", async () => {
     addPanel("root-compose-main-panel");
     let release: (value: Snapshot) => void = () => {};

@@ -1,9 +1,10 @@
 // The Background settings section: library, add by URL, and the controls.
 // Every change saves immediately over RPC; the server publishes
-// `background:changed`, which refreshes this editor and the overlay.
+// `background:changed`, which refreshes this editor and the overlay. Reads and
+// changes can answer in any order; `order.ts` decides which answer is shown.
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import { useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
 import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
 import { Input } from "../../components/ui/input";
@@ -23,6 +24,7 @@ import {
   type SettingsPatch,
   type Snapshot,
 } from "./model";
+import { createSnapshotOrder } from "./order";
 import type { rpcContract } from "./server";
 
 /** Sliders save this long after the last change. */
@@ -86,7 +88,7 @@ export class UploadCancelled extends Error {
 export async function uploadFile(
   file: File,
   rpc: Rpc,
-  options: { signal: AbortSignal; onProgress: (sent: number) => void },
+  options: { signal: AbortSignal; onProgress: (sent: number) => void; onFinishing?: () => void },
 ): Promise<Snapshot> {
   const { uploadId } = await rpc.call("background.beginUpload", {
     name: nameOf(file),
@@ -102,6 +104,7 @@ export async function uploadFile(
     index += 1;
   }
   if (options.signal.aborted) throw new UploadCancelled();
+  options.onFinishing?.();
   return rpc.call("background.finishUpload", { uploadId });
 }
 
@@ -550,21 +553,44 @@ export function BackgroundEditor() {
   // Leaving the page stops sending the file.
   useEffect(() => () => cancel.current?.abort(), []);
 
+  const [order] = useState(createSnapshotOrder);
+
   const refetch = useCallback(() => {
+    const { admit, current } = order.read();
     rpc.call("background.get").then(
       (next) => {
+        if (!admit()) return;
         setSnapshot(next);
         setLoadError(null);
       },
-      (cause: unknown) => setLoadError(messageOf(cause)),
+      (cause: unknown) => {
+        if (current()) setLoadError(messageOf(cause));
+      },
     );
-  }, [rpc]);
+  }, [rpc, order]);
   useEffect(refetch, [refetch]);
   useRealtime(BACKGROUND_CHANGED_CHANNEL, refetch);
 
+  // Plugin signals are not replayed, so coming back to "connected" reads the
+  // state again. The mount read covers a page that opens already connected.
+  const connection = useRealtimeConnectionState();
+  const lastConnection = useRef(connection);
+  useEffect(() => {
+    const previous = lastConnection.current;
+    lastConnection.current = connection;
+    if (connection === "connected" && previous !== "connected") refetch();
+  }, [connection, refetch]);
+
+  /** Sends one change that answers with a fresh snapshot; shows it unless outdated. */
+  const change = async (run: () => Promise<Snapshot>) => {
+    const { admit } = order.write();
+    const next = await run();
+    if (admit()) setSnapshot(next);
+  };
+
   const { settings, set, discard } = useSettingsDraft(snapshot, async (patch) => {
     try {
-      setSnapshot(await rpc.call("background.updateSettings", patch));
+      await change(() => rpc.call("background.updateSettings", patch));
       setActionError(null);
     } catch (cause) {
       setActionError(messageOf(cause));
@@ -574,7 +600,7 @@ export function BackgroundEditor() {
   /** Runs one mutation that answers with a fresh snapshot. */
   const act = async (run: () => Promise<Snapshot>) => {
     try {
-      setSnapshot(await run());
+      await change(run);
       setActionError(null);
     } catch (cause) {
       setActionError(messageOf(cause));
@@ -588,7 +614,7 @@ export function BackgroundEditor() {
     setAdding(true);
     setAddError(null);
     try {
-      setSnapshot(await rpc.call("background.addFromUrl", { url: pasted }));
+      await change(() => rpc.call("background.addFromUrl", { url: pasted }));
       setUrl("");
     } catch (cause) {
       setAddError(messageOf(cause));
@@ -608,12 +634,16 @@ export function BackgroundEditor() {
     setUploadError(null);
     setUpload({ name: nameOf(file) || file.name, sent: 0, total: file.size });
     try {
-      setSnapshot(
-        await uploadFile(file, rpc, {
-          signal: controller.signal,
-          onProgress: (sent) => setUpload((current) => (current === null ? current : { ...current, sent })),
-        }),
-      );
+      // The upload's place among changes is taken when the file is finished.
+      let admit = () => false;
+      const next = await uploadFile(file, rpc, {
+        signal: controller.signal,
+        onProgress: (sent) => setUpload((current) => (current === null ? current : { ...current, sent })),
+        onFinishing: () => {
+          admit = order.write().admit;
+        },
+      });
+      if (admit()) setSnapshot(next);
     } catch (cause) {
       if (!(cause instanceof UploadCancelled)) setUploadError(messageOf(cause));
     } finally {

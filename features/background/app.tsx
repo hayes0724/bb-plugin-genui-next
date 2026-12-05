@@ -1,5 +1,7 @@
 // Background feature, app side. BackgroundSync renders nothing: it reads the
 // snapshot over RPC and hands it to the framework-free backdrop controller.
+// Reads go out on mount, on every signal, on reconnect and on focus, and can
+// answer in any order; only the answer to the newest read shown so far wins.
 import { useEffect, useRef } from "react";
 import {
   useRealtime,
@@ -10,6 +12,7 @@ import {
 import { createBackdrop } from "./backdrop";
 import { BackgroundEditor } from "./editor";
 import { BACKGROUND_CHANGED_CHANNEL } from "./model";
+import { createSnapshotOrder } from "./order";
 import type { rpcContract } from "./server";
 
 /** A window focus refetches at most this often; realtime signals always do. */
@@ -26,26 +29,34 @@ export function BackgroundSync(): null {
 
   useEffect(() => {
     const backdrop = createBackdrop();
+    const order = createSnapshotOrder();
     let live = true;
     let lastRequestAt = 0;
+    let inFlight = 0;
     hasSnapshot.current = false;
+    pending.current = false;
     const refetch = () => {
+      const { admit } = order.read();
+      inFlight += 1;
       pending.current = true;
       lastRequestAt = Date.now();
+      const settle = () => {
+        inFlight -= 1;
+        pending.current = inFlight > 0;
+      };
       rpc.call("background.get").then(
         (snapshot) => {
           if (!live) return;
-          pending.current = false;
+          settle();
+          if (!admit()) return;
           retryOnFailure.current = false;
-          if (live) {
-            backdrop.apply(snapshot);
-            hasSnapshot.current = true;
-          }
+          backdrop.apply(snapshot);
+          hasSnapshot.current = true;
         },
         () => {
           if (!live) return;
-          pending.current = false;
-          if (live && retryOnFailure.current) {
+          settle();
+          if (retryOnFailure.current && !pending.current && !hasSnapshot.current) {
             retryOnFailure.current = false;
             refetch();
           }

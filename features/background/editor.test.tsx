@@ -227,6 +227,117 @@ describe("status and library", () => {
   });
 });
 
+describe("read order", () => {
+  /** Holds the next `get`: it reads the server now and answers when released. */
+  function holdNextGet(server: ReturnType<typeof fakeServer>) {
+    const read = server.handlers.get;
+    let release: () => void = () => {};
+    server.handlers.get = () => {
+      server.handlers.get = read;
+      const stale = read();
+      return new Promise<Snapshot>((resolve) => { release = () => resolve(stale); }) as never;
+    };
+    return () => act(async () => release());
+  }
+
+  async function render(server: ReturnType<typeof fakeServer>) {
+    const app = await loadPluginApp(() => import("../../app"));
+    const section = app.settingsSections.find((registration) => registration.id === "background")!;
+    return renderSlot(section, {}, { rpc: prefixed(server.handlers) as never, realtimeConnectionState: "connected" });
+  }
+
+  it("keeps the newer snapshot when the mount read answers last, across reconnect and a failed read", async () => {
+    const server = fakeServer({ library: [entry("b"), entry("a")], activeId: ID("a") });
+    const releaseMountRead = holdNextGet(server);
+    const slot = await render(server);
+    await settle();
+
+    server.state.activeId = ID("b");
+    await slot.behavior.emitRealtime("background:changed", null);
+    expect(await slot.findByText("Active: clip b")).toBeTruthy();
+
+    await slot.behavior.setRealtimeConnectionState("reconnecting");
+    await slot.behavior.setRealtimeConnectionState("connected");
+    await settle();
+    expect(server.callsTo("get")).toHaveLength(3);
+    expect(slot.getByText("Active: clip b")).toBeTruthy();
+
+    const read = server.handlers.get;
+    server.handlers.get = () => {
+      throw new Error("plugin is restarting");
+    };
+    await slot.behavior.emitRealtime("background:changed", null);
+    await settle();
+    server.handlers.get = read;
+
+    await releaseMountRead();
+    await settle();
+    expect(slot.getByText("Active: clip b")).toBeTruthy();
+    expect(card(slot, "clip b").getAttribute("data-active")).toBe("true");
+  });
+
+  it("reads again when the realtime connection comes back, but not on the first connect", async () => {
+    const server = fakeServer({ library: [entry("a")], activeId: null });
+    const slot = await editor(server);
+    await settle();
+    expect(server.callsTo("get")).toHaveLength(1);
+    server.state.activeId = ID("a");
+    await slot.behavior.setRealtimeConnectionState("reconnecting");
+    await settle();
+    expect(server.callsTo("get")).toHaveLength(1);
+    await slot.behavior.setRealtimeConnectionState("connected");
+    await settle();
+    expect(server.callsTo("get")).toHaveLength(2);
+    expect(slot.getByText("Active: clip a")).toBeTruthy();
+  });
+
+  it("recovers a failed mount read when the connection comes back", async () => {
+    const server = fakeServer({ library: [entry("a")], activeId: ID("a") });
+    const read = server.handlers.get;
+    server.handlers.get = () => {
+      throw new Error("plugin is restarting");
+    };
+    const app = await loadPluginApp(() => import("../../app"));
+    const section = app.settingsSections.find((registration) => registration.id === "background")!;
+    const slot = renderSlot(section, {}, { rpc: prefixed(server.handlers) as never, realtimeConnectionState: "reconnecting" });
+    expect((await slot.findByRole("alert")).textContent).toBe("plugin is restarting");
+    server.handlers.get = read;
+    await slot.behavior.setRealtimeConnectionState("connected");
+    expect(await slot.findByText("Active: clip a")).toBeTruthy();
+    expect(slot.queryByRole("alert")).toBeNull();
+  });
+
+  it("does not let a read sent before a change undo the change's answer", async () => {
+    const server = fakeServer({ library: [entry("b"), entry("a")], activeId: ID("a") });
+    const slot = await editor(server);
+    const releaseRead = holdNextGet(server);
+    await slot.behavior.emitRealtime("background:changed", null); // reads "a is active", answers late
+    fireEvent.click(slot.getByRole("button", { name: "Use clip b" }));
+    expect(await slot.findByText("Active: clip b")).toBeTruthy();
+    await releaseRead();
+    await settle();
+    expect(slot.getByText("Active: clip b")).toBeTruthy();
+  });
+
+  it("does not show a superseded read's failure", async () => {
+    const server = fakeServer({ library: [entry("a")], activeId: ID("a") });
+    const slot = await editor(server);
+    const read = server.handlers.get;
+    let fail: () => void = () => {};
+    server.handlers.get = () => {
+      server.handlers.get = read;
+      return new Promise((_resolve, reject) => { fail = () => reject(new Error("plugin is restarting")); }) as never;
+    };
+    await slot.behavior.emitRealtime("background:changed", null);
+    await slot.behavior.emitRealtime("background:changed", null);
+    await settle();
+    await act(async () => fail());
+    await settle();
+    expect(slot.queryByRole("alert")).toBeNull();
+    expect(slot.getByText("Active: clip a")).toBeTruthy();
+  });
+});
+
 describe("add by URL", () => {
   it("adds, shows Downloading… meanwhile, then clears the field and shows the entry", async () => {
     const server = fakeServer();
