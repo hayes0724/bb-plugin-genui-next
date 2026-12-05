@@ -14,9 +14,6 @@ import {
   upgradeHost,
   type UpgradeHost,
 } from "./migrations-harness";
-import { useIntegrationTimeouts } from "./test-timeouts";
-
-useIntegrationTimeouts();
 
 const featureDirs = readdirSync(new URL("./", import.meta.url), { withFileTypes: true })
   .filter((entry) => entry.isDirectory())

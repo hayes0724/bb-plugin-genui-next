@@ -244,12 +244,15 @@ bb plugin dev                     # rebuild and reload on every save
 
 `dist/` is git-ignored; bb rebuilds it on install.
 
-Unit tests keep vitest's 5 s limit. A test file that loads a plugin entry,
-drives a fake host or renders the app calls `useIntegrationTimeouts()` from
-`features/test-timeouts.ts` at its top (30 s for tests and hooks), since those
-take several seconds on a busy host; a single such test in a unit file passes
-`INTEGRATION_TIMEOUT_MS` instead. `features/test-timeouts.test.ts` holds every
-test file to that rule.
+`npm test` runs two vitest projects (`vitest.config.ts`). `integration` holds
+the test files listed in `vitest.limits.ts`: every one that imports the fake
+host, the app renderer or a plugin entry, directly or through a local module.
+They take several seconds on a busy host, so tests and hooks get 30 s. `unit`
+holds every other test file at vitest's 5 s default. A test may not set its own
+limit: `vitest.setup.ts` fails any test whose effective limit is not its
+project's, and `features/test-limits.test.ts` checks the membership, the
+project limits and that runtime check against the negative fixtures in
+`features/test-limits-fixtures/`.
 
 ### Continuous integration
 
@@ -285,7 +288,7 @@ features/server.ts            serverFeatures registry
 features/app.ts               appFeatures registry
 features/migrations.ts        the one shared, append-only SQLite migration list
 features/migrations-harness.ts  test-only: frozen 0–5, append-only rules, populated upgrade fixture
-features/test-timeouts.ts     test-only: the time limit for integration-style tests
+vitest.config.ts, vitest.limits.ts, vitest.setup.ts  test projects and their time limits
 .gitea/workflows/ci.yml       pull request checks: npm ci, npm test, tsc --noEmit
 .nvmrc                        the Node version CI uses
 features/background/          the background feature (table above)

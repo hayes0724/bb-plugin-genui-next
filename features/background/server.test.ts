@@ -32,9 +32,6 @@ import {
   webm,
   webp,
 } from "./test-helpers";
-import { useIntegrationTimeouts } from "../test-timeouts";
-
-useIntegrationTimeouts();
 
 const CLIP = "https://example.com/media/cyberpunk-night-city.960x540.mp4";
 
@@ -1197,5 +1194,5 @@ describe("chunked upload", () => {
       headers: { Range: `bytes=${MAX_MEDIA_BYTES - 4}-` },
     });
     expect(tail.headers.get("content-range")).toBe(`bytes ${MAX_MEDIA_BYTES - 4}-${MAX_MEDIA_BYTES - 1}/${MAX_MEDIA_BYTES}`);
-  }, 60_000);
+  });
 });
