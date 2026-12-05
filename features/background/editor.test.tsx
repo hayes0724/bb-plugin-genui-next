@@ -227,6 +227,211 @@ describe("status and library", () => {
   });
 });
 
+describe("read order", () => {
+  /** Holds the next `get`: it reads the server now and answers when released. */
+  function holdNextGet(server: ReturnType<typeof fakeServer>) {
+    const read = server.handlers.get;
+    let release: () => void = () => {};
+    server.handlers.get = () => {
+      server.handlers.get = read;
+      const stale = read();
+      return new Promise<Snapshot>((resolve) => { release = () => resolve(stale); }) as never;
+    };
+    return () => act(async () => release());
+  }
+
+  /** Commits the next upload on the server at once but holds its reply until released. */
+  function holdUploadReply(server: ReturnType<typeof fakeServer>) {
+    const finish = server.handlers.finishUpload;
+    let release: () => void = () => {};
+    let committed = false;
+    server.handlers.finishUpload = async (input) => {
+      server.handlers.finishUpload = finish;
+      const reply = await finish(input);
+      committed = true;
+      return new Promise<Snapshot>((resolve) => { release = () => resolve(reply); });
+    };
+    return {
+      committed: () => committed,
+      release: () => act(async () => release()),
+    };
+  }
+
+  const chooseClip = (slot: ReturnType<typeof renderSlot>) =>
+    fireEvent.change(slot.getByLabelText("Choose a video or image file"), {
+      target: { files: [new File([new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70])], "late.mp4", { type: "video/mp4" })] },
+    });
+  const opacity = (slot: ReturnType<typeof renderSlot>) =>
+    (slot.getByRole("slider", { name: "Opacity" }) as HTMLInputElement).value;
+
+  it("does not let a late upload reply undo a newer snapshot delivered by a signal", async () => {
+    const server = fakeServer({ library: [entry("a")], activeId: ID("a") });
+    const upload = holdUploadReply(server);
+    const slot = await editor(server);
+    chooseClip(slot);
+    await vi.waitFor(() => expect(upload.committed()).toBe(true));
+
+    server.state.settings.opacity = 0.7; // another window changes it after the upload committed
+    await slot.behavior.emitRealtime("background:changed", null);
+    await settle();
+    expect(opacity(slot)).toBe("0.7");
+    expect(slot.getByText("Active: late")).toBeTruthy();
+
+    await upload.release();
+    await settle();
+    expect(opacity(slot)).toBe("0.7");
+    expect(slot.getByText("Active: late")).toBeTruthy();
+  });
+
+  it("does not let a late upload reply undo a newer snapshot read on reconnect", async () => {
+    const server = fakeServer({ library: [entry("a")], activeId: ID("a") });
+    const upload = holdUploadReply(server);
+    const slot = await editor(server);
+    chooseClip(slot);
+    await vi.waitFor(() => expect(upload.committed()).toBe(true));
+
+    await slot.behavior.setRealtimeConnectionState("reconnecting");
+    server.state.settings.opacity = 0.7; // missed while disconnected
+    await slot.behavior.setRealtimeConnectionState("connected");
+    await settle();
+    expect(opacity(slot)).toBe("0.7");
+
+    await upload.release();
+    await settle();
+    expect(opacity(slot)).toBe("0.7");
+    expect(slot.getByText("Active: late")).toBeTruthy();
+  });
+
+  it("does not let a change's reply drop a read that was sent after the change", async () => {
+    const server = fakeServer({ library: [entry("b"), entry("a")], activeId: ID("a") });
+    const slot = await editor(server);
+    let releaseUse: () => void = () => {};
+    const setActive = server.handlers.setActive;
+    server.handlers.setActive = (input) => {
+      const reply = setActive(input);
+      return new Promise<Snapshot>((resolve) => { releaseUse = () => resolve(reply); }) as never;
+    };
+    fireEvent.click(slot.getByRole("button", { name: "Use clip b" }));
+    await settle();
+    const releaseRead = holdNextGet(server);
+    server.state.settings.opacity = 0.7;
+    await slot.behavior.emitRealtime("background:changed", null); // sent after the change; answers last
+    await act(async () => releaseUse());
+    await settle();
+    await releaseRead();
+    await settle();
+    expect(slot.getByText("Active: clip b")).toBeTruthy();
+    expect(opacity(slot)).toBe("0.7");
+  });
+
+  it("reads again after every change, so a change whose reply is outdated still ends on the server's state", async () => {
+    const server = fakeServer({ library: [entry("b"), entry("a")], activeId: ID("a") });
+    const slot = await editor(server);
+    const before = server.callsTo("get").length;
+    fireEvent.click(slot.getByRole("button", { name: "Use clip b" }));
+    await settle();
+    expect(server.callsTo("get").length).toBe(before + 1);
+    expect(slot.getByText("Active: clip b")).toBeTruthy();
+  });
+
+  async function render(server: ReturnType<typeof fakeServer>) {
+    const app = await loadPluginApp(() => import("../../app"));
+    const section = app.settingsSections.find((registration) => registration.id === "background")!;
+    return renderSlot(section, {}, { rpc: prefixed(server.handlers) as never, realtimeConnectionState: "connected" });
+  }
+
+  it("keeps the newer snapshot when the mount read answers last, across reconnect and a failed read", async () => {
+    const server = fakeServer({ library: [entry("b"), entry("a")], activeId: ID("a") });
+    const releaseMountRead = holdNextGet(server);
+    const slot = await render(server);
+    await settle();
+
+    server.state.activeId = ID("b");
+    await slot.behavior.emitRealtime("background:changed", null);
+    expect(await slot.findByText("Active: clip b")).toBeTruthy();
+
+    await slot.behavior.setRealtimeConnectionState("reconnecting");
+    await slot.behavior.setRealtimeConnectionState("connected");
+    await settle();
+    expect(server.callsTo("get")).toHaveLength(3);
+    expect(slot.getByText("Active: clip b")).toBeTruthy();
+
+    const read = server.handlers.get;
+    server.handlers.get = () => {
+      throw new Error("plugin is restarting");
+    };
+    await slot.behavior.emitRealtime("background:changed", null);
+    await settle();
+    server.handlers.get = read;
+
+    await releaseMountRead();
+    await settle();
+    expect(slot.getByText("Active: clip b")).toBeTruthy();
+    expect(card(slot, "clip b").getAttribute("data-active")).toBe("true");
+  });
+
+  it("reads again when the realtime connection comes back, but not on the first connect", async () => {
+    const server = fakeServer({ library: [entry("a")], activeId: null });
+    const slot = await editor(server);
+    await settle();
+    expect(server.callsTo("get")).toHaveLength(1);
+    server.state.activeId = ID("a");
+    await slot.behavior.setRealtimeConnectionState("reconnecting");
+    await settle();
+    expect(server.callsTo("get")).toHaveLength(1);
+    await slot.behavior.setRealtimeConnectionState("connected");
+    await settle();
+    expect(server.callsTo("get")).toHaveLength(2);
+    expect(slot.getByText("Active: clip a")).toBeTruthy();
+  });
+
+  it("recovers a failed mount read when the connection comes back", async () => {
+    const server = fakeServer({ library: [entry("a")], activeId: ID("a") });
+    const read = server.handlers.get;
+    server.handlers.get = () => {
+      throw new Error("plugin is restarting");
+    };
+    const app = await loadPluginApp(() => import("../../app"));
+    const section = app.settingsSections.find((registration) => registration.id === "background")!;
+    const slot = renderSlot(section, {}, { rpc: prefixed(server.handlers) as never, realtimeConnectionState: "reconnecting" });
+    expect((await slot.findByRole("alert")).textContent).toBe("plugin is restarting");
+    server.handlers.get = read;
+    await slot.behavior.setRealtimeConnectionState("connected");
+    expect(await slot.findByText("Active: clip a")).toBeTruthy();
+    expect(slot.queryByRole("alert")).toBeNull();
+  });
+
+  it("does not let a read sent before a change undo the change's answer", async () => {
+    const server = fakeServer({ library: [entry("b"), entry("a")], activeId: ID("a") });
+    const slot = await editor(server);
+    const releaseRead = holdNextGet(server);
+    await slot.behavior.emitRealtime("background:changed", null); // reads "a is active", answers late
+    fireEvent.click(slot.getByRole("button", { name: "Use clip b" }));
+    expect(await slot.findByText("Active: clip b")).toBeTruthy();
+    await releaseRead();
+    await settle();
+    expect(slot.getByText("Active: clip b")).toBeTruthy();
+  });
+
+  it("does not show a superseded read's failure", async () => {
+    const server = fakeServer({ library: [entry("a")], activeId: ID("a") });
+    const slot = await editor(server);
+    const read = server.handlers.get;
+    let fail: () => void = () => {};
+    server.handlers.get = () => {
+      server.handlers.get = read;
+      return new Promise((_resolve, reject) => { fail = () => reject(new Error("plugin is restarting")); }) as never;
+    };
+    await slot.behavior.emitRealtime("background:changed", null);
+    await slot.behavior.emitRealtime("background:changed", null);
+    await settle();
+    await act(async () => fail());
+    await settle();
+    expect(slot.queryByRole("alert")).toBeNull();
+    expect(slot.getByText("Active: clip a")).toBeTruthy();
+  });
+});
+
 describe("add by URL", () => {
   it("adds, shows Downloading… meanwhile, then clears the field and shows the entry", async () => {
     const server = fakeServer();
