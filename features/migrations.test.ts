@@ -253,6 +253,39 @@ describe("append-only guard: every statement in an entry", () => {
         statement,
       ).toEqual([]);
     }
+    // A trigger body is held to the same rule: it runs later, on ordinary writes.
+    for (const statement of [
+      `CREATE TRIGGER background_state_wipe AFTER UPDATE ON background_state
+        BEGIN DELETE FROM background_media; END`,
+      `CREATE TRIGGER background_state_prune AFTER UPDATE ON background_state
+        BEGIN DELETE FROM background_media WHERE id <> NEW.active_id; END`,
+      `CREATE TRIGGER background_media_scrub AFTER INSERT ON background_media
+        BEGIN UPDATE background_state SET settings = '{}' WHERE id = 1; END`,
+      `CREATE TRIGGER background_media_blank AFTER UPDATE ON background_media
+        BEGIN UPDATE background_media SET bytes = zeroblob(0); END`,
+      `CREATE TRIGGER background_media_clobber AFTER INSERT ON background_media
+        BEGIN INSERT OR REPLACE INTO background_state (id, settings) VALUES (1, '{}'); END`,
+      `CREATE TRIGGER background_media_either AFTER DELETE ON background_media
+        BEGIN DELETE FROM background_upload_chunk WHERE upload_id = OLD.id OR 1; END`,
+    ]) {
+      expect(errorsFor(statement), statement).toContainEqual(expect.stringContaining("needs a reviewed allowance"));
+      expect(
+        errorsFor(statement, { 6: { reason: "reviewed", preservationTest: "keeps what matters" } }),
+        statement,
+      ).toEqual([]);
+    }
+    // Row-scoped bodies are not destructive: a cascade on delete, a write to the
+    // row being written, and inserts.
+    for (const statement of [
+      `CREATE TRIGGER background_media_cascade AFTER DELETE ON background_media
+        BEGIN DELETE FROM background_upload_chunk WHERE upload_id = OLD.id; END`,
+      `CREATE TRIGGER background_media_trim AFTER UPDATE OF name ON background_media
+        BEGIN UPDATE background_media SET name = trim(NEW.name) WHERE id = NEW.id AND name <> trim(NEW.name); END`,
+      `CREATE TRIGGER background_media_note AFTER INSERT ON background_media
+        BEGIN INSERT OR IGNORE INTO background_upload_chunk (upload_id, chunk_index, bytes) VALUES (NEW.id, 0, x''); SELECT 1; END`,
+    ]) {
+      expect(errorsFor(statement), statement).toEqual([]);
+    }
     // A targeted delete that removes nothing in the populated fixture is fine,
     // and so is a rename or a backfill of a new column.
     expect(errorsFor("DELETE FROM background_upload_chunk WHERE upload_id = 'gone'")).toEqual([]);
@@ -260,6 +293,41 @@ describe("append-only guard: every statement in an entry", () => {
     expect(
       migrationListErrors(
         [...BASELINE_MIGRATIONS, "ALTER TABLE background_media ADD COLUMN content_hash TEXT", "UPDATE background_media SET content_hash = hex(id)"],
+        features,
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("append-only guard: rows compared by primary key", () => {
+  const features = ["background", "fonts"];
+  const allowance = { reason: "reviewed", preservationTest: "keeps what matters" };
+  const ASSET_TABLE = "CREATE TABLE fonts_asset (id TEXT PRIMARY KEY, bytes BLOB NOT NULL) WITHOUT ROWID";
+  const ASSET_ROW = "INSERT INTO fonts_asset (id, bytes) VALUES ('face', x'00010203')";
+
+  it("catches an overwrite in a WITHOUT ROWID table filled by an earlier append", () => {
+    const list = [...BASELINE_MIGRATIONS, ASSET_TABLE, ASSET_ROW, "UPDATE fonts_asset SET bytes = x'ff'"];
+    expect(migrationListErrors(list, features)).toEqual([
+      expect.stringMatching(/^migration 8 .*fonts_asset.*needs a reviewed allowance/),
+    ]);
+    expect(migrationListErrors(list, features, { 8: allowance })).toEqual([]);
+  });
+
+  it("catches a WITHOUT ROWID row moved to another key", () => {
+    const list = [...BASELINE_MIGRATIONS, ASSET_TABLE, ASSET_ROW, "UPDATE fonts_asset SET id = 'renamed'"];
+    expect(migrationListErrors(list, features)).toContainEqual(expect.stringMatching(/^migration 8 .*fonts_asset/));
+  });
+
+  it("catches a rowid table whose rows move to other keys", () => {
+    expect(
+      migrationListErrors([...BASELINE_MIGRATIONS, "UPDATE background_media SET id = 'x' || id"], features),
+    ).toContainEqual(expect.stringMatching(/^migration 6 .*background_media/));
+  });
+
+  it("accepts a backfill of a new column in a WITHOUT ROWID table", () => {
+    expect(
+      migrationListErrors(
+        [...BASELINE_MIGRATIONS, ASSET_TABLE, ASSET_ROW, "ALTER TABLE fonts_asset ADD COLUMN family TEXT", "UPDATE fonts_asset SET family = 'Sample'"],
         features,
       ),
     ).toEqual([]);
@@ -312,6 +380,31 @@ describe("populated upgrade harness", () => {
   it("catches a dropped upload table that leaves media and settings intact", async () => {
     const host = await upgraded(await seeded(), [...MIGRATIONS, "DROP TABLE background_upload"], { verify: false });
     await expect(expectSeedIntact(host)).rejects.toThrow(/background_upload/);
+  });
+
+  it("fires appended triggers through ordinary writes and catches one that wipes media", async () => {
+    const wipe = `CREATE TRIGGER background_state_wipe AFTER UPDATE ON background_state
+      BEGIN DELETE FROM background_media; END`;
+    // The guard refuses it without an allowance …
+    expect(migrationListErrors([...MIGRATIONS, wipe], featureDirs)).toContainEqual(
+      expect.stringContaining("needs a reviewed allowance"),
+    );
+    // … and even with one, the upgrade check saves settings over RPC and sees the media go.
+    await expect(upgradeHost(await seeded(), [...MIGRATIONS, wipe])).rejects.toThrow(/media/);
+
+    // An insert trigger on the upload table fires on the tour's upload.
+    const chunks = `CREATE TRIGGER background_upload_reset AFTER INSERT ON background_upload
+      BEGIN DELETE FROM background_upload_chunk; END`;
+    expect(migrationListErrors([...MIGRATIONS, chunks], featureDirs)).toContainEqual(
+      expect.stringContaining("needs a reviewed allowance"),
+    );
+    await expect(upgradeHost(await seeded(), [...MIGRATIONS, chunks])).rejects.toThrow(/chunk/);
+  });
+
+  it("keeps the seed through the write tour on the shipped list", async () => {
+    const host = await upgraded(await seeded());
+    await expectSeedIntact(host);
+    await expectSeedIntact(host); // the tour leaves the seed as it found it
   });
 
   it("verifies the seed on every upgrade unless told not to", async () => {
