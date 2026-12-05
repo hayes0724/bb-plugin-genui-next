@@ -62,6 +62,24 @@ start at index 0. Append only; never edit, reorder, merge, or drop a statement.
 Today the background owns indexes 0–5 and the next free index is 6. A feature
 never calls `bb.storage.migrate` itself.
 
+BB stores a hash of each statement's exact text and refuses to load the plugin
+when a recorded statement changes, so even a whitespace edit to an old
+statement breaks every installed database. `features/migrations.test.ts` keeps
+indexes 0–5 byte for byte against a frozen copy and checks every statement with
+the append-only rules: a supported `CREATE TABLE`, `CREATE INDEX`,
+`CREATE TRIGGER`, `ALTER TABLE`, `DROP`, `INSERT`, `UPDATE` or `DELETE` whose
+objects all start with a feature name.
+
+`features/migrations-harness.ts` (test-only) seeds a database that ran 0–5 and
+holds two media entries with their bytes, an active id, non-default settings
+and an open upload. A new migration adds one upgrade test with three calls:
+
+```ts
+const host = await upgradeHost(await seedBaselineHost()); // reload onto MIGRATIONS
+await expectSeedIntact(host);                              // rows, RPC snapshot, ranged GET
+// then assert what the new migration added
+```
+
 ### Namespacing
 
 All features share one plugin id, so every name that lives in a shared
