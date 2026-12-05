@@ -74,26 +74,26 @@ append-only rules in `features/migrations-harness.ts`. bb runs an entry with
   only `INSERT`, `UPDATE`, `DELETE` or `SELECT`. Every object it creates or
   writes, and every table after `FROM`, `JOIN`, `INTO` or `REFERENCES`, starts
   with a feature name.
-- A trigger body runs later, on ordinary writes, so in an appended entry its
-  statements count as destructive unless they are tied to the row that fired
-  the trigger: an `INSERT` that does not replace, a `SELECT`, a `DELETE` in a
-  delete trigger scoped by `column = OLD.column` (a cascade), or an `UPDATE`
-  of the trigger's own table scoped by `column = NEW.column`. Anything else,
-  `OR REPLACE` included, needs an allowance as below.
+- A trigger runs later, on ordinary writes, so what it can lose is not
+  visible when its migration runs. Every appended entry that creates one needs
+  its index in `TRIGGER_MIGRATIONS` in `features/migrations.ts`, with a
+  reviewed reason and the title of a test that fires it on the populated
+  fixture and asserts what is kept. The cleanup trigger at index 5 shipped
+  before this rule.
 - Each appended entry runs on a scratch database that holds the populated
   fixture below. Whatever it changes in the schema must be feature-prefixed,
   and it must not drop a table or column, delete rows, move a row to another
-  key or overwrite a stored value (filling NULLs, as a backfill does, is fine;
-  rows are matched by primary key, so `WITHOUT ROWID` tables count) unless its
-  index is in
-  `DESTRUCTIVE_MIGRATIONS` in `features/migrations.ts` with a reviewed reason
-  and the title of a test that upgrades the fixture through it and asserts
-  what is kept.
+  key or overwrite a stored value (filling NULLs, as a backfill does, is fine)
+  unless its index is in `DESTRUCTIVE_MIGRATIONS` in `features/migrations.ts`
+  with a reviewed reason and the title of a test that upgrades the fixture
+  through it and asserts what is kept. Rows are matched by primary key, or by
+  the hidden rowid when a key column may hold NULL, and integers are read
+  losslessly and compared with their types.
 
 `features/migrations-harness.ts` also seeds a fake host whose database ran
 0–5 and holds two media entries with their bytes, an active id, non-default
-settings and an open upload with its chunks. A new migration adds one upgrade
-test:
+settings and an open upload with two full chunks received and bytes still
+outstanding. A new migration adds one upgrade test:
 
 ```ts
 const host = await upgradeHost(await seedBaselineHost()); // reload onto MIGRATIONS, then expectSeedIntact
@@ -103,9 +103,12 @@ const host = await upgradeHost(await seedBaselineHost()); // reload onto MIGRATI
 `upgradeHost` loads the root plugin and runs `expectSeedIntact`: every seeded
 row and its bytes (upload and chunks included), the RPC snapshot, and a ranged
 media read, then the same again after a tour of ordinary writes over RPC
-(upload, remove, select, rename, save settings) that fires any appended
-trigger on the background tables. Only the preservation test of a reviewed destructive migration
-passes `{ verify: false }` and asserts what it keeps itself.
+(an upload and its removal, selecting the active entry, a real rename of each
+entry and back, a settings save) that checks the seed after every step. That
+tour is the safety net for triggers: one that loses data on ordinary writes
+fails there even when it has a reviewed entry. Only the preservation test of a
+reviewed destructive migration passes `{ verify: false }` and asserts what it
+keeps itself.
 
 ### Namespacing
 

@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
-import { DESTRUCTIVE_MIGRATIONS, MIGRATIONS } from "./migrations";
+import { DESTRUCTIVE_MIGRATIONS, MIGRATIONS, TRIGGER_MIGRATIONS } from "./migrations";
+import { MAX_CHUNK_BYTES, type Snapshot } from "./background/model";
 import {
   BASELINE_MIGRATIONS,
   BASELINE_SEED,
@@ -62,15 +63,17 @@ describe("features/migrations.ts", () => {
   });
 
   it("passes the append-only guard", () => {
-    expect(migrationListErrors(MIGRATIONS, featureDirs, DESTRUCTIVE_MIGRATIONS)).toEqual([]);
+    expect(
+      migrationListErrors(MIGRATIONS, featureDirs, { destructive: DESTRUCTIVE_MIGRATIONS, triggers: TRIGGER_MIGRATIONS }),
+    ).toEqual([]);
   });
 
-  it("names a reviewed reason and an existing preservation test for every destructive migration", () => {
+  it("names a reviewed reason and an existing preservation test for every destructive migration and trigger", () => {
     const testSources = readdirSync(new URL("./", import.meta.url), { recursive: true, withFileTypes: true })
       .filter((entry) => entry.isFile() && /\.test\.tsx?$/.test(entry.name))
       .map((entry) => readFileSync(`${entry.parentPath}/${entry.name}`, "utf8"))
       .join("\n");
-    for (const [index, allowance] of Object.entries(DESTRUCTIVE_MIGRATIONS)) {
+    for (const [index, allowance] of [...Object.entries(DESTRUCTIVE_MIGRATIONS), ...Object.entries(TRIGGER_MIGRATIONS)]) {
       expect(Number(index), `allowance ${index}`).toBeGreaterThanOrEqual(BASELINE_MIGRATIONS.length);
       expect(Number(index), `allowance ${index}`).toBeLessThan(MIGRATIONS.length);
       expect(allowance.reason.trim().length, `reason for ${index}`).toBeGreaterThan(0);
@@ -155,8 +158,9 @@ describe("append-only guard", () => {
 
 describe("append-only guard: every statement in an entry", () => {
   const features = ["background", "theme", "fonts"];
-  const errorsFor = (statement: string, allowances = {}) =>
-    migrationListErrors([...BASELINE_MIGRATIONS, statement], features, allowances);
+  const reviewed = { reason: "reviewed", preservationTest: "keeps what matters" };
+  const errorsFor = (statement: string, entries: Parameters<typeof migrationListErrors>[2] = {}) =>
+    migrationListErrors([...BASELINE_MIGRATIONS, statement], features, entries);
 
   it("accepts the planned forms: snapshot table and backfill, media hash column and index, font storage", () => {
     expect(
@@ -177,6 +181,7 @@ describe("append-only guard: every statement in an entry", () => {
            BEGIN UPDATE fonts_face SET family = trim(NEW.family) WHERE id = NEW.id AND family <> trim(NEW.family); END`,
         ],
         features,
+        { triggers: { 12: { reason: "trims family names", preservationTest: "keeps what matters" } } },
       ),
     ).toEqual([]);
   });
@@ -248,43 +253,7 @@ describe("append-only guard: every statement in an entry", () => {
       "UPDATE background_state SET settings = '{}'",
     ]) {
       expect(errorsFor(statement), statement).toContainEqual(expect.stringContaining("needs a reviewed allowance"));
-      expect(
-        errorsFor(statement, { 6: { reason: "reviewed", preservationTest: "keeps what matters" } }),
-        statement,
-      ).toEqual([]);
-    }
-    // A trigger body is held to the same rule: it runs later, on ordinary writes.
-    for (const statement of [
-      `CREATE TRIGGER background_state_wipe AFTER UPDATE ON background_state
-        BEGIN DELETE FROM background_media; END`,
-      `CREATE TRIGGER background_state_prune AFTER UPDATE ON background_state
-        BEGIN DELETE FROM background_media WHERE id <> NEW.active_id; END`,
-      `CREATE TRIGGER background_media_scrub AFTER INSERT ON background_media
-        BEGIN UPDATE background_state SET settings = '{}' WHERE id = 1; END`,
-      `CREATE TRIGGER background_media_blank AFTER UPDATE ON background_media
-        BEGIN UPDATE background_media SET bytes = zeroblob(0); END`,
-      `CREATE TRIGGER background_media_clobber AFTER INSERT ON background_media
-        BEGIN INSERT OR REPLACE INTO background_state (id, settings) VALUES (1, '{}'); END`,
-      `CREATE TRIGGER background_media_either AFTER DELETE ON background_media
-        BEGIN DELETE FROM background_upload_chunk WHERE upload_id = OLD.id OR 1; END`,
-    ]) {
-      expect(errorsFor(statement), statement).toContainEqual(expect.stringContaining("needs a reviewed allowance"));
-      expect(
-        errorsFor(statement, { 6: { reason: "reviewed", preservationTest: "keeps what matters" } }),
-        statement,
-      ).toEqual([]);
-    }
-    // Row-scoped bodies are not destructive: a cascade on delete, a write to the
-    // row being written, and inserts.
-    for (const statement of [
-      `CREATE TRIGGER background_media_cascade AFTER DELETE ON background_media
-        BEGIN DELETE FROM background_upload_chunk WHERE upload_id = OLD.id; END`,
-      `CREATE TRIGGER background_media_trim AFTER UPDATE OF name ON background_media
-        BEGIN UPDATE background_media SET name = trim(NEW.name) WHERE id = NEW.id AND name <> trim(NEW.name); END`,
-      `CREATE TRIGGER background_media_note AFTER INSERT ON background_media
-        BEGIN INSERT OR IGNORE INTO background_upload_chunk (upload_id, chunk_index, bytes) VALUES (NEW.id, 0, x''); SELECT 1; END`,
-    ]) {
-      expect(errorsFor(statement), statement).toEqual([]);
+      expect(errorsFor(statement, { destructive: { 6: reviewed } }), statement).toEqual([]);
     }
     // A targeted delete that removes nothing in the populated fixture is fine,
     // and so is a rename or a backfill of a new column.
@@ -299,6 +268,59 @@ describe("append-only guard: every statement in an entry", () => {
   });
 });
 
+describe("append-only guard: triggers", () => {
+  const features = ["background", "fonts"];
+  const reviewed = { reason: "reviewed", preservationTest: "keeps what matters" };
+  const errorsFor = (statement: string, entries: Parameters<typeof migrationListErrors>[2] = {}) =>
+    migrationListErrors([...BASELINE_MIGRATIONS, statement], features, entries);
+
+  // Whatever the body, a trigger runs later on ordinary writes, so every
+  // appended one is reviewed: a WHERE on NEW or OLD does not prove it only
+  // touches the row that fired it.
+  const TRIGGERS = [
+    `CREATE TRIGGER background_state_wipe AFTER UPDATE ON background_state
+      BEGIN DELETE FROM background_media; END`,
+    `CREATE TRIGGER background_media_upsert AFTER UPDATE OF name ON background_media WHEN NEW.name <> OLD.name
+      BEGIN INSERT INTO background_state (id, settings) VALUES (1, '{}')
+        ON CONFLICT (id) DO UPDATE SET settings = excluded.settings; END`,
+    `CREATE TRIGGER background_media_by_name AFTER UPDATE OF name ON background_media
+      BEGIN UPDATE background_media SET bytes = zeroblob(0)
+        WHERE kind = NEW.name AND EXISTS (SELECT 1 FROM background_media WHERE id = NEW.id); END`,
+    `CREATE TRIGGER background_media_by_kind AFTER UPDATE OF name ON background_media
+      BEGIN UPDATE background_media SET bytes = zeroblob(0) WHERE kind = NEW.kind; END`,
+    `CREATE TRIGGER background_media_cascade AFTER DELETE ON background_media
+      BEGIN DELETE FROM background_upload_chunk WHERE upload_id = OLD.id; END`,
+    `CREATE TRIGGER background_media_trim AFTER UPDATE OF name ON background_media
+      BEGIN UPDATE background_media SET name = trim(NEW.name) WHERE id = NEW.id AND name <> trim(NEW.name); END`,
+    `CREATE TRIGGER background_media_note AFTER INSERT ON background_media
+      BEGIN SELECT 1; END`,
+  ];
+
+  it("requires a reviewed trigger entry for every appended trigger, whatever its body", () => {
+    for (const statement of TRIGGERS) {
+      expect(errorsFor(statement), statement).toEqual([expect.stringMatching(/^migration 6 creates trigger .*TRIGGER_MIGRATIONS/)]);
+      expect(errorsFor(statement, { destructive: { 6: reviewed } }), statement).toContainEqual(
+        expect.stringContaining("TRIGGER_MIGRATIONS"),
+      );
+      expect(errorsFor(statement, { triggers: { 6: reviewed } }), statement).toEqual([]);
+    }
+  });
+
+  it("still checks a reviewed trigger's names and body forms", () => {
+    expect(
+      errorsFor(
+        `CREATE TRIGGER background_media_audit AFTER DELETE ON background_media
+          BEGIN DELETE FROM audit_log WHERE id = OLD.id; END`,
+        { triggers: { 6: reviewed } },
+      ),
+    ).toContainEqual(expect.stringContaining("audit_log"));
+  });
+
+  it("grandfathers the shipped cleanup trigger at index 5", () => {
+    expect(migrationListErrors([...BASELINE_MIGRATIONS], features)).toEqual([]);
+  });
+});
+
 describe("append-only guard: rows compared by primary key", () => {
   const features = ["background", "fonts"];
   const allowance = { reason: "reviewed", preservationTest: "keeps what matters" };
@@ -310,7 +332,7 @@ describe("append-only guard: rows compared by primary key", () => {
     expect(migrationListErrors(list, features)).toEqual([
       expect.stringMatching(/^migration 8 .*fonts_asset.*needs a reviewed allowance/),
     ]);
-    expect(migrationListErrors(list, features, { 8: allowance })).toEqual([]);
+    expect(migrationListErrors(list, features, { destructive: { 8: allowance } })).toEqual([]);
   });
 
   it("catches a WITHOUT ROWID row moved to another key", () => {
@@ -322,6 +344,43 @@ describe("append-only guard: rows compared by primary key", () => {
     expect(
       migrationListErrors([...BASELINE_MIGRATIONS, "UPDATE background_media SET id = 'x' || id"], features),
     ).toContainEqual(expect.stringMatching(/^migration 6 .*background_media/));
+  });
+
+  it("tells apart rows whose nullable key is NULL", () => {
+    const list = [
+      ...BASELINE_MIGRATIONS,
+      "CREATE TABLE fonts_role (role TEXT PRIMARY KEY, face TEXT)",
+      "INSERT INTO fonts_role (role, face) VALUES (NULL, 'a'), (NULL, 'b')",
+      "UPDATE fonts_role SET face = 'z' WHERE face = 'a'",
+    ];
+    expect(migrationListErrors(list, features)).toContainEqual(expect.stringMatching(/^migration 8 .*fonts_role/));
+  });
+
+  it("reads integers beyond 2^53 exactly, in keys and in values", () => {
+    const keys = [
+      ...BASELINE_MIGRATIONS,
+      "CREATE TABLE fonts_big (n INTEGER PRIMARY KEY, v TEXT)",
+      "INSERT INTO fonts_big (n, v) VALUES (9007199254740992, 'a'), (9007199254740993, 'b')",
+      "UPDATE fonts_big SET v = 'z' WHERE n = 9007199254740992",
+    ];
+    expect(migrationListErrors(keys, features)).toContainEqual(expect.stringMatching(/^migration 8 .*fonts_big/));
+    const values = [
+      ...BASELINE_MIGRATIONS,
+      "CREATE TABLE fonts_count (id TEXT PRIMARY KEY NOT NULL, n INTEGER)",
+      "INSERT INTO fonts_count (id, n) VALUES ('a', 9007199254740993)",
+      "UPDATE fonts_count SET n = 9007199254740992",
+    ];
+    expect(migrationListErrors(values, features)).toContainEqual(expect.stringMatching(/^migration 8 .*fonts_count/));
+  });
+
+  it("does not confuse an integer with the same text or real", () => {
+    const list = [
+      ...BASELINE_MIGRATIONS,
+      "CREATE TABLE fonts_mixed (id TEXT PRIMARY KEY NOT NULL, v)",
+      "INSERT INTO fonts_mixed (id, v) VALUES ('a', 1)",
+      "UPDATE fonts_mixed SET v = '1'",
+    ];
+    expect(migrationListErrors(list, features)).toContainEqual(expect.stringMatching(/^migration 8 .*fonts_mixed/));
   });
 
   it("accepts a backfill of a new column in a WITHOUT ROWID table", () => {
@@ -382,23 +441,31 @@ describe("populated upgrade harness", () => {
     await expect(expectSeedIntact(host)).rejects.toThrow(/background_upload/);
   });
 
-  it("fires appended triggers through ordinary writes and catches one that wipes media", async () => {
-    const wipe = `CREATE TRIGGER background_state_wipe AFTER UPDATE ON background_state
-      BEGIN DELETE FROM background_media; END`;
-    // The guard refuses it without an allowance …
-    expect(migrationListErrors([...MIGRATIONS, wipe], featureDirs)).toContainEqual(
-      expect.stringContaining("needs a reviewed allowance"),
-    );
-    // … and even with one, the upgrade check saves settings over RPC and sees the media go.
-    await expect(upgradeHost(await seeded(), [...MIGRATIONS, wipe])).rejects.toThrow(/media/);
-
-    // An insert trigger on the upload table fires on the tour's upload.
-    const chunks = `CREATE TRIGGER background_upload_reset AFTER INSERT ON background_upload
-      BEGIN DELETE FROM background_upload_chunk; END`;
-    expect(migrationListErrors([...MIGRATIONS, chunks], featureDirs)).toContainEqual(
-      expect.stringContaining("needs a reviewed allowance"),
-    );
-    await expect(upgradeHost(await seeded(), [...MIGRATIONS, chunks])).rejects.toThrow(/chunk/);
+  it("fires appended triggers through ordinary writes, including a real rename, and catches data loss", async () => {
+    const reviewedTrigger = { triggers: { [MIGRATIONS.length]: { reason: "reviewed", preservationTest: "keeps what matters" } } };
+    for (const [trigger, lost] of [
+      // Wipes the library when the state is saved.
+      [`CREATE TRIGGER background_state_wipe AFTER UPDATE ON background_state
+        BEGIN DELETE FROM background_media; END`, /media/],
+      // Wipes every chunk when an upload starts.
+      [`CREATE TRIGGER background_upload_reset AFTER INSERT ON background_upload
+        BEGIN DELETE FROM background_upload_chunk; END`, /chunk/],
+      // Erases the saved settings when an entry's name actually changes.
+      [`CREATE TRIGGER background_media_upsert AFTER UPDATE OF name ON background_media WHEN NEW.name <> OLD.name
+        BEGIN INSERT INTO background_state (id, settings) VALUES (1, '{}')
+          ON CONFLICT (id) DO UPDATE SET settings = excluded.settings; END`, /settings/],
+      // Zeroes every entry of the renamed entry's kind.
+      [`CREATE TRIGGER background_media_by_kind AFTER UPDATE OF name ON background_media
+        BEGIN UPDATE background_media SET bytes = zeroblob(0) WHERE kind = NEW.kind; END`, /bytes/],
+    ] as const) {
+      // The guard admits each only with a reviewed trigger entry …
+      expect(migrationListErrors([...MIGRATIONS, trigger], featureDirs)).toContainEqual(
+        expect.stringContaining("TRIGGER_MIGRATIONS"),
+      );
+      expect(migrationListErrors([...MIGRATIONS, trigger], featureDirs, reviewedTrigger), trigger).toEqual([]);
+      // … and the upgrade check's write tour still sees what it loses.
+      await expect(upgradeHost(await seeded(), [...MIGRATIONS, trigger]), trigger).rejects.toThrow(lost);
+    }
   });
 
   it("keeps the seed through the write tour on the shipped list", async () => {
@@ -409,6 +476,25 @@ describe("populated upgrade harness", () => {
 
   it("verifies the seed on every upgrade unless told not to", async () => {
     await expect(upgradeHost(await seeded(), [...MIGRATIONS, "DELETE FROM background_upload_chunk"])).rejects.toThrow();
+  });
+
+  it("resumes and finishes the seeded upload after an upgrade", async () => {
+    const host = await upgraded(await seeded());
+    const upload = BASELINE_SEED.upload;
+    expect(upload.chunks.every((chunk) => chunk.length === MAX_CHUNK_BYTES)).toBe(true);
+    const { received } = (await host.harness.behavior.callRpc("background.appendChunk", {
+      uploadId: upload.id,
+      index: upload.chunks.length,
+      base64: upload.rest.toString("base64"),
+    })) as { received: number };
+    expect(received).toBe(upload.expected);
+    const snapshot = (await host.harness.behavior.callRpc("background.finishUpload", { uploadId: upload.id })) as Snapshot;
+    const added = snapshot.library.find((entry) => entry.id === snapshot.activeId)!;
+    expect(added).toMatchObject({ name: upload.name, mime: upload.mime, size: upload.expected, source: "upload" });
+    const db = host.bb.storage.database();
+    const row = db.prepare("SELECT bytes FROM background_media WHERE id = ?").get(added.id) as { bytes: Buffer };
+    expect(row.bytes.equals(Buffer.concat([...upload.chunks, upload.rest]))).toBe(true);
+    expect(db.prepare("SELECT count(*) AS n FROM background_upload_chunk WHERE upload_id = ?").get(upload.id)).toEqual({ n: 0 });
   });
 
   it("exposes the seed so later migrations can assert against it", () => {

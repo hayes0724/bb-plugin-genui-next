@@ -14,7 +14,7 @@ import Database from "better-sqlite3";
 import { expect } from "vitest";
 import plugin from "../server";
 import { mp4, png } from "./background/test-helpers";
-import { DEFAULT_SETTINGS, mediaUrl, type Settings, type Snapshot } from "./background/model";
+import { DEFAULT_SETTINGS, MAX_CHUNK_BYTES, mediaUrl, type Settings, type Snapshot } from "./background/model";
 
 export type UpgradeHost = ReturnType<typeof createFakePluginHost>;
 
@@ -68,9 +68,10 @@ export const BASELINE_MIGRATIONS: readonly string[] = Object.freeze([
 //    take a supported form; each trigger-body statement must be INSERT,
 //    UPDATE, DELETE or SELECT; and every object it creates or writes, and
 //    every table after FROM, JOIN, INTO or REFERENCES, must start with
-//    `<feature>_`. A trigger body runs later, on ordinary writes, so in an
-//    appended entry its statements count as destructive unless they are
-//    scoped to the row that fired it (see bodyLoss).
+//    `<feature>_`. A trigger runs later, on ordinary writes, and what it can
+//    lose depends on values the guard cannot foresee, so every trigger an
+//    appended entry creates needs a reviewed entry (TRIGGER_MIGRATIONS in
+//    migrations.ts) with a preservation test. Index 5 shipped before the rule.
 // 2. Dynamic: each appended entry runs on a scratch database that ran the
 //    entries before it and holds BASELINE_SEED. Every object it adds, changes
 //    or removes in sqlite_master must be prefixed, and it must not drop a
@@ -79,10 +80,10 @@ export const BASELINE_MIGRATIONS: readonly string[] = Object.freeze([
 //    preservation test. Rows are matched by primary key (rowid only for a
 //    table without one), so WITHOUT ROWID tables are covered and a row moved
 //    to another key counts as lost. Filling NULLs (a backfill) is not a loss.
-// 3. Behaviour: upgradeHost loads the plugin and runs a tour of ordinary
-//    writes over RPC (upload, remove, select, rename, save settings), which
-//    fires every appended trigger on the background tables, before checking
-//    the seed again.
+// 3. Behaviour, the safety net: upgradeHost loads the plugin and runs a tour
+//    of ordinary writes over RPC (upload, remove, select, a real rename of
+//    each entry, save settings), checking the seed after each, so an appended
+//    trigger that loses data on those writes is caught.
 
 interface Token {
   kind: "word" | "string" | "semi" | "punct" | "space";
@@ -265,85 +266,19 @@ const DESTRUCTIVE_FORMS: readonly RegExp[] = [
   /^DELETE FROM \S+$/i,
 ];
 
-/** The top-level tokens after WHERE in one statement, or null without a WHERE. */
-function whereClause(tokens: Token[]): Token[] | null {
-  const words = meaningful(tokens);
-  let depth = 0;
-  for (let index = 0; index < words.length; index += 1) {
-    const token = words[index]!;
-    if (token.code === "(") depth += 1;
-    else if (token.code === ")") depth -= 1;
-    else if (depth === 0 && isWord(token, "WHERE")) return words.slice(index + 1);
-  }
-  return null;
-}
-
-/**
- * True when a WHERE clause ties the statement to the row that fired the
- * trigger: it is a top-level AND of conditions (no top-level OR) and one of
- * them is `column = <alias>.column`, either way round.
- */
-function scopedTo(where: Token[] | null, alias: "NEW" | "OLD"): boolean {
-  if (where === null) return false;
-  const conjuncts: Token[][] = [[]];
-  let depth = 0;
-  for (const token of where) {
-    if (token.code === "(") depth += 1;
-    if (token.code === ")") depth -= 1;
-    if (depth === 0 && isWord(token, "OR")) return false;
-    if (depth === 0 && isWord(token, "AND")) conjuncts.push([]);
-    else conjuncts.at(-1)!.push(token);
-  }
-  const ref = (tokens: Token[]) =>
-    tokens.length === 3 && isWord(tokens[0], alias) && tokens[1]!.code === "." && tokens[2]!.kind === "word";
-  const column = (tokens: Token[]) => tokens.length === 1 && tokens[0]!.kind === "word";
-  return conjuncts.some((conjunct) => {
-    const equals = conjunct.findIndex((token) => token.code === "=");
-    if (equals < 0) return false;
-    const left = conjunct.slice(0, equals);
-    const right = conjunct.slice(equals + 1);
-    return (column(left) && ref(right)) || (ref(left) && column(right));
-  });
-}
-
-const unquote = (name: string) => name.replace(/^"|"$/g, "").toLowerCase();
-
-/**
- * Why one trigger-body statement can lose data when the trigger fires, or
- * null. Allowed without review: SELECT; INSERT that does not replace; a
- * DELETE in a DELETE trigger scoped to the deleted row (a cascade); an UPDATE
- * of the trigger's own table scoped to the row being written.
- */
-function bodyLoss(code: string, tokens: Token[], event: string, table: string): string | null {
-  if (/^SELECT /i.test(code)) return null;
-  if (/^(?:INSERT|UPDATE) OR REPLACE /i.test(code)) return "replaces rows";
-  if (/^INSERT /i.test(code)) return null;
-  const where = whereClause(tokens);
-  const deleted = new RegExp(String.raw`^DELETE FROM ${NAME}`, "i").exec(code);
-  if (deleted !== null) {
-    if (event !== "DELETE") return "deletes rows on insert or update";
-    return scopedTo(where, "OLD") ? null : "deletes rows not tied to the deleted row";
-  }
-  const updated = new RegExp(String.raw`^UPDATE (?:OR \w+ )?${NAME} SET `, "i").exec(code);
-  if (updated !== null) {
-    if (event === "DELETE" || unquote(updated[1]!) !== unquote(table)) return "overwrites rows of another table";
-    return scopedTo(where, "NEW") ? null : "overwrites rows other than the one being written";
-  }
-  return "is not a recognised trigger statement";
-}
-
-const TRIGGER_HEAD = new RegExp(
-  String.raw`^CREATE TRIGGER ${IF_NOT_EXISTS}${NAME} (?:BEFORE |AFTER |INSTEAD OF )?(DELETE|INSERT|UPDATE)(?: OF [\w ,"]+?)? ON ${NAME} `,
-  "i",
-);
-
 const prefixed = (name: string, features: readonly string[]) =>
   features.some((feature) => name.replace(/^"|"$/g, "").toLowerCase().startsWith(`${feature.toLowerCase()}_`));
 
 /** Static rules for one entry. */
-function staticErrors(entry: string, index: number, features: readonly string[], appended: boolean): { errors: string[]; destructive: string[] } {
+function staticErrors(
+  entry: string,
+  index: number,
+  features: readonly string[],
+  appended: boolean,
+): { errors: string[]; destructive: string[]; triggers: string[] } {
   const errors: string[] = [];
   const destructive: string[] = [];
+  const triggers: string[] = [];
   const statements = splitTokens(tokenize(entry));
   if (statements.length === 0) errors.push(`migration ${index} is empty`);
   for (const statementTokens of statements) {
@@ -360,7 +295,7 @@ function staticErrors(entry: string, index: number, features: readonly string[],
       const end = ends.at(-1) ?? -1;
       const body = begin < 0 ? [] : splitTokens(statementTokens.slice(begin + 1, end > begin ? end : undefined));
       if (begin < 0) errors.push(`migration ${index} has a trigger without a BEGIN … END body`);
-      const head = TRIGGER_HEAD.exec(code);
+      if (appended) triggers.push(targets[0]!.replace(/^"|"$/g, ""));
       for (const bodyTokens of body) {
         const bodyCode = codeOf(bodyTokens);
         const bodyShape = BODY_SHAPES.find((candidate) => candidate.test(bodyCode));
@@ -369,8 +304,6 @@ function staticErrors(entry: string, index: number, features: readonly string[],
           continue;
         }
         targets.push(...bodyShape.exec(bodyCode)!.slice(1).filter((name): name is string => name !== undefined));
-        const loss = appended && head !== null ? bodyLoss(bodyCode, bodyTokens, head[2]!.toUpperCase(), head[3]!) : null;
-        if (loss !== null) destructive.push(`trigger ${loss}: ${bodyCode.slice(0, 80)}`);
       }
     }
     for (const name of [...targets, ...referencedTables(statementTokens)]) {
@@ -380,7 +313,7 @@ function staticErrors(entry: string, index: number, features: readonly string[],
     }
     if (appended && DESTRUCTIVE_FORMS.some((form) => form.test(code))) destructive.push(code.slice(0, 80));
   }
-  return { errors, destructive };
+  return { errors, destructive, triggers };
 }
 
 type SchemaRow = { type: string; name: string; tbl_name: string; sql: string | null };
@@ -395,32 +328,53 @@ function rowCounts(db: Database.Database): Map<string, number> {
   return new Map(tables.map(({ name }) => [name, (db.prepare(`SELECT count(*) AS n FROM "${name}"`).get() as { n: number }).n]));
 }
 
-/** The table's primary-key columns in key order, or [] when it has none (rowid only). */
-function keyColumnsOf(db: Database.Database, table: string): string[] {
-  return (db.prepare(`PRAGMA table_info("${table}")`).all() as { name: string; pk: number }[])
-    .filter((column) => column.pk > 0)
-    .sort((a, b) => a.pk - b.pk)
-    .map((column) => column.name);
-}
-
-const keyPart = (value: unknown) => (Buffer.isBuffer(value) ? `x'${value.toString("hex")}'` : JSON.stringify(value));
+type ColumnInfo = { name: string; type: string; notnull: number; pk: number };
 
 /**
- * Every row keyed by its primary key, which works for rowid and WITHOUT ROWID
- * tables alike; a table without a declared key is keyed by rowid.
+ * How a table's rows are identified across a migration: its declared primary
+ * key when that can never be NULL (WITHOUT ROWID, an INTEGER PRIMARY KEY
+ * rowid alias, or NOT NULL key columns), else the hidden rowid, since a
+ * rowid table's other key columns may hold several NULLs.
  */
-function rowsOf(db: Database.Database, table: string): Map<string, Record<string, unknown>> {
-  const key = keyColumnsOf(db, table);
-  if (key.length === 0) {
-    const rows = db.prepare(`SELECT rowid AS "__rowid", * FROM "${table}"`).all() as Array<Record<string, unknown>>;
-    return new Map(rows.map(({ __rowid, ...row }) => [`rowid ${String(__rowid)}`, row]));
+function identityOf(db: Database.Database, table: string): { rowid: boolean; key: string[] } {
+  const columns = db.prepare(`PRAGMA table_info("${table}")`).all() as ColumnInfo[];
+  const key = columns.filter((column) => column.pk > 0).sort((a, b) => a.pk - b.pk);
+  const sql = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as { sql: string }).sql;
+  const withoutRowid = /\)\s*WITHOUT\s+ROWID\s*$/i.test(sql.trim());
+  if (withoutRowid) return { rowid: false, key: key.map((column) => column.name) };
+  const alias = key.length === 1 && key[0]!.type.toUpperCase() === "INTEGER";
+  if (key.length > 0 && (alias || key.every((column) => column.notnull === 1))) {
+    return { rowid: false, key: key.map((column) => column.name) };
   }
-  const rows = db.prepare(`SELECT * FROM "${table}"`).all() as Array<Record<string, unknown>>;
-  return new Map(rows.map((row) => [key.map((column) => keyPart(row[column])).join(","), row]));
+  return { rowid: true, key: [] };
 }
 
-const sameValue = (a: unknown, b: unknown) =>
-  Buffer.isBuffer(a) && Buffer.isBuffer(b) ? a.equals(b) : a === b;
+/** A SQLite value with its type, so 1, 1.0, '1' and X'01' stay distinct. */
+function typedValue(value: unknown): string {
+  if (value === null) return "null";
+  if (typeof value === "bigint") return `int ${value.toString()}`;
+  if (typeof value === "number") return `real ${String(value)}`;
+  if (Buffer.isBuffer(value)) return `blob ${value.toString("hex")}`;
+  return `text ${JSON.stringify(value)}`;
+}
+
+/**
+ * Every row keyed by its identity (identityOf). Integers are read as BigInt,
+ * so values beyond 2^53 compare exactly.
+ */
+function rowsOf(db: Database.Database, table: string): Map<string, Record<string, unknown>> {
+  const { rowid, key } = identityOf(db, table);
+  const select = db.prepare(rowid ? `SELECT rowid AS "__rowid", * FROM "${table}"` : `SELECT * FROM "${table}"`).safeIntegers(true);
+  const rows = select.all() as Array<Record<string, unknown>>;
+  return new Map(
+    rows.map(({ __rowid, ...row }) => [
+      rowid ? `rowid ${typedValue(__rowid)}` : key.map((column) => typedValue(row[column])).join(", "),
+      row,
+    ]),
+  );
+}
+
+const sameValue = (a: unknown, b: unknown) => typedValue(a) === typedValue(b);
 
 function columnsOf(db: Database.Database, table: string): string[] {
   return (db.prepare(`PRAGMA table_info("${table}")`).all() as { name: string }[]).map((row) => row.name);
@@ -508,16 +462,25 @@ export interface DestructiveAllowanceLike {
   preservationTest: string;
 }
 
+/** Reviewed entries for appended migrations, keyed by index. */
+export interface ReviewedMigrations {
+  /** DESTRUCTIVE_MIGRATIONS: appends allowed to drop, delete or overwrite data. */
+  destructive?: Readonly<Record<number, DestructiveAllowanceLike>>;
+  /** TRIGGER_MIGRATIONS: appends allowed to create a trigger. */
+  triggers?: Readonly<Record<number, DestructiveAllowanceLike>>;
+}
+
 /**
  * Every way `migrations` breaks the append-only rules. Indexes 0–5 must equal
  * BASELINE_MIGRATIONS byte for byte; every statement in every entry must pass
- * the static rules; every appended entry must pass the dynamic rules, and one
- * that drops or deletes data needs an entry in `allowances`.
+ * the static rules; an appended entry that creates a trigger needs a
+ * `triggers` entry; every appended entry must pass the dynamic rules, and one
+ * that drops, deletes or overwrites data needs a `destructive` entry.
  */
 export function migrationListErrors(
   migrations: readonly string[],
   features: readonly string[],
-  allowances: Readonly<Record<number, DestructiveAllowanceLike>> = {},
+  { destructive: allowances = {}, triggers: reviewedTriggers = {} }: ReviewedMigrations = {},
 ): string[] {
   const errors: string[] = [];
   BASELINE_MIGRATIONS.forEach((statement, index) => {
@@ -531,6 +494,11 @@ export function migrationListErrors(
     const result = staticErrors(entry, index, features, appended);
     errors.push(...result.errors);
     if (result.destructive.length > 0) destructive.set(index, result.destructive);
+    if (result.triggers.length > 0 && reviewedTriggers[index] === undefined) {
+      errors.push(
+        `migration ${index} creates trigger ${result.triggers.join(", ")}; every appended trigger needs a reviewed entry in TRIGGER_MIGRATIONS with a preservation test`,
+      );
+    }
   });
   if (errors.length > 0) return [...new Set(errors)];
   const dynamic = dynamicErrors(migrations, features);
@@ -597,12 +565,15 @@ export const BASELINE_SEED = Object.freeze({
   // Stored with a retired key, as an older build might have left it.
   storedSettings: { ...SEED_SETTINGS, retired: "kept in the row, dropped on read" },
   settings: SEED_SETTINGS,
+  // Two full chunks received, as the RPC sends them, and `rest` still to come,
+  // so a test can resume and finish it after an upgrade.
   upload: {
     id: "upload-in-flight",
     name: "half-sent.mp4",
     mime: "video/mp4",
-    expected: 4096,
-    chunks: [mp4(2048), Buffer.alloc(1024, 7)],
+    expected: 2 * MAX_CHUNK_BYTES + 1500,
+    chunks: [mp4(MAX_CHUNK_BYTES), Buffer.alloc(MAX_CHUNK_BYTES, 7)],
+    rest: Buffer.alloc(1500, 9),
     // A minute before this run, so the upload is still open (inside the
     // 15-minute window) when the write tour's beginUpload sweeps expired ones.
     startedAt: Date.now() - 60_000,
@@ -681,8 +652,12 @@ export async function upgradeHost(
   return next;
 }
 
-/** Asserts every BASELINE_SEED row survived with its bytes: media, state, the upload and its chunks. */
-export function expectSeedRows(host: UpgradeHost): void {
+/**
+ * Asserts every BASELINE_SEED row survived with its bytes: media, state, the
+ * upload and its chunks. `renamed` maps an entry id to the name it has while
+ * the write tour has it renamed.
+ */
+export function expectSeedRows(host: UpgradeHost, renamed: Readonly<Record<string, string>> = {}): void {
   const db = host.bb.storage.database();
   const seed = BASELINE_SEED;
 
@@ -691,7 +666,7 @@ export function expectSeedRows(host: UpgradeHost): void {
       .prepare("SELECT name, mime, size, bytes, created_at FROM background_media WHERE id = ?")
       .get(media.id) as { name: string; mime: string; size: number; bytes: Buffer; created_at: number } | undefined;
     expect(row, `media ${media.id}`).toBeDefined();
-    expect(row!.name).toBe(media.name);
+    expect(row!.name, `name of ${media.id}`).toBe(renamed[media.id] ?? media.name);
     expect(row!.size).toBe(media.bytes.length);
     expect(row!.bytes.equals(media.bytes), `bytes of ${media.id}`).toBe(true);
   }
@@ -700,7 +675,7 @@ export function expectSeedRows(host: UpgradeHost): void {
     | undefined;
   expect(state?.active_id).toBe(seed.activeId);
   // As seeded, or as the server rewrites it on its first save (the retired key dropped).
-  expect([seed.storedSettings, seed.settings]).toContainEqual(JSON.parse(state!.settings));
+  expect([seed.storedSettings, seed.settings], "settings in background_state").toContainEqual(JSON.parse(state!.settings));
   const tableExists = (name: string) =>
     db.prepare("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
   expect(tableExists("background_upload"), "table background_upload").toBe(true);
@@ -728,46 +703,61 @@ export function expectSeedRows(host: UpgradeHost): void {
 
 /**
  * Ordinary writes over RPC that fire INSERT, UPDATE and DELETE on every
- * background table and leave BASELINE_SEED as it was: upload a still, remove
- * it, select the seeded active entry again, rename each seeded entry to its
- * own name, and save the seeded settings. An appended trigger that loses
- * data shows up in the row check that follows. Returns the first refused
- * step, if any, for the caller to report after the row check.
+ * background table and leave BASELINE_SEED as it was: upload a still and
+ * remove it, select the seeded active entry again, rename each seeded entry
+ * to a new name and back, and save the seeded settings. The rows are checked
+ * after every step (with the temporary name while an entry is renamed), so an
+ * appended trigger that loses data on these writes fails here; a refused step
+ * is reported after that check.
  */
-async function writeTour(host: UpgradeHost): Promise<Error | null> {
+async function writeTour(host: UpgradeHost): Promise<void> {
   const seed = BASELINE_SEED;
-  const call = (method: string, input: unknown) => host.harness.behavior.callRpc(`background.${method}`, input);
-  try {
-    const still = png(300);
-    const { uploadId } = (await call("beginUpload", { name: "write tour", mime: "image/png", size: still.length })) as {
-      uploadId: string;
-    };
-    await call("appendChunk", { uploadId, index: 0, base64: still.toString("base64") });
-    const added = (await call("finishUpload", { uploadId })) as Snapshot;
-    await call("remove", { id: added.activeId });
-    await call("setActive", { id: seed.activeId });
-    for (const media of seed.media) await call("rename", { id: media.id, name: media.name });
-    await call("updateSettings", seed.settings);
-    return null;
-  } catch (error) {
-    return new Error(`write tour refused: ${error instanceof Error ? error.message : String(error)}`);
+  const renamed: Record<string, string> = {};
+  const call = async (method: string, input: unknown) => {
+    try {
+      return await host.harness.behavior.callRpc(`background.${method}`, input);
+    } catch (error) {
+      expectSeedRows(host, renamed);
+      throw new Error(`write tour: background.${method} refused: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
+  const still = png(300);
+  const { uploadId } = (await call("beginUpload", { name: "write tour", mime: "image/png", size: still.length })) as {
+    uploadId: string;
+  };
+  await call("appendChunk", { uploadId, index: 0, base64: still.toString("base64") });
+  const added = (await call("finishUpload", { uploadId })) as Snapshot;
+  await call("remove", { id: added.activeId });
+  await call("setActive", { id: seed.activeId });
+  expectSeedRows(host);
+
+  for (const media of seed.media) {
+    renamed[media.id] = `${media.name} (renamed on tour)`;
+    await call("rename", { id: media.id, name: renamed[media.id] });
+    expectSeedRows(host, renamed);
+    delete renamed[media.id];
+    await call("rename", { id: media.id, name: media.name });
+    expectSeedRows(host);
   }
+
+  await call("updateSettings", seed.settings);
+  expectSeedRows(host);
 }
 
 /**
  * Asserts BASELINE_SEED survived an upgrade: every row (expectSeedRows), the
- * snapshot over RPC and a ranged media read over HTTP, then again after a
- * tour of ordinary writes that fires any appended trigger. The plugin must be
- * loaded (upgradeHost does that).
+ * snapshot over RPC and a ranged media read over HTTP, then a tour of
+ * ordinary writes that fires any appended trigger, then all of it again. The
+ * plugin must be loaded (upgradeHost does that).
  */
 export async function expectSeedIntact(host: UpgradeHost): Promise<void> {
   if (!host.harness.registrations.rpcMethods.includes("background.get")) {
     throw new Error("expectSeedIntact: the plugin is not loaded; call upgradeHost first, or expectSeedRows for rows only");
   }
   await expectSeedServed(host);
-  const refused = await writeTour(host);
+  await writeTour(host);
   await expectSeedServed(host);
-  if (refused !== null) throw refused;
 }
 
 /** The rows, the snapshot over RPC and a ranged read of the active clip. */
