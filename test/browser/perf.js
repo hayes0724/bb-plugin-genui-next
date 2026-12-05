@@ -7,6 +7,7 @@
 //     path: "/" for typing, a long thread route for scrolling,
 //     phaseMs: 15000,          // optional
 //     maxPluginRunMs: 50,      // optional: longest run of plugin code allowed
+//     timeoutMs: 20000,        // optional: wait for the route and the layer
 //   };
 //
 // (A bb browser-automation run is limited to 120 s, so the two 15 s phases run
@@ -32,6 +33,7 @@ const PATH = PARAMS.path ?? (PHASE === "typing" ? "/" : null);
 if (typeof PATH !== "string" || !PATH.startsWith("/")) throw new Error("PARAMS.path must be a route such as /projects/<p>/threads/<t>");
 const PHASE_MS = PARAMS.phaseMs ?? 15000;
 const MAX_PLUGIN_RUN_MS = PARAMS.maxPluginRunMs ?? 50;
+const TIMEOUT_MS = PARAMS.timeoutMs ?? 20000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const page = await browser.getPage("main");
@@ -73,9 +75,12 @@ const typingPhase = PHASE === "typing";
 await page.goto(BASE + PATH);
 await page.waitForSelector(
   typingPhase ? "[data-app-composer]" : "[id=\"thread-detail-timeline-panel\"] .thread-scrollbar",
-  { timeout: 20000 },
+  { timeout: TIMEOUT_MS },
 );
-await sleep(2500);
+// A deadline, not a fixed wait: on a busy host the plugin can mount late. A
+// missing layer still fails below; the settle lets the video start.
+await page.waitForSelector(".gnx-bg-layer", { timeout: TIMEOUT_MS }).catch(() => {});
+await sleep(1000);
 const layers = await page.evaluate(() => document.querySelectorAll(".gnx-bg-layer").length);
 const video = await page.evaluate(() => {
   const element = document.querySelector(".gnx-bg-layer video");
