@@ -145,6 +145,19 @@ describe("root server → signal → app slots", () => {
     await settle();
     expect(style()).toContain("--gnx-bg-opacity: 0.4");
 
+    // A change from outside (the CLI) while connected reaches both slots only through the signal.
+    const slider = () => (editor.getByRole("slider", { name: "Opacity" }) as HTMLInputElement).value;
+    const external = await bb.host.harness.behavior.runCli(["background", "set", "opacity", "0.55"]);
+    expect(external.exitCode).toBe(0);
+    await settle();
+    expect((await read()).settings.opacity).toBe(0.55);
+    expect(slider()).toBe("0.4");
+    expect(style()).toContain("--gnx-bg-opacity: 0.4");
+    await bb.deliver();
+    await settle();
+    expect(slider()).toBe("0.55");
+    expect(style()).toContain("--gnx-bg-opacity: 0.55");
+
     // Turning it off through the checkbox removes the layer everywhere.
     fireEvent.click(editor.getByRole("checkbox", { name: /Show the background/ }));
     await settle();
