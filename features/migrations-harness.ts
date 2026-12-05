@@ -77,13 +77,18 @@ export const BASELINE_MIGRATIONS: readonly string[] = Object.freeze([
 //    or removes in sqlite_master must be prefixed, and it must not drop a
 //    table or column, lose rows or overwrite a non-NULL value unless the index
 //    has a reviewed allowance (DESTRUCTIVE_MIGRATIONS in migrations.ts) with a
-//    preservation test. Rows are matched by primary key (rowid only for a
-//    table without one), so WITHOUT ROWID tables are covered and a row moved
-//    to another key counts as lost. Filling NULLs (a backfill) is not a loss.
+//    preservation test. Rows are matched by an identity read from SQLite's
+//    metadata (tableRows): the primary key when it cannot be NULL, else the
+//    hidden rowid. So WITHOUT ROWID tables are covered and a row moved to
+//    another key counts as lost. Filling NULLs (a backfill) is not a loss. An
+//    appended table may not name a column rowid, _rowid_, oid or __rowid, or
+//    declare INTEGER PRIMARY KEY DESC, and a table with no unambiguous
+//    identity fails the guard.
 // 3. Behaviour, the safety net: upgradeHost loads the plugin and runs a tour
 //    of ordinary writes over RPC (upload, remove, select, a real rename of
-//    each entry, save settings), checking the seed after each, so an appended
-//    trigger that loses data on those writes is caught.
+//    each entry, save settings), checking every seeded field after every
+//    call, so an appended trigger that loses data on those writes is caught
+//    even if a later call puts it back.
 
 interface Token {
   kind: "word" | "string" | "semi" | "punct" | "space";
@@ -330,23 +335,53 @@ function rowCounts(db: Database.Database): Map<string, number> {
 
 type ColumnInfo = { name: string; type: string; notnull: number; pk: number };
 
+/** Names that reach a rowid table's hidden rowid unless a column takes them. */
+const ROWID_NAMES = ["rowid", "_rowid_", "oid"] as const;
+/** Column names an appended table may not use: the rowid names, and the alias older guards read the rowid under. */
+const RESERVED_COLUMNS: readonly string[] = [...ROWID_NAMES, "__rowid"];
+
+const quoted = (name: string) => `"${name.replace(/"/g, '""')}"`;
+
+function columnInfo(db: Database.Database, table: string): ColumnInfo[] {
+  return db.prepare(`PRAGMA table_xinfo(${quoted(table)})`).all() as ColumnInfo[];
+}
+
+/** Whether the declared primary key has an index of its own; a rowid alias does not. */
+function keyIndexed(db: Database.Database, table: string): boolean {
+  const indexes = db.prepare(`PRAGMA index_list(${quoted(table)})`).all() as { origin: string }[];
+  return indexes.some((index) => index.origin === "pk");
+}
+
 /**
- * How a table's rows are identified across a migration: its declared primary
- * key when that can never be NULL (WITHOUT ROWID, an INTEGER PRIMARY KEY
- * rowid alias, or NOT NULL key columns), else the hidden rowid, since a
- * rowid table's other key columns may hold several NULLs.
+ * How a table's rows are identified across a migration, read from SQLite's
+ * metadata (table_list, table_xinfo, index_list):
+ * - WITHOUT ROWID: the declared primary key, which can never be NULL.
+ * - A rowid alias (a one-column primary key with no index of its own): that column.
+ * - A primary key whose columns are all NOT NULL: those columns.
+ * - Otherwise (no key, or a key column that may hold several NULLs, as
+ *   INTEGER PRIMARY KEY DESC can): the hidden rowid, under the first of
+ *   rowid, _rowid_ and oid no column takes.
+ * Throws when none of those applies.
  */
-function identityOf(db: Database.Database, table: string): { rowid: boolean; key: string[] } {
-  const columns = db.prepare(`PRAGMA table_info("${table}")`).all() as ColumnInfo[];
-  const key = columns.filter((column) => column.pk > 0).sort((a, b) => a.pk - b.pk);
-  const sql = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as { sql: string }).sql;
-  const withoutRowid = /\)\s*WITHOUT\s+ROWID\s*$/i.test(sql.trim());
-  if (withoutRowid) return { rowid: false, key: key.map((column) => column.name) };
-  const alias = key.length === 1 && key[0]!.type.toUpperCase() === "INTEGER";
-  if (key.length > 0 && (alias || key.every((column) => column.notnull === 1))) {
-    return { rowid: false, key: key.map((column) => column.name) };
+function identityOf(db: Database.Database, table: string): { rowid: string | null; key: string[] } {
+  const columns = columnInfo(db, table);
+  const key = columns.filter((column) => column.pk > 0).sort((a, b) => a.pk - b.pk).map((column) => column.name);
+  const listed = (db.prepare(`PRAGMA table_list(${quoted(table)})`).all() as { schema: string; type: string; wr: number }[]).find(
+    (entry) => entry.schema === "main",
+  );
+  const ambiguous = (why: string) => new Error(`table ${table} has no unambiguous row identity: ${why}`);
+  if (listed?.type !== "table") throw ambiguous("it is not an ordinary table");
+  if (listed.wr === 1) {
+    if (key.length === 0) throw ambiguous("a WITHOUT ROWID table with no primary key");
+    return { rowid: null, key };
   }
-  return { rowid: true, key: [] };
+  const indexed = keyIndexed(db, table);
+  if (key.length === 1 && !indexed) return { rowid: null, key };
+  if (key.length > 0 && columns.every((column) => column.pk === 0 || column.notnull === 1)) return { rowid: null, key };
+  const taken = new Set(columns.map((column) => column.name.toLowerCase()));
+  const rowid = ROWID_NAMES.find((name) => !taken.has(name));
+  if (rowid === undefined) throw ambiguous("its columns take rowid, _rowid_ and oid, and its key may hold NULL");
+  return { rowid, key: [] };
 }
 
 /** A SQLite value with its type, so 1, 1.0, '1' and X'01' stay distinct. */
@@ -359,25 +394,55 @@ function typedValue(value: unknown): string {
 }
 
 /**
- * Every row keyed by its identity (identityOf). Integers are read as BigInt,
- * so values beyond 2^53 compare exactly.
+ * Every row of `table`, keyed by its identity (identityOf), with every
+ * column as a value. Rows are read as arrays, the identity first, so no
+ * column name can collide with it; integers are read as BigInt, so values
+ * beyond 2^53 compare exactly. Throws when two rows share an identity.
+ * Exported for tests.
  */
-function rowsOf(db: Database.Database, table: string): Map<string, Record<string, unknown>> {
+export function tableRows(db: Database.Database, table: string): Map<string, Record<string, unknown>> {
   const { rowid, key } = identityOf(db, table);
-  const select = db.prepare(rowid ? `SELECT rowid AS "__rowid", * FROM "${table}"` : `SELECT * FROM "${table}"`).safeIntegers(true);
-  const rows = select.all() as Array<Record<string, unknown>>;
-  return new Map(
-    rows.map(({ __rowid, ...row }) => [
-      rowid ? `rowid ${typedValue(__rowid)}` : key.map((column) => typedValue(row[column])).join(", "),
-      row,
-    ]),
+  const columns = columnInfo(db, table).map((column) => column.name);
+  const select = db.prepare(`SELECT ${[rowid ?? "NULL", ...columns.map(quoted)].join(", ")} FROM ${quoted(table)}`);
+  const rows = new Map<string, Record<string, unknown>>();
+  for (const [hidden, ...values] of select.raw(true).safeIntegers(true).all() as unknown[][]) {
+    const row = Object.fromEntries(columns.map((column, at) => [column, values[at]]));
+    const identity = rowid !== null ? `rowid ${typedValue(hidden)}` : `key ${key.map((column) => typedValue(row[column])).join(", ")}`;
+    if (rows.has(identity)) throw new Error(`table ${table} has no unambiguous row identity: two rows share ${identity}`);
+    rows.set(identity, row);
+  }
+  return rows;
+}
+
+/**
+ * Why `table`'s shape could confuse row identity: a column named after the
+ * rowid, or INTEGER PRIMARY KEY DESC (a one-column INTEGER key with an index
+ * of its own), which is not a rowid alias and allows duplicate NULL keys.
+ */
+function identityShapeErrors(db: Database.Database, table: string, index: number): string[] {
+  const errors: string[] = [];
+  const columns = columnInfo(db, table);
+  for (const column of columns) {
+    if (RESERVED_COLUMNS.includes(column.name.toLowerCase())) {
+      errors.push(`migration ${index} gives ${table} a column named ${column.name}, which names the hidden rowid; choose another name`);
+    }
+  }
+  const key = columns.filter((column) => column.pk > 0);
+  const listed = (db.prepare(`PRAGMA table_list(${quoted(table)})`).all() as { schema: string; wr: number }[]).find(
+    (entry) => entry.schema === "main",
   );
+  if (listed?.wr === 0 && key.length === 1 && key[0]!.type.toUpperCase() === "INTEGER" && keyIndexed(db, table)) {
+    errors.push(
+      `migration ${index} declares ${table}.${key[0]!.name} INTEGER PRIMARY KEY DESC, which is not a rowid alias and allows duplicate NULL keys; use INTEGER PRIMARY KEY or PRIMARY KEY (${key[0]!.name} DESC)`,
+    );
+  }
+  return errors;
 }
 
 const sameValue = (a: unknown, b: unknown) => typedValue(a) === typedValue(b);
 
 function columnsOf(db: Database.Database, table: string): string[] {
-  return (db.prepare(`PRAGMA table_info("${table}")`).all() as { name: string }[]).map((row) => row.name);
+  return columnInfo(db, table).map((column) => column.name);
 }
 
 /** Dynamic rules: run each appended entry on the populated scratch database. */
@@ -392,7 +457,13 @@ function dynamicErrors(migrations: readonly string[], features: readonly string[
       const beforeSchema = schemaOf(db);
       const beforeCounts = rowCounts(db);
       const beforeColumns = new Map([...beforeCounts.keys()].map((table) => [table, columnsOf(db, table)]));
-      const beforeRows = new Map([...beforeCounts.keys()].map((table) => [table, rowsOf(db, table)]));
+      let beforeRows: Map<string, Map<string, Record<string, unknown>>>;
+      try {
+        beforeRows = new Map([...beforeCounts.keys()].map((table) => [table, tableRows(db, table)]));
+      } catch (error) {
+        errors.push(`migration ${index} cannot be checked: ${(error as Error).message}`);
+        return { errors, destructive };
+      }
       try {
         db.exec(migrations[index]!);
       } catch (error) {
@@ -401,6 +472,13 @@ function dynamicErrors(migrations: readonly string[], features: readonly string[
       }
       const afterSchema = schemaOf(db);
       const afterCounts = rowCounts(db);
+      const shapeErrors = [...afterSchema.values()]
+        .filter((row) => row.type === "table" && beforeSchema.get(`table:${row.name}`)?.sql !== row.sql)
+        .flatMap((row) => identityShapeErrors(db, row.name, index));
+      if (shapeErrors.length > 0) {
+        errors.push(...shapeErrors);
+        return { errors, destructive };
+      }
       for (const key of new Set([...beforeSchema.keys(), ...afterSchema.keys()])) {
         const before = beforeSchema.get(key);
         const after = afterSchema.get(key);
@@ -430,7 +508,13 @@ function dynamicErrors(migrations: readonly string[], features: readonly string[
       // column) is not.
       for (const [table, rows] of beforeRows) {
         if (!afterCounts.has(table)) continue;
-        const after = rowsOf(db, table);
+        let after: Map<string, Record<string, unknown>>;
+        try {
+          after = tableRows(db, table);
+        } catch (error) {
+          errors.push(`migration ${index} cannot be checked: ${(error as Error).message}`);
+          return { errors, destructive };
+        }
         let missing = 0;
         let overwritten = 0;
         for (const [key, row] of rows) {
@@ -652,47 +736,70 @@ export async function upgradeHost(
   return next;
 }
 
+/** Asserts `row` holds `expected`, naming the columns that differ. */
+function expectFields(row: Record<string, unknown>, label: string, expected: Record<string, unknown>): void {
+  const differ = Object.keys(expected).filter((column) => !Object.is(row[column], expected[column]));
+  expect(row, `${label}: ${differ.length > 0 ? differ.join(", ") : "fields"}`).toMatchObject(expected);
+}
+
+/** What the write tour has changed on purpose at the moment the rows are checked. */
+export interface SeedExpectation {
+  /** Entry id → the temporary name it has while the tour has it renamed. */
+  renamed?: Readonly<Record<string, string>>;
+  /** The active entry (default: the seeded one). */
+  activeId?: string | null;
+}
+
 /**
- * Asserts every BASELINE_SEED row survived with its bytes: media, state, the
- * upload and its chunks. `renamed` maps an entry id to the name it has while
- * the write tour has it renamed.
+ * Asserts every BASELINE_SEED row survived with every seeded field and its
+ * bytes: media, state, the upload and its chunks. Columns a later migration
+ * adds are not checked here; its own test asserts them.
  */
-export function expectSeedRows(host: UpgradeHost, renamed: Readonly<Record<string, string>> = {}): void {
+export function expectSeedRows(host: UpgradeHost, { renamed = {}, activeId = BASELINE_SEED.activeId }: SeedExpectation = {}): void {
   const db = host.bb.storage.database();
   const seed = BASELINE_SEED;
 
   for (const media of seed.media) {
-    const row = db
-      .prepare("SELECT name, mime, size, bytes, created_at FROM background_media WHERE id = ?")
-      .get(media.id) as { name: string; mime: string; size: number; bytes: Buffer; created_at: number } | undefined;
+    const row = db.prepare("SELECT * FROM background_media WHERE id = ?").get(media.id) as Record<string, unknown> | undefined;
     expect(row, `media ${media.id}`).toBeDefined();
-    expect(row!.name, `name of ${media.id}`).toBe(renamed[media.id] ?? media.name);
-    expect(row!.size).toBe(media.bytes.length);
-    expect(row!.bytes.equals(media.bytes), `bytes of ${media.id}`).toBe(true);
+    const { bytes, ...fields } = row!;
+    expectFields(fields, `media ${media.id}`, {
+      id: media.id,
+      name: renamed[media.id] ?? media.name,
+      kind: media.kind,
+      mime: media.mime,
+      size: media.bytes.length,
+      source: media.source,
+      source_url: media.sourceUrl,
+      created_at: media.createdAt,
+    });
+    expect(Buffer.isBuffer(bytes) && bytes.equals(media.bytes), `bytes of media ${media.id}`).toBe(true);
   }
-  const state = db.prepare("SELECT settings, active_id FROM background_state WHERE id = 1").get() as
-    | { settings: string; active_id: string | null }
-    | undefined;
-  expect(state?.active_id).toBe(seed.activeId);
+  const state = db.prepare("SELECT * FROM background_state").all() as Array<Record<string, unknown>>;
+  expect(state.map(({ settings: _settings, ...fields }) => fields), "rows of background_state").toEqual([
+    expect.objectContaining({ id: 1, active_id: activeId }),
+  ]);
   // As seeded, or as the server rewrites it on its first save (the retired key dropped).
-  expect([seed.storedSettings, seed.settings], "settings in background_state").toContainEqual(JSON.parse(state!.settings));
+  expect([seed.storedSettings, seed.settings], "settings in background_state").toContainEqual(JSON.parse(state[0]!.settings as string));
   const tableExists = (name: string) =>
     db.prepare("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
   expect(tableExists("background_upload"), "table background_upload").toBe(true);
   expect(tableExists("background_upload_chunk"), "table background_upload_chunk").toBe(true);
-  const upload = db
-    .prepare("SELECT name, mime, expected, received, started_at FROM background_upload WHERE id = ?")
-    .get(seed.upload.id);
-  expect(upload, "the open upload in background_upload").toEqual({
+  const upload = db.prepare("SELECT * FROM background_upload WHERE id = ?").get(seed.upload.id) as Record<string, unknown> | undefined;
+  expect(upload, "the open upload in background_upload").toBeDefined();
+  const { bytes: uploadBytes, ...uploadFields } = upload!;
+  expectFields(uploadFields, "the open upload in background_upload", {
+    id: seed.upload.id,
     name: seed.upload.name,
     mime: seed.upload.mime,
     expected: seed.upload.expected,
     received: uploadReceived(),
     started_at: seed.upload.startedAt,
   });
+  expect(Buffer.isBuffer(uploadBytes) && uploadBytes.length === 0, "bytes of the open upload").toBe(true);
   const chunks = db
-    .prepare("SELECT chunk_index, bytes FROM background_upload_chunk WHERE upload_id = ? ORDER BY chunk_index")
-    .all(seed.upload.id) as { chunk_index: number; bytes: Buffer }[];
+    .prepare("SELECT * FROM background_upload_chunk WHERE upload_id = ? ORDER BY chunk_index")
+    .all(seed.upload.id) as { upload_id: string; chunk_index: number; bytes: Buffer }[];
   expect(chunks.map((chunk) => chunk.chunk_index), "chunks of the open upload in background_upload_chunk").toEqual(
     seed.upload.chunks.map((_, index) => index),
   );
@@ -705,44 +812,51 @@ export function expectSeedRows(host: UpgradeHost, renamed: Readonly<Record<strin
  * Ordinary writes over RPC that fire INSERT, UPDATE and DELETE on every
  * background table and leave BASELINE_SEED as it was: upload a still and
  * remove it, select the seeded active entry again, rename each seeded entry
- * to a new name and back, and save the seeded settings. The rows are checked
- * after every step (with the temporary name while an entry is renamed), so an
- * appended trigger that loses data on these writes fails here; a refused step
- * is reported after that check.
+ * to a new name and back, and save the seeded settings. Every seeded row is
+ * checked in full after every call, against what that call changes on
+ * purpose (the temporary name, the active entry), so an appended trigger
+ * that loses data on these writes fails here even if a later call puts it
+ * back. A refused call is reported after that check.
  */
 async function writeTour(host: UpgradeHost): Promise<void> {
   const seed = BASELINE_SEED;
-  const renamed: Record<string, string> = {};
-  const call = async (method: string, input: unknown) => {
+  let expected: SeedExpectation = {};
+  const step = async (method: string, input: unknown, after: (result: unknown) => SeedExpectation = () => expected) => {
+    let result: unknown;
     try {
-      return await host.harness.behavior.callRpc(`background.${method}`, input);
+      result = await host.harness.behavior.callRpc(`background.${method}`, input);
     } catch (error) {
-      expectSeedRows(host, renamed);
+      expectSeedRows(host, expected);
       throw new Error(`write tour: background.${method} refused: ${error instanceof Error ? error.message : String(error)}`);
     }
+    expected = after(result);
+    try {
+      expectSeedRows(host, expected);
+    } catch (error) {
+      throw new Error(`write tour, after background.${method}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return result;
   };
 
   const still = png(300);
-  const { uploadId } = (await call("beginUpload", { name: "write tour", mime: "image/png", size: still.length })) as {
+  const { uploadId } = (await step("beginUpload", { name: "write tour", mime: "image/png", size: still.length })) as {
     uploadId: string;
   };
-  await call("appendChunk", { uploadId, index: 0, base64: still.toString("base64") });
-  const added = (await call("finishUpload", { uploadId })) as Snapshot;
-  await call("remove", { id: added.activeId });
-  await call("setActive", { id: seed.activeId });
-  expectSeedRows(host);
+  await step("appendChunk", { uploadId, index: 0, base64: still.toString("base64") });
+  const added = (await step("finishUpload", { uploadId }, (result) => ({ activeId: (result as Snapshot).activeId }))) as Snapshot;
+  // Checked after the seed: the tour's upload is the new active entry.
+  expect(added.library.find((media) => media.name === "write tour")?.id, "the tour's upload, active").toBe(added.activeId);
+  expect(added.activeId, "the tour's upload, active").not.toBe(seed.activeId);
+  await step("remove", { id: added.activeId }, () => ({ activeId: null }));
+  await step("setActive", { id: seed.activeId }, () => ({}));
 
   for (const media of seed.media) {
-    renamed[media.id] = `${media.name} (renamed on tour)`;
-    await call("rename", { id: media.id, name: renamed[media.id] });
-    expectSeedRows(host, renamed);
-    delete renamed[media.id];
-    await call("rename", { id: media.id, name: media.name });
-    expectSeedRows(host);
+    const temporary = `${media.name} (renamed on tour)`;
+    await step("rename", { id: media.id, name: temporary }, () => ({ renamed: { [media.id]: temporary } }));
+    await step("rename", { id: media.id, name: media.name }, () => ({}));
   }
 
-  await call("updateSettings", seed.settings);
-  expectSeedRows(host);
+  await step("updateSettings", seed.settings);
 }
 
 /**

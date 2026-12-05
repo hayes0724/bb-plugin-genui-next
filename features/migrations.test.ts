@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { DESTRUCTIVE_MIGRATIONS, MIGRATIONS, TRIGGER_MIGRATIONS } from "./migrations";
+import Database from "better-sqlite3";
 import { MAX_CHUNK_BYTES, type Snapshot } from "./background/model";
 import {
   BASELINE_MIGRATIONS,
@@ -9,6 +10,7 @@ import {
   expectSeedRows,
   migrationListErrors,
   seedBaselineHost,
+  tableRows,
   upgradeHost,
   type UpgradeHost,
 } from "./migrations-harness";
@@ -393,6 +395,70 @@ describe("append-only guard: rows compared by primary key", () => {
   });
 });
 
+describe("append-only guard: row identity", () => {
+  const features = ["background", "fonts"];
+
+  it("rejects a table column named after a row identity", () => {
+    for (const name of ["rowid", "_rowid_", "OID", "__rowid"]) {
+      for (const entries of [
+        [`CREATE TABLE fonts_probe (id INTEGER PRIMARY KEY, ${name} TEXT)`],
+        ["CREATE TABLE fonts_probe (id INTEGER PRIMARY KEY, v TEXT)", `ALTER TABLE fonts_probe ADD COLUMN ${name} TEXT`],
+        ["CREATE TABLE fonts_probe (id INTEGER PRIMARY KEY, v TEXT)", `ALTER TABLE fonts_probe RENAME COLUMN v TO ${name}`],
+        [`CREATE TABLE fonts_probe (${name} TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID`],
+      ]) {
+        expect(migrationListErrors([...BASELINE_MIGRATIONS, ...entries], features), entries.join("; ")).toContainEqual(
+          expect.stringMatching(new RegExp(`^migration ${5 + entries.length} gives fonts_probe a column named ${name}, `)),
+        );
+      }
+    }
+  });
+
+  it("rejects INTEGER PRIMARY KEY DESC, which is not a rowid alias, but accepts PRIMARY KEY (id DESC)", () => {
+    expect(
+      migrationListErrors([...BASELINE_MIGRATIONS, "CREATE TABLE fonts_desc (id INTEGER PRIMARY KEY DESC, v TEXT)"], features),
+    ).toEqual([expect.stringMatching(/^migration 6 declares fonts_desc\.id INTEGER PRIMARY KEY DESC/)]);
+    expect(
+      migrationListErrors([...BASELINE_MIGRATIONS, "CREATE TABLE fonts_desc (id INTEGER, v TEXT, PRIMARY KEY (id DESC))"], features),
+    ).toEqual([]);
+  });
+
+  describe("tableRows", () => {
+    const dbs: Database.Database[] = [];
+    afterEach(() => dbs.splice(0).forEach((db) => db.close()));
+    function db(...statements: string[]) {
+      const opened = new Database(":memory:");
+      dbs.push(opened);
+      for (const statement of statements) opened.exec(statement);
+      return opened;
+    }
+
+    it("reads every column as a value, whatever it is named, apart from the identity", () => {
+      const probe = db("CREATE TABLE t (id INTEGER PRIMARY KEY, __rowid TEXT)", "INSERT INTO t VALUES (1, 'saved')");
+      expect([...tableRows(probe, "t").values()]).toEqual([{ id: 1n, __rowid: "saved" }]);
+      const keyed = db("CREATE TABLE t (__rowid TEXT PRIMARY KEY NOT NULL, v TEXT)", "INSERT INTO t VALUES ('a', 'x'), ('b', 'y')");
+      expect(tableRows(keyed, "t").size).toBe(2);
+    });
+
+    it("uses an unshadowed rowid name when a column takes rowid", () => {
+      const shadowed = db(
+        "CREATE TABLE t (role TEXT PRIMARY KEY, rowid TEXT)",
+        "INSERT INTO t (role, rowid) VALUES (NULL, 'same'), (NULL, 'same')",
+      );
+      expect(tableRows(shadowed, "t").size).toBe(2);
+    });
+
+    it("tells apart duplicate NULL keys under INTEGER PRIMARY KEY DESC", () => {
+      const desc = db("CREATE TABLE t (id INTEGER PRIMARY KEY DESC, v TEXT)", "INSERT INTO t VALUES (NULL, 'a'), (NULL, 'b')");
+      expect([...tableRows(desc, "t").values()].map((row) => row.v)).toEqual(["a", "b"]);
+    });
+
+    it("fails loudly when a table has no unambiguous row identity", () => {
+      const ambiguous = db("CREATE TABLE t (rowid TEXT, _rowid_ TEXT, oid TEXT)", "INSERT INTO t VALUES ('a', 'b', 'c')");
+      expect(() => tableRows(ambiguous, "t")).toThrow(/no unambiguous row identity/);
+    });
+  });
+});
+
 describe("populated upgrade harness", () => {
   it("seeds migrations 0–5 with media bytes, an active id, settings and an open upload", async () => {
     const host = await seeded();
@@ -457,6 +523,16 @@ describe("populated upgrade harness", () => {
       // Zeroes every entry of the renamed entry's kind.
       [`CREATE TRIGGER background_media_by_kind AFTER UPDATE OF name ON background_media
         BEGIN UPDATE background_media SET bytes = zeroblob(0) WHERE kind = NEW.kind; END`, /bytes/],
+      // Clears the source URL while an entry has another name, and puts it back
+      // on the rename back, so only a check between the two renames sees it.
+      [`CREATE TABLE background_url_stash (id TEXT PRIMARY KEY NOT NULL, url TEXT);
+        CREATE TRIGGER background_url_hide AFTER UPDATE OF name ON background_media WHEN NEW.name LIKE '%(renamed on tour)'
+        BEGIN INSERT INTO background_url_stash (id, url) SELECT id, source_url FROM background_media WHERE id = NEW.id;
+          UPDATE background_media SET source_url = NULL WHERE id = NEW.id; END;
+        CREATE TRIGGER background_url_restore AFTER UPDATE OF name ON background_media WHEN NEW.name NOT LIKE '%(renamed on tour)'
+        BEGIN UPDATE background_media SET source_url = (SELECT url FROM background_url_stash WHERE id = NEW.id)
+            WHERE id = NEW.id AND EXISTS (SELECT 1 FROM background_url_stash WHERE id = NEW.id);
+          DELETE FROM background_url_stash WHERE id = NEW.id; END`, /source_url/],
     ] as const) {
       // The guard admits each only with a reviewed trigger entry …
       expect(migrationListErrors([...MIGRATIONS, trigger], featureDirs)).toContainEqual(

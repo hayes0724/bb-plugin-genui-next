@@ -86,9 +86,12 @@ append-only rules in `features/migrations-harness.ts`. bb runs an entry with
   key or overwrite a stored value (filling NULLs, as a backfill does, is fine)
   unless its index is in `DESTRUCTIVE_MIGRATIONS` in `features/migrations.ts`
   with a reviewed reason and the title of a test that upgrades the fixture
-  through it and asserts what is kept. Rows are matched by primary key, or by
-  the hidden rowid when a key column may hold NULL, and integers are read
-  losslessly and compared with their types.
+  through it and asserts what is kept. Rows are matched by an identity read
+  from SQLite's metadata (the primary key, or the hidden rowid when a key
+  column may hold NULL), and every column is compared, integers losslessly
+  and with their types. An appended table may not name a column `rowid`,
+  `_rowid_`, `oid` or `__rowid`, or declare `INTEGER PRIMARY KEY DESC`, and a
+  table with no unambiguous identity fails the guard.
 
 `features/migrations-harness.ts` also seeds a fake host whose database ran
 0–5 and holds two media entries with their bytes, an active id, non-default
@@ -104,7 +107,8 @@ const host = await upgradeHost(await seedBaselineHost()); // reload onto MIGRATI
 row and its bytes (upload and chunks included), the RPC snapshot, and a ranged
 media read, then the same again after a tour of ordinary writes over RPC
 (an upload and its removal, selecting the active entry, a real rename of each
-entry and back, a settings save) that checks the seed after every step. That
+entry and back, a settings save) that checks every seeded field after every
+call, expecting only the temporary name and the active entry to change. That
 tour is the safety net for triggers: one that loses data on ordinary writes
 fails there even when it has a reviewed entry. Only the preservation test of a
 reviewed destructive migration passes `{ verify: false }` and asserts what it
