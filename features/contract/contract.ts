@@ -105,9 +105,10 @@ export type LeafValues = Readonly<Record<string, unknown>>;
 type JsonObject = { [key: string]: unknown };
 
 /** A group's leaves as a tree: dotted keys become nested objects. */
-type Tree = Map<string, Leaf | Tree>;
+export type SettingsTree = Map<string, Leaf | SettingsTree>;
+type Tree = SettingsTree;
 
-function treeOf(group: AnySettingsGroup): Tree {
+export function treeOf(group: AnySettingsGroup): Tree {
   const root: Tree = new Map();
   for (const leaf of group.list) {
     const segments = leaf.key.split(".");
