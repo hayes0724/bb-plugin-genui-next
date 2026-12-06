@@ -213,6 +213,20 @@ export function scan(file: string, text: string): Scan {
   return { violations, guarded };
 }
 
+/**
+ * Whether `text` (of `file`) can hold a finding: a name whose rule covers the
+ * file, a module specifier ending in run or commit (the only ones that resolve
+ * to the run and commit modules), or an escape sequence, which can spell
+ * either (TypeScript reads `\u0065xecuteRun` as executeRun). Only such files
+ * are parsed; the rest of the tree cannot break a rule, and parsing all of it
+ * was most of this file's time.
+ */
+export function mayMatter(file: string, text: string): boolean {
+  const names = Object.keys(RULES).filter((name) => covers(RULES[name]!, file));
+  if (names.length > 0 && new RegExp(`\\b(?:${names.join("|")})\\b`).test(text)) return true;
+  return /["'`][^"'`]*\b(?:run|commit)(?:\.[cm]?[jt]s)?["'`]|\\[ux]/.test(text);
+}
+
 function sourceFiles(dir = ROOT): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     if (SKIP.has(entry.name)) return [];
@@ -222,16 +236,23 @@ function sourceFiles(dir = ROOT): string[] {
   });
 }
 
+/** The tree, walked and read once for every test here: each file's text, and its scan when its text may matter. */
+let tree: Array<{ file: string; text: string; result: Scan | null }> | null = null;
+const scannedTree = () =>
+  (tree ??= sourceFiles().map((file) => {
+    const text = readFileSync(posix.join(ROOT, file), "utf8");
+    return { file, text, result: mayMatter(file, text) ? scan(file, text) : null };
+  }));
+
 describe("theme sync's commit paths, on the syntax tree", () => {
   it("every commit goes through the commit step, and the service commits (runs and edits) only through its guard", () => {
-    const files = sourceFiles();
-    const results = files.map((file) => ({ file, ...scan(file, readFileSync(posix.join(ROOT, file), "utf8")) }));
+    const results = scannedTree().flatMap(({ file, result }) => (result === null ? [] : [{ file, ...result }]));
     expect(results.flatMap((result) => result.violations)).toEqual([]);
     // Not vacuous: the service's guard holds each committing call.
     const service = results.find((result) => result.file === SERVICE)!;
     expect([...new Set(service.guarded)].sort()).toEqual(["commitFailure guarded", "executeRun guarded", "transact guarded"]);
     // One guard: a second declaration under the same name would pass as the guard.
-    const text = readFileSync(posix.join(ROOT, SERVICE), "utf8");
+    const text = scannedTree().find((entry) => entry.file === SERVICE)!.text;
     const declarations: ts.Node[] = [];
     const find = (node: ts.Node): void => {
       if (ts.isFunctionDeclaration(node) && node.name?.text === "guarded") declarations.push(node);
@@ -242,7 +263,7 @@ describe("theme sync's commit paths, on the syntax tree", () => {
   });
 
   it("the table names files that exist", () => {
-    const files = sourceFiles();
+    const files = scannedTree().map((entry) => entry.file);
     for (const rule of Object.values(RULES)) for (const file of Object.keys(rule.where)) expect(files, file).toContain(file);
     for (const file of TEST_SUPPORT) expect(files, file).toContain(file);
   });
@@ -302,6 +323,7 @@ describe("theme sync's commit paths, on the syntax tree", () => {
       "guarded(s, (deps) => { later = () => executeRun(deps, i); return x; }, f);",
       [`${SERVICE}:1 executeRun: is called in a function nested in the guard's work`],
     ],
+    ["an alias spelled with an escape", SERVICE, "const go = \\u0065xecuteRun;", [`${SERVICE}:1 executeRun: reference`]],
     ["a stand-in guard", SERVICE, "const guarded = (s, w) => w(d);\nguarded(s, (deps) => executeRun(deps, i), f);", [`${SERVICE}:1 guarded: variable`]],
     ["the guard passed around", SERVICE, "const g = guarded;", [`${SERVICE}:1 guarded: reference`]],
     ["a store operation destructured", "features/chat/server.ts", "const { publishPreset } = store;", ["features/chat/server.ts:1 publishPreset: destructured binding outside features/appearance/store.ts, features/theme-sync/commit.ts"]],
@@ -316,5 +338,7 @@ describe("theme sync's commit paths, on the syntax tree", () => {
     ["test support (out of scope)", "features/theme-sync/harness.ts", "store.transact((tx) => tx.write(x));", []],
   ] as const)("%s", (_name, file, text, expected) => {
     expect(scan(file, text).violations).toEqual(expected);
+    // The prefilter never skips a text with a finding.
+    if (expected.length > 0) expect(mayMatter(file, text)).toBe(true);
   });
 });
