@@ -174,9 +174,11 @@ describe("fence-replay probe: reload", () => {
         page.show(thread(reserved({ h: 120 })));
         page.after(150, () => page.show(thread(rendered({ h: 120 }))));
         page.after(250, () => page.request(`${DAEMON}/status`));
+        page.after(260, () => page.request(`${BASE}/assets/Lazy-abc.js`));
       },
     });
     expect(checks(result)).toEqual([]);
+    expect(result.requestsAfterCard).toEqual({ outside: [], server: ["/assets/Lazy-abc.js"] });
     expect(stub.beforeLoad.size).toBe(0);
     expect((result.samples as Array<{ state: string }>).map((s) => s.state)).toEqual(["reserved", "rendered"]);
   });
@@ -213,7 +215,7 @@ describe("fence-replay probe: reload", () => {
         page.after(250, () => page.request(`${BASE}/api/v1/plugins/genui-next/rpc/genui.activeSet`));
       },
     });
-    expect(checks(result)).toEqual(["no request after the card shows, other than the daemon's status poll"]);
+    expect(checks(result)).toEqual(["no request to the plugin or another origin after the card shows"]);
   });
 
   it("fails before reloading when the card was never settled", async () => {
@@ -227,18 +229,24 @@ describe("fence-replay probe: delayed", () => {
   /** The page reads the active set through fetch, as BB's plugin RPC does. */
   const read = () => void fetch(`${BASE}/api/v1/plugins/genui-next/rpc/genui.activeSet`);
 
-  it("passes when the reserved frame gives way to the source at the limit, then to the card", async () => {
+  it("passes when the reserved frame gives way to the source at the limit, then to the card; the read returns holdMs after the mount", async () => {
     settledPage();
+    let returned: number | null = null;
     const { result } = await run("delayed", {
       goto: (page) => {
-        read();
-        page.show(thread(reserved({ h: 120 })));
-        page.after(300, () => page.show(thread(source({ h: 89 }, ["Components are loading."]))));
-        page.after(450, () => page.show(thread(rendered({ h: 120 }))));
+        page.after(100, () => {
+          void fetch(`${BASE}/api/v1/plugins/genui-next/rpc/genui.activeSet`).then(() => (returned = performance.now()));
+          page.show(thread(reserved({ h: 120 })));
+        });
+        page.after(400, () => page.show(thread(source({ h: 89 }, ["Components are loading."]))));
+        page.after(600, () => page.show(thread(rendered({ h: 120 }))));
       },
     });
     expect(checks(result)).toEqual([]);
     expect(result.heldReads).toBe(1);
+    const mounted = (window as unknown as { __gnxMountedAt: number }).__gnxMountedAt;
+    expect(returned).not.toBeNull();
+    expect(returned! - mounted).toBeGreaterThanOrEqual(PARAMS.holdMs);
   });
 
   it("fails when the source is still busy", async () => {

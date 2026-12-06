@@ -12,7 +12,7 @@
 //     path: "/projects/<p>/threads/<t>",
 //     timeoutMs: 25000,  // how long to wait for a fence or a record, optional
 //     quietMs: 3000,     // how long to watch requests after the card shows, optional
-//     holdMs: 4000,      // delayed: how long the active-set read is held back, optional
+//     holdMs: 4000,      // delayed: how long after the fence mounts the active-set read is held, optional
 //     reserveMs: 3000,   // delayed: when the hold must end (the fence's limit), optional
 //   };
 //
@@ -26,12 +26,14 @@
 //   has a stored record holding its frame's width and height.
 // - reload: the same page loads again. From the frame's first animation
 //   frame until the card shows, the card's frame is held (reserved, busy) at
-//   exactly its settled height; no request after the card shows, other than
-//   the host daemon's status poll.
+//   exactly its settled height. After the card shows, no request goes to the
+//   plugin or another origin; BB's own requests (it is still loading the
+//   page lazily) are counted, not failed.
 // - delayed: a page script installed before load holds the plugin's
-//   genui.activeSet read back `holdMs`. The frame is reserved and busy, then
-//   at `reserveMs` shows the source with the visible loading note and no
-//   aria-busy, then the card once the read returns.
+//   genui.activeSet read until `holdMs` after the first fence frame mounts.
+//   The frame is reserved and busy, then at `reserveMs` shows the source with
+//   the visible loading note and no aria-busy, then the card once the read
+//   returns.
 // - refused: a page script installed before load makes localStorage refuse
 //   every fence record (get, set and remove throw). Both fences still render,
 //   nothing stays busy and the page reports no error.
@@ -124,17 +126,21 @@ const readRecords = (prefix) =>
 /**
  * Installed before the page's scripts: samples the first fence frame on every
  * animation frame into window.__gnxSamples, one entry per change, with
- * performance.now() (ms since navigation). `read` is readFrames.
+ * performance.now() (ms since navigation), and notes when it first mounted
+ * in window.__gnxMountedAt. `read` is readFrames.
  */
 const sampler = (read) => {
   const samples = [];
   window.__gnxSamples = samples;
+  window.__gnxMountedAt = undefined;
   let last = "";
   let frames = 0;
   const tick = () => {
+    if (window.__gnxSamples !== samples) return; // a later sampler took over
     frames += 1;
     const first = document.documentElement ? read()[0] : undefined;
     if (first !== undefined) {
+      if (window.__gnxMountedAt === undefined) window.__gnxMountedAt = performance.now();
       const key = JSON.stringify(first);
       if (key !== last) {
         samples.push({ at: Math.round(performance.now()), frame: frames, ...first });
@@ -162,16 +168,28 @@ const remountSampler = (read) => {
   requestAnimationFrame(tick);
 };
 
-/** Installed before the page's scripts: holds every genui.activeSet read until `holdMs` after navigation. */
+/**
+ * Installed after the sampler, before the page's scripts: holds every
+ * genui.activeSet read until `holdMs` after the first fence frame mounted
+ * (window.__gnxMountedAt), or 30 s after navigation if none does.
+ */
 const holder = (holdMs) => {
   window.__gnxHeld = 0;
   const original = window.fetch;
+  const released = () =>
+    new Promise((resolve) => {
+      const check = () => {
+        const mounted = window.__gnxMountedAt;
+        if ((mounted !== undefined && performance.now() >= mounted + holdMs) || performance.now() > 30000) resolve();
+        else setTimeout(check, 20);
+      };
+      check();
+    });
   window.fetch = function fetch(input, init) {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url ?? "";
     if (!url.includes("/rpc/genui.activeSet")) return original.call(this, input, init);
     window.__gnxHeld += 1;
-    const wait = Math.max(0, holdMs - performance.now());
-    return new Promise((resolve) => setTimeout(resolve, wait)).then(() => original.call(this, input, init));
+    return released().then(() => original.call(this, input, init));
   };
 };
 
@@ -252,9 +270,10 @@ try {
       const off = held.filter((sample) => sample.width === settled.width && sample.height !== settled.height);
       expect("the frame's height never differs from the settled height until the card shows", held.length > 0 && off.length === 0, settled.height, off);
       expect("the frame keeps the settled width", held.every((sample) => sample.width === settled.width), settled.width, held.map((sample) => sample.width));
-      const after = requests.filter((request) => request.at >= appearedAt && request.kind !== "daemon-status").map((request) => ({ url: request.url, kind: request.kind, atMs: request.at - appearedAt }));
-      expect("no request after the card shows, other than the daemon's status poll", after.length === 0, [], after);
-      result.requestsAfterCard = after;
+      const after = requests.filter((request) => request.at >= appearedAt);
+      const outside = after.filter((request) => ["plugin", "other", "daemon", "data", "blob"].includes(request.kind)).map((request) => ({ url: request.url, kind: request.kind, atMs: request.at - appearedAt }));
+      expect("no request to the plugin or another origin after the card shows", outside.length === 0, [], outside);
+      result.requestsAfterCard = { outside, server: after.filter((request) => request.kind === "server").map((request) => new URL(request.url).pathname) };
     } else {
       const heldReads = await page.evaluate(() => window.__gnxHeld ?? 0);
       result.heldReads = heldReads;
