@@ -796,6 +796,8 @@ describe("theme sync: one commit path, every commit signalled", () => {
       if (point !== "before-commit") expect(changed).toBe(true);
       // A fault is never blamed on a supplier that is running.
       if (site !== "not running") expect(w.sync.state().lastError?.reason).not.toBe("supplier_unreachable");
+      // The guard answers the failure it caught (it never rejects), so the not-running site records it.
+      if (site === "not running" && point === "after-commit") expect(w.sync.state().lastError?.reason).toBe("internal");
       expect(rejections).toEqual([]);
     } finally {
       process.off("unhandledRejection", onRejection);
@@ -906,6 +908,31 @@ describe("theme sync: requests and status", () => {
     await w.stop();
     expect(await reply).toEqual({ kind: "skipped" });
     expect(w.clock.pending).toBe(0);
+  });
+
+  it("a request merged into the follow-up of a run answers skipped at once when the follow-up wake throws", async () => {
+    const w = await appliedA();
+    const held = w.bb.hold();
+    w.bb.select("plugin:acme:b");
+    await settle();
+    // B is running: the request joins its follow-up.
+    const reply = w.sync.request("reapply");
+    await settle();
+    const claim = w.store.claim.bind(w.store);
+    let failOnce = true;
+    w.store.claim = (identity) => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error("database is locked");
+      }
+      return claim(identity);
+    };
+    held.release();
+    await settle();
+    expect(failOnce).toBe(false);
+    // No clock advance: the request's own 30 s timeout cannot be what answers it.
+    expect(await Promise.race([reply, settle().then(() => "still waiting")])).toEqual({ kind: "skipped" });
+    expect(w.logs.some((line) => line.includes("follow-up wake") && line.includes("database is locked"))).toBe(true);
   });
 
   it("Retry on a failed activation after a restart, before any run, waits for the theme rather than finding nothing", async () => {

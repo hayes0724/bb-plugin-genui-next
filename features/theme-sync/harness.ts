@@ -207,6 +207,8 @@ export interface World {
   loseSignals: boolean;
   /** While above 0, the service's signal throws (and counts down): a publish that fails. */
   failSignals: number;
+  /** What the service logged (bb.log.warn in production). */
+  logs: string[];
   /** Claims the store saw (generation numbers in order). */
   sync: ThemeSync;
   start(): Promise<void>;
@@ -264,6 +266,7 @@ export function world(options: WorldOptions = {}): World {
   const bb = options.bb ?? new FakeBb();
   const store = openStore(db, clock.now);
   const signals: ChangeSignal[] = [];
+  const logs: string[] = [];
   let assets = options.assets ?? noAssets;
   const stageLog: string[] = [];
   if (options.stage === true) {
@@ -306,6 +309,7 @@ export function world(options: WorldOptions = {}): World {
     now: clock.now,
     timers: clock,
     fault: (point) => fault?.(point),
+    log: (message) => logs.push(message),
   });
   const w: World = {
     db,
@@ -314,6 +318,7 @@ export function world(options: WorldOptions = {}): World {
     bb,
     clock,
     signals,
+    logs,
     loseSignals: false,
     failSignals: 0,
     sync,
