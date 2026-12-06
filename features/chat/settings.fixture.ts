@@ -143,7 +143,7 @@ export const AGENT_SUMMARY_STEPS = '[data-detail-scroll="summary"] [data-timelin
 export const RUNNING_ICON = `${header(WORK_IDS.c2)} > span > span > [data-icon]`;
 export const DONE_ICON = `${header(WORK_IDS.c1)} > span > span > [data-icon]`;
 export const UNREAD_DIVIDER = '[data-timeline-window-key="divider:unread"]';
-export const UNREAD_HEADER = `${row(WORK_IDS.summary)} > div > div:first-child`;
+export const UNREAD_HEADER = `${header(WORK_IDS.summary)} > span`;
 export const AGENT_STEPS = '[data-timeline-row-list="nested"]';
 
 /** The code chip's inset hairline, as the rule draws it with the theme above. */

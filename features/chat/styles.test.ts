@@ -257,7 +257,10 @@ describe("the chat stylesheet", () => {
     const unread = ':root[data-gnx-chat~="unreadMarker"]';
     expect(ruleFor(`${unread} [data-gnx-chat-unread]`)[0]?.body).toMatch(/height: 0;\s*margin-bottom: -8px;\s*overflow: hidden;/);
     expect(ruleFor(`${unread} [data-gnx-chat-unread-step]`)[0]?.body).toMatch(/display: flex;/);
-    expect(ruleFor(`${unread} [data-gnx-chat-unread-step] > button`)[0]?.body).toMatch(/width: auto;\s*min-width: 0;/);
+    // The step's button keeps its full width: no rule reaches it.
+    const unreadRules = rules.filter((rule) => rule.selector.includes('~="unreadMarker"'));
+    expect(unreadRules.flatMap(selectors).filter((selector) => /button|width/.test(selector))).toEqual([]);
+    expect(unreadRules.filter((rule) => /(^|[;\s])(min-|max-)?width\s*:/.test(rule.body))).toEqual([]);
     const label = ruleFor(`${unread} [data-gnx-chat-unread-step]::after`)[0]!;
     expect(label.body).toMatch(/content: "New" \/ "";/);
     expect(label.body).toMatch(/color: var\(--timeline-accent\);/);

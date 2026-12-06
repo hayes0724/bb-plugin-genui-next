@@ -679,9 +679,11 @@ How it works:
   running, so they move together; BB's own animations are left alone, and
   under reduced motion nothing is touched.
 - **Unread marker.** When the row right after BB's unread divider is a step,
-  the divider gets `data-gnx-chat-unread` and the step's header
-  `data-gnx-chat-unread-step`; `unreadMarker` folds the divider away (it stays
-  in the accessibility tree) and prints "New" after the label. A message
+  the divider gets `data-gnx-chat-unread` and the span inside the step's
+  header that holds its icon and title `data-gnx-chat-unread-step`;
+  `unreadMarker` folds the divider away (it stays in the accessibility tree)
+  and prints "New" after the label, inside the header, whose button keeps its
+  full width. A message
   after the divider keeps BB's divider. Without `:has()`, the pair is
   re-checked only when a mutation touches a divider or the row next to one:
   a node added or removed right after a divider, a divider added or removed,

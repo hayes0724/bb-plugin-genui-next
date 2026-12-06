@@ -397,11 +397,13 @@ function markRunningParts(step: Element | null, shine: Element | null): void {
   if (shine !== null) setMark(shine, CHAT_SHINE_ATTRIBUTE, "");
 }
 
-/** Where "New" goes on a step: its header's row (the button's parent), or a file read's line. */
+/**
+ * Where "New" goes on a step: the span inside its header that holds the icon
+ * and title, a button's or a line step's. The button keeps its full width, and
+ * the span sits outside the element BB fades a finished button's content with.
+ */
 function unreadHeader(row: Element): Element | null {
-  const { step } = rowParts(row);
-  if (step === null) return null;
-  return step.tagName === "BUTTON" ? step.parentElement : step;
+  return rowParts(row).step?.firstElementChild ?? null;
 }
 
 /** Marks the work rows in `scope` (itself included); returns the rows that have just started running. */

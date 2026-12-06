@@ -325,9 +325,12 @@ ${pixels(ORBIT, false)};
 /* unreadMarker, from Beautiful UI's unread row: when the first new item is a
    step, "New" follows its label in BB's own unread colour and BB's divider
    line above it folds away. The divider keeps its place in the accessibility
-   tree, so "New" is not read twice. The step's button gives up its full width
-   so "New" sits after the label, outside the button, where a long label that
-   truncates cannot clip it. A message keeps BB's divider. */
+   tree, so "New" is not read twice. "New" sits inside the step's header, after
+   the span holding its icon and title, which shrinks first: a long label
+   truncates as BB truncates it, and "New" and the chevron keep their room. The
+   button keeps its full width, hover and focus, and "New" sits outside the
+   span BB fades a finished step's content with. A message keeps BB's
+   divider. */
 :root[data-gnx-chat~="unreadMarker"] [data-gnx-chat-unread] {
   height: 0;
   margin-bottom: -8px;
@@ -337,11 +340,6 @@ ${pixels(ORBIT, false)};
   display: flex;
   align-items: center;
   gap: 0.375rem;
-}
-:root[data-gnx-chat~="unreadMarker"] [data-gnx-chat-unread-step] > button {
-  width: auto;
-  min-width: 0;
-  flex: 0 1 auto;
 }
 :root[data-gnx-chat~="unreadMarker"] [data-gnx-chat-unread-step]::after {
   content: "New" / "";

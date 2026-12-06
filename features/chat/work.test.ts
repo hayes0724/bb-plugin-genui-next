@@ -642,32 +642,34 @@ describe("unread marker", () => {
   const C1 = workStep(WORK_IDS.c1, "Ran", "npm test", { icon: "Terminal" });
   const C2 = workStep(WORK_IDS.c2, "Ran", "npm run lint", { icon: "Terminal" });
   const ANSWER = message(IDS.answer, "All checks pass.");
-  /** What carries the marks: the divider's key, and the row and tag of the marked header. */
+  /** What carries the marks: the divider's key, and the row of the marked span and what holds it (a button or a line). */
   const unread = () => ({
     divider: [...document.querySelectorAll(`[${CHAT_UNREAD_ATTRIBUTE}]`)].map((element) => element.getAttribute("data-timeline-window-key")),
     header: [...document.querySelectorAll(`[${CHAT_UNREAD_STEP_ATTRIBUTE}]`)].map((element) => [
       element.closest("[data-timeline-row-id]")!.getAttribute("data-timeline-row-id"),
-      element.matches(".group\\/timeline-row") ? "header row" : element.tagName.toLowerCase(),
+      element.parentElement!.tagName === "BUTTON" ? "in button" : "in line",
     ]),
   });
   const none = { divider: [], header: [] };
-  const on = (id: string = WORK_IDS.c1) => ({ divider: ["divider:d"], header: [[id, "header row"]] });
+  const on = (id: string = WORK_IDS.c1) => ({ divider: ["divider:d"], header: [[id, "in button"]] });
 
-  it("marks the divider and the header row of the step after it, so \"New\" can sit beside the button", () => {
+  it("marks the divider and the span holding the icon and title in the next step's button, which keeps its full width", () => {
     document.body.innerHTML = timeline(`${ANSWER}${unreadDivider("d")}${C1}${C2}`);
     markers = createChatMarkers();
     markers.apply(settings());
     expect(unread()).toEqual(on());
-    // The header row holds the button; the step's body is its sibling, outside it.
-    const header = document.querySelector(`[${CHAT_UNREAD_STEP_ATTRIBUTE}]`)!;
-    expect([...header.children].map((child) => child.tagName)).toEqual(["BUTTON"]);
+    // "New" goes after the span with the icon and title, inside the button, and outside the span BB fades.
+    const span = document.querySelector(`[${CHAT_UNREAD_STEP_ATTRIBUTE}]`)!;
+    expect(span.firstElementChild!.querySelector(":scope > span[title]")).not.toBeNull();
+    expect(span.firstElementChild!.hasAttribute("data-gnx-chat-dim")).toBe(true);
+    expect(span.hasAttribute("data-gnx-chat-dim")).toBe(false);
   });
 
-  it("marks a file read's line, which is its own header", () => {
+  it("marks the same span in a file read's line, which has no button", () => {
     document.body.innerHTML = timeline(`${unreadDivider("d")}${readStep(WORK_IDS.read, "README.md")}`);
     markers = createChatMarkers();
     markers.apply(settings());
-    expect(unread()).toEqual({ divider: ["divider:d"], header: [[WORK_IDS.read, "div"]] });
+    expect(unread()).toEqual({ divider: ["divider:d"], header: [[WORK_IDS.read, "in line"]] });
   });
 
   it("leaves BB's divider before a message, and a lone divider at the end", () => {
@@ -705,10 +707,12 @@ describe("unread marker", () => {
     // The step's header is re-rendered: the new one is marked, the old is gone.
     const box = rowOf(WORK_IDS.c2).firstElementChild!;
     const old = box.firstElementChild!;
-    old.outerHTML = old.outerHTML.replace("npm run lint", "npm run lint --fix").replace(` ${CHAT_UNREAD_STEP_ATTRIBUTE}=""`, "");
+    const oldSpan = old.querySelector(`[${CHAT_UNREAD_STEP_ATTRIBUTE}]`)!;
+    old.outerHTML = old.outerHTML.replaceAll("npm run lint", "npm run lint --fix").replace(` ${CHAT_UNREAD_STEP_ATTRIBUTE}=""`, "");
     await nextFrame();
     expect(unread()).toEqual(on(WORK_IDS.c2));
-    expect(old.isConnected || old.hasAttribute(CHAT_UNREAD_STEP_ATTRIBUTE)).toBe(false);
+    expect(document.querySelector(`[${CHAT_UNREAD_STEP_ATTRIBUTE}]`)!.textContent).toContain("npm run lint --fix");
+    expect(oldSpan.isConnected || oldSpan.hasAttribute(CHAT_UNREAD_STEP_ATTRIBUTE)).toBe(false);
     // A reused row's id turns from a message into a step.
     rowOf(WORK_IDS.c2).remove();
     list.insertAdjacentHTML("beforeend", workStep(`${T}:assistant:reused`, "Ran", "ls", { icon: "Terminal" }));
@@ -730,7 +734,7 @@ describe("unread marker", () => {
     const old = document.querySelector(DIVIDER)!;
     document.body.innerHTML = timeline(`${C1}${unreadDivider("e")}${C2}`);
     await nextFrame();
-    expect(unread()).toEqual({ divider: ["divider:e"], header: [[WORK_IDS.c2, "header row"]] });
+    expect(unread()).toEqual({ divider: ["divider:e"], header: [[WORK_IDS.c2, "in button"]] });
     expect(old.isConnected).toBe(false);
     // A switch to a thread with nothing unread leaves no mark.
     document.body.innerHTML = timeline(`${C1}${C2}`);
