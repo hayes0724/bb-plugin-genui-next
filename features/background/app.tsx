@@ -2,100 +2,43 @@
 // snapshot over RPC and hands it to the framework-free backdrop controller.
 // Reads go out on mount, on a signal for a commit not yet shown, on reconnect
 // and on focus, and can answer in any order; an answer is shown only if it
-// is newer in commit order than the one shown (see ./order.ts).
+// is newer in commit order than the one shown (./order.ts). The reading is
+// the shared useSyncedRead, with its order at module scope.
 import { useEffect, useRef } from "react";
-import {
-  useRealtime,
-  useRealtimeConnectionState,
-  useRpc,
-  type PluginAppBuilder,
-} from "@get-bb/plugin-sdk/app";
+import { useRpc, type PluginAppBuilder } from "@get-bb/plugin-sdk/app";
+import { createSyncedSource, useSyncedRead } from "../shared/synced-read";
 import { createBackdrop } from "./backdrop";
 import { BackgroundEditor } from "./editor";
-import { BACKGROUND_CHANGED_CHANNEL } from "./model";
-import { createSnapshotOrder } from "./order";
+import { BACKGROUND_CHANGED_CHANNEL, type Snapshot } from "./model";
 import type { rpcContract } from "./server";
 
 /** A window focus refetches at most this often; realtime signals always do. */
 export const FOCUS_REFETCH_MS = 2000;
 
+/** One order and latest snapshot per window, shared by every mount. */
+const source = createSyncedSource<Snapshot>();
+
 export function BackgroundSync(): null {
   const rpc = useRpc<typeof rpcContract>();
-  const refetchRef = useRef<() => void>(() => {});
-  const isNewRef = useRef<(signal: unknown) => boolean>(() => true);
-  const connection = useRealtimeConnectionState();
-  const hasSnapshot = useRef(false);
-  const pending = useRef(false);
-  const retryOnFailure = useRef(false);
-  const hasConnected = useRef(false);
+  const backdrop = useRef<ReturnType<typeof createBackdrop> | null>(null);
 
+  // Declared before the read, so the backdrop exists when the first answer is applied.
   useEffect(() => {
-    const backdrop = createBackdrop();
-    const order = createSnapshotOrder();
-    let live = true;
-    let lastRequestAt = 0;
-    let inFlight = 0;
-    hasSnapshot.current = false;
-    pending.current = false;
-    const refetch = () => {
-      const { admit } = order.send();
-      inFlight += 1;
-      pending.current = true;
-      lastRequestAt = Date.now();
-      const settle = () => {
-        inFlight -= 1;
-        pending.current = inFlight > 0;
-      };
-      rpc.call("background.get").then(
-        (snapshot) => {
-          if (!live) return;
-          settle();
-          if (!admit(snapshot)) return;
-          retryOnFailure.current = false;
-          backdrop.apply(snapshot);
-          hasSnapshot.current = true;
-        },
-        () => {
-          if (!live) return;
-          settle();
-          if (retryOnFailure.current && !pending.current && !hasSnapshot.current) {
-            retryOnFailure.current = false;
-            refetch();
-          }
-        },
-      );
-    };
-    const onFocus = () => {
-      if (Date.now() - lastRequestAt >= FOCUS_REFETCH_MS) refetch();
-    };
-    refetchRef.current = refetch;
-    isNewRef.current = (signal) => order.isNew(signal);
-    window.addEventListener("focus", onFocus);
-    refetch();
+    const created = createBackdrop();
+    backdrop.current = created;
     return () => {
-      live = false;
-      refetchRef.current = () => {};
-      isNewRef.current = () => false;
-      window.removeEventListener("focus", onFocus);
-      backdrop.dispose();
+      backdrop.current = null;
+      created.dispose();
     };
-  }, [rpc]);
+  }, []);
 
-  useRealtime(BACKGROUND_CHANGED_CHANNEL, (signal) => {
-    if (isNewRef.current(signal)) refetchRef.current();
+  useSyncedRead({
+    source,
+    channel: BACKGROUND_CHANGED_CHANNEL,
+    read: () => rpc.call("background.get"),
+    apply: (snapshot) => backdrop.current?.apply(snapshot),
+    focusRefetchMs: FOCUS_REFETCH_MS,
   });
-
-  // Plugin signals are not replayed, so a reconnect reads the state again. The
-  // first connection uses the mount fetch, retrying it once if it fails.
-  useEffect(() => {
-    if (connection !== "connected") return;
-    if (hasConnected.current) refetchRef.current();
-    else if (!hasSnapshot.current) {
-      if (pending.current) retryOnFailure.current = true;
-      else refetchRef.current();
-    }
-    hasConnected.current = true;
-  }, [connection]);
 
   return null;
 }
