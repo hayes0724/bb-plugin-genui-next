@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import plugin from "../../server";
 import { effectiveStyle } from "../contract/surface";
 import { CHAT_CODE_ATTRIBUTE, CHAT_ROOT_ATTRIBUTE, CHAT_STYLE_ATTRIBUTE } from "./markers";
-import { INLINE_CODE, renderChat } from "./settings.fixture";
+import { BANNER_STACK, INLINE_CODE, SECOND_BANNER, renderChat } from "./settings.fixture";
 
 type Host = ReturnType<typeof createFakePluginHost>;
 const hosts: Host[] = [];
@@ -71,8 +71,18 @@ describe("chat overlay", () => {
     const mount = await renderChat(host);
     mounts.push(mount);
     await until(() => markedCount() === 1, "the inline code mark");
-    expect(document.documentElement.getAttribute(CHAT_ROOT_ATTRIBUTE)).toBe("codeChips");
+    expect(document.documentElement.getAttribute(CHAT_ROOT_ATTRIBUTE)).toBe("codeChips mergedBanners");
     expect(effectiveStyle(document.querySelector(INLINE_CODE)!, "box-shadow")).toBe("inset 0 0 0 1px gray");
+    // The merged banners: one card, a hairline between banners, none on the first.
+    expect(effectiveStyle(document.querySelector(BANNER_STACK)!, "gap")).toBe("0px");
+    expect(effectiveStyle(document.querySelector(SECOND_BANNER)!, "border-top-width")).toBe("1px");
+    expect(effectiveStyle(document.querySelector(SECOND_BANNER)!, "border-top-color")).toBe("gray");
+    expect(effectiveStyle(document.querySelector(`${BANNER_STACK} > section`)!, "border-top-width")).toBe("0px");
+
+    await cli(host, "set", "mergedBanners", "off");
+    await mount.update();
+    await until(() => document.querySelector("[data-gnx-chat-banners]") === null, "the banner mark to go");
+    expect(effectiveStyle(document.querySelector(SECOND_BANNER)!, "border-top-width")).toBe("medium");
 
     await cli(host, "set", "codeChips", "off");
     await mount.update();

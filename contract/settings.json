@@ -139,6 +139,19 @@
       "editor": "chat",
       "default": true,
       "cli": "bb genui-next chat set codeChips <value>"
+    },
+    {
+      "path": "chat.mergedBanners",
+      "owner": "chat",
+      "key": "mergedBanners",
+      "kind": "boolean",
+      "label": "Merged banners",
+      "hint": "The banners above the message box join into one card.",
+      "scope": "app",
+      "surface": "banner stack above the message box",
+      "editor": "chat",
+      "default": true,
+      "cli": "bb genui-next chat set mergedBanners <value>"
     }
   ],
   "assets": [

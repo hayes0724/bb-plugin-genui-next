@@ -429,6 +429,45 @@
     }
   },
   {
+    "path": "chat.mergedBanners",
+    "value": "true",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "mergedBanners": "true"
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.mergedBanners",
+    "value": 1,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "mergedBanners": 1
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.mergedBanners",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "mergedBanners": null
+        }
+      }
+    }
+  },
+  {
     "path": "genui.libraries",
     "value": [
       "core",

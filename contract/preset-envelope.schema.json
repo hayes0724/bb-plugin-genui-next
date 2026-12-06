@@ -124,6 +124,12 @@
                       "title": "Code chips",
                       "description": "Inline code in messages gets a hairline edge.",
                       "default": true
+                    },
+                    "mergedBanners": {
+                      "type": "boolean",
+                      "title": "Merged banners",
+                      "description": "The banners above the message box join into one card.",
+                      "default": true
                     }
                   }
                 },
