@@ -355,9 +355,14 @@ describe("overlapping loads of one package, over every order of their steps", ()
 
   it(`has ${orders.length} orders`, () => expect(orders.length).toBe(924));
 
-  it("each load sets at most once, only this package's T; a stored terminal receipt is its writer's", async () => {
-    const seen = { twoSetters: 0, superseded: 0, skipped: 0 };
-    for (const order of orders) {
+  // In chunks, so each test stays short on a loaded host; the last test checks what they reached together.
+  const CHUNK = 66;
+  const chunks = Array.from({ length: Math.ceil(orders.length / CHUNK) }, (_, index) => [index * CHUNK, orders.slice(index * CHUNK, (index + 1) * CHUNK)] as const);
+  const seen = { twoSetters: 0, superseded: 0, skipped: 0, orders: 0 };
+
+  it.each(chunks)("orders from %i: each load sets at most once, only this package's T; a stored terminal receipt is its writer's", async (_, chunk) => {
+    for (const order of chunk) {
+      seen.orders += 1;
       const server = new FakeServer();
       server.known.add(TARGET);
       const loads = [0, 1].map(() => new FakeLoad(server, { pluginId: PKG, alreadyOpen: true }));
@@ -401,7 +406,10 @@ describe("overlapping loads of one package, over every order of their steps", ()
         expect(final.attemptId, `order ${order.join("")}`).toBe(writerAttempt);
       }
     }
-    // The orders reach every branch: a skip, a lost reservation, and the narrow double set.
+  });
+
+  it("the orders reach every branch: a skip, a lost reservation, and the narrow double set", () => {
+    expect(seen.orders).toBe(924);
     expect(seen.skipped).toBeGreaterThan(0);
     expect(seen.superseded).toBeGreaterThan(0);
     expect(seen.twoSetters).toBeGreaterThan(0);
