@@ -43,6 +43,9 @@ function fakeServer(initial: Partial<Snapshot> = {}) {
     settings: { ...DEFAULT_SETTINGS },
     activeId: null,
     library: [],
+    revision: 1,
+    seq: 1,
+    epoch: "epoch-1",
     ...initial,
   };
   const copy = (): Snapshot => structuredClone(state);

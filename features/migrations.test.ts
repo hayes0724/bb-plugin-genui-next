@@ -518,9 +518,11 @@ describe("populated upgrade harness", () => {
       [`CREATE TRIGGER background_upload_reset AFTER INSERT ON background_upload
         BEGIN DELETE FROM background_upload_chunk; END`, /chunk/],
       // Erases the saved settings when an entry's name actually changes.
+      // background_state is only a copy, rewritten from the active revision on
+      // every commit, so the loss has to hit the revision to stick.
       [`CREATE TRIGGER background_media_upsert AFTER UPDATE OF name ON background_media WHEN NEW.name <> OLD.name
-        BEGIN INSERT INTO background_state (id, settings) VALUES (1, '{}')
-          ON CONFLICT (id) DO UPDATE SET settings = excluded.settings; END`, /settings/],
+        BEGIN UPDATE appearance_revision SET base = json_remove(base, '$."background.opacity"')
+          WHERE id = (SELECT revision_id FROM appearance_head); END`, /settings/],
       // Zeroes every entry of the renamed entry's kind.
       [`CREATE TRIGGER background_media_by_kind AFTER UPDATE OF name ON background_media
         BEGIN UPDATE background_media SET bytes = zeroblob(0) WHERE kind = NEW.kind; END`, /bytes/],

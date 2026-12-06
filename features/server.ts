@@ -7,6 +7,7 @@
 // a module that imports Node builtins: one file holding both arrays would pull
 // every feature's server code into dist/app.js and fail the build.
 import type { BbPluginApi, PluginCliCommand } from "@get-bb/plugin-sdk";
+import { registerAppearanceServer } from "./appearance/server";
 import { registerBackgroundServer } from "./background/server";
 
 /** What a feature's server registration hands back to `server.ts`. */
@@ -24,5 +25,6 @@ export type ServerFeature = (
 ) => ServerFeatureRegistration | Promise<ServerFeatureRegistration>;
 
 export const serverFeatures: readonly ServerFeature[] = [
+  registerAppearanceServer,
   registerBackgroundServer,
 ];

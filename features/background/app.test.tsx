@@ -26,6 +26,9 @@ function snapshot(id = A, opacity = 1): Snapshot {
         url: `/api/v1/plugins/genui-next/http/background/media?id=${id}`,
       },
     ],
+    revision: 1,
+    seq: 1,
+    epoch: "epoch-1",
   };
 }
 
