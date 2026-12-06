@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { presetAssets, settingsGroups } from "../settings";
 import { presetValidator } from "./contract";
-import { presetAnswerSchema, readPresetAnswer, type PresetReading } from "./envelope";
+import { presetAnswerSchema, readPresetAnswer, readPresetCall, type PresetReading } from "./envelope";
 
 const contract = { groups: settingsGroups, assets: presetAssets };
 const read = (answer: unknown, requested = "paper") => readPresetAnswer(contract, requested, answer);
@@ -221,5 +221,35 @@ describe("the caller's output schema", () => {
     for (const answer of [null, "ok", [], {}, v2(), { envelopeVersion: 1, themeId: "paper", status: "pending" }, { envelopeVersion: 1, status: "none" }]) {
       expect(presetAnswerSchema.safeParse(answer).success, JSON.stringify(answer)).toBe(false);
     }
+  });
+});
+
+describe("readPresetCall", () => {
+  it("reads what the call returns", async () => {
+    expect(await readPresetCall(contract, "paper", async () => ({ envelopeVersion: 1, themeId: "paper", status: "none" }))).toEqual({
+      status: "none",
+      themeId: "paper",
+    });
+  });
+
+  it("reads a call that fails (the supplier is not loaded, or did not answer) as supplier_unreachable", async () => {
+    const reading = await readPresetCall(contract, "paper", async () => {
+      throw new Error("plugin theme-paper is not loaded");
+    });
+    expect(reading).toEqual({
+      status: "unavailable",
+      themeId: "paper",
+      reason: "supplier_unreachable",
+      message: "plugin theme-paper is not loaded",
+    });
+  });
+
+  it("checks the requested id before calling", async () => {
+    let called = false;
+    const reading = await readPresetCall(contract, "plugin:x:paper", async () => {
+      called = true;
+      return null;
+    });
+    expect([reading.status, (reading as { reason?: string }).reason, called]).toEqual(["unavailable", "invalid_theme_id", false]);
   });
 });

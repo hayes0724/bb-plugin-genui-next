@@ -77,7 +77,9 @@ export type UnavailableReason =
   /** A known path holds a value its schema refuses. */
   | "invalid_preset"
   /** The theme answered unavailable itself; see supplierReason. */
-  | "supplier";
+  | "supplier"
+  /** The call failed: the supplier is not loaded, timed out or refused the call. */
+  | "supplier_unreachable";
 
 export type PresetReading =
   | {
@@ -150,6 +152,28 @@ export function readPresetAnswer(contract: PresetContract, requested: string, an
     if (error.supplierReason !== undefined) unavailable.supplierReason = error.supplierReason;
     return unavailable;
   }
+}
+
+/**
+ * Calls `preset.get` through `call` (bb.sdk.plugins.callRpc with
+ * presetAnswerSchema) and reads the answer. A failed call, such as a supplier
+ * that is not loaded, is `supplier_unreachable`: unlike `none` or the theme's
+ * own `unavailable`, it says nothing about the preset, so a caller retries it.
+ */
+export async function readPresetCall(
+  contract: PresetContract,
+  requested: string,
+  call: () => Promise<unknown>,
+): Promise<PresetReading> {
+  if (!isLocalThemeId(requested)) return readPresetAnswer(contract, requested, undefined);
+  let answer: unknown;
+  try {
+    answer = await call();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { status: "unavailable", themeId: requested, reason: "supplier_unreachable", message };
+  }
+  return readPresetAnswer(contract, requested, answer);
 }
 
 function readAnswer(contract: PresetContract, requested: string, answer: unknown): PresetReading {
