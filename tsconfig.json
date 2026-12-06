@@ -25,6 +25,9 @@
     "server.ts",
     "app.tsx",
     "shell.test.ts",
+    "vitest.config.ts",
+    "vitest.limits.ts",
+    "vitest.setup.ts",
     "features",
     "components",
     "lib"
