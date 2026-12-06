@@ -1,12 +1,13 @@
 // What the built plugin may contain. Reads dist/ as `npm run build` (bb's own
 // `bb plugin build .`) left it, so run it through `npm run build:scan`, which
-// builds first; `npm test` skips it.
+// builds first and sets GNX_BUILD_SCAN=1. `npm test` skips it; CI runs it
+// (ci.yml, "Build scan"), and on a BB host it goes through the load gate.
 //
 // - dist/chunks holds exactly the allowlisted chunks: the baseline build of
 //   main before the OpenUI packages emitted none; lang-core's ci-info is
 //   split out (`ci-info-*`), referenced by no script and not an entry chunk
-//   in the build manifest, so it is never loaded; and esbuild's
-//   shared runtime helper (`chunk-*`) is imported by app.js and that chunk.
+//   in the build manifest, so it is never loaded; and exactly one
+//   esbuild shared runtime helper (`chunk-*`), which app.js imports.
 // - No emitted JS contains `import(`.
 // - No browser file contains the telemetry or network markers below. The
 //   server bundle is held to the OpenUI-specific ones: undici's fetch, a
@@ -29,14 +30,18 @@ const files = (dir = DIST): string[] =>
 const read = (file: string) => readFileSync(join(DIST, file), "utf8");
 const isServer = (file: string) => file.startsWith("server.");
 
-describe.skipIf(process.env.GNX_BUILD_SCAN !== "1")("the built plugin", () => {
+describe.skipIf(process.env.GNX_BUILD_SCAN !== "1")("the built plugin (run with npm run build:scan)", () => {
   it("exists", () => {
     expect(existsSync(join(DIST, "app.js"))).toBe(true);
   });
 
-  it("emits only the allowlisted chunks, and nothing references the ci-info chunk", () => {
+  it("emits only the allowlisted chunks: one helper chunk app.js imports, and a ci-info chunk nothing references", () => {
     const chunks = files().filter((f) => f.startsWith("chunks/")).map((f) => f.slice("chunks/".length));
     for (const chunk of chunks) expect(CHUNKS.some((pattern) => pattern.test(chunk)), chunk).toBe(true);
+    // Exactly one shared helper chunk, and app.js imports it.
+    const helpers = chunks.filter((c) => c.startsWith("chunk-"));
+    expect(helpers).toHaveLength(1);
+    expect(read("app.js")).toContain(`chunks/${helpers[0]}`);
     const ciInfo = chunks.filter((c) => c.startsWith("ci-info-"));
     expect(ciInfo.length).toBeLessThanOrEqual(1);
     // The build manifest lists every chunk; only entry chunks are loaded with the app.
