@@ -23,14 +23,16 @@ export const INTEGRATION_TIMEOUT_MS = 30_000;
 export const ASYNC_UTIL_TIMEOUT_MS = 10_000;
 
 /**
- * The integration project. A test file belongs here when it meets either
- * criterion, directly or through a local module it imports;
- * features/test-limits.test.ts fails otherwise:
+ * The integration project. A test file belongs here when it meets one of these
+ * criteria, directly or through a local module it imports;
+ * features/test-limits.test.ts fails a file that meets 1 or 2 and is missing:
  *
  * 1. It imports the fake host, the app renderer or a plugin entry.
  * 2. It reads computed style through features/contract/surface.ts. jsdom's
  *    first getComputedStyle in a file costs about 0.6 s, and such files
  *    passed the unit limit alone but took over 5 s on a host at load 50.
+ * 3. It runs npm or the plugin build in a child process (the supply-chain
+ *    checks). Not detected by the test; listed by hand.
  *
  * The limit is set for the whole file, never per test.
  */
@@ -53,6 +55,7 @@ export const INTEGRATION_FILES: readonly string[] = [
   "features/theme-sync/server.test.ts",
   "features/theme-sync/signal-panels.test.tsx",
   "themes/fixtures/consumer.test.ts",
+  "scripts/supply-chain.test.ts",
 ];
 
 /** Each project's effective limit; the setup file fails any test that runs with another. */

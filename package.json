@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "setup": "npm ci && npm rebuild better-sqlite3 --ignore-scripts=false",
     "test": "vitest run",
     "build": "tsc --noEmit && bb plugin build .",
     "contract": "GNX_WRITE_CONTRACT=1 vitest run features/settings.test.tsx -t \"vendored contract\"",

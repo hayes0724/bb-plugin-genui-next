@@ -703,7 +703,7 @@ counts every hook in a live BB.
 ## Develop
 
 ```
-npm install
+npm run setup                     # npm ci, then the one allowed install script (better-sqlite3)
 npm test                          # vitest: shell, migrations, settings contract, server, download, backdrop, overlay, editor
 npm run build                     # tsc --noEmit && bb plugin build .
 npm run contract                  # regenerate contract/ after changing a settings descriptor
@@ -714,6 +714,27 @@ bb plugin dev                     # rebuild and reload on every save
 ```
 
 `dist/` is git-ignored; bb rebuilds it on install.
+
+### Installing dependencies
+
+Install with `npm run setup`, not `npm install` or `npm ci` alone. The
+committed `.npmrc` sets `ignore-scripts=true`, so no dependency's install
+script runs in this repository. Some publish telemetry or write outside the
+project from `postinstall`. `setup` runs `npm ci` and then rebuilds
+`better-sqlite3`, the only package whose script the tests need.
+`scripts/supply-chain.test.ts` fails when a lockfile entry with an install
+script is on neither its `REBUILT` nor its `BLOCKED` list, so a new one needs
+a decision. A package manager that ignores `.npmrc` (yarn classic), or an
+`--ignore-scripts=false` on the command line, would run those scripts; use
+npm. pnpm 10 and later does not run dependency scripts by default.
+
+With `ignore-scripts=true`, npm also skips the `pre*` and `post*` hooks of
+`npm test` and `npm run <script>` without saying so. The supply-chain test
+refuses script names starting with `pre` or `post`, so none can look as if
+it ran.
+
+To add a dependency, run `npm install <name>` as usual (scripts stay off),
+then `npm test`.
 
 `npm test` runs two vitest projects (`vitest.config.ts`). `integration` holds
 the test files listed in `vitest.limits.ts`: every one that imports the fake
@@ -733,7 +754,7 @@ project (`features/test-limits-runtime.ts`, used by it and by
 ### Continuous integration
 
 `.gitea/workflows/ci.yml` runs on every pull request and on pushes to `main`:
-`npm ci`, `npm test` and `npx tsc --noEmit` on the Node version pinned in
+`npm run setup`, `npm test` and `npx tsc --noEmit` on the Node version pinned in
 `.nvmrc`. It needs no bb CLI. `bb plugin build` and the live checks run on a BB
 host.
 
@@ -784,7 +805,7 @@ themes/fixtures/              test-only: two path-installable fixture theme pack
 features/migrations.ts        the one shared, append-only SQLite migration list
 features/migrations-harness.ts  test-only: frozen 0–5, append-only rules, populated upgrade fixture
 vitest.config.ts, vitest.limits.ts, vitest.setup.ts  test projects and their time limits
-.gitea/workflows/ci.yml       pull request checks: npm ci, npm test, tsc --noEmit
+.gitea/workflows/ci.yml       pull request checks: npm run setup, npm test, tsc --noEmit
 .nvmrc                        the Node version CI uses
 features/background/          the background feature (table above)
 features/chat/                the chat feature (table above)
