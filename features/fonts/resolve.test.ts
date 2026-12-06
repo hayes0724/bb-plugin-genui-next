@@ -50,7 +50,7 @@ const roles = (values: Partial<Record<"sans" | "mono" | "terminal", string | nul
 
 describe("resolveRoles", () => {
   it("answers bb for a role with no family", () => {
-    expect(resolveRoles(database(), { roles: roles({}), declared: null })).toEqual({
+    expect(resolveRoles(database(), { roles: roles({}), declared: null, pluginId: "genui-next" })).toEqual({
       sans: { kind: "bb" },
       mono: { kind: "bb" },
       terminal: { kind: "bb" },
@@ -59,7 +59,7 @@ describe("resolveRoles", () => {
 
   it("answers system for a family with no library face, declared when the theme named it a system family", () => {
     const declared: LibraryDeclaration = [{ family: "Georgia", system: true }];
-    expect(resolveRoles(database(), { roles: roles({ sans: "Georgia", mono: "Menlo" }), declared })).toMatchObject({
+    expect(resolveRoles(database(), { roles: roles({ sans: "Georgia", mono: "Menlo" }), declared, pluginId: "genui-next" })).toMatchObject({
       sans: { kind: "system", family: "Georgia", declared: true },
       mono: { kind: "system", family: "Menlo", declared: false },
     });
@@ -68,12 +68,12 @@ describe("resolveRoles", () => {
   it("answers the library faces of a family under one alias, matching the family as CSS does, without case", () => {
     const db = database();
     const content = add(db, { family: "JetBrains Mono", weight: "100 800", bytes: woff2(900, 1) });
-    const resolved = resolveRoles(db, { roles: roles({ mono: "jetbrains mono" }), declared: null });
+    const resolved = resolveRoles(db, { roles: roles({ mono: "jetbrains mono" }), declared: null, pluginId: "genui-next" });
     expect(resolved.mono).toEqual({
       kind: "library",
       family: "jetbrains mono",
       alias: faceSetAlias([{ content, weight: "100 800", style: "normal" }]),
-      faces: [{ content, weight: "100 800", style: "normal", format: "woff2" }],
+      faces: [{ content, url: `/api/v1/plugins/genui-next/http/fonts/file?content=${content}`, weight: "100 800", style: "normal", format: "woff2" }],
     });
   });
 
@@ -82,7 +82,7 @@ describe("resolveRoles", () => {
     const regular = add(db, { family: "Inter", weight: 400, bytes: ttf(600, 1) });
     const bold = add(db, { family: "Inter", weight: 700, bytes: ttf(600, 2) });
     const italic = add(db, { family: "Inter", weight: 400, style: "italic", bytes: ttf(600, 3) });
-    const resolved = resolveRoles(db, { roles: roles({ sans: "Inter" }), declared: null }).sans;
+    const resolved = resolveRoles(db, { roles: roles({ sans: "Inter" }), declared: null, pluginId: "genui-next" }).sans;
     if (resolved.kind !== "library") throw new Error(resolved.kind);
     expect(resolved.faces.map((face) => [face.weight, face.style, face.content])).toEqual([
       ["400", "normal", regular],
@@ -97,7 +97,7 @@ describe("resolveRoles", () => {
     // A static 100 would sort before the range by weight alone.
     const variable = add(db, { family: "Mono", weight: "100 900", bytes: woff2(500, 1) });
     const thin = add(db, { family: "Mono", weight: 100, bytes: woff2(500, 2) });
-    const resolved = resolveRoles(db, { roles: roles({ mono: "Mono" }), declared: null }).mono;
+    const resolved = resolveRoles(db, { roles: roles({ mono: "Mono" }), declared: null, pluginId: "genui-next" }).mono;
     if (resolved.kind !== "library") throw new Error(resolved.kind);
     expect(resolved.faces.map((face) => face.content)).toEqual([variable, thin]);
   });
@@ -105,13 +105,13 @@ describe("resolveRoles", () => {
   it("gives two roles naming one family the same alias", () => {
     const db = database();
     add(db, { family: "Fira Code", bytes: woff(500, 1) });
-    const resolved = resolveRoles(db, { roles: roles({ mono: "Fira Code", terminal: "Fira Code" }), declared: null });
+    const resolved = resolveRoles(db, { roles: roles({ mono: "Fira Code", terminal: "Fira Code" }), declared: null, pluginId: "genui-next" });
     expect(resolved.mono).toEqual(resolved.terminal);
   });
 
   describe("which face wins for one family, weight and style", () => {
     const winner = (db: Database.Database, declared: LibraryDeclaration | null) => {
-      const resolved = resolveRoles(db, { roles: roles({ sans: "Inter" }), declared }).sans;
+      const resolved = resolveRoles(db, { roles: roles({ sans: "Inter" }), declared, pluginId: "genui-next" }).sans;
       if (resolved.kind !== "library") throw new Error(resolved.kind);
       expect(resolved.faces).toHaveLength(1);
       return resolved.faces[0]!.content;

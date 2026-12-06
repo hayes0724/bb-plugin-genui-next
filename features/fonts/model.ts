@@ -100,6 +100,8 @@ export type LibraryDeclaration = NonNullable<z.infer<typeof libraryDeclarationSc
 /** One face of a role's set, as the overlay declares it. */
 export const roleFaceSchema = z.object({
   content: contentAddressSchema,
+  /** The font file route for this content. */
+  url: z.string(),
   weight: z.string(),
   style: z.enum(FONT_STYLES),
   format: z.enum(FONT_FORMATS),

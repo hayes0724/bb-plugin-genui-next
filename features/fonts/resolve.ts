@@ -25,7 +25,7 @@ import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { canonicalJson } from "../contract/digest";
 import type { FontFormat, FontStyle } from "./format";
-import { FONT_ROLES, type FontRole, type LibraryDeclaration, type RoleFace, type RoleResolution } from "./model";
+import { FONT_ROLES, fontFileUrl, type FontRole, type LibraryDeclaration, type RoleFace, type RoleResolution } from "./model";
 
 /** One face of a set, as the alias is derived from it. */
 export interface AliasFace {
@@ -77,7 +77,7 @@ function declarationOrder(x: RoleFace, y: RoleFace): number {
   );
 }
 
-function resolveFamily(db: Database.Database, family: string, declared: LibraryDeclaration | null): RoleResolution {
+function resolveFamily(db: Database.Database, family: string, declared: LibraryDeclaration | null, pluginId: string): RoleResolution {
   const candidates = db
     .prepare(
       `SELECT f.id, f.content_hash AS content, f.weight, f.style, file.format, f.origin, f.created_at AS createdAt
@@ -100,7 +100,15 @@ function resolveFamily(db: Database.Database, family: string, declared: LibraryD
     if (held === undefined || compare(face, held) < 0) chosen.set(key, face);
   }
   const faces = [...chosen.values()]
-    .map((face): RoleFace => ({ content: face.content as RoleFace["content"], weight: face.weight, style: face.style, format: face.format }))
+    .map(
+      (face): RoleFace => ({
+        content: face.content as RoleFace["content"],
+        url: fontFileUrl(pluginId, face.content),
+        weight: face.weight,
+        style: face.style,
+        format: face.format,
+      }),
+    )
     .sort(declarationOrder);
   return { kind: "library", family, alias: faceSetAlias(faces), faces };
 }
@@ -108,14 +116,14 @@ function resolveFamily(db: Database.Database, family: string, declared: LibraryD
 /** Each role's resolution. Call inside the read or write transaction whose view gave `roles` and `declared`. */
 export function resolveRoles(
   db: Database.Database,
-  input: { roles: Readonly<Record<FontRole, string | null>>; declared: LibraryDeclaration | null },
+  input: { roles: Readonly<Record<FontRole, string | null>>; declared: LibraryDeclaration | null; pluginId: string },
 ): Record<FontRole, RoleResolution> {
   const byFamily = new Map<string, RoleResolution>();
   const resolve = (family: string | null): RoleResolution => {
     if (family === null) return { kind: "bb" };
     const known = byFamily.get(family);
     if (known !== undefined) return known;
-    const resolution = resolveFamily(db, family, input.declared);
+    const resolution = resolveFamily(db, family, input.declared, input.pluginId);
     byFamily.set(family, resolution);
     return resolution;
   };
