@@ -148,6 +148,14 @@ function assetFiles(fixture: Fixture): string[] {
 describe.each(Object.entries(fixtures))("the %s fixture package", (_, fixture) => {
   const manifest = manifestOf(fixture);
 
+  it("has the manifest fields BB requires of a plugin", () => {
+    const bb = manifest.bb as unknown as Record<string, unknown>;
+    expect(pluginIdOf(manifest.name)).toMatch(/^theme-fixture-[a-z]+$/);
+    for (const field of ["name", "description", "server"]) expect(typeof bb[field], field).toBe("string");
+    expect(bb.branding, "branding").toMatchObject({ icon: expect.any(String) });
+    expect(readFileSync(packageFile(fixture, bb.server as string), "utf8")).toMatch(/presetServer\(/);
+  });
+
   it("declares two palettes, each with its CSS inside the package", () => {
     const ids = manifestThemeIds(manifest);
     expect(ids).toHaveLength(2);

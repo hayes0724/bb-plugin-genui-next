@@ -11,6 +11,7 @@
   "bb": {
     "name": "Fixture Dawn [Test]",
     "description": "A throwaway light theme for testing GenUI Next presets: a warm palette with a GenUI Next preset, and a plain variant without one.",
+    "branding": { "icon": "Sun" },
     "server": "./server.ts",
     "skills": [],
     "themes": [

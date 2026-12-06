@@ -11,6 +11,7 @@
   "bb": {
     "name": "Fixture Dusk [Test]",
     "description": "A throwaway dark theme for testing GenUI Next presets: a violet palette with a GenUI Next preset, and a variant whose preset is malformed.",
+    "branding": { "icon": "Moon" },
     "server": "./server.ts",
     "skills": [],
     "themes": [
