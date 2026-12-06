@@ -97,7 +97,11 @@ const rowOf = (path: string) => {
   if (row === null) throw new Error(`no row ${path}`);
   return row;
 };
-const cells = (path: string) => within(rowOf(path)).getAllByRole("cell").map((cell) => cell.textContent?.trim());
+/** Each cell's value, without the label a narrow panel shows beside it. */
+const cells = (path: string) =>
+  within(rowOf(path))
+    .getAllByRole("cell")
+    .map((cell) => (cell.querySelector("[data-gnx-value]") ?? cell).textContent?.trim());
 const inherits = (w: World) => w.calls.filter((call) => call.method === "theme.inherit").map((call) => call.input);
 
 /** Rain applied with glass 50% and code chips off, then glass edited to 20% and fit to contain. */
@@ -190,6 +194,72 @@ describe("Theme view: filters, search and groups", () => {
   });
 });
 
+describe("Theme view: narrow panels", () => {
+  it("each value carries its own label for a narrow panel, the actions follow the values, and a reset label truncates with its full name kept", async () => {
+    const w = await load();
+    w.publish(RAIN, { "background.glass": 0.5 });
+    w.edit({ "background.glass": 0.2 });
+    await render(w);
+    const view = document.querySelector("[data-gnx-theme-view]")!;
+    expect(view.className).toContain("@container");
+    const row = rowOf("background.glass");
+    const [name, theme, inUse, source, actions] = within(row).getAllByRole("cell");
+    expect(name!.textContent).toBe("Glass");
+    expect([theme, inUse, source].map((cell) => cell!.querySelector("[data-gnx-label]")?.textContent)).toEqual(["Theme value", "In use", "Source"]);
+    for (const cell of [theme, inUse, source]) expect(cell!.querySelector("[data-gnx-label]")!.className).toMatch(/(^| )hidden( |$)/);
+    expect(row.className).toContain("@max-[40rem]:flex-col");
+    expect(within(actions!).getAllByRole("button").map((button) => button.textContent)).toEqual(["Use 50%"]);
+    const reset = within(actions!).getByRole("button", { name: "Glass: use 50%, the theme value" });
+    expect(reset.querySelector(".truncate")?.textContent).toBe("Use 50%");
+    expect(reset.className).toContain("max-w-full");
+    for (const header of document.querySelectorAll("thead")) expect(header.className).toContain("@max-[40rem]:hidden");
+    expect(screen.getAllByRole("table").length).toBeGreaterThan(1);
+  });
+});
+
+describe("Theme view: group headings", () => {
+  it("each group title button holds a decorative chevron that turns with its expanded state", async () => {
+    const w = await edited();
+    await render(w);
+    const heading = document.querySelector<HTMLButtonElement>('[data-gnx-group="background"]')!;
+    const chevron = () => heading.querySelector("svg[data-gnx-chevron]")!;
+    expect(chevron().getAttribute("aria-hidden")).toBe("true");
+    expect(heading.getAttribute("aria-expanded")).toBe("true");
+    expect(chevron().getAttribute("class")).toContain("rotate-90");
+    expect(heading.textContent).toBe("Background");
+    fireEvent.click(heading);
+    expect(heading.getAttribute("aria-expanded")).toBe("false");
+    expect(chevron().getAttribute("class")).not.toContain("rotate-90");
+  });
+});
+
+describe("Theme view: problems in search", () => {
+  it("a dropped setting shows on an exact path search, under Needs attention without No settings match, and the empty state only when nothing shows", async () => {
+    const w = await load();
+    w.publish(RAIN, { "background.glass": 7, "background.fit": "cover" });
+    await render(w);
+    const problems = () => screen.queryByRole("list", { name: "Not applied from this theme" });
+    const empty = () => screen.queryByText("No settings match.");
+    const search = screen.getByRole("searchbox", { name: "Find a setting" });
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Show" }), { target: { value: "attention" } });
+    expect(problems()?.textContent).toContain("background.glass");
+    expect(empty()).toBeNull();
+
+    fireEvent.change(search, { target: { value: "background.glass" } });
+    expect(problems()?.textContent).toContain("background.glass");
+    expect(empty()).toBeNull();
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Show" }), { target: { value: "all" } });
+    expect(problems()?.textContent).toContain("background.glass");
+    expect(rowOf("background.glass")).toBeTruthy();
+
+    fireEvent.change(search, { target: { value: "nothing like this" } });
+    expect(problems()).toBeNull();
+    expect(empty()).not.toBeNull();
+  });
+});
+
 describe("Theme view: resets", () => {
   it("one setting: a checked inherit against the revision shown; the row then shows the theme's value", async () => {
     const w = await edited();
@@ -224,7 +294,7 @@ describe("Theme view: resets", () => {
     expect(cells("chat.codeChips").slice(2, 4)).toEqual(["On", "Your edit"]);
   });
 
-  it("Reset to theme lists every edit and reapplies; if the edits changed meanwhile it shows the new list instead", async () => {
+  it("Reset to theme names the palette, lists every edit and sends what was reviewed; if the edits changed meanwhile it shows the new list instead", async () => {
     const w = await edited();
     const reapplied: unknown[] = [];
     const rpc: Handlers = {
@@ -235,16 +305,159 @@ describe("Theme view: resets", () => {
       },
     };
     await render(w, rpc);
+    await screen.findByRole("heading", { name: "Rain" });
     fireEvent.click(screen.getByRole("button", { name: "Reset to theme…" }));
-    const dialog = screen.getByRole("dialog", { name: "Reset to theme?" });
+    const dialog = screen.getByRole("dialog", { name: "Reset to Rain?" });
     expect(within(dialog).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Glass: 20% → 50%", "Fit: Contain → Cover"]);
     w.edit({ "chat.codeChips": true });
-    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Reset to theme" })));
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Reset to Rain" })));
     expect(reapplied).toEqual([]);
     expect(within(dialog).getByText("Your edits changed since this opened. Check the list again.")).toBeTruthy();
     await waitFor(() => expect(within(dialog).getAllByRole("listitem")).toHaveLength(3));
-    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Reset to theme" })));
-    expect(reapplied).toEqual([null]);
+    const shown = await w.status();
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Reset to Rain" })));
+    expect(reapplied).toEqual([{ expected: { epoch: shown.epoch, revision: shown.revision, identity: RAIN, activationRev: shown.activationRev } }]);
+  });
+
+  it("A→B with the same edits: the dialog asks again naming the new palette, and nothing is sent", async () => {
+    const w = await edited();
+    const reapplied: unknown[] = [];
+    await render(w, { ...w.rpc, "theme.reapply": async (input) => (reapplied.push(input), { outcome: "published", status: await w.status() }) });
+    await screen.findByRole("heading", { name: "Rain" });
+    fireEvent.click(screen.getByRole("button", { name: "Reset to theme…" }));
+    const dialog = screen.getByRole("dialog", { name: "Reset to Rain?" });
+    w.publish(DUSK, { "background.glass": 0.5, "chat.codeChips": false });
+    w.edit({ "background.glass": 0.2, "background.fit": "contain" });
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Reset to Rain" })));
+    expect(reapplied).toEqual([]);
+    await screen.findByRole("dialog", { name: "Reset to Dusk?" });
+    expect(screen.getByText("The theme changed since this opened. Check the list again.")).toBeTruthy();
+  });
+
+  it("A→B with no edits on either: the dialog asks again naming the new palette, and nothing is sent", async () => {
+    const w = await load();
+    w.publish(RAIN, { "background.glass": 0.5 });
+    const reapplied: unknown[] = [];
+    await render(w, { ...w.rpc, "theme.reapply": async (input) => (reapplied.push(input), { outcome: "published", status: await w.status() }) });
+    await screen.findByRole("heading", { name: "Rain" });
+    fireEvent.click(screen.getByRole("button", { name: "Reset to theme…" }));
+    const dialog = screen.getByRole("dialog", { name: "Reset to Rain?" });
+    w.publish(DUSK, { "background.glass": 0.5 });
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Reset to Rain" })));
+    expect(reapplied).toEqual([]);
+    await screen.findByRole("dialog", { name: "Reset to Dusk?" });
+  });
+
+  it("A→B→A with no edits: the palette matches again but its activation does not, so the dialog asks again", async () => {
+    const w = await load();
+    w.publish(RAIN, { "background.glass": 0.5 });
+    const reapplied: unknown[] = [];
+    await render(w, { ...w.rpc, "theme.reapply": async (input) => (reapplied.push(input), { outcome: "published", status: await w.status() }) });
+    await screen.findByRole("heading", { name: "Rain" });
+    fireEvent.click(screen.getByRole("button", { name: "Reset to theme…" }));
+    const dialog = screen.getByRole("dialog", { name: "Reset to Rain?" });
+    w.publish(DUSK, { "background.glass": 0.5 });
+    w.publish(RAIN, { "background.glass": 0.5 });
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Reset to Rain" })));
+    expect(reapplied).toEqual([]);
+    expect(screen.getByText("The theme changed since this opened. Check the list again.")).toBeTruthy();
+  });
+
+  it("another palette claimed but not yet applied: nothing is sent", async () => {
+    const w = await edited();
+    const reapplied: unknown[] = [];
+    await render(w, { ...w.rpc, "theme.reapply": async (input) => (reapplied.push(input), { outcome: "published", status: await w.status() }) });
+    await screen.findByRole("heading", { name: "Rain" });
+    fireEvent.click(screen.getByRole("button", { name: "Reset to theme…" }));
+    const dialog = screen.getByRole("dialog", { name: "Reset to Rain?" });
+    w.store.claim(DUSK);
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Reset to Rain" })));
+    expect(reapplied).toEqual([]);
+  });
+
+  it("a change the re-read missed: the server refuses the reviewed basis and the dialog asks again with what is in use now", async () => {
+    const w = await edited();
+    let stale: unknown = null;
+    const rpc: Handlers = {
+      ...w.rpc,
+      // The confirm's re-read answers from before the switch, as a read racing a commit can.
+      "theme.status": async (input) => stale ?? w.rpc["theme.status"]!(input),
+    };
+    await render(w, rpc);
+    await screen.findByRole("heading", { name: "Rain" });
+    fireEvent.click(screen.getByRole("button", { name: "Reset to theme…" }));
+    const dialog = screen.getByRole("dialog", { name: "Reset to Rain?" });
+    stale = await w.status();
+    w.publish(DUSK, { "background.glass": 0.5, "chat.codeChips": false });
+    w.edit({ "background.glass": 0.2, "background.fit": "contain" });
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Reset to Rain" })));
+    stale = null;
+    const sent = w.calls.filter((call) => call.method === "theme.reapply");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.input).toMatchObject({ expected: { identity: RAIN } });
+    expect((await w.status()).leaves["background.glass"]).toMatchObject({ value: 0.2, source: "edit" });
+    await screen.findByRole("dialog", { name: "Reset to Dusk?" });
+    expect(screen.getByText("The theme changed since this opened. Check the list again.")).toBeTruthy();
+  });
+
+  describe("while Confirm re-reads the status", () => {
+    async function held() {
+      const w = await edited();
+      const reapplied: unknown[] = [];
+      let release: (() => void) | null = null;
+      const rpc: Handlers = {
+        ...w.rpc,
+        "theme.status": async (input) => {
+          if (release === null && hold) await new Promise<void>((resolve) => (release = resolve));
+          return w.rpc["theme.status"]!(input);
+        },
+        "theme.reapply": async (input) => (reapplied.push(input), { outcome: "published", status: await w.status() }),
+      };
+      let hold = false;
+      await render(w, rpc);
+      await screen.findByRole("heading", { name: "Rain" });
+      const opener = screen.getByRole("button", { name: "Reset to theme…" });
+      opener.focus();
+      fireEvent.click(opener);
+      const dialog = screen.getByRole("dialog", { name: "Reset to Rain?" });
+      hold = true;
+      const confirm = within(dialog).getByRole("button", { name: "Reset to Rain" });
+      return { w, reapplied, dialog, confirm, opener, release: async () => act(async () => release?.()) };
+    }
+
+    it("Cancel: the dialog closes, focus returns, and no reset is sent once the read answers", async () => {
+      const { reapplied, dialog, confirm, opener, release } = await held();
+      await act(async () => fireEvent.click(confirm));
+      expect((confirm as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.activeElement).toBe(opener);
+      await release();
+      await act(async () => {});
+      expect(reapplied).toEqual([]);
+    });
+
+    it("Escape: the dialog closes and no reset is sent once the read answers", async () => {
+      const { reapplied, dialog, confirm, release } = await held();
+      await act(async () => fireEvent.click(confirm));
+      fireEvent.keyDown(dialog, { key: "Escape" });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await release();
+      await act(async () => {});
+      expect(reapplied).toEqual([]);
+    });
+
+    it("a double click sends one reset", async () => {
+      const { reapplied, confirm, release } = await held();
+      await act(async () => {
+        fireEvent.click(confirm);
+        fireEvent.click(confirm);
+      });
+      await release();
+      await waitFor(() => expect(reapplied).toHaveLength(1));
+      await act(async () => {});
+      expect(reapplied).toHaveLength(1);
+    });
   });
 
   it("a stale reset offers Keep current and Apply mine; Apply mine sends it again against the current revision", async () => {

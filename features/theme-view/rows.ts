@@ -321,6 +321,17 @@ export function filterGroups(model: ThemeModel, filter: Filter, query: string): 
     .filter((group) => group.rows.length > 0);
 }
 
+/**
+ * The theme's problems (unsupported and dropped settings) shown under a filter
+ * and search: under All and Needs attention, those whose path or message holds
+ * the search, so an exact path finds its problem.
+ */
+export function filterProblems(model: ThemeModel, filter: Filter, query: string): ThemeModel["problems"] {
+  if (filter !== "all" && filter !== "attention") return [];
+  const needle = query.trim().toLowerCase();
+  return model.problems.filter((problem) => needle === "" || [problem.path, problem.message].some((text) => text.toLowerCase().includes(needle)));
+}
+
 // ---- Resets ---------------------------------------------------------------------
 
 export type ResetScope = { kind: "row"; path: string } | { kind: "group"; owner: string } | { kind: "all" };

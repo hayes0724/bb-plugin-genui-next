@@ -627,21 +627,40 @@ width the area has.
   it), the value in use and where that comes from: your edit, the theme, your
   setting, the default or a fallback. A fallback row's details show what was
   requested, what is in use and why. The colour row links to BB Appearance,
-  which owns the palette; the view never writes it.
+  which owns the palette; the view never writes it. Below 40rem of the
+  view's own width (a narrow window, 200% zoom, BB's rail open: a container
+  query, apart from the tab/picker switch) each setting stacks: its name,
+  its values with their labels, then its actions on a line of their own.
+- **Problems.** Settings the theme sent that this version does not support,
+  or that it dropped as invalid, are listed under All and Needs attention,
+  and search finds them by path or message. "No settings match" shows only
+  when neither a row nor a problem does.
 - **Resets.** Use theme value (one row), a group's Use theme values (its
   edits only; personal choices stay) and, without a preset, a group's reset
   to defaults are `theme.inherit` writes checked against the revision on
   screen. A setting changed elsewhere since is refused, and the view offers
-  Keep current or Apply mine. Reset to theme is `theme reapply`; it re-reads
-  the status first and asks again if the edits it would clear have changed.
-  A failed reset puts the confirmed value back and says why.
+  Keep current or Apply mine. Reset to theme names the palette and is
+  `theme.reapply` with `expected`: the epoch, revision, palette and
+  activation its confirmation showed. Confirm re-reads the status first
+  (Confirm is disabled meanwhile, and Cancel or Escape then sends nothing)
+  and asks again if the palette or the edits it would clear have changed.
+  The server refuses a reset whose basis moved after that, as a `conflict`
+  like `theme.inherit`'s: `epoch`; `activation` when the head claims another
+  palette, the edits were retired since (a switch, a return, another reset)
+  or the theme was published, failed or folded since; `leaf` for a themed
+  setting written since. The view then asks again. An edit written after the
+  reviewed revision while the reset runs is kept. The CLI's `theme reapply`
+  sends no basis. A failed reset puts the confirmed value back and says why.
 - **Focus.** A reset that takes its row out of the current filter moves focus
   to the next row shown, else the previous, else the filter. Edit opens the
   owning view at the setting's control; Back to Theme restores the filter,
   the open groups and the row.
 - **Preview.** The samples use BB's colour variables and the settings in use.
   The mode switch puts BB's `light` or `dark` class on the sample alone, so
-  the theme's palette for that mode shows there and nothing is saved.
+  the theme's palette for that mode shows there and nothing is saved. That
+  needs the theme to declare both blocks, as the theme template requires; a
+  palette with its colours only on `:root` previews BB's default light
+  colours under Light on a dark page.
 
 ## The chat feature
 
@@ -974,6 +993,7 @@ against a disposable BB instance, never one people are using.
 | `policy.js` | `path` | The play policy in real Chromium. Reduced motion is real. Focus and blur are real only when Chromium actually unfocuses the page; a lone headless page usually stays focused, so the probe then simulates blur and reports `focusSignal: "simulated"`. The hidden state is always simulated (headless Chrome cannot hide itself). Puts `pauseOnBlur` back. |
 | `perf.js` | `phase` (`typing`, `scrolling`), `path`, `timeoutMs` | A V8 CPU profile over real typing or scrolling, attributed to the plugin bundle by content, with a positive control. Fails when a run of plugin code exceeds `maxPluginRunMs` (50). Puts `opacity` back. |
 | `fence.js` | `path` (a thread whose reply holds the two fences in its header), `quietMs`, `timeoutMs` | A hand-written `openui-lang` card fence renders inside the message as the core card, with only the allowed elements and attributes; a fence naming an unknown component stays BB's source with its note. From the poll that first sees the card, `quietMs` of the page's requests: any request other than the host daemon's status poll fails it (data and blob URLs included). WebSocket frames and WebRTC UDP are the runner's to guard. |
+| `theme-view.js` | `phase` (`wide`, `keyboard`, `edit-return`, `preview`, `narrow`, `rows-<width>`, `reset`, `restore`), `path` (the plugin's settings page), `timeoutMs` | The settings area and its Theme view on one page, a phase at a time: Theme first with one Tab stop, arrows, Home and End; Edit opening the owner at the control and Back to Theme restoring filter and row; the preview's mode on the sample only; exactly one navigation control and unclipped tabs from 1400 down to 420 px, with every view reachable from the picker; at a given width (700 is 1400 at 200% zoom), every row's actions inside the row and clear of its values, stacked under labelled values below 40rem of view width, with no sideways scroll (the Glass row is given Details and a long reset label in the DOM, which a plain palette lacks); a checked reset moving focus to the filter. `wide` seeds background glass and `restore` puts it back (the seed must last across phases for their screenshots), so a runner runs `restore` last whatever failed. |
 | `chat.js` | see its header | For the upcoming chat feature: the count of every BB hook it relies on, its markers and root attributes, surface opacity and worst-case contrast, and with `TIMING = 1` thread-switch time. |
 
 A runner supplies the fixtures: playable media as the active background, a

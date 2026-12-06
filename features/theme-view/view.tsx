@@ -6,9 +6,12 @@
 // Every reset is a checked `theme.inherit` against the revision on screen: a
 // setting changed elsewhere since is refused, and the row offers Keep current
 // or Apply mine. While a reset is out its rows show the value it reveals; a
-// failure restores the confirmed value and says why. Reset to theme is
-// `theme.reapply`, which has no basis, so it first re-reads the status and
-// asks again when the edits it would clear have changed.
+// failure restores the confirmed value and says why. Reset to theme names the
+// palette and is `theme.reapply` against what its confirmation showed (epoch,
+// revision, palette and activation): Confirm first re-reads the status and
+// asks again when the palette or the edits it would clear have changed, and
+// the server refuses the reset when the head moved after the re-read, which
+// asks again too. A dialog closed while its re-read is out sends nothing.
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useBbNavigate, useRealtime, useRealtimeConnectionState, useRpc, useSdk } from "@get-bb/plugin-sdk/app";
 import { Button } from "../../components/ui/button";
@@ -17,10 +20,10 @@ import type { BasisInput, Conflict } from "../appearance/model";
 import { FEATURE_CHANNELS } from "../appearance/signal";
 import { createSnapshotOrder } from "../background/order";
 import { useShell, type ThemeMemory } from "../shell/context";
-import type { ThemeStatus } from "../theme-sync/model";
+import type { ReviewedThemeInput, ThemeStatus } from "../theme-sync/model";
 import type { rpcContract } from "../theme-sync/server";
 import { Preview } from "./preview";
-import { buildModel, FILTERS, filterGroups, focusAfter, headerOf, resetPlan, type Filter, type ResetPlan, type Row, type ThemeModel } from "./rows";
+import { buildModel, FILTERS, filterGroups, filterProblems, focusAfter, headerOf, resetPlan, type Filter, type ResetPlan, type Row, type ThemeModel } from "./rows";
 
 const APPEARANCE = { section: "appearance" } as const;
 
@@ -66,11 +69,19 @@ type Origin = { kind: "row"; path: string; before: string[] } | { kind: "group";
 type PendingFocus = { kind: "row"; path: string; before: string[] } | { kind: "selector"; selector: string } | { kind: "restore"; memory: ThemeMemory };
 
 interface Dialog {
+  /** Each opened dialog's own; a re-read acts only if its dialog is still the one open. */
+  id: number;
   plan: ResetPlan;
   basis: BasisInput;
+  /** Reset to theme: what the confirmation shows, sent as the reapply's `expected`. */
+  reviewed: ReviewedThemeInput | null;
+  /** The palette's display name, in the title and the confirm button. */
+  palette: string;
   scope: Origin;
   opener: HTMLElement | null;
-  changed: boolean;
+  changed: null | "theme" | "edits";
+  /** Confirm's re-read is out: Confirm is disabled. */
+  checking: boolean;
 }
 
 const visiblePaths = (model: ThemeModel, filter: Filter, query: string, isOpen: (owner: string, byDefault: boolean) => boolean) =>
@@ -102,6 +113,13 @@ export function ThemeView() {
   const root = useRef<HTMLDivElement>(null);
   const filterRef = useRef<HTMLSelectElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const dialogSeq = useRef(0);
+  /** The open dialog's id, or null; read after an await, where state would be stale. */
+  const openDialogId = useRef<number | null>(null);
+  const present = useCallback((next: Dialog | null) => {
+    openDialogId.current = next?.id ?? null;
+    setDialog(next);
+  }, []);
 
   const show = useCallback((next: ThemeStatus, admit: (stamp: ThemeStatus) => boolean) => {
     if (!live.current || !admit(next)) return false;
@@ -224,9 +242,11 @@ export function ThemeView() {
     if (target.kind === "restore") shell?.restored();
   }, [model, order_, focusRow, shell]);
 
+  const dialogId = dialog?.id ?? null;
+  const dialogPlan = dialog?.plan ?? null;
   useEffect(() => {
-    if (dialog !== null) dialogRef.current?.focus();
-  }, [dialog?.plan, dialog]);
+    if (dialogId !== null) dialogRef.current?.focus();
+  }, [dialogId, dialogPlan]);
 
   // ---- Writes -----------------------------------------------------------------
 
@@ -271,46 +291,89 @@ export function ThemeView() {
   );
 
   const basisOf = (shown: ThemeStatus): BasisInput => ({ epoch: shown.epoch, revision: shown.revision });
+  const reviewedOf = (shown: ThemeStatus): ReviewedThemeInput | null =>
+    shown.identity === null ? null : { epoch: shown.epoch, revision: shown.revision, identity: shown.identity, activationRev: shown.activationRev };
+  const paletteOf = (shown: ThemeStatus) => headerOf(shown, shown.themeId === null ? null : (names[shown.themeId] ?? null)).title;
 
   const resetRow = (row: Row) => {
     if (status === null || pending.has(row.path)) return;
     inherit([row], basisOf(status), { kind: "row", path: row.path, before: order_ });
   };
 
+  const dialogFor = (shown: ThemeStatus, scope: Origin, opener: HTMLElement | null, changed: Dialog["changed"]): Dialog => {
+    dialogSeq.current += 1;
+    return {
+      id: dialogSeq.current,
+      plan: resetPlan(buildModel(shown), scope.kind === "group" ? { kind: "group", owner: scope.owner } : { kind: "all" }),
+      basis: basisOf(shown),
+      reviewed: reviewedOf(shown),
+      palette: paletteOf(shown),
+      scope,
+      opener,
+      changed,
+      checking: false,
+    };
+  };
+
   const openDialog = (scope: Origin, opener: HTMLElement) => {
-    if (status === null || model === null) return;
-    const plan = resetPlan(model, scope.kind === "group" ? { kind: "group", owner: scope.owner } : { kind: "all" });
-    setDialog({ plan, basis: basisOf(status), scope, opener, changed: false });
+    if (status === null) return;
+    present(dialogFor(status, scope, opener, null));
   };
 
   const closeDialog = (focusOpener: boolean) => {
     const opener = dialog?.opener ?? null;
-    setDialog(null);
+    present(null);
     if (focusOpener) opener?.focus();
   };
 
+  /** Reset to theme again, after the head moved: the new list, or a notice when there is no theme to reset to. */
+  const askAgain = (fresh: ThemeStatus, from: Dialog, changed: "theme" | "edits") => {
+    if (!buildModel(fresh).canResetToTheme) {
+      present(null);
+      setNotice({ kind: "info", text: "Nothing was reset: the theme changed." });
+      return;
+    }
+    present(dialogFor(fresh, from.scope, from.opener, changed));
+  };
+
   const confirm = async () => {
-    if (dialog === null) return;
+    if (dialog === null || openDialogId.current !== dialog.id) return;
     if (dialog.plan.action === "inherit") {
-      setDialog(null);
+      present(null);
       inherit(dialog.plan.rows, dialog.basis, dialog.scope);
       return;
     }
-    // Reset to theme has no basis of its own: check the edits it clears are still the ones listed.
+    // Confirm is disabled until the re-read answers. After it, only the dialog
+    // still open acts: Cancel or Escape meanwhile closes it and nothing is
+    // sent; a second confirm that slipped through finds this one answered.
+    const asked = dialog;
+    setDialog({ ...asked, checking: true });
     const fresh = await read();
-    if (!live.current || fresh === null) return;
-    const now = resetPlan(buildModel(fresh), { kind: "all" });
-    const same = (plan: ResetPlan) => plan.rows.map((row) => `${row.path}=${row.inUse}`).join("\n");
-    if (same(now) !== same(dialog.plan)) {
-      setDialog({ ...dialog, plan: now, basis: basisOf(fresh), changed: true });
+    if (!live.current || openDialogId.current !== asked.id) return;
+    if (fresh === null) {
+      present(asked);
       return;
     }
-    setDialog(null);
+    const reviewed = reviewedOf(fresh);
+    const samePalette =
+      reviewed !== null &&
+      asked.reviewed !== null &&
+      reviewed.epoch === asked.reviewed.epoch &&
+      reviewed.identity === asked.reviewed.identity &&
+      reviewed.activationRev === asked.reviewed.activationRev;
+    const listed = (plan: ResetPlan) => plan.rows.map((row) => `${row.path}=${row.inUse}→${row.reset?.revealed ?? row.themeValue}`).join("\n");
+    if (!samePalette) return askAgain(fresh, asked, "theme");
+    if (listed(resetPlan(buildModel(fresh), { kind: "all" })) !== listed(asked.plan)) return askAgain(fresh, asked, "edits");
+    present(null);
     const ticket = order.current.send();
-    rpc.call("theme.reapply", null).then(
+    rpc.call("theme.reapply", { expected: asked.reviewed! }).then(
       (reply) => {
         if (!live.current) return;
         show(reply.status, ticket.admit);
+        if (reply.outcome === "conflict") {
+          askAgain(reply.status, asked, reply.conflict?.reason === "leaf" ? "edits" : "theme");
+          return;
+        }
         setNotice(reply.outcome === "published" || reply.outcome === "unchanged" ? null : { kind: "info", text: reply.message ?? `Reset to theme: ${reply.outcome}.` });
         pendingFocus.current = { kind: "selector", selector: "[data-gnx-reset-all]" };
       },
@@ -369,10 +432,10 @@ export function ThemeView() {
   const groups = filterGroups(model, filter, query);
   const views = new Map((shell?.views ?? []).map((view) => [view.id, view]));
   const showColours = filter === "all" && (query.trim() === "" || "colours".includes(query.trim().toLowerCase()));
-  const showProblems = (filter === "all" || filter === "attention") && query.trim() === "" && model.problems.length > 0;
+  const problems = filterProblems(model, filter, query);
 
   return (
-    <div ref={root} className="flex flex-col gap-4">
+    <div ref={root} data-gnx-theme-view="" className="@container flex flex-col gap-4">
       {signals}
       <header className="flex flex-col gap-1">
         <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
@@ -453,43 +516,43 @@ export function ThemeView() {
         />
       )}
 
-      {showProblems ? (
+      {problems.length > 0 ? (
         <ul aria-label="Not applied from this theme" className="flex flex-col gap-1 text-sm text-destructive">
-          {model.problems.map((problem) => (
+          {problems.map((problem) => (
             <li key={problem.path}>{`${problem.path} · ${problem.message}`}</li>
           ))}
         </ul>
       ) : null}
 
-      <table className="w-full table-fixed text-left text-sm">
+      <table role="table" className={TABLE}>
         <Columns />
-        <thead className="text-xs text-muted-foreground">
-          <tr>
-            <th scope="col" className="py-1 font-normal">Setting</th>
-            <th scope="col" className="py-1 font-normal">Theme value</th>
-            <th scope="col" className="py-1 font-normal">In use</th>
-            <th scope="col" className="py-1 font-normal">Source</th>
-            <th scope="col" className="py-1 font-normal">
+        <thead role="rowgroup" className={`text-xs text-muted-foreground ${NARROW_HIDDEN}`}>
+          <tr role="row">
+            <th role="columnheader" scope="col" className="py-1 font-normal">Setting</th>
+            <th role="columnheader" scope="col" className="py-1 font-normal">Theme value</th>
+            <th role="columnheader" scope="col" className="py-1 font-normal">In use</th>
+            <th role="columnheader" scope="col" className="py-1 font-normal">Source</th>
+            <th role="columnheader" scope="col" className="py-1 font-normal">
               <span className="sr-only">Actions</span>
             </th>
           </tr>
         </thead>
         {showColours ? (
-          <tbody>
-            <tr data-gnx-row="colours" tabIndex={-1} className="border-t border-border/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
-              <td className="py-2 text-foreground">Colours</td>
-              <td className="py-2 text-foreground">{header.title}</td>
-              <td className="py-2 text-foreground">{header.title}</td>
-              <td className="py-2">
+          <tbody role="rowgroup" className={BODY}>
+            <tr role="row" data-gnx-row="colours" tabIndex={-1} className={ROW}>
+              <td role="cell" className={NAME_CELL}>Colours</td>
+              <ValueCell label="Theme value" className="text-foreground">{header.title}</ValueCell>
+              <ValueCell label="In use" className="text-foreground">{header.title}</ValueCell>
+              <ValueCell label="Source">
                 <AppearanceLink>BB Appearance</AppearanceLink>
-              </td>
-              <td className="py-2" />
+              </ValueCell>
+              <td role="cell" className={ACTION_CELL} />
             </tr>
           </tbody>
         ) : null}
       </table>
 
-      {groups.length === 0 && !showColours ? <p className="text-sm text-muted-foreground">No settings match.</p> : null}
+      {groups.length === 0 && !showColours && problems.length === 0 ? <p className="text-sm text-muted-foreground">No settings match.</p> : null}
 
       {groups.map((group) => {
         const expanded = isOpen(group.owner, group.open);
@@ -506,8 +569,9 @@ export function ThemeView() {
                   aria-expanded={expanded}
                   aria-controls={tableId}
                   onClick={() => toggle(group.owner, expanded)}
-                  className="rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  className="inline-flex items-center gap-1 rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                 >
+                  <Chevron open={expanded} />
                   {group.title}
                 </button>
               </h4>
@@ -519,18 +583,18 @@ export function ThemeView() {
               ) : null}
             </div>
             {expanded ? (
-              <table id={tableId} className="w-full table-fixed text-left text-sm">
+              <table role="table" id={tableId} aria-label={group.title} className={TABLE}>
                 <Columns />
-                <thead className="sr-only">
-                  <tr>
-                    <th scope="col">Setting</th>
-                    <th scope="col">Theme value</th>
-                    <th scope="col">In use</th>
-                    <th scope="col">Source</th>
-                    <th scope="col">Actions</th>
+                <thead role="rowgroup" className={`sr-only ${NARROW_HIDDEN}`}>
+                  <tr role="row">
+                    <th role="columnheader" scope="col">Setting</th>
+                    <th role="columnheader" scope="col">Theme value</th>
+                    <th role="columnheader" scope="col">In use</th>
+                    <th role="columnheader" scope="col">Source</th>
+                    <th role="columnheader" scope="col">Actions</th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody role="rowgroup" className={BODY}>
                   {group.rows.map((row) => (
                     <SettingRow
                       key={row.path}
@@ -560,6 +624,53 @@ export function ThemeView() {
 
       <Preview values={Object.fromEntries(Object.entries(status.leaves).map(([path, leaf]) => [path, leaf.value]))} />
     </div>
+  );
+}
+
+/** A disclosure chevron: right when closed, down when open. Decorative; the button's aria-expanded says the state. */
+function Chevron({ open }: { open: boolean }) {
+  return (
+    <svg
+      data-gnx-chevron=""
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={`size-3.5 shrink-0 text-muted-foreground motion-safe:transition-transform${open ? " rotate-90" : ""}`}
+    >
+      <path d="m9 18 6-6-6-6" />
+    </svg>
+  );
+}
+
+// The settings tables reflow by the Theme view's own width (a container query,
+// so a narrow window, 200% zoom and BB's rail all count, apart from the shell's
+// tab/picker switch): below 40rem each setting is its name, then its values
+// with their labels, then its actions on a line of their own. Explicit roles
+// keep the table semantics while the display changes.
+const TABLE = "w-full table-fixed text-left text-sm @max-[40rem]:block";
+const BODY = "@max-[40rem]:block";
+const NARROW_HIDDEN = "@max-[40rem]:hidden";
+const ROW =
+  "border-t border-border/60 align-top focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring @max-[40rem]:flex @max-[40rem]:flex-col @max-[40rem]:gap-1 @max-[40rem]:py-2";
+const DETAILS_ROW = "@max-[40rem]:block";
+const NAME_CELL = "py-2 pr-2 text-foreground break-words @max-[40rem]:block @max-[40rem]:p-0 @max-[40rem]:font-medium";
+const ACTION_CELL = "py-1 @max-[40rem]:block @max-[40rem]:p-0 @max-[40rem]:pt-1";
+
+/** A value cell: its column header names it on a wide panel; on a narrow one its own label does. */
+function ValueCell({ label, className, children }: { label: string; className?: string | undefined; children: ReactNode }) {
+  return (
+    <td role="cell" className={`py-2 pr-2 break-words ${className ?? "text-muted-foreground"} @max-[40rem]:flex @max-[40rem]:gap-2 @max-[40rem]:p-0`}>
+      <span data-gnx-label="" className="hidden w-24 shrink-0 text-xs leading-5 text-muted-foreground @max-[40rem]:inline">
+        {label}
+      </span>
+      <span data-gnx-value="" className="min-w-0 break-words">
+        {children}
+      </span>
+    </td>
   );
 }
 
@@ -611,26 +722,21 @@ function SettingRow({
   const busy = saving !== undefined;
   return (
     <>
-      <tr
-        data-gnx-row={row.path}
-        tabIndex={-1}
-        aria-busy={busy}
-        className="border-t border-border/60 align-top focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-      >
-        <td className="py-2 pr-2 text-foreground">{row.label}</td>
-        <td className="py-2 pr-2 text-muted-foreground">{row.themeValue}</td>
-        <td className="py-2 pr-2 text-foreground">{busy ? saving : row.inUse}</td>
-        <td className={row.attention ? "py-2 pr-2 text-destructive" : "py-2 pr-2 text-muted-foreground"}>{busy ? "Saving…" : row.sourceLabel}</td>
-        <td className="py-1">
-          <div className="flex flex-wrap justify-end gap-1">
+      <tr role="row" data-gnx-row={row.path} tabIndex={-1} aria-busy={busy} className={ROW}>
+        <td role="cell" className={NAME_CELL}>{row.label}</td>
+        <ValueCell label="Theme value">{row.themeValue}</ValueCell>
+        <ValueCell label="In use" className="text-foreground">{busy ? saving : row.inUse}</ValueCell>
+        <ValueCell label="Source" className={row.attention ? "text-destructive" : undefined}>{busy ? "Saving…" : row.sourceLabel}</ValueCell>
+        <td role="cell" className={ACTION_CELL}>
+          <div className="flex min-w-0 flex-wrap justify-end gap-1 @max-[40rem]:justify-start">
             {hasDetails ? (
               <Button variant="ghost" size="sm" aria-label={`Details for ${row.label}`} aria-expanded={detailsOpen} aria-controls={detailsId} onClick={onDetails}>
                 Details
               </Button>
             ) : null}
             {row.reset !== null ? (
-              <Button variant="outline" size="sm" aria-label={row.reset.name} onClick={onReset}>
-                {row.reset.label}
+              <Button variant="outline" size="sm" aria-label={row.reset.name} onClick={onReset} className="min-w-0 max-w-full">
+                <span className="truncate">{row.reset.label}</span>
               </Button>
             ) : null}
             {editor !== undefined ? (
@@ -642,8 +748,8 @@ function SettingRow({
         </td>
       </tr>
       {hasDetails ? (
-        <tr id={detailsId} hidden={!detailsOpen}>
-          <td colSpan={5} className="pb-2 text-xs text-muted-foreground">
+        <tr role="row" id={detailsId} hidden={!detailsOpen} className={detailsOpen ? DETAILS_ROW : undefined}>
+          <td role="cell" colSpan={5} className="pb-2 text-xs text-muted-foreground break-words">
             <dl className="flex flex-col gap-0.5">
               {row.requested !== undefined ? <div>{`Requested: ${row.requested}`}</div> : null}
               <div>{`In use: ${row.inUse}`}</div>
@@ -673,6 +779,7 @@ function ConfirmDialog({
   const { plan } = dialog;
   const count = plan.rows.length;
   const reapply = plan.action === "reapply";
+  const title = reapply ? `Reset to ${dialog.palette}` : plan.title;
   return (
     <div
       ref={refEl}
@@ -687,13 +794,15 @@ function ConfirmDialog({
       }}
       className="flex flex-col gap-2 rounded-md border border-border bg-card p-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
     >
-      <h4 id={titleId} className="font-medium">{`${plan.title}?`}</h4>
-      {dialog.changed ? <p className="text-destructive">Your edits changed since this opened. Check the list again.</p> : null}
+      <h4 id={titleId} className="font-medium">{`${title}?`}</h4>
+      {dialog.changed === null ? null : (
+        <p className="text-destructive">{`${dialog.changed === "theme" ? "The theme" : "Your edits"} changed since this opened. Check the list again.`}</p>
+      )}
       <p className="text-muted-foreground">
         {reapply
           ? count === 0
-            ? "Fetches the theme again. You have no edits to clear."
-            : `Fetches the theme again and clears your ${count} edit${count === 1 ? "" : "s"} to it. Your personal choices stay.`
+            ? `Fetches ${dialog.palette} again. You have no edits to clear.`
+            : `Fetches ${dialog.palette} again and clears your ${count} edit${count === 1 ? "" : "s"} to it. Your personal choices stay.`
           : `Resets ${count} setting${count === 1 ? "" : "s"}:`}
       </p>
       {count > 0 ? (
@@ -704,8 +813,8 @@ function ConfirmDialog({
         </ul>
       ) : null}
       <div className="flex gap-2">
-        <Button size="sm" onClick={onConfirm}>
-          {reapply ? "Reset to theme" : `Reset ${count} setting${count === 1 ? "" : "s"}`}
+        <Button size="sm" onClick={onConfirm} disabled={dialog.checking}>
+          {reapply ? title : `Reset ${count} setting${count === 1 ? "" : "s"}`}
         </Button>
         <Button variant="outline" size="sm" onClick={onCancel}>
           Cancel

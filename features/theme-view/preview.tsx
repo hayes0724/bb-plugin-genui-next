@@ -4,6 +4,11 @@
 // palette for that mode applies inside it (theme CSS declares its variables on
 // those classes) while the page, the saved selection and BB's mode stay as
 // they are. Nothing here writes.
+//
+// This relies on the theme declaring both blocks, as this plugin's theme
+// template requires. A palette that defines its colours only on `:root`, with
+// no `.light` block, previews BB's default light colours under Light on a dark
+// page: BB's own `:root,.light` rule matches the sample's class directly.
 import { useId, useState } from "react";
 
 type Sample = "new-thread" | "chat" | "component";

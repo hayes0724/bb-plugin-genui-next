@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { themeStatusSchema } from "../theme-sync/model";
 import { APPLYING, EDITED, FALLBACK, PLAIN, THEME_FIXTURES } from "./fixtures";
-import { buildModel, filterGroups, focusAfter, headerOf, resetPlan, type Row, type ThemeModel } from "./rows";
+import { buildModel, filterGroups, filterProblems, focusAfter, headerOf, resetPlan, type Row, type ThemeModel } from "./rows";
 
 const row = (model: ThemeModel, path: string): Row => {
   const found = model.groups.flatMap((group) => group.rows).find((candidate) => candidate.path === path);
@@ -104,6 +104,19 @@ describe("filters and counts", () => {
     const model = buildModel(FALLBACK);
     expect(model.problems).toEqual([{ path: "chat.sparkles", message: "Unsupported in this version" }]);
     expect(shown(model, "attention")).toEqual(["background.media"]);
+  });
+
+  it("search finds a problem by its exact path, part of it, or its message; filters other than all and attention hide problems", () => {
+    const model = buildModel(FALLBACK);
+    const problem = { path: "chat.sparkles", message: "Unsupported in this version" };
+    expect(filterProblems(model, "all", "")).toEqual([problem]);
+    expect(filterProblems(model, "attention", "")).toEqual([problem]);
+    expect(filterProblems(model, "attention", "chat.sparkles")).toEqual([problem]);
+    expect(filterProblems(model, "all", " Sparkles ")).toEqual([problem]);
+    expect(filterProblems(model, "attention", "unsupported")).toEqual([problem]);
+    expect(filterProblems(model, "all", "glass")).toEqual([]);
+    expect(filterProblems(model, "edits", "")).toEqual([]);
+    expect(filterProblems(model, "theme", "chat.sparkles")).toEqual([]);
   });
 });
 
