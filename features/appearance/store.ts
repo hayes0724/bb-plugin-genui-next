@@ -113,6 +113,8 @@ export interface Tx {
   write(change: AppearanceChange): WriteOutcome;
   /** Marks an inventory change (a rename, an add or removal) that clients render. */
   bumpSeq(): void;
+  /** The head as this transaction sees it, including its own writes so far. */
+  read(): AppearanceView;
   /**
    * After a catalog change in the same transaction: commits a revision with
    * the same layers, touched paths and activation under the new catalog head.
@@ -521,6 +523,9 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
           },
           bumpSeq() {
             changed = true;
+          },
+          read() {
+            return viewOf(requireHead());
           },
           rebaseCatalog() {
             const rebased = rebase();

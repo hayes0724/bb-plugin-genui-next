@@ -72,7 +72,7 @@ export const ALIAS_PATTERN = /^[A-Z][A-Za-z0-9]*$/;
 export const KEY_PATTERN = /^[a-z][a-z0-9-]*(?:\.[a-z0-9-]+)*$/;
 /** Prop, field, action and slot names. */
 export const NAME_PATTERN = /^[a-z][A-Za-z0-9]*$/;
-/** Style token names, e.g. `accent` or `row-gap`. */
+/** Tags, e.g. `chart` or `row-data`. */
 export const TOKEN_PATTERN = /^[a-z][a-z0-9-]*$/;
 /** Plain `major.minor.patch` versions. */
 export const VERSION_PATTERN = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;

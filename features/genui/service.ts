@@ -1,0 +1,211 @@
+// Reading and changing the app-wide active set through the appearance store.
+// Server only.
+//
+// - A read takes the head appearance revision, the catalog revision it names
+//   and the resolved selection from one transaction, and resolves the active
+//   set from them.
+// - A selection write is a checked appearance write that carries the preview
+//   the person confirmed: the contracts it gains, loses, breaks and rebinds.
+//   Inside the write's transaction the server resolves the active set before
+//   and after the write, both at the head (same catalog, same theme), and
+//   refuses the write if it breaks a dependant (`invalid`, with the broken
+//   IDs) or if its effect is no longer what was previewed (conflict
+//   `preview`, with the fresh preview). Breakage that predates the write is
+//   in both and does not count.
+// - A catalog change (import, refresh, update, removal) takes packs fetched
+//   beforehand, outside any transaction. Inside one transaction it re-applies
+//   them to the catalog head, records the new catalog revision and rebases
+//   the appearance head onto it. A manager import carries its own preview
+//   (contracts added and removed) and conflicts if the head changed it.
+import type Database from "better-sqlite3";
+import type { AppearanceStore, AppearanceView, Basis, WriteOutcome } from "../appearance/store";
+import { diffActiveSets, resolveActiveSet, type ActiveSet } from "./active-set";
+import { applyCatalogChanges, type CatalogChange, type CatalogSnapshot } from "./catalog";
+import type { CatalogIssue } from "./issues";
+import type { CatalogTable } from "./persist";
+import { selectionFromValues } from "./selection";
+
+/** A selection write's effect on the callable set; each list is sorted. */
+export interface SelectionPreview {
+  gained: string[];
+  lost: string[];
+  broken: string[];
+  rebound: string[];
+}
+
+/** A catalog change's effect on the installed contracts; each list is sorted. */
+export interface CatalogPreview {
+  added: string[];
+  removed: string[];
+}
+
+export interface GenuiView {
+  appearance: AppearanceView;
+  catalog: CatalogSnapshot;
+  active: ActiveSet;
+}
+
+export interface SelectionChange {
+  /** What the writer based the change on. Selection writes are always checked. */
+  expected: Basis;
+  set?: Record<string, unknown>;
+  /** Paths whose entry is removed, giving the choice back to the theme or the default. */
+  inherit?: readonly string[];
+}
+
+export type SelectionOutcome =
+  | WriteOutcome
+  | { ok: false; code: "conflict"; reason: "preview"; preview: SelectionPreview; revision: number }
+  | { ok: false; code: "invalid"; issues: Array<{ path: string; message: string }>; broken: string[] };
+
+export type CatalogOutcome =
+  | { ok: true; changed: boolean; revision: number; preview: CatalogPreview }
+  | { ok: false; code: "invalid"; issues: CatalogIssue[] }
+  | { ok: false; code: "conflict"; reason: "preview"; preview: CatalogPreview; revision: number };
+
+export interface GenuiService {
+  read(): GenuiView;
+  /** The effect `change` would have at the head, without writing it. */
+  preview(change: SelectionChange): SelectionOutcome | { ok: true; preview: SelectionPreview };
+  /** Writes `change` if its effect at the head is still `preview`. */
+  write(change: SelectionChange & { preview: SelectionPreview }): SelectionOutcome;
+  /**
+   * Gives every generative-UI choice back to the theme or the default:
+   * removes each path in `paths`, which must be every selection path the base
+   * holds at commit. A list that misses one conflicts (`leaf`), so a choice
+   * made after the basis is never removed unseen.
+   */
+  reset(change: { expected: Basis; paths: readonly string[]; preview: SelectionPreview }): SelectionOutcome;
+  /** What applying `changes` to the catalog head would add and remove, without writing it. */
+  previewCatalog(changes: readonly CatalogChange[]): CatalogOutcome;
+  /** Applies packs fetched beforehand to the catalog head; with `preview`, only if its effect is still that. */
+  changeCatalog(changes: readonly CatalogChange[], preview?: CatalogPreview): CatalogOutcome;
+}
+
+const sorted = (ids: Iterable<string>) => [...ids].sort();
+const samePreview = (a: object, b: object) => JSON.stringify(a) === JSON.stringify(b);
+
+/** Rolls a transaction back while handing its result out. */
+class Rollback<T> {
+  constructor(readonly value: T) {}
+}
+
+export function createGenuiService(db: Database.Database, store: AppearanceStore, catalog: CatalogTable): GenuiService {
+  const activeOf = (view: AppearanceView): ActiveSet =>
+    resolveActiveSet(catalog.snapshot(db, view.catalogRev!), selectionFromValues(view.values));
+
+  const selectionPreview = (before: ActiveSet, after: ActiveSet): SelectionPreview => {
+    const diff = diffActiveSets(before, after);
+    return { gained: sorted(diff.gained), lost: sorted(diff.lost), broken: sorted(diff.broken), rebound: sorted(diff.rebound) };
+  };
+
+  const selectionPaths = (view: AppearanceView) =>
+    Object.keys(view.layers.base).filter((path) => path.startsWith("genui.") && !path.startsWith("genui.style."));
+
+  /**
+   * Runs one checked write and judges its effect: `judge` returns null to
+   * commit, or the outcome to report, which rolls the transaction back. A
+   * write that breaks a dependant always rolls back.
+   */
+  function attempt(
+    change: { expected: Basis; set?: Record<string, unknown>; inherit?: readonly string[] },
+    judge: (preview: SelectionPreview, revision: number) => SelectionOutcome | null,
+    guard?: (view: AppearanceView) => SelectionOutcome | null,
+  ): { outcome: SelectionOutcome; preview?: SelectionPreview } {
+    try {
+      return store.transact((tx) => {
+        const beforeView = tx.read();
+        const refused = guard?.(beforeView);
+        if (refused) throw new Rollback({ outcome: refused });
+        const outcome = tx.write({ ...change, cause: "edit" });
+        if (!outcome.ok) throw new Rollback({ outcome });
+        const preview = selectionPreview(activeOf(beforeView), activeOf(tx.read()));
+        if (preview.broken.length > 0) {
+          throw new Rollback({
+            outcome: {
+              ok: false,
+              code: "invalid",
+              broken: preview.broken,
+              issues: preview.broken.map((id) => ({
+                path: id,
+                message: `${id} would stop working because something it depends on turns off; turn it off in the same change.`,
+              })),
+            } satisfies SelectionOutcome,
+            preview,
+          });
+        }
+        const verdict = judge(preview, beforeView.revision);
+        if (verdict !== null) throw new Rollback({ outcome: verdict, preview });
+        return { outcome, preview };
+      }).value;
+    } catch (error) {
+      if (error instanceof Rollback) return error.value as { outcome: SelectionOutcome; preview?: SelectionPreview };
+      throw error;
+    }
+  }
+
+  const checkPreview = (expected: SelectionPreview) => (preview: SelectionPreview, revision: number) =>
+    samePreview(preview, expected) ? null : ({ ok: false, code: "conflict", reason: "preview", preview, revision } as const);
+
+  function applyCatalog(changes: readonly CatalogChange[], expected: CatalogPreview | undefined, commit: boolean): CatalogOutcome {
+    return store.transact((tx) => {
+      const head = catalog.snapshot(db, catalog.head(db));
+      const result = applyCatalogChanges(head, changes, { expectedRevision: head.revision, env: catalog.env });
+      if (!result.ok) return { ok: false, code: "invalid", issues: result.issues } satisfies CatalogOutcome;
+      const after = result.snapshot;
+      const preview: CatalogPreview = {
+        added: sorted([...after.contracts.keys()].filter((id) => !head.contracts.has(id))),
+        removed: sorted([...head.contracts.keys()].filter((id) => !after.contracts.has(id))),
+      };
+      if (expected !== undefined && !samePreview(preview, expected)) {
+        return { ok: false, code: "conflict", reason: "preview", preview, revision: head.revision } satisfies CatalogOutcome;
+      }
+      if (!commit || !result.changed) return { ok: true, changed: false, revision: head.revision, preview } satisfies CatalogOutcome;
+      catalog.insert(db, after);
+      tx.rebaseCatalog();
+      return { ok: true, changed: true, revision: after.revision, preview } satisfies CatalogOutcome;
+    }).value;
+  }
+
+  return {
+    read() {
+      return store.read((appearance) => {
+        const snapshot = catalog.snapshot(db, appearance.catalogRev!);
+        return { appearance, catalog: snapshot, active: resolveActiveSet(snapshot, selectionFromValues(appearance.values)) };
+      });
+    },
+
+    preview(change) {
+      // Judged as a write that never commits: the transaction always rolls back.
+      const { outcome, preview } = attempt(change, () => ({ ok: true, changed: false }));
+      return outcome.ok && preview !== undefined ? { ok: true, preview } : outcome;
+    },
+
+    write({ preview, ...change }) {
+      return attempt(change, checkPreview(preview)).outcome;
+    },
+
+    reset({ expected, paths, preview }) {
+      const listed = new Set(paths);
+      return attempt({ expected, inherit: paths }, checkPreview(preview), (view) => {
+        const unseen = selectionPaths(view).filter((path) => !listed.has(path));
+        if (unseen.length === 0) return null;
+        return {
+          ok: false,
+          code: "conflict",
+          reason: "leaf",
+          conflicts: unseen.map((path) => ({ path, current: view.values[path] })),
+          revision: view.revision,
+        };
+      }).outcome;
+    },
+
+    previewCatalog(changes) {
+      return applyCatalog(changes, undefined, false);
+    },
+
+    changeCatalog(changes, expected) {
+      return applyCatalog(changes, expected, true);
+    },
+  };
+}
