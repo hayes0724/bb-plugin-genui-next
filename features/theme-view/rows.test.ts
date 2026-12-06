@@ -67,11 +67,16 @@ describe("rows: theme value, in use and source", () => {
     });
   });
 
-  it("groups follow the registry order; a group opens on first visit only for edits or problems", () => {
+  it("groups follow the registry order; a group opens on first visit only for what the person set or a problem", () => {
     expect(buildModel(EDITED).groups.map((group) => [group.owner, group.title, group.open])).toEqual([
       ["background", "Background", true],
       ["chat", "Chat", false],
       ["genui", "Generative UI", true],
+    ]);
+    expect(buildModel(PLAIN).groups.map((group) => [group.owner, group.open])).toEqual([
+      ["background", true],
+      ["chat", false],
+      ["genui", false],
     ]);
     expect(buildModel(FALLBACK).groups.map((group) => [group.owner, group.open])).toEqual([
       ["background", true],

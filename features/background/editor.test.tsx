@@ -11,6 +11,7 @@ import {
   type SettingsPatch,
   type Snapshot,
 } from "./model";
+import { detailSection, settingsViews } from "../app";
 
 const ID = (letter: string) => letter.repeat(24);
 
@@ -142,7 +143,7 @@ function fakeServer(initial: Partial<Snapshot> = {}) {
 
 async function editor(server: ReturnType<typeof fakeServer>) {
   const app = await loadPluginApp(() => import("../../app"));
-  const section = app.settingsSections.find((registration) => registration.id === "background");
+  const section = detailSection("background");
   expect(section, "the Background settings section is registered").toBeDefined();
   expect(section?.title).toBe("Background");
   const slot = renderSlot(section!, {}, { rpc: prefixed(server.handlers) as never });
@@ -166,11 +167,11 @@ afterEach(() => {
 });
 
 describe("registration", () => {
-  it("registers the Background section and the overlay together", async () => {
+  it("registers the overlay and lists the Background view in the settings area", async () => {
     const app = await loadPluginApp(() => import("../../app"));
     // Other features register their own; the background's come first, as listed in features/app.ts.
-    expect(app.settingsSections[0]?.id).toBe("background");
     expect(app.appOverlays[0]?.id).toBe("background-sync");
+    expect(settingsViews.map((view) => view.id)).toContain("background");
   });
 });
 
@@ -224,7 +225,7 @@ describe("status and library", () => {
       throw new Error("plugin is restarting");
     };
     const app = await loadPluginApp(() => import("../../app"));
-    const slot = renderSlot(app.settingsSections.find((section) => section.id === "background")!, {}, { rpc: prefixed(server.handlers) as never });
+    const slot = renderSlot(detailSection("background")!, {}, { rpc: prefixed(server.handlers) as never });
     expect((await slot.findByRole("alert")).textContent).toBe("plugin is restarting");
   });
 
@@ -351,7 +352,7 @@ describe("read order", () => {
 
   async function render(server: ReturnType<typeof fakeServer>) {
     const app = await loadPluginApp(() => import("../../app"));
-    const section = app.settingsSections.find((registration) => registration.id === "background")!;
+    const section = detailSection("background")!;
     return renderSlot(section, {}, { rpc: prefixed(server.handlers) as never, realtimeConnectionState: "connected" });
   }
 
@@ -407,7 +408,7 @@ describe("read order", () => {
       throw new Error("plugin is restarting");
     };
     const app = await loadPluginApp(() => import("../../app"));
-    const section = app.settingsSections.find((registration) => registration.id === "background")!;
+    const section = detailSection("background")!;
     const slot = renderSlot(section, {}, { rpc: prefixed(server.handlers) as never, realtimeConnectionState: "reconnecting" });
     expect((await slot.findByRole("alert")).textContent).toBe("plugin is restarting");
     server.handlers.get = read;

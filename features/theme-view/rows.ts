@@ -61,7 +61,7 @@ export interface Row {
 export interface Group {
   owner: string;
   title: string;
-  /** Open on first visit: the group holds an edit or a problem. */
+  /** Open on first visit: the group holds an edit, a personal setting or a problem. */
   open: boolean;
   rows: Row[];
 }
@@ -117,6 +117,20 @@ function formatLeaf(leaf: LeafSpec): (value: unknown) => string {
 /** The selected background media: a library item, or none. */
 const MEDIA_PATH = "background.media";
 
+/**
+ * A person's layers name a library item; a theme's preset names content by
+ * its address, or the source of an import that failed.
+ */
+function formatMedia(value: unknown): string {
+  if (value === null || value === undefined) return "None";
+  if (typeof value === "string") return value.startsWith("sha256:") ? "Theme media" : "Library item";
+  if (typeof value === "object" && "source" in value) {
+    const source = (value as { source: { url?: unknown; file?: unknown } }).source;
+    for (const field of [source.url, source.file]) if (typeof field === "string") return field;
+  }
+  return "Theme media";
+}
+
 const groups = new Map<string, GroupInfo>();
 const fixed = new Map<string, PathInfo>();
 const families: Array<{ prefix: string; owner: string; title: string; kind: PathKind; order: number }> = [];
@@ -142,7 +156,7 @@ const families: Array<{ prefix: string; owner: string; title: string; kind: Path
         editor: group.editor,
         kind: "themed",
         order: order++,
-        format: (value) => (value === null || value === undefined ? "None" : "Library item"),
+        format: formatMedia,
         fallback: { value: null },
       });
     }
@@ -267,7 +281,8 @@ export function buildModel(status: ThemeStatus): ThemeModel {
       byOwner.set(info.owner, group);
     }
     group.rows.push(row);
-    if (row.edited || attention) group.open = true;
+    // Open on first visit for what the person set or what needs attention (the "Your edits" and "Needs attention" filters).
+    if (source === "edit" || source === "base" || attention) group.open = true;
   }
   const groupsInOrder = [...byOwner.values()].sort((a, b) => groupOf(a.owner).order - groupOf(b.owner).order);
 
