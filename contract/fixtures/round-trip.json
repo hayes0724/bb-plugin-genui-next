@@ -19,7 +19,11 @@
       "userBubbles": false,
       "codeChips": false,
       "messageActions": false,
-      "selectionPill": false
+      "selectionPill": false,
+      "workRows": false,
+      "treeLines": false,
+      "monoLabels": false,
+      "toolChips": "plain"
     },
     "genui": {
       "libraries": [

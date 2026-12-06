@@ -663,6 +663,188 @@
     }
   },
   {
+    "path": "chat.workRows",
+    "value": "true",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "workRows": "true"
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.workRows",
+    "value": 1,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "workRows": 1
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.workRows",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "workRows": null
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.treeLines",
+    "value": "true",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "treeLines": "true"
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.treeLines",
+    "value": 1,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "treeLines": 1
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.treeLines",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "treeLines": null
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.monoLabels",
+    "value": "true",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "monoLabels": "true"
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.monoLabels",
+    "value": 1,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "monoLabels": 1
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.monoLabels",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "monoLabels": null
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.toolChips",
+    "value": "not-a-choice",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "toolChips": "not-a-choice"
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.toolChips",
+    "value": "SURFACE",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "toolChips": "SURFACE"
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.toolChips",
+    "value": "surface ",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "toolChips": "surface "
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.toolChips",
+    "value": 0,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "toolChips": 0
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.toolChips",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "toolChips": null
+        }
+      }
+    }
+  },
+  {
     "path": "genui.libraries",
     "value": [
       "core",

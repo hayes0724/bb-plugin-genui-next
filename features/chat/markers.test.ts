@@ -13,10 +13,11 @@ import {
   CHAT_SELECTION_ATTRIBUTE,
   CHAT_STYLE_ATTRIBUTE,
   CHAT_USER_ATTRIBUTE,
+  chatVariantAttribute,
   createChatMarkers,
   type ChatMarkers,
 } from "./markers";
-import { CHAT_PARTS, DEFAULT_CHAT_SETTINGS, type ChatSettings } from "./model";
+import { CHAT_PARTS, CHAT_PART_OFF, DEFAULT_CHAT_SETTINGS, type ChatPart, type ChatSettings } from "./model";
 
 /**
  * The same snippet three ways, as BB 0.51 renders each: a message body in a
@@ -94,7 +95,7 @@ const MARKS = [
   CHAT_ACTIONS_ATTRIBUTE,
   CHAT_SELECTION_ATTRIBUTE,
 ];
-const ALL_PARTS = "promptBar mergedBanners approvalCard userBubbles codeChips messageActions selectionPill";
+const ALL_PARTS = "promptBar mergedBanners approvalCard userBubbles codeChips messageActions selectionPill workRows treeLines monoLabels toolChips";
 /** BB's selection pill, which Radix renders in a portal at the end of the body. */
 const SELECTION_PILL =
   '<div data-radix-popper-content-wrapper><div role="group" aria-label="Selection actions" data-touch-selection-passthrough class="rounded-md border bg-popover p-0.5 shadow-md"><div class="flex items-center"><button type="button">Add to chat</button></div></div></div>';
@@ -245,7 +246,7 @@ describe("createChatMarkers", () => {
     markers.apply(settings());
     markers.apply(settings({ codeChips: false }));
     expect(marked()).toEqual([]);
-    expect(root()).toBe("promptBar mergedBanners approvalCard userBubbles messageActions selectionPill");
+    expect(root()).toBe("promptBar mergedBanners approvalCard userBubbles messageActions selectionPill workRows treeLines monoLabels toolChips");
     addMessage("later");
     await nextFrame();
     expect(marked()).toEqual([]);
@@ -333,8 +334,7 @@ describe("createChatMarkers", () => {
       selectionPill: CHAT_SELECTION_ATTRIBUTE,
     };
     for (const [part, attribute] of Object.entries(parts)) {
-      const only = Object.fromEntries(Object.keys(parts).map((key) => [key, key === part]));
-      markers.apply(settings(only));
+      markers.apply(settings({ ...CHAT_PART_OFF, [part]: true }));
       expect(root(), part).toBe(part);
       for (const other of MARKS) {
         expect(document.querySelector(`[${other}]`) !== null, `${part}: ${other}`).toBe(other === attribute);
@@ -342,13 +342,26 @@ describe("createChatMarkers", () => {
     }
   });
 
-  /** Every master × parts combination, from a page the controller has already restyled. */
-  const combinations = [true, false].flatMap((enabled) =>
-    Array.from({ length: 2 ** CHAT_PARTS.length }, (_, mask) => {
-      const parts = Object.fromEntries(CHAT_PARTS.map((part, index) => [part, (mask & (1 << index)) !== 0]));
-      return { enabled, ...parts } as ChatSettings;
-    }),
-  );
+  /**
+   * Master × parts combinations, from a page the controller has already
+   * restyled. A part is on at its default and off at its value that shows
+   * nothing. Every subset of the parts that mark BB elements, with the
+   * work-row parts off (on and off); and, with the restyle on, the work-row
+   * parts all on or one at a time, each against no marking part, every one,
+   * and each alone. The work-row parts share the work marks, so one of them
+   * against the subsets stands for the rest.
+   */
+  const WORK_ROW_PARTS: ChatPart[] = ["workRows", "treeLines", "monoLabels", "toolChips"];
+  const MARKING_PARTS = CHAT_PARTS.filter((part) => !WORK_ROW_PARTS.includes(part));
+  const pick = (enabled: boolean, on: readonly ChatPart[]) =>
+    ({ enabled, ...Object.fromEntries(CHAT_PARTS.map((part) => [part, on.includes(part) ? DEFAULT_CHAT_SETTINGS[part] : CHAT_PART_OFF[part]])) }) as ChatSettings;
+  const subsets = Array.from({ length: 2 ** MARKING_PARTS.length }, (_, mask) => MARKING_PARTS.filter((_, index) => (mask & (1 << index)) !== 0));
+  const fewSubsets = [[], MARKING_PARTS, ...MARKING_PARTS.map((part) => [part])];
+  const combinations = [
+    ...[true, false].flatMap((enabled) => subsets.map((on) => pick(enabled, on))),
+    ...[WORK_ROW_PARTS, ...WORK_ROW_PARTS.map((part) => [part])].flatMap((work) => fewSubsets.map((on) => pick(true, [...on, ...work]))),
+    pick(false, CHAT_PARTS),
+  ];
   /** Every element carrying a chat attribute, the root included. */
   const owned = () =>
     [document.documentElement, ...document.querySelectorAll("*")].filter((element) =>
@@ -356,7 +369,7 @@ describe("createChatMarkers", () => {
     ).length;
 
   for (const combination of combinations) {
-    const on = combination.enabled ? CHAT_PARTS.filter((part) => combination[part]) : [];
+    const on = combination.enabled ? CHAT_PARTS.filter((part) => combination[part] !== CHAT_PART_OFF[part]) : [];
     const name = `${combination.enabled ? "on" : "off"}, ${on.length === 0 ? "nothing showing" : on.join(" ")}`;
     it(`owns ${on.length === 0 ? "nothing" : "only what shows"} with the restyle ${name}`, () => {
       const observe = vi.spyOn(MutationObserver.prototype, "observe");
@@ -375,6 +388,9 @@ describe("createChatMarkers", () => {
         expect(style()).toBe(1);
         expect(observers).toBe(1);
       }
+      // A choice part's value is on the root exactly while that part shows.
+      const variant = document.documentElement.getAttribute(chatVariantAttribute("toolChips"));
+      expect(variant).toBe(on.includes("toolChips") ? combination.toolChips : null);
     });
   }
 
@@ -382,11 +398,11 @@ describe("createChatMarkers", () => {
     const observe = vi.spyOn(MutationObserver.prototype, "observe");
     const disconnect = vi.spyOn(MutationObserver.prototype, "disconnect");
     markers = createChatMarkers();
-    const none = Object.fromEntries(CHAT_PARTS.map((part) => [part, false]));
+    const none = CHAT_PART_OFF;
     markers.apply(settings(none));
     expect(document.documentElement.hasAttribute(CHAT_ROOT_ATTRIBUTE)).toBe(false);
     for (const part of CHAT_PARTS) {
-      markers.apply(settings({ ...none, [part]: true }));
+      markers.apply(settings({ ...none, [part]: DEFAULT_CHAT_SETTINGS[part] }));
       expect(root(), part).toBe(part);
       expect(style(), part).toBe(1);
       expect(observe.mock.calls.length - disconnect.mock.calls.length, part).toBe(1);

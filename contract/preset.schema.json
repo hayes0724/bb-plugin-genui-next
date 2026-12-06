@@ -133,6 +133,35 @@
               "title": "Selection pill",
               "description": "The menu over selected text becomes a rounded pill.",
               "default": true
+            },
+            "workRows": {
+              "type": "boolean",
+              "title": "Work steps",
+              "description": "Each command, file read or tool call sits on a taller row, with a soft rounded hover and a clear ring when focused.",
+              "default": true
+            },
+            "treeLines": {
+              "type": "boolean",
+              "title": "Nested connectors",
+              "description": "A line joins a group's steps to the group, as BB already draws for an agent's steps.",
+              "default": true
+            },
+            "monoLabels": {
+              "type": "boolean",
+              "title": "Step labels",
+              "description": "Commands, file names, tool names and links in a step use your theme's code font. Descriptions such as Listed files stay in the text font.",
+              "default": true
+            },
+            "toolChips": {
+              "type": "string",
+              "enum": [
+                "surface",
+                "outline",
+                "plain"
+              ],
+              "title": "Tool call row",
+              "description": "How a step's command, file or name is drawn: on a filled chip, on an outlined chip, or as BB's plain text.",
+              "default": "surface"
             }
           }
         },

@@ -2,6 +2,7 @@
 // Every rule is gated on its part's token in the root attribute, reads colours
 // only from BB's theme variables, and runs any motion only under
 // `prefers-reduced-motion: no-preference`; ./styles.test.ts checks all three.
+
 export const CHAT_CSS = `
 /* GenUI Next chat parts. The look of each part is ported from Beautiful UI
    (MIT, github.com/slev12397/beautiful-ui, commit 44a274e) onto BB's theme
@@ -135,5 +136,94 @@ export const CHAT_CSS = `
   outline-style: solid;
   outline-color: var(--ring);
   outline-offset: 1px;
+}
+
+/* workRows, from components/primitives/ToolChips.tsx (a tool call is a 28px
+   row with a little inner room and a rounded hover fill): each step's header
+   is a 28px row. A step BB draws flush (every step but a summary, which has
+   BB's own 8px) gets 3px of room on each side, so its hover fill does not
+   touch its icon; every such step, nested ones included, starts at the same
+   inset. A step that opens (a button) gets the
+   hover fill and a 2px focus ring in BB's focus colour, drawn inside its edge
+   because a delegated agent's steps sit in a scroll box that clips. A file
+   read is a line, not a button, and gets neither. */
+:root[data-gnx-chat~="workRows"] [data-gnx-chat-step] {
+  min-height: 1.75rem;
+  border-radius: calc(var(--radius) - 2px);
+}
+:root[data-gnx-chat~="workRows"] [data-gnx-chat-step]:not([data-gnx-chat-step="summary"]) {
+  padding-left: 0.1875rem;
+  padding-right: 0.1875rem;
+}
+:root[data-gnx-chat~="workRows"] button[data-gnx-chat-step]:hover {
+  background-color: var(--state-hover);
+}
+:root[data-gnx-chat~="workRows"] button[data-gnx-chat-step]:focus-visible {
+  outline-width: 2px;
+  outline-style: solid;
+  outline-color: var(--ring);
+  outline-offset: -2px;
+}
+
+/* treeLines, from components/primitives/ToolChips.tsx and TaskRows.tsx (the
+   steps under a tool call hang off a 1px line): a summary's steps hang off a
+   1px line in BB's own tree-line colour, 6px in from where the summary's
+   text starts, as BB draws a delegated agent's line 6px in from the agent's
+   text, and the steps sit 6px past the line. The line is an inset shadow,
+   so it takes no room. A delegated agent's steps keep BB's line alone. */
+:root[data-gnx-chat~="treeLines"] [data-gnx-chat-tree] {
+  margin-left: 0.375rem;
+  padding-left: 0.375rem;
+  box-shadow: inset 1px 0 0 var(--border-seam);
+}
+
+/* workRows, monoLabels and toolChips: a finished step stays readable. BB
+   dims a finished step's header (its content to 40%, a line step's whole box,
+   and the detail in it to 70% more); a part that restyles the header shows
+   it at full strength in BB's own text colours instead: the summary in its
+   subtle text, the verb in its muted text, the detail in its foreground (a
+   description's in its muted text). A running step keeps BB's shimmer and
+   its elapsed time to tell it apart. Connectors alone leave the header as BB
+   draws it. */
+:root[data-gnx-chat~="workRows"] [data-gnx-chat-dim],
+:root[data-gnx-chat~="workRows"] [data-gnx-chat-label],
+:root[data-gnx-chat~="monoLabels"] [data-gnx-chat-dim],
+:root[data-gnx-chat~="monoLabels"] [data-gnx-chat-label],
+:root[data-gnx-chat~="toolChips"] [data-gnx-chat-dim],
+:root[data-gnx-chat~="toolChips"] [data-gnx-chat-label] {
+  opacity: 1;
+}
+
+/* monoLabels, from components/primitives/ToolChips.tsx (a chip that holds
+   code is set in the mono face): a step's label is set in the theme's code
+   font when it is a literal, a little smaller so it sits with the verb: a
+   command, a file, a tool's name, a link. The markers read that from BB's
+   icon for the step, not from its words; a description BB words itself
+   ("Listed files in features", "Searched for x"), an agent's task and
+   anything unclear stay in the text font. A chip's own size, below, wins. */
+:root[data-gnx-chat~="monoLabels"] [data-gnx-chat-label="code"] {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+}
+
+/* toolChips, from components/primitives/ToolChips.tsx (the tool call's
+   arguments as small chips: a rounded field with a hairline ring, in the
+   secondary ink): a step's label sits on a chip, filled (surface) or ring
+   only (outline), at full strength in BB's muted text inside BB's dimmed
+   step, on BB's line height so the row keeps its height. Plain is BB's own
+   text: the part does not show. */
+:root[data-gnx-chat~="toolChips"][data-gnx-chat-tool-chips="surface"] [data-gnx-chat-label],
+:root[data-gnx-chat~="toolChips"][data-gnx-chat-tool-chips="outline"] [data-gnx-chat-label] {
+  border-radius: calc(var(--radius) - 4px);
+  padding-left: 0.375rem;
+  padding-right: 0.375rem;
+  font-size: 0.71875rem;
+  line-height: 1.25rem;
+  color: var(--muted-foreground);
+  opacity: 1;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+:root[data-gnx-chat~="toolChips"][data-gnx-chat-tool-chips="surface"] [data-gnx-chat-label] {
+  background-color: var(--muted);
 }
 `;
