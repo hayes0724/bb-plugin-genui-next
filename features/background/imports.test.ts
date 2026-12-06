@@ -560,7 +560,7 @@ async function run(row: Row) {
           ...claim,
           activation: {
             identity: step.identity,
-            supplierVersion: version,
+            supplier: { pluginId: "acme-theme", version, fingerprint: `${version}|` },
             digest,
             ...(entry.asset === undefined ? {} : { assets: { clip: entry.asset } }),
           },

@@ -36,13 +36,18 @@ export const appearanceSnapshotSchema = z.strictObject({
   activation: z
     .object({
       identity: z.string(),
-      supplierVersion: z.string().optional(),
+      themeId: z.string().optional(),
+      supplier: z.strictObject({ pluginId: z.string(), version: z.string(), fingerprint: z.string() }).optional(),
       digest: z.string().optional(),
       appliedAt: z.number().optional(),
       /** Per asset reference id: where it came from, its digest identity and what the publish did with it. */
       assets: z
         .record(z.string(), z.strictObject({ source: z.unknown(), identity: z.string(), outcome: z.string() }))
         .optional(),
+      unsupported: z.array(z.string()).optional(),
+      dropped: z.array(z.strictObject({ path: z.string(), message: z.string() })).optional(),
+      /** A failed activation: the theme was selected but could not be read. */
+      failure: z.strictObject({ reason: z.string(), path: z.string().optional(), message: z.string() }).optional(),
     })
     .nullable(),
   layers: z.strictObject({ base: layerSchema, preset: layerSchema.nullable(), edits: layerSchema }),
