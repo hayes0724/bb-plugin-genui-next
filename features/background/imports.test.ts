@@ -15,7 +15,9 @@ import { assetIdentity, presetDigest } from "../contract/digest";
 import { MIGRATIONS } from "../migrations";
 import { presetContract } from "../settings";
 import type { FailureCode, StageSource } from "./content";
-import { recordHash, startMediaHasher, type MediaHasher } from "./hasher";
+import { expectContentInvariant } from "./content-invariant.fixture";
+import { withContent } from "./content-store";
+import { commitRow, startMediaHasher, type MediaHasher } from "./hasher";
 import { backgroundCopy } from "./legacy-copy";
 import { MAX_LIBRARY_ENTRIES } from "./model";
 import type { PresetClip } from "./preset";
@@ -82,6 +84,8 @@ type Step =
   | { editFile: ClipName; bytes: BytesName }
   /** Releases the hasher until no row is left unhashed. */
   | { hash: true }
+  /** Drops every stage hold through the content store, as the kind's quota does for an older claim's. */
+  | { dropStageHolds: true }
   /** A server restart: a new store and stager over the same database. */
   | { restart: true };
 
@@ -91,7 +95,7 @@ interface Row {
   steps: Step[];
   final: {
     library?: number;
-    /** Stage rows still holding bytes. */
+    /** Stage rows still holding their content's pieces. */
     stagedBytes?: number;
     stageRows?: number;
     /** What background.media resolves to: the entry holding these bytes (the oldest), or null. */
@@ -369,6 +373,36 @@ const rows: Row[] = [
     final: { library: 0, media: null, requested: { content: "sea" }, outcome: "missing" },
   },
   {
+    name: "25 (pieces): the stage hold is dropped before the publish: the publish commits with missing and the plain backdrop",
+    steps: [
+      { claim: "acme:a", as: "g1" },
+      { stage: "g1", clip: "sea", as: "a", expect: "fetched" },
+      { dropStageHolds: true },
+      { publish: "g1", identity: "acme:a", staged: "a", leaves: { "background.glass": 0.5 }, expect: "ok" },
+    ],
+    final: {
+      library: 0,
+      stagedBytes: 0,
+      media: null,
+      requested: { content: "sea" },
+      outcome: "missing",
+      values: { "background.glass": 0.5 },
+    },
+  },
+  {
+    name: "25 (pieces), then Retry: the run reads the file again and promotes",
+    steps: [
+      { claim: "acme:a", as: "g1" },
+      { stage: "g1", clip: "sea", as: "a", expect: "fetched" },
+      { dropStageHolds: true },
+      { publish: "g1", identity: "acme:a", staged: "a", expect: "ok" },
+      { claim: "acme:a", as: "g2" },
+      { stage: "g2", clip: "sea", as: "a2", refetch: true, expect: "fetched" },
+      { publish: "g2", identity: "acme:a", staged: "a2", expect: "ok" },
+    ],
+    final: { library: 1, stagedBytes: 0, media: "sea", outcome: "promoted" },
+  },
+  {
     name: "26: an older build's unhashed copy of the same bytes, with the library full: reused, not full",
     steps: [
       { olderBuild: "sea" },
@@ -463,8 +497,9 @@ async function run(row: Row) {
       db,
       signal: controller.signal,
       pause: () => new Promise<void>((resolve) => waiting.push(resolve)),
-      fill: (id, hash) => {
-        store.transact((tx) => recordHash(db, tx, { id, hash, path: "background.media" }));
+      log: () => {},
+      commit: (input) => {
+        store.transact((tx) => commitRow(db, tx, { ...input, path: "background.media" }));
       },
     });
     stager = createStager({
@@ -497,7 +532,8 @@ async function run(row: Row) {
   };
   const removeContent = (name: BytesName) =>
     store.transact((tx) => {
-      db.prepare("DELETE FROM background_media WHERE content_hash = ?").run(content(name));
+      const ids = db.prepare("SELECT id FROM background_media WHERE content_hash = ?").pluck().all(content(name)) as string[];
+      withContent(db, (c) => ids.forEach((id) => c.removeLibrary(id)));
       tx.bumpSeq();
     });
 
@@ -601,7 +637,12 @@ async function run(row: Row) {
       await pump(hasher.hashesFor());
     } else if ("restart" in step) {
       boot();
+    } else if ("dropStageHolds" in step) {
+      const keys = db.prepare("SELECT source_key FROM background_stage WHERE held = 1").pluck().all() as string[];
+      db.transaction(() => withContent(db, (c) => keys.forEach((key) => c.unholdStage(key))))();
     }
+    // Every step leaves the content store whole: pieces exactly where a holder needs them.
+    expectContentInvariant(db);
   }
   return { db, store, digests, seqBeforeLastPublish };
 }
@@ -619,7 +660,7 @@ describe("theme imports", () => {
     const view = store.read();
     const count = (sql: string) => db.prepare(sql).pluck().get() as number;
     if (final.library !== undefined) expect(count("SELECT count(*) FROM background_media"), "library").toBe(final.library);
-    if (final.stagedBytes !== undefined) expect(count("SELECT count(*) FROM background_stage WHERE bytes IS NOT NULL"), "staged bytes").toBe(final.stagedBytes);
+    if (final.stagedBytes !== undefined) expect(count("SELECT count(*) FROM background_stage WHERE held = 1"), "staged bytes").toBe(final.stagedBytes);
     if (final.stageRows !== undefined) expect(count("SELECT count(*) FROM background_stage"), "stage rows").toBe(final.stageRows);
     if (final.media !== undefined) {
       const expected = final.media === null ? null : entryHolding(db, final.media);

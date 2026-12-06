@@ -25,6 +25,8 @@ import { appearancePaths } from "../appearance/paths";
 import { createAppearanceStore, type AppearanceStore } from "../appearance/store";
 import { assetIdentity, failureIdentity } from "../contract/digest";
 import { MIGRATIONS } from "../migrations";
+import { expectContentInvariant } from "./content-invariant.fixture";
+import { withContent } from "./content-store";
 import { startMediaHasher, type MediaHasher } from "./hasher";
 import { backgroundCopy } from "./legacy-copy";
 import { MAX_LIBRARY_ENTRIES, MAX_MEDIA_BYTES } from "./model";
@@ -60,8 +62,11 @@ function setup(
   const hasher = startMediaHasher({
     db,
     signal: controller.signal,
-    fill: (id, hash) => {
-      db.prepare("UPDATE background_media SET content_hash = ? WHERE id = ? AND content_hash IS NULL").run(hash, id);
+    log: () => {},
+    commit: (input) => {
+      db.transaction(() =>
+        withContent(db, (c) => (input.bytes === null ? c.recordHash(input.id, input.hash) : c.convert(input.id, input.hash, input.bytes))),
+      )();
     },
   });
   const fetch = fetchStub(options.routes ?? {});
@@ -97,7 +102,8 @@ const count = (db: Database.Database, table: string) =>
   db.prepare(`SELECT count(*) FROM ${table}`).pluck().get() as number;
 const stageRows = (db: Database.Database) =>
   db
-    .prepare("SELECT source_key, asset, content_hash, size, bytes IS NOT NULL AS has_bytes, generation FROM background_stage ORDER BY staged_at, rowid")
+    // has_bytes: the row holds its content's pieces in the content store.
+    .prepare("SELECT source_key, asset, content_hash, size, coalesce(held, 0) AS has_bytes, generation FROM background_stage ORDER BY staged_at, rowid")
     .all() as Array<{ source_key: string; asset: string; content_hash: string; size: number; has_bytes: number; generation: number }>;
 
 let libraryRows = 0;
@@ -112,6 +118,8 @@ function insertLibrary(db: Database.Database, bytes: Buffer, hash: string | null
 }
 
 const failed = (outcome: StageOutcome) => (outcome.ok ? "ok" : outcome.code);
+const pieces = (db: Database.Database, hash: string) =>
+  db.prepare("SELECT count(*) FROM background_chunk WHERE content_hash = ?").pluck().get(hash) as number;
 
 describe("stageClip: a packaged file", () => {
   it("stages the bytes under the claim and selects nothing", async () => {
@@ -556,6 +564,37 @@ describe("stageClip: the claim and the quota", () => {
     const before = stageRows(t.db);
     expect(failed(await t.stage(g2, url("https://cdn.example.com/4.mp4")))).toBe("stage_full");
     expect(stageRows(t.db)).toEqual(before);
+  });
+
+  it("row 26: the quota drops an older claim's hold on the same content while the new key holds it; the pieces stay", async () => {
+    const bytes = mp4(2500);
+    const quota = { clip: { bytes: 4000, memoRows: 256 } };
+    const t = setup({ routes: { [URL_A]: () => ok(bytes) }, deps: { quota } });
+    const g1 = t.store.claim("acme:theme").generation;
+    await t.stage(g1, url(URL_A));
+    const before = t.db.prepare("SELECT rowid FROM background_chunk ORDER BY rowid").pluck().all();
+    // A new version: a new key, the same content; 2 × 2500 > 4000, so g1's hold goes.
+    const g2 = t.store.claim("acme:theme").generation;
+    expect(await t.stage(g2, url(URL_A), { supplier: { ...t.supplier, version: "2.0.0" } })).toMatchObject({ ok: true, via: "fetched" });
+    expect(stageRows(t.db).map((row) => [row.generation, row.has_bytes])).toEqual([
+      [g1, 0],
+      [g2, 1],
+    ]);
+    expect(t.db.prepare("SELECT rowid FROM background_chunk ORDER BY rowid").pluck().all()).toEqual(before);
+    expectContentInvariant(t.db);
+  });
+
+  it("row 27: a dedupe hit on a held row whose library match is in the older layout releases the pieces in that commit", async () => {
+    const bytes = mp4(2500);
+    const t = setup({ routes: { [URL_A]: () => ok(bytes) } });
+    await t.stage(t.store.claim("acme:theme").generation, url(URL_A));
+    expect(pieces(t.db, assetIdentity(bytes))).toBe(1);
+    // The previous build added the same bytes, hashed, in its own column.
+    insertLibrary(t.db, bytes);
+    expect(await t.stage(t.store.claim("acme:theme").generation, url(URL_A), { refetch: true })).toMatchObject({ ok: true, via: "library" });
+    expect(stageRows(t.db)).toEqual([expect.objectContaining({ has_bytes: 0 })]);
+    expect(pieces(t.db, assetIdentity(bytes))).toBe(0);
+    expectContentInvariant(t.db);
   });
 
   it("keeps a separate quota per asset kind, and caps the memo rows", async () => {

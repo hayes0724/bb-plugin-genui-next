@@ -1,6 +1,7 @@
 // Background feature, server side: storage, RPC, the /media route, and the
 // `bb genui-next background` CLI. Media bytes live in the plugin's own SQLite
-// database as BLOBs; kv is capped at 256 KB per value, so it cannot hold them.
+// database, in content-addressed 2 MiB pieces (content-store.ts); kv is capped
+// at 256 KB per value, so it cannot hold them.
 import { createHash, randomBytes } from "node:crypto";
 import {
   PluginCliError,
@@ -22,7 +23,9 @@ import {
   type LookupFn,
 } from "./download";
 import { assetIdentity } from "../contract/digest";
-import { recordHash, startMediaHasher, type MediaHasher, type MediaHasherOptions } from "./hasher";
+import { commitRow, startMediaHasher, type MediaHasher, type MediaHasherOptions } from "./hasher";
+import type { ContentAddress } from "./content";
+import { uploadChunksMatch, withContent } from "./content-store";
 import { SNIFF_BYTES, serveMedia, sniffMedia } from "./media";
 import {
   BACKGROUND_CHANGED_CHANNEL,
@@ -407,10 +410,7 @@ export function registerBackgroundServer(
      */
     remove(id: string): Snapshot {
       return change((tx) => {
-        const result = db
-          .prepare("DELETE FROM background_media WHERE id = ?")
-          .run(id);
-        if (result.changes === 0) {
+        if (!withContent(db, (c) => c.removeLibrary(id))) {
           throw new BackgroundError("not_found", "No background has that id.");
         }
         tx.bumpSeq();
@@ -446,7 +446,7 @@ export function registerBackgroundServer(
             : AbortSignal.any([lifecycle.signal, signal]),
       });
       const id = randomBytes(12).toString("hex");
-      const contentHash = assetIdentity(result.bytes);
+      const contentHash = assetIdentity(result.bytes) as ContentAddress;
       const explicitName = input.name?.trim().slice(0, MAX_NAME_LENGTH) ?? "";
       return change((tx) => {
         // Another add may have finished while this download ran.
@@ -455,20 +455,22 @@ export function registerBackgroundServer(
           explicitName !== ""
             ? explicitName
             : (nameFromUrl(result.finalUrl) ?? `Background ${libraryCount() + 1}`);
-        db.prepare(
-          `INSERT INTO background_media
-             (id, name, kind, mime, size, bytes, source, source_url, created_at, content_hash)
-           VALUES (?, ?, ?, ?, ?, ?, 'url', ?, ?, ?)`,
-        ).run(
-          id,
-          name,
-          result.media.kind,
-          result.media.mime,
-          result.bytes.byteLength,
-          result.bytes,
-          pasted.href,
-          now(),
-          contentHash,
+        withContent(db, (c) =>
+          c.insertLibrary(
+            {
+              id,
+              name,
+              content: contentHash,
+              kind: result.media.kind,
+              mime: result.media.mime,
+              size: result.bytes.byteLength,
+              source: "url",
+              sourceUrl: pasted.href,
+              createdAt: now(),
+              origin: null,
+            },
+            { bytes: result.bytes },
+          ),
         );
         writeBlind(tx, { [MEDIA_PATH]: id }, "media");
       }).snapshot;
@@ -541,14 +543,27 @@ export function registerBackgroundServer(
           `Received ${upload.received} of ${upload.expected} bytes. Send the rest, or start the upload again.`,
         );
       }
-      const chunks = db.prepare("SELECT bytes FROM background_upload_chunk WHERE upload_id = ? ORDER BY chunk_index")
-        .all(uploadId) as { bytes: Buffer }[];
-      // The content hash is taken over the chunks as they are joined: one pass.
+      // One pass over the stored pieces, one at a time: the content hash, the
+      // sniff of the first bytes, and each piece's length against the size.
+      // Nothing is joined; the pieces move into the content store as they are.
+      // Synchronous from here to the commit, so no chunk can arrive between.
       const hash = createHash("sha256");
-      for (const chunk of chunks) hash.update(chunk.bytes);
-      const contentHash = `sha256:${hash.digest("hex")}`;
-      const bytes = Buffer.concat(chunks.map((chunk) => chunk.bytes));
-      const media = sniffMedia(bytes.subarray(0, SNIFF_BYTES));
+      const lengths: { index: number; length: number }[] = [];
+      let head = Buffer.alloc(0);
+      for (const chunk of db
+        .prepare("SELECT chunk_index, bytes FROM background_upload_chunk WHERE upload_id = ? ORDER BY chunk_index")
+        .iterate(uploadId) as IterableIterator<{ chunk_index: number; bytes: Buffer }>) {
+        hash.update(chunk.bytes);
+        lengths.push({ index: chunk.chunk_index, length: chunk.bytes.length });
+        if (head.length < SNIFF_BYTES) head = Buffer.concat([head, chunk.bytes.subarray(0, SNIFF_BYTES - head.length)]);
+      }
+      const contentHash = `sha256:${hash.digest("hex")}` as ContentAddress;
+      if (!uploadChunksMatch(lengths, upload.expected)) {
+        // A stored piece that appendChunk would not have accepted: nothing to finish.
+        db.prepare("DELETE FROM background_upload WHERE id = ?").run(uploadId);
+        throw new BackgroundError("invalid", "The upload's pieces don't add up to its size. Start the upload again.");
+      }
+      const media = sniffMedia(head);
       if (media === null) {
         // Nothing here can become a background; free the space.
         db.prepare("DELETE FROM background_upload WHERE id = ?").run(uploadId);
@@ -562,11 +577,23 @@ export function registerBackgroundServer(
         assertRoom();
         const name =
           upload.name !== "" ? upload.name : `Background ${libraryCount() + 1}`;
-        db.prepare(
-          `INSERT INTO background_media
-             (id, name, kind, mime, size, bytes, source, source_url, created_at, content_hash)
-           VALUES (?, ?, ?, ?, ?, ?, 'upload', NULL, ?, ?)`,
-        ).run(id, name, media.kind, media.mime, bytes.length, bytes, now(), contentHash);
+        withContent(db, (c) =>
+          c.insertLibrary(
+            {
+              id,
+              name,
+              content: contentHash,
+              kind: media.kind,
+              mime: media.mime,
+              size: upload.expected,
+              source: "upload",
+              sourceUrl: null,
+              createdAt: now(),
+              origin: null,
+            },
+            { uploadId },
+          ),
+        );
         db.prepare("DELETE FROM background_upload WHERE id = ?").run(uploadId);
         writeBlind(tx, { [MEDIA_PATH]: id }, "media");
       }).snapshot;
@@ -612,13 +639,14 @@ export function registerBackgroundServer(
   bb.http.route("HEAD", "/background/media", mediaRoute);
 
   // ---- Content hashes ------------------------------------------------------
-  // Rows from an earlier build, or an older build after a downgrade, have no
-  // hash yet; the hasher fills them after registration, through `change`.
+  // Rows from an earlier build, or an older build after a downgrade, keep
+  // their bytes in their own column and may have no hash yet; the hasher
+  // hashes and converts them after registration, through `change`.
   const hasher: MediaHasher = startMediaHasher({
     db,
     signal: lifecycle.signal,
-    fill: (id, hash) => {
-      change((tx) => recordHash(db, tx, { id, hash, path: MEDIA_PATH }));
+    commit: (input) => {
+      change((tx) => commitRow(db, tx, { ...input, path: MEDIA_PATH }));
     },
     ...deps.hasher,
   });

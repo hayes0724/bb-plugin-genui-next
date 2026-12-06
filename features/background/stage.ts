@@ -1,5 +1,5 @@
-// Staging a theme's clip: its bytes go into background_stage under the
-// run's claim, and nothing else. Staging never writes the library, the
+// Staging a theme's clip: its bytes go into the content store, held by a
+// background_stage row under the run's claim, and nothing else. Staging never writes the library, the
 // selection or any appearance table; a staged clip becomes a library entry
 // only inside a publish that passed its generation check (promote.ts), so a
 // superseded import can never activate its entry. Server only.
@@ -16,6 +16,7 @@ import type Database from "better-sqlite3";
 import type { ActivationAsset, AppearanceStore } from "../appearance/store";
 import { assetIdentity, canonicalJson, failureIdentity } from "../contract/digest";
 import type { ContentAddress, FailureCode, FailureMarker, StageSource } from "./content";
+import { withContent, type StageRow } from "./content-store";
 import { downloadMedia, type LookupFn } from "./download";
 import type { MediaHasher } from "./hasher";
 import { SNIFF_BYTES, sniffMedia } from "./media";
@@ -194,7 +195,7 @@ export function createStager(deps: StagerDeps) {
   /** The memo row for a source key, when it can answer without reading. */
   function memo(key: string): Read | null {
     const row = db
-      .prepare("SELECT content_hash, mime, media_kind, size, bytes IS NOT NULL AS has_bytes FROM background_stage WHERE source_key = ?")
+      .prepare("SELECT content_hash, mime, media_kind, size, coalesce(held, 0) AS has_bytes FROM background_stage WHERE source_key = ?")
       .get(key) as { content_hash: ContentAddress; mime: string; media_kind: string; size: number; has_bytes: number } | undefined;
     if (row === undefined || (row.has_bytes === 0 && !inLibrary(row.content_hash))) return null;
     return { key, content: row.content_hash, mime: row.mime, kind: row.media_kind, size: row.size, bytes: null };
@@ -265,7 +266,11 @@ export function createStager(deps: StagerDeps) {
     return canonicalJson(stamp === undefined ? parts : [...parts, stamp]);
   }
 
-  /** One stage commit's body, inside `underClaim`. */
+  /**
+   * One stage commit's body, inside `underClaim`. Every change to the stage
+   * rows goes through the content store's one ContentTx for this transaction,
+   * which keeps the pieces of every held row and frees the rest at its end.
+   */
   function commitBody(req: StageRequest, item: Read, gate: boolean): Commit {
     const { key } = item;
     if (
@@ -274,65 +279,55 @@ export function createStager(deps: StagerDeps) {
     ) {
       return { kind: "reread", cause: "backfill" };
     }
-    const upsert = (bytes: Buffer | null, keepBytes: boolean) =>
-      db
+    const row: StageRow = {
+      key,
+      asset,
+      content: item.content,
+      mime: item.mime,
+      kind: item.kind,
+      size: item.size,
+      generation: req.generation,
+      stagedAt: now(),
+    };
+    return withContent(db, (c): Commit => {
+      // Dedupe before capacity: content already in the library needs no bytes and no slot.
+      if (inLibrary(item.content)) {
+        c.upsertStage(row, "none");
+        c.capMemo(asset, quota[asset].memoRows);
+        return { kind: "staged", via: "library" };
+      }
+      if (item.bytes === null) {
+        const held = db
+          .prepare("SELECT 1 FROM background_stage WHERE source_key = ? AND content_hash = ? AND held = 1")
+          .get(key, item.content);
+        // The memo relied on a library entry that has since gone: read again.
+        if (held === undefined) return { kind: "reread", cause: "premise" };
+        c.upsertStage(row, "keep");
+        return { kind: "staged", via: "stage" };
+      }
+
+      // Room for these bytes within the kind's quota, dropping older claims' holds first.
+      const budget = quota[asset].bytes;
+      const others = db
         .prepare(
-          `INSERT INTO background_stage (source_key, asset, content_hash, mime, media_kind, size, bytes, generation, staged_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT (source_key) DO UPDATE SET
-             content_hash = excluded.content_hash, mime = excluded.mime, media_kind = excluded.media_kind,
-             size = excluded.size, bytes = CASE WHEN ? THEN background_stage.bytes ELSE excluded.bytes END,
-             generation = excluded.generation, staged_at = excluded.staged_at`,
+          `SELECT source_key, size AS length, generation FROM background_stage
+           WHERE asset = ? AND held = 1 AND source_key != ? ORDER BY staged_at, rowid`,
         )
-        .run(key, asset, item.content, item.mime, item.kind, item.size, bytes, req.generation, now(), keepBytes ? 1 : 0);
-
-    // Dedupe before capacity: content already in the library needs no bytes and no slot.
-    if (inLibrary(item.content)) {
-      upsert(null, false);
-      capMemo();
-      return { kind: "staged", via: "library" };
-    }
-    if (item.bytes === null) {
-      const held = db
-        .prepare("SELECT 1 FROM background_stage WHERE source_key = ? AND content_hash = ? AND bytes IS NOT NULL")
-        .get(key, item.content);
-      // The memo relied on a library entry that has since gone: read again.
-      if (held === undefined) return { kind: "reread", cause: "premise" };
-      upsert(null, true);
-      return { kind: "staged", via: "stage" };
-    }
-
-    // Room for these bytes within the kind's quota, dropping older claims' bytes first.
-    const budget = quota[asset].bytes;
-    const others = db
-      .prepare(
-        `SELECT source_key, length(bytes) AS length, generation FROM background_stage
-         WHERE asset = ? AND bytes IS NOT NULL AND source_key != ? ORDER BY staged_at, rowid`,
-      )
-      .all(asset, key) as Array<{ source_key: string; length: number; generation: number }>;
-    let total = others.reduce((sum, row) => sum + row.length, 0) + item.size;
-    const drop: string[] = [];
-    for (const row of others) {
-      if (total <= budget) break;
-      if (row.generation >= req.generation) continue;
-      drop.push(row.source_key);
-      total -= row.length;
-    }
-    if (total > budget) return { kind: "stage_full" };
-    const dropBytes = db.prepare("UPDATE background_stage SET bytes = NULL WHERE source_key = ?");
-    for (const source of drop) dropBytes.run(source);
-    upsert(item.bytes, false);
-    capMemo();
-    return { kind: "staged", via: "fetched" };
-  }
-
-  /** Keeps the newest memo rows (no bytes) of the kind within its cap. */
-  function capMemo(): void {
-    db.prepare(
-      `DELETE FROM background_stage WHERE asset = ? AND bytes IS NULL AND source_key NOT IN (
-         SELECT source_key FROM background_stage WHERE asset = ? AND bytes IS NULL
-         ORDER BY staged_at DESC, rowid DESC LIMIT ?)`,
-    ).run(asset, asset, quota[asset].memoRows);
+        .all(asset, key) as Array<{ source_key: string; length: number; generation: number }>;
+      let total = others.reduce((sum, other) => sum + other.length, 0) + item.size;
+      const drop: string[] = [];
+      for (const other of others) {
+        if (total <= budget) break;
+        if (other.generation >= req.generation) continue;
+        drop.push(other.source_key);
+        total -= other.length;
+      }
+      if (total > budget) return { kind: "stage_full" };
+      for (const source of drop) c.unholdStage(source);
+      c.upsertStage(row, { bytes: item.bytes });
+      c.capMemo(asset, quota[asset].memoRows);
+      return { kind: "staged", via: "fetched" };
+    });
   }
 
   async function stageClip(req: StageRequest): Promise<StageOutcome> {

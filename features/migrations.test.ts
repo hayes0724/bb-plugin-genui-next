@@ -5,8 +5,11 @@ import Database from "better-sqlite3";
 import { MAX_CHUNK_BYTES, type Snapshot } from "./background/model";
 import type { AppearanceSnapshot } from "./appearance/model";
 import { openAppearanceStore } from "./appearance/server";
-import { png } from "./background/test-helpers";
 import { assetIdentity } from "./contract/digest";
+import { canonicalJson } from "./contract/digest";
+import { expectContentInvariant } from "./background/content-invariant.fixture";
+import { createStager } from "./background/stage";
+import { fetchStub, lookupStub, mp4, ok, png } from "./background/test-helpers";
 import {
   BASELINE_MIGRATIONS,
   BASELINE_SEED,
@@ -14,6 +17,7 @@ import {
   expectSeedRows,
   migrationListErrors,
   seedBaselineHost,
+  storedMediaBytes,
   tableRows,
   upgradeHost,
   type UpgradeHost,
@@ -609,8 +613,7 @@ describe("populated upgrade harness", () => {
     const added = snapshot.library.find((entry) => entry.id === snapshot.activeId)!;
     expect(added).toMatchObject({ name: upload.name, mime: upload.mime, size: upload.expected, source: "upload" });
     const db = host.bb.storage.database();
-    const row = db.prepare("SELECT bytes FROM background_media WHERE id = ?").get(added.id) as { bytes: Buffer };
-    expect(row.bytes.equals(Buffer.concat([...upload.chunks, upload.rest]))).toBe(true);
+    expect(storedMediaBytes(db, added.id)?.equals(Buffer.concat([...upload.chunks, upload.rest]))).toBe(true);
     expect(db.prepare("SELECT count(*) AS n FROM background_upload_chunk WHERE upload_id = ?").get(upload.id)).toEqual({ n: 0 });
   });
 
@@ -774,6 +777,7 @@ describe("media content hashes (10–13)", () => {
       "bytes",
       "generation",
       "staged_at",
+      "held",
     ]);
   });
 
@@ -801,7 +805,91 @@ describe("media content hashes (10–13)", () => {
     const back = await upgraded(host, undefined, { verify: false });
     await hashed(back);
     expect(hashes(back)["abcdefabcdefabcdefabcdef"]).toBe(assetIdentity(bytes));
-    db(back).prepare("DELETE FROM background_media WHERE id = 'abcdefabcdefabcdefabcdef'").run();
+    await back.harness.behavior.callRpc("background.remove", { id: "abcdefabcdefabcdefabcdef" });
     await expectSeedIntact(back);
+  });
+});
+
+describe("media in pieces (14–17)", () => {
+  const seed = BASELINE_SEED;
+  const db = (host: UpgradeHost) => host.bb.storage.database();
+  const layouts = (host: UpgradeHost) =>
+    db(host).prepare("SELECT id, chunked, length(bytes) AS stored FROM background_media ORDER BY id").all() as Array<{
+      id: string;
+      chunked: number | null;
+      stored: number;
+    }>;
+  /** The hasher converts after registration; wait until every row is in pieces. */
+  const converted = (host: UpgradeHost) =>
+    vi.waitFor(() => expect(layouts(host).every((row) => row.chunked === 1)).toBe(true), { timeout: 10_000 });
+
+  it("adds the piece table, the chunked flag and the stage hold", async () => {
+    const host = await upgraded(await seeded(), undefined, { verify: false });
+    expect(columns(host, "background_chunk")).toEqual(["content_hash", "chunk_index", "bytes"]);
+    expect(columns(host, "background_media")).toContain("chunked");
+    expect(columns(host, "background_stage")).toContain("held");
+  });
+
+  it("converts the populated library to pieces and serves every seeded row's bytes before, after and across a restart", async () => {
+    const before = await seeded();
+    // Before: the 0–5 layout, bytes in each row's own column.
+    expectSeedRows(before);
+    const host = await upgraded(before, undefined, { verify: false });
+    await converted(host);
+    expect(layouts(host).map((row) => row.stored)).toEqual(seed.media.map(() => 0));
+    for (const media of seed.media) expect(storedMediaBytes(db(host), media.id)?.equals(media.bytes), media.id).toBe(true);
+    expectContentInvariant(db(host));
+    await expectSeedIntact(host);
+    const pieces = db(host).prepare("SELECT content_hash, chunk_index FROM background_chunk ORDER BY content_hash, chunk_index").all();
+
+    const back = await upgraded(host);
+    expect(layouts(back).every((row) => row.chunked === 1)).toBe(true);
+    expect(db(back).prepare("SELECT content_hash, chunk_index FROM background_chunk ORDER BY content_hash, chunk_index").all()).toEqual(pieces);
+    for (const media of seed.media) expect(storedMediaBytes(db(back), media.id)?.equals(media.bytes), media.id).toBe(true);
+  });
+
+  it("migration 17 keeps every stage row's key, content and generation, and the library", async () => {
+    const host = await seeded();
+    // Through 16, as the previous build left it: one stage row with its bytes, one memo.
+    host.bb.storage.migrate(db(host), MIGRATIONS.slice(0, 17));
+    const fetched = mp4(2600);
+    const memoContent = seed.media[0]!.bytes;
+    const URL_HELD = "https://cdn.example.com/held.mp4";
+    const URL_MEMO = "https://cdn.example.com/memo.mp4";
+    const key = (href: string) => canonicalJson(["acme-theme", "1.0.0", "clip", "url", href]);
+    const insert = db(host).prepare(
+      `INSERT INTO background_stage (source_key, asset, content_hash, mime, media_kind, size, bytes, generation, staged_at)
+       VALUES (?, 'clip', ?, 'video/mp4', 'video', ?, ?, 4, ?)`,
+    );
+    insert.run(key(URL_HELD), assetIdentity(fetched), fetched.length, fetched, 1);
+    insert.run(key(URL_MEMO), assetIdentity(memoContent), memoContent.length, null, 2);
+    const stageBefore = tableRows(db(host), "background_stage");
+
+    const after = await upgraded(host);
+    const stageAfter = tableRows(db(after), "background_stage");
+    expect([...stageAfter.keys()]).toEqual([...stageBefore.keys()]);
+    for (const [rowKey, row] of stageBefore) {
+      const { bytes: _bytes, ...kept } = row;
+      expect(stageAfter.get(rowKey), rowKey).toEqual({ ...kept, bytes: null });
+    }
+    await vi.waitFor(() => expect(db(after).prepare("SELECT count(*) FROM background_media WHERE content_hash IS NULL").pluck().get()).toBe(0));
+
+    // The held row's bytes are gone, so its key reads the source again; the
+    // memo's content is in the library, so its key answers without reading.
+    const fetch = fetchStub({ [URL_HELD]: () => ok(fetched), [URL_MEMO]: () => ok(memoContent) });
+    const store = openAppearanceStore(after.bb);
+    const stager = createStager({
+      db: db(after),
+      store,
+      hasher: { hashesFor: async () => {} },
+      download: { fetch, lookup: lookupStub(), timeoutMs: 2000 },
+    });
+    const generation = store.claim("acme:theme").generation;
+    const supplier = { pluginId: "acme-theme", version: "1.0.0", rootDir: "/nonexistent" };
+    const signal = new AbortController().signal;
+    expect(await stager.stageClip({ generation, supplier, clip: { name: "Held", url: URL_HELD }, signal })).toMatchObject({ ok: true, via: "fetched" });
+    expect(await stager.stageClip({ generation, supplier, clip: { name: "Memo", url: URL_MEMO }, signal })).toMatchObject({ ok: true, via: "library" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expectContentInvariant(db(after));
   });
 });

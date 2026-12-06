@@ -14,6 +14,7 @@ import Database from "better-sqlite3";
 import { expect } from "vitest";
 import plugin from "../server";
 import type { AppearanceSnapshot } from "./appearance/model";
+import { lookupMedia, readRange } from "./background/content-store";
 import { mp4, png } from "./background/test-helpers";
 import { DEFAULT_SETTINGS, MAX_CHUNK_BYTES, mediaUrl, type Settings, type Snapshot } from "./background/model";
 
@@ -752,9 +753,22 @@ export interface SeedExpectation {
 }
 
 /**
+ * A library row's bytes as the plugin serves them: through the content store
+ * once its migrations ran (pieces, or the row's own column before the hasher
+ * converts it), else from the column, as on the seeded 0–5 database.
+ */
+export function storedMediaBytes(db: Database.Database, id: string): Buffer | null {
+  const layout = (db.prepare("PRAGMA table_info(background_media)").all() as { name: string }[]).some((column) => column.name === "chunked");
+  if (!layout) return (db.prepare("SELECT bytes FROM background_media WHERE id = ?").pluck().get(id) as Buffer | undefined) ?? null;
+  const row = lookupMedia(db, id);
+  return row === undefined ? null : readRange(db, row, 0, row.size - 1);
+}
+
+/**
  * Asserts every BASELINE_SEED row survived with every seeded field and its
  * bytes: media, state, the upload and its chunks. Columns a later migration
- * adds are not checked here; its own test asserts them.
+ * adds are not checked here; its own test asserts them. Media bytes are
+ * compared as served (`storedMediaBytes`), so they hold in either layout.
  */
 export function expectSeedRows(host: UpgradeHost, { renamed = {}, activeId = BASELINE_SEED.activeId }: SeedExpectation = {}): void {
   const db = host.bb.storage.database();
@@ -763,7 +777,7 @@ export function expectSeedRows(host: UpgradeHost, { renamed = {}, activeId = BAS
   for (const media of seed.media) {
     const row = db.prepare("SELECT * FROM background_media WHERE id = ?").get(media.id) as Record<string, unknown> | undefined;
     expect(row, `media ${media.id}`).toBeDefined();
-    const { bytes, ...fields } = row!;
+    const { bytes: _column, ...fields } = row!;
     expectFields(fields, `media ${media.id}`, {
       id: media.id,
       name: renamed[media.id] ?? media.name,
@@ -774,7 +788,7 @@ export function expectSeedRows(host: UpgradeHost, { renamed = {}, activeId = BAS
       source_url: media.sourceUrl,
       created_at: media.createdAt,
     });
-    expect(Buffer.isBuffer(bytes) && bytes.equals(media.bytes), `bytes of media ${media.id}`).toBe(true);
+    expect(storedMediaBytes(db, media.id)?.equals(media.bytes) === true, `bytes of media ${media.id}`).toBe(true);
   }
   const state = db.prepare("SELECT * FROM background_state").all() as Array<Record<string, unknown>>;
   expect(state.map(({ settings: _settings, ...fields }) => fields), "rows of background_state").toEqual([

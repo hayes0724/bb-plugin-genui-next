@@ -1,6 +1,7 @@
 // Server-side media helpers: magic-byte sniffing and the Range response for the
 // /media route. The filename and the remote Content-Type never decide a type.
 import type Database from "better-sqlite3";
+import { lookupMedia, readRange } from "./content-store";
 import {
   MEDIA_ID_PATTERN,
   isMediaMime,
@@ -86,11 +87,6 @@ export function parseRange(
   return { kind: "partial", start, end: Math.min(size - 1, end) };
 }
 
-interface MediaRow {
-  mime: string;
-  size: number;
-}
-
 function baseHeaders(mime: string): Headers {
   return new Headers({
     "Content-Type": mime,
@@ -113,9 +109,10 @@ function notFound(): Response {
 }
 
 /**
- * The answer to `GET` or `HEAD /background/media?id=<id>`. Bytes are sliced inside SQLite
- * (`substr` is 1-based and works on BLOBs), so a range request reads only its
- * own bytes.
+ * The answer to `GET` or `HEAD /background/media?id=<id>`. The body comes from
+ * the content store (content-store.ts): only the 2 MiB pieces a range covers
+ * are read, or, for a row an older build stored, a slice of its own column.
+ * The lookup and the read run in one read transaction.
  */
 export function serveMedia(
   db: Database.Database,
@@ -123,46 +120,36 @@ export function serveMedia(
 ): Response {
   const { id } = request;
   if (id === undefined || !MEDIA_ID_PATTERN.test(id)) return notFound();
-  const row = db
-    .prepare("SELECT mime, size FROM background_media WHERE id = ?")
-    .get(id) as MediaRow | undefined;
-  if (row === undefined || !isMediaMime(row.mime)) return notFound();
+  return db.transaction((): Response => {
+    const row = lookupMedia(db, id);
+    if (row === undefined || !isMediaMime(row.mime)) return notFound();
 
-  const headers = baseHeaders(row.mime);
-  const head = request.method.toUpperCase() === "HEAD";
-  const decision = parseRange(request.range, row.size);
+    const headers = baseHeaders(row.mime);
+    const head = request.method.toUpperCase() === "HEAD";
+    const decision = parseRange(request.range, row.size);
 
-  if (decision.kind === "unsatisfiable") {
-    headers.set("Content-Range", `bytes */${row.size}`);
-    return new Response(null, { status: 416, headers });
-  }
+    if (decision.kind === "unsatisfiable") {
+      headers.set("Content-Range", `bytes */${row.size}`);
+      return new Response(null, { status: 416, headers });
+    }
 
-  const start = decision.kind === "partial" ? decision.start : 0;
-  const end = decision.kind === "partial" ? decision.end : row.size - 1;
-  const length = end - start + 1;
-  headers.set("Content-Length", String(length));
-  if (decision.kind === "partial") {
-    headers.set("Content-Range", `bytes ${start}-${end}/${row.size}`);
-  }
-  const status = decision.kind === "partial" ? 206 : 200;
-  if (head) return new Response(null, { status, headers });
+    const start = decision.kind === "partial" ? decision.start : 0;
+    const end = decision.kind === "partial" ? decision.end : row.size - 1;
+    headers.set("Content-Length", String(end - start + 1));
+    if (decision.kind === "partial") {
+      headers.set("Content-Range", `bytes ${start}-${end}/${row.size}`);
+    }
+    const status = decision.kind === "partial" ? 206 : 200;
+    if (head) return new Response(null, { status, headers });
 
-  // better-sqlite3 has no numbered (?1) placeholders; the arguments follow the
-  // order of the `?` marks.
-  const slice = db
-    .prepare(
-      "SELECT length(bytes) AS total, substr(bytes, ?, ?) AS chunk FROM background_media WHERE id = ?",
-    )
-    .get(start + 1, length, id) as
-    | { total: number; chunk: Buffer | null }
-    | undefined;
-  if (slice === undefined || slice.chunk === null) return notFound();
-  // A view over the same memory; better-sqlite3 buffers are never shared.
-  const { chunk } = slice;
-  const body = new Uint8Array(
-    chunk.buffer as ArrayBuffer,
-    chunk.byteOffset,
-    chunk.byteLength,
-  );
-  return new Response(body, { status, headers });
+    const chunk = readRange(db, row, start, end);
+    if (chunk === null) {
+      // A piece is missing or the wrong length: no code path leaves that, so say so.
+      console.error(`[genui-next] Background ${id} has incomplete stored bytes.`);
+      return notFound();
+    }
+    // A view over the same memory; better-sqlite3 buffers are never shared.
+    const body = new Uint8Array(chunk.buffer as ArrayBuffer, chunk.byteOffset, chunk.byteLength);
+    return new Response(body, { status, headers });
+  })();
 }

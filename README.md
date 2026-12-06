@@ -165,7 +165,8 @@ per plugin, so features cannot keep lists of their own: two lists would both
 start at index 0. Append only; never edit, reorder, merge, or drop a statement.
 Today the background owns indexes 0–5, the appearance store owns indexes
 6–8 and genui owns index 9, and the background also owns indexes 10–13
-(content hashes and staged theme imports); the next free index is 14. The index
+(content hashes and staged theme imports) and indexes 14–17 (media bytes in
+content-addressed chunks); the next free index is 18. The index
 map at the top of `features/migrations.ts` and each feature's section header in
 the list record the same, and a test keeps all three in step with the list. A
 feature never calls `bb.storage.migrate` itself.
@@ -385,7 +386,8 @@ every write goes through one boundary.
 | `features/background/content.ts` | What a theme's preset holds for the media: a content address, a failure marker, or null. Shared by server and app. |
 | `features/background/stage.ts` | Staging a theme's clip under a claim: containment, guards, dedupe, quota. Server only. |
 | `features/background/promote.ts` | Turning staged bytes into library entries inside a publish. Server only. |
-| `features/background/hasher.ts` | Fills the content hash of entries stored without one, after start. Server only. |
+| `features/background/content-store.ts` | Media bytes in content-addressed 2 MiB pieces, and every change to who holds them. Server only. |
+| `features/background/hasher.ts` | Hashes entries stored without a hash and moves older entries' bytes into pieces, after start. Server only. |
 
 How it works, in the parts that are easy to get wrong:
 
@@ -429,9 +431,21 @@ How it works, in the parts that are easy to get wrong:
   restart), the save is refused whole and the control shows the current value
   with "Changed elsewhere, showing the current value". A save whose reply was
   lost but that committed is recognised by its own value and re-sent once.
-- **Storage.** Media bytes are SQLite BLOBs in the plugin database, never the
-  256 KB key-value store. A range request slices inside SQLite with `substr`, so
-  it never copies the whole file into JavaScript.
+- **Storage.** Media bytes live in the plugin database, never in the 256 KB
+  key-value store, as 2 MiB pieces keyed by content address
+  (`background_chunk`, `features/background/content-store.ts`). SQLite reads a
+  whole BLOB whenever any part of it is read, so a range request reads only
+  the pieces it covers: at most three for an open-ended range. Entries with
+  the same bytes share one set of pieces, and a set goes when nothing holds it
+  any more: a library entry, or a theme import staged under a claim.
+  - Entries stored before this layout keep their bytes in their own column
+    until the background hasher converts them, one entry at a time after
+    start; they are served from that column meanwhile. A conversion that fails
+    (a full disk) is logged and the entry keeps its column.
+  - **Downgrade:** an older build cannot read a converted entry, so it shows no
+    background for it. Nothing is lost; the entry plays again once this build
+    is back. bb's own rollback after a failed update restores a database the
+    older build can read.
 - **Serving.** `GET` and `HEAD /api/v1/plugins/genui-next/http/background/media?id=<24 hex>`
   answers `200`, `206`, `416`, or `404`, with
   `Cache-Control: private, max-age=31536000, immutable`. An open-ended range
@@ -442,7 +456,8 @@ How it works, in the parts that are easy to get wrong:
   chunk `0..n`, then `background.finishUpload`. Chunk `i` covers bytes `[i × 2 MiB, …)`, so every chunk but the
   last must be exactly 2 MiB; that is how order is checked without extra state.
   An in-flight upload expires after 15 minutes and a schedule sweeps it. Appending
-  writes one BLOB row per chunk; finish assembles the bytes once. Deleting or
+  writes one BLOB row per chunk; finish hashes them one at a time, checks their
+  lengths, and moves them into the content store as they are. Deleting or
   expiring an upload also deletes its chunks. Upgrading drops unfinished uploads
   from the old layout; completed library entries are preserved.
 - **Limits.** 64 MB per file, 32 entries, `video/mp4`, `video/webm`, `image/png`,
@@ -462,9 +477,10 @@ change supersedes can never become the active background.
   library may already hold the same bytes twice. A filled hash that changes what
   the active theme resolves to commits like any inventory change: `seq` moves,
   the legacy copy is rewritten, clients are told.
-- **Staging** (`stageClip`) reads the clip and commits its bytes to
-  `background_stage` under the run's claim, and nothing else: no library entry,
-  no selection, no revision. A superseded run stores nothing.
+- **Staging** (`stageClip`) reads the clip and commits its bytes to the content
+  store, held by a `background_stage` row under the run's claim, and nothing
+  else: no library entry, no selection, no revision. A superseded run stores
+  nothing.
   - A packaged `file` is read only if its canonical path (every symlink
     followed) is inside the supplier's canonical root, and the descriptor
     actually opened, read back through `/proc/self/fd`, is the same file. It is
@@ -492,7 +508,7 @@ change supersedes can never become the active background.
 - **Promotion** (`promoteStaged`) runs only as a publish's `beforeCommit`. Content
   already in the library is reused at any count, the person's own uploads
   included. Staged bytes become an entry (with the theme as its `origin`) while
-  there is room. A full library or missing bytes leave the plain backdrop with
+  there is room; the entry takes over the staged pieces, so nothing is copied. A full library or missing bytes leave the plain backdrop with
   the content requested, and Retry can try again. Nothing is evicted, and a
   promoted entry is ordinary inventory from then on.
 - **Failures.** An import that fails before there are bytes (`escape`,
