@@ -1,0 +1,48 @@
+// Which test files run with which time limit. Read by vitest.config.ts, the
+// setup file, and features/test-limits.test.ts.
+
+/** Vitest's default, which unit tests keep. */
+export const UNIT_TIMEOUT_MS = 5_000;
+
+/**
+ * The limit for tests and hooks in the integration project. These load a
+ * plugin entry, drive a fake host or render the app, and take 1–7 s on a busy
+ * shared host. 30 s is four times the slowest seen under heavy load, and a
+ * test that hangs still fails.
+ */
+export const INTEGRATION_TIMEOUT_MS = 30_000;
+
+/**
+ * The integration project. A test file that imports the fake host, the app
+ * renderer or a plugin entry (directly or through a local module) belongs
+ * here; features/test-limits.test.ts fails otherwise. The limit is set for
+ * the whole file, never per test.
+ */
+export const INTEGRATION_FILES: readonly string[] = [
+  "shell.test.ts",
+  "features/migrations.test.ts",
+  "features/test-limits.test.ts",
+  "features/background/app.test.tsx",
+  "features/background/docs.test.ts",
+  "features/background/editor.test.tsx",
+  "features/background/server.test.ts",
+];
+
+/** Each project's effective limit; the setup file fails any test that runs with another. */
+export const PROJECT_LIMITS: Readonly<Record<string, number>> = {
+  integration: INTEGRATION_TIMEOUT_MS,
+  unit: UNIT_TIMEOUT_MS,
+};
+
+/**
+ * Negative fixtures for features/test-limits.test.ts. They run in the unit
+ * project only when FIXTURES_ENV is "1", and then alone.
+ */
+export const LIMIT_FIXTURES: readonly string[] = [
+  "features/test-limits-fixtures/commented.fixture.ts",
+  "features/test-limits-fixtures/directory.fixture.ts",
+  "features/test-limits-fixtures/js-specifier.fixture.ts",
+  "features/test-limits-fixtures/mixed.fixture.ts",
+  "features/test-limits-fixtures/per-test-timeout.fixture.ts",
+];
+export const FIXTURES_ENV = "GENUI_NEXT_LIMIT_FIXTURES";
