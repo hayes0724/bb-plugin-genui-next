@@ -4,6 +4,7 @@ import { act } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { FOCUS_REFETCH_MS } from "./app";
 import { DEFAULT_SETTINGS, type Snapshot } from "./model";
+import { effectiveStyle } from "../contract/surface";
 
 const A = "a".repeat(24);
 const B = "b".repeat(24);
@@ -82,9 +83,7 @@ describe("BackgroundSync", () => {
     await flush();
     expect(get).toHaveBeenCalledTimes(2);
     expect(panel.querySelector("video")?.getAttribute("src")).toContain(B);
-    expect(document.querySelector("style[data-gnx-background]")?.textContent).toContain(
-      "--gnx-bg-opacity: 0.5",
-    );
+    expect(effectiveStyle(panel.querySelector(":scope > .gnx-bg-layer")!, "opacity")).toBe("0.5");
     slot.lifecycle.unmount();
   });
 
@@ -244,9 +243,7 @@ describe("BackgroundSync", () => {
     await act(async () => releaseFirst());
     await flush();
     expect(src()).toContain(B);
-    expect(document.querySelector("style[data-gnx-background]")?.textContent).toContain(
-      "--gnx-bg-opacity: 0.5",
-    );
+    expect(effectiveStyle(panel.querySelector(":scope > .gnx-bg-layer")!, "opacity")).toBe("0.5");
     slot.lifecycle.unmount();
   });
 
