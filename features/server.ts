@@ -12,6 +12,7 @@ import { registerBackgroundServer as registerBackground } from "./background/ser
 import { registerChatServer } from "./chat/server";
 import type { MediaHasher } from "./background/hasher";
 import { registerThemeServer as registerTheme } from "./theme-sync/server";
+import { registerGenuiServer } from "./genui/server";
 
 /** What a feature's server registration hands back to `server.ts`. */
 export interface ServerFeatureRegistration {
@@ -46,4 +47,5 @@ export const serverFeatures: readonly ServerFeature[] = [
   function registerThemeServer(bb, shared) {
     return registerTheme(bb, shared);
   },
+  registerGenuiServer,
 ];

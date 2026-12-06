@@ -258,3 +258,27 @@ column.
 2,000 seeded generated inputs. For each one it checks that lang-core's own
 `split(tokenize(text))` gives exactly the scanner's statements, and that
 lang-core's parse stays within the scanner's counts.
+
+## What a fence renders against
+
+`genui.activeSet` (`server.ts`, read-only) projects one read of the genui
+service for rendering (`active-answer.ts`):
+- the stamp and catalog revision;
+- `enabled`, which is always true until `genui.enabled` lands;
+- the callable contracts' signatures and native renderer keys;
+- every installed contract that is not callable, with its reason
+  (`component-off`, `pack-off`, `dependency-off`, `renderer-missing`, or
+  `recipe` until custom components render), plus removed contracts the
+  ledger knows (`removed`);
+- the resolved style, apart from the library;
+- the built-ins' issues.
+
+It carries signatures only. Past `ACTIVE_SET_MAX_BYTES` (512 KiB of JSON) the
+lists are dropped and `too_large` is reported. The 100-contract acceptance
+catalog's answer is about 26 KB.
+
+`createGenuiService(db, store, catalog, { publish, log })` calls `publish`
+once after each committed write, reset or catalog change, with the committed
+stamp. The server publishes `appearance:changed`. Previews, no-ops,
+refusals and conflicts publish nothing, and a throwing `publish` is logged,
+never turning a committed change into an error.

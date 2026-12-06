@@ -48,6 +48,8 @@ function database(): Database.Database {
 interface Opened {
   store: AppearanceStore;
   genui: GenuiService;
+  /** What the service published, in order. */
+  signals: Array<{ seq: number; epoch: string }>;
 }
 
 /**
@@ -66,7 +68,8 @@ function start(db: Database.Database, builtins: readonly PackInput[] = fixture, 
     catalog: table,
   });
   store.start();
-  return { store, genui: createGenuiService(db, store, table) };
+  const signals: Opened["signals"] = [];
+  return { store, signals, genui: createGenuiService(db, store, table, { publish: (signal) => void signals.push(signal) }) };
 }
 
 const basis = (genui: GenuiService): Basis => {
@@ -443,3 +446,68 @@ describe("catalog changes", () => {
     expect(genui.read().appearance).toMatchObject({ revision: before.revision, seq: before.seq, catalogRev: 1 });
   });
 });
+
+describe("the change signal", () => {
+  const head = (genui: GenuiService) => {
+    const { appearance } = genui.read();
+    return { seq: appearance.seq, epoch: appearance.epoch };
+  };
+
+  it("is published once by a write, a reset and a catalog change, with the committed stamp", () => {
+    const db = database();
+    const { genui, signals } = start(db, fixture);
+    expect(confirm(genui, { set: { [componentPath(CARD)]: false } })).toEqual({ ok: true, changed: true });
+    expect(signals).toEqual([head(genui)]);
+
+    const now = basis(genui);
+    const paths = [componentPath(CARD)];
+    const shown = genui.preview({ expected: now, inherit: paths });
+    expect(genui.reset({ expected: now, paths, preview: previewOf(shown) })).toEqual({ ok: true, changed: true });
+    expect(signals).toHaveLength(2);
+    expect(signals[1]).toEqual(head(genui));
+
+    expect(genui.changeCatalog([{ op: "install", pack: other }])).toMatchObject({ ok: true, changed: true });
+    expect(signals).toHaveLength(3);
+    expect(signals[2]).toEqual(head(genui));
+  });
+
+  it("is not published by previews, no-ops, refusals or conflicts", () => {
+    const db = database();
+    const { genui, signals } = start(db, fixture);
+    expect(confirm(genui, { set: { [componentPath(CARD)]: false } })).toEqual({ ok: true, changed: true });
+    expect(signals).toHaveLength(1);
+    const now = basis(genui);
+    genui.preview({ expected: now, set: { [componentPath(CARD)]: true } });
+    genui.previewCatalog([{ op: "install", pack: other }]);
+    // A no-op: the value the base already holds.
+    expect(confirm(genui, { set: { [componentPath(CARD)]: false } })).toEqual({ ok: true, changed: false });
+    // A refusal outside generative UI.
+    expect(genui.write({ expected: now, set: { "background.opacity": 0.5 }, preview: { gained: [], lost: [], broken: [], rebound: [] } })).toMatchObject({ ok: false });
+    // A conflict: the preview no longer matches what the write would do.
+    expect(genui.write({ expected: now, set: { [componentPath(CARD)]: true }, preview: { gained: [], lost: [], broken: [], rebound: [] } })).toMatchObject({
+      ok: false,
+      code: "conflict",
+    });
+    expect(genui.changeCatalog([{ op: "install", pack: fixture[0]! }])).toMatchObject({ ok: true, changed: false });
+    expect(genui.changeCatalog([{ op: "remove", packId: "missing" }])).toMatchObject({ ok: false });
+    expect(signals).toHaveLength(1);
+  });
+
+  it("never turns a committed write into an error when publishing throws", () => {
+    const db = database();
+    const table = createCatalogTable({ env, builtins: fixture });
+    const store = createAppearanceStore(db, { paths: appearancePaths, families: appearanceFamilies, copy: backgroundCopy, catalog: table });
+    store.start();
+    const logged: unknown[] = [];
+    const genui = createGenuiService(db, store, { ...table, builtins: [] }, {
+      publish: () => {
+        throw new Error("realtime is down");
+      },
+      log: (_message, error) => void logged.push(error),
+    });
+    expect(confirm(genui, { set: { [componentPath(CARD)]: false } })).toEqual({ ok: true, changed: true });
+    expect(genui.read().active.entries.get(CARD)!.callable).toBe(false);
+    expect(logged).toEqual([expect.objectContaining({ message: "realtime is down" })]);
+  });
+});
+
