@@ -6,9 +6,10 @@
 // Both formats are written byte by byte with no compressor, so the output does
 // not depend on the Node or zlib version.
 
-/** Each fixture asset by path relative to themes/fixtures. */
+/** Each fixture asset by path relative to themes/fixtures, and the template's still. */
 export function fixtureAssets(): Record<string, Uint8Array> {
   return {
+    "../theme-default/assets/sample.png": gradientPng(64, 36, [214, 236, 234], [84, 150, 160]),
     "theme-fixture-dawn/assets/dawn.png": gradientPng(64, 36, [250, 236, 214], [236, 168, 120]),
     "theme-fixture-dusk/assets/dusk.png": gradientPng(64, 36, [20, 24, 48], [88, 56, 120]),
     "theme-fixture-dusk/assets/fonts/fixture-block.ttf": blockFont(),

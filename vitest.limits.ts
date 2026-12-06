@@ -67,6 +67,7 @@ export const INTEGRATION_FILES: readonly string[] = [
   "themes/shared/install-status.test.ts",
   "themes/shared/theme-app.test.tsx",
   "themes/shared/theme-server.test.ts",
+  "themes/theme-default/template.test.ts",
   "scripts/supply-chain.test.ts",
 ];
 
