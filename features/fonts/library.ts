@@ -111,16 +111,19 @@ const DOWNLOAD_REASONS: Partial<Record<string, FontErrorReason>> = {
   fetch_failed: "fetch_failed",
 };
 
-/** Downloads a font with the backdrop's guards (every hop's host, redirects, size, timeout), then adds it. */
-export async function addFontFromUrl(
-  db: Database.Database,
+/**
+ * Downloads a font with the backdrop's guards (every hop's host, redirects,
+ * size, timeout), after checking the face. Writes nothing: the caller adds
+ * the bytes in its own transaction (addFontBytes), so a download never runs
+ * inside one.
+ */
+export async function downloadFont(
   input: FaceInput & { url: string },
   deps: LibraryDeps & { signal?: AbortSignal } = {},
-): Promise<{ outcome: "added" | "exists"; face: StoredFace }> {
+): Promise<{ bytes: Buffer; finalUrl: string }> {
   checkFace(input);
-  let result;
   try {
-    result = await downloadMedia(input.url, {
+    const result = await downloadMedia(input.url, {
       sniff: sniffFontFormat,
       sniffBytes: FONT_SNIFF_BYTES,
       accept: FONT_ACCEPT,
@@ -131,11 +134,21 @@ export async function addFontFromUrl(
       ...(deps.download?.timeoutMs === undefined ? {} : { timeoutMs: deps.download.timeoutMs }),
       ...(deps.signal === undefined ? {} : { signal: deps.signal }),
     });
+    return { bytes: result.bytes, finalUrl: result.finalUrl.href };
   } catch (error) {
     if (error instanceof BackgroundError) throw new FontError(DOWNLOAD_REASONS[error.reason] ?? "fetch_failed", error.message);
     throw error;
   }
-  return addFontBytes(db, { ...input, bytes: result.bytes, source: "url", sourceUrl: result.finalUrl.href }, deps);
+}
+
+/** Downloads a font, then adds it in its own transaction. */
+export async function addFontFromUrl(
+  db: Database.Database,
+  input: FaceInput & { url: string },
+  deps: LibraryDeps & { signal?: AbortSignal } = {},
+): Promise<{ outcome: "added" | "exists"; face: StoredFace }> {
+  const { bytes, finalUrl } = await downloadFont(input, deps);
+  return addFontBytes(db, { ...input, bytes, source: "url", sourceUrl: finalUrl }, deps);
 }
 
 /** Removes a face; its file goes when nothing else holds it. */
