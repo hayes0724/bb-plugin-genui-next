@@ -1,0 +1,8 @@
+{
+  "version": 2,
+  "themeId": "dusk",
+  "clip": { "name": "Fixture Dusk", "file": "./assets/dusk.png" },
+  "settings": {
+    "background": { "enabled": true, "scope": "new-thread", "halfOnNewThread": true, "opacity": 0.6, "glass": 0.7, "fit": "contain" }
+  }
+}

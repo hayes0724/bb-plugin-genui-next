@@ -1,0 +1,21 @@
+{
+  "name": "bb-plugin-theme-fixture-dusk",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "CC0-1.0",
+  "engines": {
+    "bb": ">=0.51",
+    "bbPluginSdk": ">=0.6.216"
+  },
+  "bb": {
+    "name": "Fixture Dusk [Test]",
+    "description": "A throwaway dark theme for testing GenUI Next presets: a violet palette with a GenUI Next preset, and a variant whose preset is malformed.",
+    "server": "./server.ts",
+    "skills": [],
+    "themes": [
+      { "id": "dusk", "name": "Fixture Dusk", "description": "Violet dark palette with a GenUI Next preset.", "css": "./themes/dusk.css" },
+      { "id": "dusk-malformed", "name": "Fixture Dusk Malformed", "description": "The same palette with a preset GenUI Next must refuse.", "css": "./themes/dusk-malformed.css" }
+    ]
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "version": 2,
+  "themeId": "dawn",
+  "clip": { "name": "Fixture Dawn", "file": "./assets/dawn.png" },
+  "settings": {
+    "background": { "enabled": true, "scope": "all", "opacity": 0.9, "glass": 0.2, "fit": "cover" }
+  }
+}
