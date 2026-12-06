@@ -1,0 +1,23 @@
+// Runs before every test in both projects (vitest.config.ts): records the
+// test's effective time limit and fails it unless that is its project's.
+import { beforeEach } from "vitest";
+import { PROJECT_LIMITS } from "./vitest.limits";
+
+declare module "vitest" {
+  interface TaskMeta {
+    /** The test's effective limit, in ms; read by features/test-limits.test.ts. */
+    timeLimit?: number;
+  }
+}
+
+beforeEach(({ task }) => {
+  const project = task.file.projectName ?? "";
+  task.meta.timeLimit = task.timeout;
+  const expected = PROJECT_LIMITS[project];
+  if (task.timeout !== expected) {
+    throw new Error(
+      `"${task.name}" runs with a ${task.timeout} ms limit, but the ${project} project's is ${expected} ms. ` +
+        "Move the file between projects in vitest.limits.ts instead of setting a limit on the test.",
+    );
+  }
+});
