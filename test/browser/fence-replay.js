@@ -126,13 +126,22 @@ const readRecords = (prefix) =>
 /**
  * Installed before the page's scripts: samples the first fence frame on every
  * animation frame into window.__gnxSamples, one entry per change, with
- * performance.now() (ms since navigation), and notes when it first mounted
- * in window.__gnxMountedAt. `read` is readFrames.
+ * performance.now() (ms since navigation), and notes when a frame first
+ * enters the DOM in window.__gnxMountedAt. `read` is readFrames.
  */
 const sampler = (read) => {
   const samples = [];
   window.__gnxSamples = samples;
   window.__gnxMountedAt = undefined;
+  // The mount itself, as React commits it, not the next animation frame (which a busy page delays).
+  const mounts = new MutationObserver(() => {
+    if (window.__gnxSamples !== samples) mounts.disconnect();
+    else if (window.__gnxMountedAt === undefined && document.querySelector("[data-gnx-fence-frame]") !== null) {
+      window.__gnxMountedAt = performance.now();
+      mounts.disconnect();
+    }
+  });
+  mounts.observe(document, { childList: true, subtree: true });
   let last = "";
   let frames = 0;
   const tick = () => {
@@ -140,7 +149,6 @@ const sampler = (read) => {
     frames += 1;
     const first = document.documentElement ? read()[0] : undefined;
     if (first !== undefined) {
-      if (window.__gnxMountedAt === undefined) window.__gnxMountedAt = performance.now();
       const key = JSON.stringify(first);
       if (key !== last) {
         samples.push({ at: Math.round(performance.now()), frame: frames, ...first });
@@ -279,7 +287,9 @@ try {
       result.heldReads = heldReads;
       expect("the active-set read was held back", heldReads > 0, ">= 1", heldReads);
       const source = samples.find((sample) => sample.state === "source");
-      const sinceMount = source === undefined || first === undefined ? null : source.at - first.at;
+      const mountedAt = await page.evaluate(() => window.__gnxMountedAt ?? null);
+      const sinceMount = source === undefined || mountedAt === null ? null : Math.round(source.at - mountedAt);
+      result.mountedAtMs = mountedAt === null ? null : Math.round(mountedAt);
       result.sourceAfterMs = sinceMount;
       expect("the source shows with the visible loading note", source !== undefined && source.notes.includes(LOADING) && !source.busy, { notes: [LOADING], busy: false }, source ?? null);
       expect(`the source shows ${RESERVE_MS} ms after the frame mounts`, sinceMount !== null && sinceMount >= RESERVE_MS - 50 && sinceMount <= RESERVE_MS + 750, RESERVE_MS, sinceMount);
