@@ -244,7 +244,9 @@ export function mayMatter(file: string, text: string): boolean {
   if (/\\[ux0-7]|&#/.test(text)) return true;
   const plain = text.replace(/\\(\r\n|[\s\S])/g, (_match, next: string) => (/^[\r\n\u2028\u2029]/.test(next) ? "" : next));
   const names = Object.keys(RULES).filter((name) => covers(RULES[name]!, file));
-  if (names.length > 0 && new RegExp(`\\b(?:${names.join("|")})\\b`).test(plain)) return true;
+  // Names on the raw text as well: a line ending in a backslash outside a
+  // string (a comment) joins nothing, and the joined text would hide the next line.
+  if (names.length > 0 && new RegExp(`\\b(?:${names.join("|")})\\b`).test(`${text}\n${plain}`)) return true;
   return /["'`][^"'`]*\b(?:run|commit)(?:\.[cm]?[jt]s)?["'`]/.test(plain);
 }
 
@@ -356,6 +358,11 @@ describe("theme sync's commit paths, on the syntax tree", () => {
     ["a name with a hex escape", "features/chat/server.ts", 'store["\\x66oldPlain"](x);', ["features/chat/server.ts:1 foldPlain: named by a string"]],
     ["a name with an octal escape", "features/chat/server.ts", 'store["\\146oldPlain"](x);', ["features/chat/server.ts:1 foldPlain: named by a string"]],
     ["a template literal, a letter escaped", "features/chat/server.ts", "store[`fold\\Plain`](x);", ["features/chat/server.ts:1 foldPlain: named by a string"]],
+    // A comment ending in a backslash joins nothing: the next line is code.
+    ["a call after a comment ending in a backslash", "features/chat/server.ts", '// see C:\\dir\\\nfoldPlain(s);', ["features/chat/server.ts:2 foldPlain: call outside features/appearance/store.ts, features/theme-sync/commit.ts"]],
+    ["the same with CRLF", "features/chat/server.ts", '// see C:\\dir\\\r\nfoldPlain(s);', ["features/chat/server.ts:2 foldPlain: call outside features/appearance/store.ts, features/theme-sync/commit.ts"]],
+    ["the same with U+2028", "features/chat/server.ts", '// see C:\\dir\\\u2028foldPlain(s);', ["features/chat/server.ts:2 foldPlain: call outside features/appearance/store.ts, features/theme-sync/commit.ts"]],
+    ["a run entry after a comment ending in a backslash", SERVICE, '// x\\\nexecuteRun(d, i);', [`${SERVICE}:2 executeRun: is called outside the commit guard`]],
     ["a JSX attribute with an entity", "features/chat/view.tsx", 'const a = <b op="fold&#80;lain" />;', ["features/chat/view.tsx:1 foldPlain: named by a string"]],
     ["a JSX attribute with a hex entity", "features/chat/view.tsx", 'const a = <b op="&#x66;oldPlain" />;', ["features/chat/view.tsx:1 foldPlain: named by a string"]],
     ["a computed key", "features/theme-sync/sneak.ts", 'const o = { ["exe\\cuteRun"]: go };', ["features/theme-sync/sneak.ts:1 executeRun: named by a string"]],
