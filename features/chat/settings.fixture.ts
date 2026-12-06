@@ -10,7 +10,7 @@ const call = (host: SettingsHost, method: string, input?: unknown) => host.harne
  * A message as BB 0.51 renders it (inline code in a paragraph, and a code
  * block), the same snippet in a plan-review card and a file preview, which
  * BB draws with the same markdown renderer outside any message, and the prompt
- * box's banner stack holding two banners.
+ * box's banner stack holding two banners and an approval card.
  */
 export const MESSAGE_MARKUP = `
   <div data-timeline-row-id="row-1">
@@ -31,12 +31,26 @@ export const MESSAGE_MARKUP = `
     <div class="grid gap-2 grid-cols-[minmax(0,1fr)]">
       <section aria-label="Child threads" class="rounded-lg border border-border bg-surface-raised-solid overflow-hidden">children</section>
       <section aria-label="Background commands" class="rounded-lg border border-border bg-surface-raised-solid overflow-hidden">commands</section>
+      <section aria-label="Approval needed" data-testid="approval-banner" class="@container mb-2 flex min-h-0 min-w-0 max-w-full flex-col overflow-hidden rounded-lg border border-border bg-surface-recessed text-xs text-muted-foreground">
+        <div class="flex min-h-9 shrink-0 items-center gap-2 pl-3 pr-1.5 border-b border-border-hairline py-1.5">
+          <button type="button" aria-expanded="true" aria-label="Approval needed">Approval needed</button>
+          <button type="button" aria-expanded="true" aria-label="Hide details">v</button>
+        </div>
+        <div class="px-3 pb-3 pt-2.5">
+          <h3 class="min-w-0 text-xs font-medium text-foreground">Run npm test</h3>
+          <div class="mt-3 flex flex-wrap items-center gap-2">
+            <button type="button">Deny</button><button type="button">Allow for session</button><button type="button">Allow once</button>
+          </div>
+        </div>
+      </section>
     </div>
     <div data-follow-up-composer-anchor></div>
   </div>`;
 
 /** A theme's variables, as BB's theme CSS defines them on the root. */
 export const THEME_CSS = ":root { --radius: 0.5rem; --muted: ivory; --border: gray; --card: white; }";
+/** The BB utility classes the readings below depend on. */
+export const BB_UTILITIES_CSS = ".mb-2 { margin-bottom: 0.5rem; }";
 
 export const INLINE_CODE = "[data-message-column] [data-markdown-preview] p > code";
 export const BLOCK_CODE = "[data-message-column] [data-markdown-preview] pre > code";
@@ -45,6 +59,7 @@ export const FILE_CODE = ".file-preview p > code";
 export const CHAT_ROOT = ":root[data-gnx-chat]";
 export const BANNER_STACK = "[data-app-composer] > div.grid";
 export const SECOND_BANNER = `${BANNER_STACK} > section + section`;
+export const APPROVAL_CARD = `${BANNER_STACK} > section[data-testid="approval-banner"]`;
 
 /** The code chip's inset hairline, as the rule draws it with the theme above. */
 const RING = "inset 0 0 0 1px gray";
@@ -60,7 +75,7 @@ const UNSET = "";
  */
 export async function renderChat(host: SettingsHost): Promise<SurfaceMount> {
   const theme = document.createElement("style");
-  theme.textContent = THEME_CSS;
+  theme.textContent = `${THEME_CSS}\n${BB_UTILITIES_CSS}`;
   document.head.append(theme);
   const page = document.createElement("div");
   page.innerHTML = MESSAGE_MARKUP;
@@ -120,6 +135,8 @@ export const chatFixture = defineSettingsFixture({
       mergedBanners: [
         { consumer: BANNER_STACK, read: { css: "box-shadow" }, atDefault: CARD_RING, atSample: UNSET },
         { consumer: BANNER_STACK, read: { css: "border-radius" }, atDefault: CARD_CORNER, atSample: UNSET },
+        // BB spaces an approval card below with a margin; in the card it would show as a strip.
+        { consumer: APPROVAL_CARD, read: { css: "margin-bottom" }, atDefault: "0px", atSample: "0.5rem" },
         { consumer: INLINE_CODE, read: { css: "box-shadow" }, atDefault: RING, atSample: RING },
       ],
     },

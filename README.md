@@ -392,7 +392,7 @@ How it works:
 | Hook (BB 0.51.0) | Used for |
 | --- | --- |
 | `[data-message-column] [data-markdown-preview] code`, not inside `pre` | Inline code in a user or assistant message: `codeChips`. File previews and plan-review cards render the same markdown outside any message column. |
-| `[data-app-composer] > div.grid`, with `section[aria-label]` children | The banner stack: `mergedBanners`. Seen in a running BB with the child-threads and background-commands banners. Approval and question banners render as a `section[aria-label]` in the same grid according to BB's client code; not yet seen live. |
+| `[data-app-composer] > div.grid`, with `section[aria-label]` children | The banner stack: `mergedBanners`. Seen in a running BB with the child-threads and background-commands banners. Approval, question and plan-review cards render as a `section[aria-label]` in the same grid according to BB's client code, each with a bottom margin that the merged card removes; not yet seen live. |
 
 BB 0.51.0 marks no message as streaming in the page: the state is a React
 prop, and a running turn shows only as the prompt box's submit action reading

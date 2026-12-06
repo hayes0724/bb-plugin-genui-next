@@ -16,7 +16,8 @@ export const CHAT_CSS = `
 
 /* mergedBanners, from components/primitives/ApprovalCard.tsx (the card's
    radius, surface and hairline ring): the stacked banners share one card,
-   with a hairline between them. */
+   with a hairline between them. Each banner drops its own edge, and the
+   margin BB puts below an approval card, which would show inside the card. */
 :root[data-gnx-chat~="mergedBanners"] [data-gnx-chat-banners] {
   gap: 0;
   overflow: hidden;
@@ -25,6 +26,7 @@ export const CHAT_CSS = `
   box-shadow: 0 0 0 1px var(--border);
 }
 :root[data-gnx-chat~="mergedBanners"] [data-gnx-chat-banners] > section {
+  margin: 0;
   border-width: 0;
   border-radius: 0;
 }
