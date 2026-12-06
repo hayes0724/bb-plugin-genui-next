@@ -800,22 +800,64 @@ counts every hook in a live BB.
 
 ## The fonts feature
 
-Font files a person adds by URL, or a theme declares, kept in the plugin's
-SQLite database and served to BB's own pages. This build has the storage, the
-importers, the route and the seam theme sync uses; the settings, the CLI and
-the overlay that applies fonts arrive with the fonts settings.
+Three fonts, each set on its own: the interface (`fonts.sans`, BB's
+`--font-sans`), code (`fonts.mono`, `--font-mono`) and the terminal
+(`fonts.terminal`, `--font-terminal`), with one switch (`fonts.enabled`). A
+role names a family, or is null for BB's own stack. A family is resolved on
+the server against the font library: a family with faces there is loaded from
+this plugin; any other is looked up on the device. Font files a person adds by
+URL, or a theme declares, are kept in the plugin's SQLite database and served
+to BB's own pages.
 
 | File | Job |
 | --- | --- |
-| `features/fonts/format.ts` | The formats (WOFF2, WOFF, TTF, OTF), their signature checks, the limits, the face rules and `fontAlias`. Shared by server and app. |
+| `features/fonts/model.ts` | The settings descriptors (the switch and a `familyLeaf` per role), the library declaration's schema, the role resolution and the RPC schemas. Shared by server and app. |
+| `features/fonts/format.ts` | The formats (WOFF2, WOFF, TTF, OTF), their signature checks, the limits, the face rules and the family name rule, as Zod and as JSON Schema. Shared by server and app. |
+| `features/fonts/resolve.ts` | Each role to library faces under one alias per face set, a system family, or BB's stack. Server only. |
+| `features/fonts/compose.ts` | The overlay's CSS from the roles and BB's stacks. Shared by server and app; no DOM. |
+| `features/fonts/overlay.ts` | The framework-free overlay controller: its two elements, the stack reads and the observer. No React, no SDK. |
+| `features/fonts/app.tsx` | `FontsSync` (the overlay), the registration and the Fonts detail view. |
+| `features/fonts/editor.tsx` | The Fonts detail view: the switch, a picker, status and Reset per role, samples, and the library. |
+| `features/fonts/presence.ts` | Whether the device has a family, measured on a canvas. Browser only. |
+| `features/fonts/paths.ts` | The `fonts.library` appearance path. Server only. |
 | `features/fonts/store.ts` | Font files and faces, and every change to who holds a file. The only writer of the `fonts_` tables. Server only. |
-| `features/fonts/library.ts` | Adding a face by URL or from bytes, and removing one. Server only. |
+| `features/fonts/library.ts` | Downloading a face, adding one by URL or from bytes, and removing one. Server only. |
 | `features/fonts/stage.ts` | Staging a theme's font file under a claim: containment, guards, dedupe, quota. Server only. |
 | `features/fonts/promote.ts` | Turning staged fonts into library faces inside a publish. Server only. |
 | `features/fonts/route.ts` | The `/fonts/file` response. Server only. |
-| `features/fonts/server.ts` | Registers the route. |
-| `features/fonts/preset.ts` | The preset's `fonts` asset declaration, not yet registered. Shared by server and app. |
+| `features/fonts/server.ts` | The route, the RPC contract (`fonts.get`, `fonts.updateSettings`, `fonts.addFromUrl`, `fonts.remove`) and the `bb genui-next fonts` CLI. |
+| `features/fonts/preset.ts` | The preset's `fonts` asset declaration. Shared by server and app. |
+| `features/fonts/settings.fixture.ts` | Test-only: the settings round-trip fixture and its surface table. |
 | `features/shared/package-file.ts` | Opening a file inside a theme package: containment, the opened descriptor, size, and changed-while-read. Used by the clip's and the fonts' stagers. Server only. |
+
+**Settings and commits.** The roles and the switch live in the appearance
+store, so each change is one revision, published on `fonts:changed` and
+`appearance:changed` after it commits. A library add or remove writes the face
+and bumps the seq in the same appearance transaction, so a window showing the
+old seq reads again; a download runs before that transaction, never inside
+it. Resetting one role is `bb genui-next theme inherit fonts.<role>`, which
+the view's Reset calls as well. The view's writes are checked against the
+revision on screen; a conflict offers Keep current or Apply mine.
+
+**Resolution.** Families match without ASCII case, as CSS matches them. For
+each weight and style, the face kept is the active theme's declared file,
+then the person's own, then the oldest. A role's faces are declared under
+`gnx-font-<hash>`, an alias derived from the face set's contents, so a theme's
+font cannot shadow a family the page already uses, and two roles with the same
+set share one declaration. Weight ranges are declared before static weights.
+
+**The overlay.** Two `<style data-gnx-fonts>` elements: the `@font-face`
+rules, and one unlayered `:root` rule that puts each role's alias or family in
+front of BB's own stack, marked `!important`. BB declares its tokens in
+`@layer theme`, and a palette overrides them in `:root`, `.light` or `.dark`,
+so an unlayered important declaration wins over both whatever the order of
+the sheets. A role left to BB is not written, so BB's value, a hover preview's
+included, shows unchanged. BB's stack is read from the page with the token
+rule taken out and put back in the same task: when a role first needs it,
+when a `<style>` with `--font-` or a stylesheet `<link>` comes or goes, when
+`<html>` changes an attribute other than `data-gnx-*`, and when the system
+colour scheme changes, at most once per frame. Its own elements and other
+features' `data-gnx-*` never trigger a read.
 
 **Storage.** Each unique file is one `fonts_file` row, its bytes in one BLOB:
 fonts are at most 8 MiB and always served whole, so there are no pieces (an
@@ -838,13 +880,32 @@ refused for capacity. A refused add writes nothing.
 names the tag (weak or strong, alone or in a list) or is `*` answers 304. A
 `Range` header is ignored.
 
-**Theme presets.** `createFontStager(...).stageFont` and `promoteFonts` follow
-the clip's `stageClip` and `promoteStaged`, and `fontsAsset` declares the
-preset's `fonts` array. The asset is kept out of `presetAssets` until theme
-sync registers it with the fonts settings and the staging, so a theme's `fonts`
-is never accepted and then ignored. Each face is to be declared in CSS under
-`fontAlias(content)`, with the declared family only as its label, so a theme's
-font cannot shadow a family the page already uses.
+**Theme presets.** A preset's `fonts` array declares families: a system
+family (`{ family, system: true }`) or `{ family, files }`, each file a
+package `file` or a `url` with its weight and style. Theme sync stages each
+file under the run's claim, three at a time, and writes the declaration to
+`fonts.library` with each file's content address or failure. The run's one
+`beforeCommit` promotes the clip and then the fonts, so a throw from either
+rolls back the whole publish. Outcomes are recorded per reference id
+(`fonts/<i>/<j>`), and a retry reads again only the files that failed. A
+theme's fonts count against the library's limits; a file past them is
+recorded as `full` and kept staged for a retry.
+
+### Fragility
+
+The overlay depends on BB's token names (`--font-sans`, `--font-mono`,
+`--font-terminal`), verified against BB 0.51.0, and on BB reading them where it
+draws. The terminal is drawn by xterm. BB 0.51.0 reads the computed
+`--font-terminal` when it creates a terminal, and again only when the
+terminal's theme inputs change; a font that finishes loading redraws it. So
+a terminal already open may keep its old font until the theme changes or it
+is reopened. This is read from BB's code; the live probe's terminal phase
+measures it only on a thread with a running environment, which the live
+runner's fixture thread does not have yet. A
+BB upgrade that renames a token makes that role silently fall back to BB's
+font; nothing else breaks. Re-check the names in `features/fonts/model.ts`
+(`ROLE_TOKENS`).
+
 ## Catalog
 
 `docs/marketplace.json` is the public catalog: a BB marketplace (schema
