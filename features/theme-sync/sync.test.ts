@@ -33,11 +33,13 @@ describe("the test database", () => {
   // each fsync waited on the disk long enough to hit the per-test limit. The
   // rows model process and service restarts (close and reopen), which do not
   // depend on fsync; only power loss would.
-  it("opens as BB opens a plugin's database (WAL, busy timeout), without fsync, on the migrated schema", () => {
+  it("opens as BB opens a plugin's database (WAL, busy timeout, incremental auto_vacuum), without fsync, on the migrated schema", () => {
     const w = world();
     expect(w.db.pragma("journal_mode", { simple: true })).toBe("wal");
     expect(w.db.pragma("busy_timeout", { simple: true })).toBe(5000);
     expect(w.db.pragma("synchronous", { simple: true })).toBe(0);
+    // Incremental auto_vacuum (2) as BB sets it; it takes effect only on a database created with it.
+    expect(w.db.pragma("auto_vacuum", { simple: true })).toBe(2);
     const fresh = new Database(":memory:");
     for (const statement of MIGRATIONS) fresh.exec(statement);
     const schema = (db: Database.Database) => db.prepare("select type, name, sql from sqlite_master order by name").all();

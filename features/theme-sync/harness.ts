@@ -246,6 +246,8 @@ export function migratedFile(dispose: Array<() => void> = cleanups): string {
     process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
     const file = join(dir, "plugin.db");
     const db = new Database(file);
+    // Before any table: auto_vacuum takes effect only on a database created with it.
+    db.pragma("auto_vacuum = INCREMENTAL");
     db.pragma("synchronous = OFF");
     for (const statement of MIGRATIONS) db.exec(statement);
     db.close();
@@ -259,13 +261,15 @@ export function migratedFile(dispose: Array<() => void> = cleanups): string {
 }
 
 /**
- * Opens `file` as BB opens a plugin's database (WAL, busy timeout 5000), but
- * without fsync: the rows model process and service restarts (close and
- * reopen), which fsync does not affect, and under a full-suite run each fsync
- * waited on the disk long enough to hit the per-test limit.
+ * Opens `file` as BB opens a plugin's database (incremental auto_vacuum, WAL,
+ * busy timeout 5000), but without fsync: the rows model process and service
+ * restarts (close and reopen), which fsync does not affect, and under a
+ * full-suite run each fsync waited on the disk long enough to hit the
+ * per-test limit.
  */
 export function openDatabase(file: string): Database.Database {
   const db = new Database(file);
+  db.pragma("auto_vacuum = INCREMENTAL");
   db.pragma("journal_mode = WAL");
   db.pragma("busy_timeout = 5000");
   db.pragma("synchronous = OFF");
