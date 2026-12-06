@@ -1,7 +1,7 @@
 // The author checks' own rules, as tables: what shared/ may import, what a
 // runtime import may be, what palette CSS may contain, and how the vendored
 // copies are hashed and written.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -207,5 +207,67 @@ describe("runtime imports, followed through a theme's own modules", () => {
       "app.tsx": "export default null;\n",
     });
     expect(runtimeProblems(pkg, manifest)).toEqual(["server.ts: ../outside leaves the package", "server.ts: ./missing names no file in the package"]);
+  });
+
+  it("parses every JavaScript and TypeScript module it reaches, whatever the extension, and require() too", () => {
+    const pkg = temp();
+    write(pkg, {
+      "server.mjs": 'import "./lib/a.js";\nimport "./lib/b";\nimport "./lib/c.cjs";\nimport "./lib/d.mts";\nimport "./lib/style.css";\nimport pad from "left-pad";\nexport default pad;\n',
+      "app.tsx": "export default null;\n",
+      "lib/a.js": 'import "vitest";\n',
+      "lib/b.jsx": 'export { default } from "vitest";\n',
+      "lib/c.cjs": 'module.exports = require("left-pad");\n',
+      "lib/d.mts": 'export * from "undici";\n',
+      "lib/style.css": '@import "left-pad";\n',
+    });
+    expect(runtimeProblems(pkg, { ...manifest, bb: { server: "./server.mjs", app: "./app.tsx" } })).toEqual([
+      "server.mjs: left-pad is a devDependency, which a Git install leaves out",
+      "lib/a.js: vitest is a devDependency, which a Git install leaves out",
+      "lib/b.jsx: vitest is a devDependency, which a Git install leaves out",
+      "lib/c.cjs: left-pad is a devDependency, which a Git install leaves out",
+      "lib/d.mts: undici is not a dependency",
+    ]);
+  });
+
+  it("reads a TypeScript import of ./x.js as its source ./x.ts, when no x.js is there", () => {
+    const pkg = temp();
+    write(pkg, {
+      "server.ts": 'import "./lib/helper.js";\nexport default null;\n',
+      "app.tsx": 'import "./view.jsx";\nexport default null;\n',
+      "lib/helper.ts": 'import "vitest";\n',
+      "view.tsx": 'import "left-pad";\n',
+    });
+    expect(runtimeProblems(pkg, manifest)).toEqual([
+      "lib/helper.ts: vitest is a devDependency, which a Git install leaves out",
+      "view.tsx: left-pad is a devDependency, which a Git install leaves out",
+    ]);
+  });
+
+  it("reports an entry that leaves the package or names no file, instead of throwing", () => {
+    const outer = temp();
+    write(outer, { "server.ts": "export default null;\n" });
+    const pkg = join(outer, "pkg");
+    write(pkg, { "app.tsx": "export default null;\n" });
+    expect(runtimeProblems(pkg, { ...manifest, bb: { server: "../server.ts", app: "./missing.tsx" } })).toEqual([
+      "package.json bb.server: ../server.ts leaves the package",
+      "package.json bb.app: ./missing.tsx names no file in the package",
+    ]);
+  });
+
+  it("follows a symlink inside the package and reports one that leads out of it", () => {
+    const outer = temp();
+    write(outer, { "outside.ts": 'import "left-pad";\n' });
+    const pkg = join(outer, "pkg");
+    write(pkg, {
+      "server.ts": 'import "./lib/in";\nimport "./lib/out";\nexport default null;\n',
+      "app.tsx": "export default null;\n",
+      "lib/real.ts": 'import "vitest";\n',
+    });
+    symlinkSync(join(pkg, "lib", "real.ts"), join(pkg, "lib", "in.ts"));
+    symlinkSync(join(outer, "outside.ts"), join(pkg, "lib", "out.ts"));
+    expect(runtimeProblems(pkg, manifest)).toEqual([
+      "server.ts: ./lib/out leaves the package",
+      "lib/real.ts: vitest is a devDependency, which a Git install leaves out",
+    ]);
   });
 });

@@ -105,7 +105,7 @@ export function vendorInto(packageDir: string, engine: EngineSource): void {
 
 // ---- Imports ---------------------------------------------------------------------------------
 
-/** Every module specifier a TS/TSX source imports or re-exports, static or dynamic, type-only included. */
+/** Every module specifier a JS/TS source imports, re-exports or requires, static or dynamic, type-only included. */
 export function importSpecifiers(source: string): string[] {
   const found = new Set<string>();
   const patterns = [
@@ -113,6 +113,7 @@ export function importSpecifiers(source: string): string[] {
     /\bimport\s*["']([^"'\s]+)["']/g,
     /\bexport\s+(?:type\s+)?[^'"`;]*?\bfrom\s*["']([^"'\s]+)["']/g,
     /\bimport\s*\(\s*["']([^"'\s]+)["']\s*\)/g,
+    /\brequire\s*\(\s*["']([^"'\s]+)["']\s*\)/g,
   ];
   for (const pattern of patterns) for (const match of source.matchAll(pattern)) found.add(match[1]!);
   return [...found];
@@ -146,10 +147,23 @@ export function runtimeImportProblem(specifier: string, manifest: { dependencies
   return Object.hasOwn(manifest.devDependencies ?? {}, name) ? `${specifier} is a devDependency, which a Git install leaves out` : `${specifier} is not a dependency`;
 }
 
-/** A relative import's file: as written, then with .ts or .tsx, then as a directory's index. */
+/** The extensions of a JavaScript or TypeScript module, the files the runtime check parses. */
+export const MODULE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"] as const;
+const isModule = (path: string) => MODULE_EXTENSIONS.some((extension) => path.endsWith(extension));
+/** A compiled extension a TypeScript import may name for its source, as in `./x.js` for `./x.ts`. */
+const SOURCE_FOR: Record<string, readonly string[]> = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
+
+/** A relative import's file: as written, then its TypeScript source, then with a module extension, then as a directory's index. */
 function resolveLocal(from: string, specifier: string): string | null {
   const base = join(from, "..", specifier);
-  for (const candidate of [base, `${base}.ts`, `${base}.tsx`, join(base, "index.ts"), join(base, "index.tsx")]) {
+  const written = Object.keys(SOURCE_FOR).find((extension) => base.endsWith(extension));
+  const candidates = [
+    base,
+    ...(written === undefined ? [] : SOURCE_FOR[written]!.map((extension) => base.slice(0, -written.length) + extension)),
+    ...MODULE_EXTENSIONS.map((extension) => base + extension),
+    ...MODULE_EXTENSIONS.map((extension) => join(base, `index${extension}`)),
+  ];
+  for (const candidate of candidates) {
     if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
   }
   return null;
@@ -158,34 +172,43 @@ function resolveLocal(from: string, specifier: string): string | null {
 /**
  * Every runtime import problem in a package: from its server and app entries
  * (and every shared/ module but the test runner), it follows relative imports
- * through the package's own modules and checks each package import it reaches
- * with runtimeImportProblem. A relative import must stay inside the package
- * and name a file.
+ * through the package's own modules, whatever their JS/TS extension, and
+ * checks each package import it reaches with runtimeImportProblem. An entry or
+ * relative import must name a file inside the package, symlinks resolved.
+ * Other files it reaches (CSS, JSON, assets) are not parsed.
  */
 export function runtimeProblems(packageDir: string, manifest: { dependencies?: Record<string, string>; devDependencies?: Record<string, string>; bb?: { server?: unknown; app?: unknown } }): string[] {
   const root = realpathSync(packageDir);
-  const queue = [manifest.bb?.server, manifest.bb?.app].filter((entry): entry is string => typeof entry === "string").map((entry) => join(root, entry));
-  const shared = join(root, "shared");
-  if (existsSync(shared)) for (const file of treeFiles(shared, (path) => sourceFilter(path) && path !== TEST_RUNNER.file && /\.tsx?$/.test(path))) queue.push(join(shared, file));
-  const seen = new Set<string>();
+  const queue: string[] = [];
   const problems: string[] = [];
   const name = (file: string) => relative(root, file).split(sep).join("/");
+  /** Queues the file `specifier` names from `from`, or reports it under `label`. */
+  const follow = (label: string, from: string, specifier: string) => {
+    const target = resolveLocal(from, specifier);
+    const rel = target === null ? relative(root, join(from, "..", specifier)) : relative(root, realpathSync(target));
+    if (rel.startsWith("..") || isAbsolute(rel)) problems.push(`${label}: ${specifier} leaves the package`);
+    else if (target === null) problems.push(`${label}: ${specifier} names no file in the package`);
+    else queue.push(realpathSync(target));
+  };
+  for (const key of ["server", "app"] as const) {
+    const entry = manifest.bb?.[key];
+    if (typeof entry === "string") follow(`package.json bb.${key}`, join(root, "package.json"), entry);
+  }
+  const shared = join(root, "shared");
+  if (existsSync(shared)) for (const file of treeFiles(shared, (path) => sourceFilter(path) && path !== TEST_RUNNER.file && isModule(path))) queue.push(join(shared, file));
+  const seen = new Set<string>();
   while (queue.length > 0) {
     const file = queue.shift()!;
     if (seen.has(file)) continue;
     seen.add(file);
-    if (!/\.tsx?$/.test(file)) continue;
+    if (!isModule(file)) continue;
     for (const specifier of importSpecifiers(readFileSync(file, "utf8"))) {
-      if (!specifier.startsWith(".")) {
-        const problem = runtimeImportProblem(specifier, manifest);
-        if (problem !== null) problems.push(`${name(file)}: ${problem}`);
+      if (specifier.startsWith(".")) {
+        follow(name(file), file, specifier);
         continue;
       }
-      const target = resolveLocal(file, specifier);
-      const rel = target === null ? relative(root, join(file, "..", specifier)) : relative(root, realpathSync(target));
-      if (rel.startsWith("..") || isAbsolute(rel)) problems.push(`${name(file)}: ${specifier} leaves the package`);
-      else if (target === null) problems.push(`${name(file)}: ${specifier} names no file in the package`);
-      else queue.push(realpathSync(target));
+      const problem = runtimeImportProblem(specifier, manifest);
+      if (problem !== null) problems.push(`${name(file)}: ${problem}`);
     }
   }
   return problems;
@@ -295,7 +318,7 @@ export function authorChecks(options: AuthorCheckOptions): void {
       const dependencies = standalone ? Object.keys(manifest.dependencies ?? {}) : ["zod"];
       const refused: string[] = [];
       for (const file of treeFiles(sharedDir, sourceFilter)) {
-        if (!/\.tsx?$/.test(file)) continue;
+        if (!isModule(file)) continue;
         for (const specifier of importSpecifiers(readFileSync(join(sharedDir, file), "utf8"))) {
           if (!importAllowed(file, specifier, dependencies)) refused.push(`${file}: ${specifier}`);
         }
