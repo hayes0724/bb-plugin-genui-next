@@ -1,6 +1,9 @@
 // BB's marketplace catalog rules (bb 0.51.0), restated so the validator
 // refuses what `bb marketplace add` and `refresh` would refuse: the v1 and v2
-// documents, their entries and sources, and the listing limits. Kept as data
+// documents, their entries and sources, and the listing limits. Icons and
+// authors follow each version's own rule. Deliberately stricter than BB: a v2
+// range must be a valid semver range (BB's v2 document takes any non-empty
+// string and fails later, at install). Kept as data
 // here; when BB changes them, this file changes and the live catalog check
 // (bb marketplace add on a disposable instance) is the referee.
 import semver from "semver";
@@ -67,8 +70,28 @@ const httpsUrl = z.string().min(1).refine(
   },
   { message: "must be an https URL" },
 );
-const icon = z.union([z.string().regex(HOST_ICON_PATTERN, "must be a host icon name"), z.object({ url: z.string().regex(ICON_URL_PATTERN, "must be an https URL or relative .svg, .png or .webp") }).strict()]);
-const author = z.object({ name: z.string().min(1), github: z.string().regex(GITHUB_LOGIN_PATTERN).optional(), url: httpsUrl.optional() }).strict();
+const ICON_EXTENSIONS = [".svg", ".png", ".webp"];
+/** BB's v1 iconUrlSchema: an absolute URL must be https; the extension is read from the resolved pathname (so a query is fine). */
+const iconUrlV1 = z.string().min(1).superRefine((value, ctx) => {
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:/u.test(value) && !value.toLowerCase().startsWith("https:")) {
+    ctx.addIssue({ code: "custom", message: "must be an https URL" });
+    return;
+  }
+  let pathname: string;
+  try {
+    pathname = new URL(value, "https://marketplace.invalid/base/").pathname;
+  } catch {
+    ctx.addIssue({ code: "custom", message: "is not a valid URL" });
+    return;
+  }
+  if (!ICON_EXTENSIONS.some((extension) => pathname.toLowerCase().endsWith(extension))) ctx.addIssue({ code: "custom", message: `must point at a ${ICON_EXTENSIONS.join(", ")} file` });
+});
+const hostIcon = z.string().regex(HOST_ICON_PATTERN, "must be a host icon name");
+const iconV1 = z.union([hostIcon, z.object({ url: iconUrlV1 }).strict()]);
+/** BB's v2 marketplaceIconSchema: a pattern on the whole string, and the object is not strict. */
+const iconV2 = z.union([hostIcon, z.object({ url: z.string().min(1).regex(ICON_URL_PATTERN, "must be an https URL or relative .svg, .png, or .webp asset") })]);
+const authorV1 = z.object({ name: z.string().min(1), github: z.string().regex(GITHUB_LOGIN_PATTERN).optional(), url: httpsUrl.optional() }).strict();
+const authorV2 = z.object({ name: z.string().min(1), github: z.string().regex(GITHUB_LOGIN_PATTERN).optional(), url: z.string().regex(/^[Hh][Tt][Tt][Pp][Ss]:\/\//u).optional() });
 const npmSource = z
   .object({
     npm: z
@@ -90,19 +113,19 @@ const gitSource = z.union([
 const source = z.union([npmSource, gitSource]);
 const tags = z.array(z.string().max(LIMITS.tagLength).regex(TAG_PATTERN)).max(LIMITS.tags);
 
-const entryV1 = z.object({ id: z.string().regex(NAME_PATTERN), displayName: z.string().min(1), description: z.string().min(1), icon, tags: tags.optional(), author, source }).strict();
+const entryV1 = z.object({ id: z.string().regex(NAME_PATTERN), displayName: z.string().min(1), description: z.string().min(1), icon: iconV1, tags: tags.optional(), author: authorV1, source }).strict();
 const entryV2 = z.object({
   id: z.string().regex(NAME_PATTERN),
   displayName: z.string().min(1),
   description: z.string().min(1),
-  icon,
+  icon: iconV2,
   category: z.enum(CATEGORIES).optional(),
   screenshots: z.array(z.string().min(1).regex(SCREENSHOT_PATTERN)).max(LIMITS.screenshots).optional(),
   overview: z.string().min(1).optional(),
   publishedAt: z.string().optional(),
   updatedAt: z.string().optional(),
   tags: tags.optional(),
-  author,
+  author: authorV2,
   source,
 });
 

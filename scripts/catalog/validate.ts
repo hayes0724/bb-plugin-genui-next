@@ -106,14 +106,67 @@ function strings(value: unknown, path: string, out: Array<{ path: string; text: 
   return out;
 }
 
-/** URLs off the public owner's hosts, and local filesystem paths, anywhere in `value`. */
+/** Email-like words: always private in the public catalog. */
+const EMAIL = /[^\s@<>()"'`,;:]+@(?:[a-z0-9-]+\.)+[a-z]{2,}/gi;
+/**
+ * Domain-like words without a scheme: labels, a dot, a final label that
+ * starts with a letter, an optional port and path. Not after a slash, a dot
+ * or a word character, so path segments and versions are not hosts.
+ */
+const BARE_HOST = /(?<![\w@./-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9])(:\d+)?(\/[^\s"'<>()]*)?/gi;
+/** Final labels that make a word a file name, not a host (`theme.css`, `README.md`, `Node.js`). */
+const FILE_EXTENSIONS = new Set(["svg", "png", "jpg", "jpeg", "webp", "gif", "webm", "mp4", "woff", "woff2", "ttf", "otf", "json", "md", "ts", "tsx", "js", "mjs", "cjs", "css", "txt", "lock", "yml", "yaml", "html", "sh"]);
+
+/** Whether a bare host word may appear in the public catalog: the same exact hosts as isPublicUrl; bare github.com alone too. */
+function isPublicBareHost(host: string, port: string | undefined, path: string | undefined): boolean {
+  if (port !== undefined) return false;
+  const lower = host.toLowerCase();
+  if (path === undefined && (lower === "github.com" || lower === "raw.githubusercontent.com")) return true;
+  return isPublicUrl(`https://${host}${path ?? ""}`);
+}
+
+/** URLs off the public owner's hosts, bare hosts off them, emails and local filesystem paths, anywhere in `value`. */
 function privateReferences(value: unknown, path: string): string[] {
   const found: string[] = [];
   for (const { path: at, text } of strings(value, path)) {
-    for (const url of text.match(URL_IN_TEXT) ?? []) if (!isPublicUrl(url)) found.push(`${at}: ${url}`);
+    let rest = text;
+    for (const url of text.match(URL_IN_TEXT) ?? []) {
+      if (!isPublicUrl(url)) found.push(`${at}: ${url}`);
+      rest = rest.replace(url, " ");
+    }
+    for (const email of rest.match(EMAIL) ?? []) {
+      found.push(`${at}: an email address`);
+      rest = rest.replace(email, " ");
+    }
+    for (const match of rest.matchAll(BARE_HOST)) {
+      const [word, host, port, tail] = match;
+      const last = host!.split(".").at(-1)!.toLowerCase();
+      if (port === undefined && tail === undefined && FILE_EXTENSIONS.has(last)) continue;
+      if (!isPublicBareHost(host!, port, tail)) found.push(`${at}: ${word}`);
+    }
     if (LOCAL_PATH.test(text)) found.push(`${at}: a local path`);
   }
   return found;
+}
+
+/** Every github.com/<public owner>/<repo> link in the repository's text files outside tests: its file and normalized repository URL. */
+export function publicRepositoryLinks(repoRoot: string): Array<{ file: string; repo: string }> {
+  const pattern = new RegExp(`github\\.com/${PUBLIC_OWNER}/([A-Za-z0-9._-]+)`, "gi");
+  const out: Array<{ file: string; repo: string }> = [];
+  const visit = (dir: string) => {
+    for (const dirent of readdirSync(dir, { withFileTypes: true })) {
+      if (["node_modules", "dist", ".git"].includes(dirent.name)) continue;
+      const path = join(dir, dirent.name);
+      if (dirent.isDirectory()) visit(path);
+      else if (/\.(ts|tsx|mjs|js|md|json|css|ya?ml)$/.test(dirent.name) && !/\.test\.[a-z]+$/.test(dirent.name) && dirent.name !== "package-lock.json") {
+        for (const match of readFileSync(path, "utf8").matchAll(pattern)) {
+          out.push({ file: relative(repoRoot, path), repo: normalizeGitUrl(`https://github.com/${PUBLIC_OWNER}/${match[1]!.replace(/[.]+$/, "")}`).toLowerCase() });
+        }
+      }
+    }
+  };
+  visit(repoRoot);
+  return out;
 }
 
 // ---- Files -------------------------------------------------------------------------------------
@@ -375,9 +428,13 @@ export function validateCatalog(input: CatalogInput): Finding[] {
     if (typeof entry.icon === "string") {
       if (input.mode === "public") report("icon", `icon "${entry.icon}" is a host icon name; a public entry carries an icon file beside the catalog`);
     } else if (/^[a-z][a-z0-9+.-]*:/i.test(entry.icon.url)) {
-      if (input.mode === "public") report("icon", `icon ${entry.icon.url} is remote; a public entry carries an icon file beside the catalog`);
+      if (!entry.icon.url.toLowerCase().startsWith("https:")) report("icon", `icon ${entry.icon.url} is not https, so BB can't fetch it`);
+      else if (input.mode === "public") report("icon", `icon ${entry.icon.url} is remote; a public entry carries an icon file beside the catalog`);
     } else {
-      const file = inside(input.catalogDir, entry.icon.url);
+      // Relative to the catalog, read as BB reads it: the pathname of the URL (a query or fragment is not part of the file).
+      const base = "https://marketplace.invalid/base/";
+      const pathname = decodeURIComponent(new URL(entry.icon.url, base).pathname);
+      const file = pathname.startsWith("/base/") ? inside(input.catalogDir, pathname.slice("/base/".length)) : { problem: "is outside its directory" };
       const problem = "problem" in file ? file.problem : imageProblem(file.path, ICON_USE);
       if (problem !== null) report("icon", `icon ${entry.icon.url} ${problem}`);
     }

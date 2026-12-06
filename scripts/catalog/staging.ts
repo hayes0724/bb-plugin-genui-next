@@ -3,7 +3,7 @@
 // a ref, written to a directory outside this repository and never committed.
 // The private URL comes from the caller. The catalog is written only when the
 // validator, in staging mode, finds nothing.
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { derivePluginId, MARKETPLACE_V2_SCHEMA_URL, type Catalog, type Entry } from "./rules";
 import { normalizeGitUrl, validateCatalog, type Finding } from "./validate";
@@ -84,7 +84,8 @@ export function writeStagingCatalog(options: StagingOptions): { catalog: Catalog
 
   // Validate a draft beside the destination, then write it there.
   mkdirSync(out, { recursive: true });
-  const draft = join(out, ".draft");
+  // A fresh directory of its own beside the destination; only it is removed.
+  const draft = mkdtempSync(join(out, ".draft-"));
   mkdirSync(join(draft, "icons"), { recursive: true });
   for (const icon of icons) copyFileSync(icon.from, join(draft, relative(out, icon.to)));
   writeFileSync(join(draft, "marketplace.json"), `${JSON.stringify(catalog, null, 2)}\n`);

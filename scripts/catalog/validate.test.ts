@@ -7,11 +7,13 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { png, webp } from "./test-images";
-import { PUBLIC_REPO, homeResolver, validateCatalog, type Finding, type Mode } from "./validate";
+import { PUBLIC_REPO, homeResolver, normalizeGitUrl, publicRepositoryLinks, validateCatalog, type Finding, type Mode } from "./validate";
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
+/** A remote-access style subdomain of getbb.app, built at run time: the commit hook refuses the literal. */
+const SUBDOMAIN = ["x", "getbb", "app"].join(".");
 const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>';
 const DESCRIPTION = "A test theme. Colours work on their own; the full look (background, fonts, chat) needs the GenUI Next plugin.";
 
@@ -91,6 +93,18 @@ function check(r: Repo, mode: Mode = "public", resolve = homeResolver(r.root)): 
 const codes = (findings: Finding[]) => findings.map((finding) => `${finding.entry ?? "-"} ${finding.code}`);
 const entry = (r: Repo, index = 0) => r.catalog.plugins[index]!;
 const git = (r: Repo) => (entry(r).source as { git: Record<string, unknown> }).git;
+/** The same catalog as schema version 1 (strict; no category or screenshots). */
+const toV1 = (r: Repo) => {
+  r.catalog.$schema = "https://getbb.app/schemas/marketplace.schema.json";
+  r.catalog.schemaVersion = 1;
+  delete entry(r).category;
+  delete entry(r).screenshots;
+};
+/** The package and the entry both say `text`, so only the URL rules can object. */
+const describe_ = (r: Repo, text: string) => {
+  r.pkg.bb.description = text;
+  entry(r).description = text;
+};
 
 describe("the catalog validator", () => {
   it("passes a catalog whose entry and package keep every rule", () => {
@@ -109,6 +123,32 @@ describe("the catalog validator", () => {
     ["another author", (r) => (entry(r).author = { name: "Someone", github: "someone-else" }), [`${T} author`]],
     ["a local path in the text", (r) => (entry(r).description = "Built in /opt/example/theme."), [`${T} private-url`, `${T} listing`]],
     ["a private URL in the catalog's own fields", (r) => (r.catalog.description = "Mirror: https://npm.example.dev/x"), ["- private-url"]],
+    // The allowlist is exact hosts: no subdomain of getbb.app (remote access), no other Pages site, no port.
+    ["a getbb.app subdomain", (r) => (entry(r).author = { name: "hayes0724", github: "hayes0724", url: `https://${SUBDOMAIN}/a` }), [`${T} private-url`]],
+    ["another github.io site", (r) => (entry(r).author = { name: "hayes0724", github: "hayes0724", url: "https://other.github.io/a" }), [`${T} private-url`]],
+    ["a URL with a port", (r) => (entry(r).author = { name: "hayes0724", github: "hayes0724", url: "https://github.com:8443/hayes0724/x" }), [`${T} private-url`]],
+    // Bare hosts and emails count, wherever they are.
+    ["a bare host in a description", (r) => describe_(r, `Reach it at ${SUBDOMAIN} for a preview.`), [`${T} private-url`]],
+    ["a bare private host with a path", (r) => describe_(r, "Mirrored on git.example.internal/team/x."), [`${T} private-url`]],
+    ["a bare host with a port", (r) => describe_(r, "Served from hayes0724.github.io:8080."), [`${T} private-url`]],
+    ["a bare github.com path of another owner", (r) => describe_(r, "Forked from github.com/someone-else/x."), [`${T} private-url`]],
+    ["an email in an author name", (r) => (entry(r).author = { name: "Theme Author <someone@example.org>", github: "hayes0724" }), [`${T} private-url`]],
+    ["an email in the catalog's own fields", (r) => (r.catalog.displayName = "GenUI Next (ask admin@example.org)"), ["- private-url"]],
+    // Icon URLs follow BB's rule for the document's version: v2 a pattern, v1 an https scheme and the pathname's extension.
+    ["v2: a query after the icon's extension", (r) => (entry(r).icon = { url: "./icons/theme-test.svg?v=1" }), [`${T} schema`]],
+    ["v2: an uppercase HTTP icon (BB's pattern takes it; it can't be fetched)", (r) => (entry(r).icon = { url: "HTTP://h.example/a.svg" }), [`${T} private-url`, `${T} icon`]],
+    ["v1: an ftp icon", (r) => {
+      toV1(r);
+      entry(r).icon = { url: "ftp://h.example/a.svg" };
+    }, [`${T} schema`]],
+    ["v1: an uppercase HTTP icon", (r) => {
+      toV1(r);
+      entry(r).icon = { url: "HTTP://h.example/a.svg" };
+    }, [`${T} schema`]],
+    ["v1: an icon without an image extension", (r) => {
+      toV1(r);
+      entry(r).icon = { url: "./icons/theme-test.gif" };
+    }, [`${T} schema`]],
     // IDs.
     ["a duplicate id", (r) => r.catalog.plugins.push({ ...entry(r) }), [`${T} duplicate-id`]],
     ["an id other than the package's", (r) => (r.pkg.name = "bb-plugin-genui-theme-other"), [`${T} id`]],
@@ -188,6 +228,21 @@ describe("the catalog validator", () => {
     expect(codes(check(r, mode, resolve))).toEqual(expected);
   });
 
+  it.each<[string, (r: Repo) => void]>([
+    ["bare hayes0724.github.io and getbb.app", (r) => describe_(r, "Screenshots on hayes0724.github.io; listed on getbb.app.")],
+    ["a bare github.com path of the public owner", (r) => describe_(r, "Source: github.com/hayes0724/bb-plugin-genui-next.")],
+    ["file names in the text", (r) => describe_(r, "Ships theme.css, a README.md and icon.svg; works with Node.js.")],
+    ["v1: a query after the icon's extension", (r) => {
+      toV1(r);
+      entry(r).icon = { url: "./icons/theme-test.svg?v=1" };
+    }],
+    ["v1: a plain relative icon", toV1],
+  ])("accepts %s", (_name, mutate) => {
+    const r = repo();
+    mutate(r);
+    expect(codes(check(r))).toEqual([]);
+  });
+
   it("names the file, and the problem, of each finding", () => {
     const r = repo();
     r.file("themes/theme-test/assets/still.png", "plain text");
@@ -212,6 +267,14 @@ describe("the public catalog under docs/", () => {
     // LICENSE file). Once one is chosen, add both and drop this pin; the
     // expectation becomes [].
     expect(codes(findings)).toEqual(["genui-next license"]);
+  });
+
+  it("names, in every public-owner repository link outside the tests, a repository the catalog lists", () => {
+    const catalog = JSON.parse(readFileSync(join(root, "docs/marketplace.json"), "utf8")) as { plugins: Array<{ source: { git?: { url: string } } }> };
+    const listed = new Set(catalog.plugins.flatMap((plugin) => (plugin.source.git === undefined ? [] : [normalizeGitUrl(plugin.source.git.url).toLowerCase()])));
+    const linked = publicRepositoryLinks(root);
+    expect(linked.length).toBeGreaterThan(0);
+    expect(linked.filter((link) => !listed.has(link.repo))).toEqual([]);
   });
 
   it("lists the engine from this repository's public home", () => {

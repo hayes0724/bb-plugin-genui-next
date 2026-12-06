@@ -801,8 +801,9 @@ and `npm test` runs it on the public one (`npm run catalog` runs only that):
 - BB's own rules for the document, its entries and their sources
   (`scripts/catalog/rules.ts`), and ids that are unique and equal to the id
   BB derives from each package's name;
-- in the public catalog, no URL off the public owner's GitHub or Pages (or
-  getbb.app) and no local path anywhere, sources that track a release range
+- in the public catalog, no URL or bare host off the exact public hosts (the
+  owner's GitHub, its Pages site, getbb.app itself; no subdomain, no port), no
+  email address and no local path anywhere, sources that track a release range
   with the tag prefix the public crawler reads (the package directory's name
   and `/`), an icon file beside the catalog, and no test fixture;
 - for each package: a semver version the range selects, `engines.bb` and

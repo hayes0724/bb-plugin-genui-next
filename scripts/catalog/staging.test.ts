@@ -50,6 +50,15 @@ describe("the staging catalog", () => {
     expect(existsSync(join(ROOT, "docs/staging"))).toBe(false);
   });
 
+  it("leaves a .draft that was already in the destination alone", () => {
+    const out = join(scratch(), "catalog");
+    mkdirSync(join(out, ".draft"), { recursive: true });
+    writeFileSync(join(out, ".draft/keep.txt"), "someone else's");
+    writeStagingCatalog({ repoRoot: ROOT, out, gitUrl: PRIVATE, ref: "main" });
+    expect(readFileSync(join(out, ".draft/keep.txt"), "utf8")).toBe("someone else's");
+    expect(existsSync(join(out, "marketplace.json"))).toBe(true);
+  });
+
   it("takes only an https source and a ref git accepts", () => {
     const out = join(scratch(), "catalog");
     expect(() => writeStagingCatalog({ repoRoot: ROOT, out, gitUrl: "ssh://git@host/x.git", ref: "main" })).toThrow(/https/);
