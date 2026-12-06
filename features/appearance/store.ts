@@ -21,7 +21,17 @@
 import type Database from "better-sqlite3";
 import { createPathLookup, type PathFamily, type PathSpec, type ResolvedPath } from "./lookup";
 
-export type { PathFamily, PathKind, PathSpec } from "./lookup";
+export type { PathFamily, PathKind, PathSpec, Slot } from "./lookup";
+
+/** One asset a preset named, as the publish that applied it recorded it. */
+export interface ActivationAsset {
+  /** Where the asset comes from, as the preset names it. */
+  source: unknown;
+  /** Its identity in the preset's digest: a content address, or a failure identity. */
+  identity: string;
+  /** What became of it: promoted, reused, full, missing, or a failure code. */
+  outcome: string;
+}
 
 /**
  * A legacy copy of part of the resolved appearance, kept for builds that
@@ -45,6 +55,8 @@ export interface Activation {
   supplierVersion?: string;
   digest?: string;
   appliedAt?: number;
+  /** Per asset reference id (`clip`): what the publish did with it. */
+  assets?: Record<string, ActivationAsset>;
 }
 
 /** Where a resolved value came from; `fallback` is a slot whose asset is missing. */
@@ -124,6 +136,21 @@ export interface Tx {
   rebaseCatalog(): boolean;
 }
 
+export interface PublishInput {
+  generation: number;
+  expected: number;
+  activation: Activation;
+  preset: Layer;
+  /**
+   * Runs inside the publish's transaction, after the generation check and
+   * before the revision is built, so what it writes commits with the revision
+   * or not at all. Its outcomes are merged into `activation.assets`.
+   */
+  beforeCommit?: (db: Database.Database) => Record<string, ActivationAsset> | void;
+}
+
+export type ClaimedOutcome<T> = { ok: true; value: T } | { ok: false; code: "superseded" };
+
 export type PublishOutcome =
   | { ok: true; dropped: Array<{ path: string; message: string }> }
   | { ok: false; code: "superseded" };
@@ -156,11 +183,15 @@ export interface AppearanceStore {
    * drag that spans the publish keeps the value its first save committed and
    * conflicts on its next save.
    */
-  publishPreset(input: { generation: number; expected: number; activation: Activation; preset: Layer }): PublishOutcome;
-  publishPreset<P>(
-    input: { generation: number; expected: number; activation: Activation; preset: Layer },
-    project: (view: AppearanceView) => P,
-  ): PublishOutcome & { view?: P; changed: boolean };
+  publishPreset(input: PublishInput): PublishOutcome;
+  publishPreset<P>(input: PublishInput, project: (view: AppearanceView) => P): PublishOutcome & { view?: P; changed: boolean };
+  /**
+   * Runs `body` in one IMMEDIATE transaction only while `generation` is the
+   * current claim; otherwise writes nothing and answers `superseded`. It
+   * records no revision and bumps no `seq`: for work a run stores before it
+   * publishes (staged imports), which no client sees.
+   */
+  underClaim<T>(generation: number, body: (db: Database.Database) => T): ClaimedOutcome<T>;
 }
 
 /** The component catalog the revisions name; its tables belong to features/genui. */
@@ -305,17 +336,18 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
       for (const [layer, source, entries] of order[spec.kind]) {
         if (entries === null || !Object.hasOwn(entries, spec.path)) continue;
         const value = entries[spec.path];
-        const parsed = spec.schema.safeParse(value);
+        const parsed = (layer === "preset" ? spec.presetSchema : spec.schema).safeParse(value);
         if (!parsed.success) {
           issues.push({ path: spec.path, layer, kind: "invalid", message: parsed.error.issues[0]?.message ?? "invalid" });
           continue;
         }
-        if (spec.slot !== undefined && value !== null && !spec.slot.exists(db, value)) {
+        const hit = spec.slot === undefined || value === null ? { value } : spec.slot.resolve(db, value);
+        if ("requested" in hit) {
           values[spec.path] = null;
           sources[spec.path] = "fallback";
-          issues.push({ path: spec.path, layer, kind: "missing", requested: value, message: "The referenced asset does not exist." });
+          issues.push({ path: spec.path, layer, kind: "missing", requested: hit.requested, message: "The referenced asset does not exist." });
         } else {
-          values[spec.path] = value;
+          values[spec.path] = hit.value;
           sources[spec.path] = source;
         }
         found = true;
@@ -420,7 +452,7 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
       const parsed = spec.schema.safeParse(value);
       if (!parsed.success) {
         issues.push({ path, message: parsed.error.issues[0]?.message ?? "Not accepted." });
-      } else if (spec.slot !== undefined && value !== null && !spec.slot.exists(db, value)) {
+      } else if (spec.slot !== undefined && value !== null && "requested" in spec.slot.resolve(db, value)) {
         issues.push({ path, message: `${path} names something that does not exist.` });
       }
     }
@@ -617,10 +649,7 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
       .immediate();
   }
 
-  function publishPreset<P>(
-    input: { generation: number; expected: number; activation: Activation; preset: Layer },
-    project?: (view: AppearanceView) => P,
-  ) {
+  function publishPreset<P>(input: PublishInput, project?: (view: AppearanceView) => P) {
     return db
       .transaction(() => {
         const head = requireHead();
@@ -632,7 +661,7 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
         const dropped: Array<{ path: string; message: string }> = [];
         for (const [path, value] of Object.entries(input.preset)) {
           const spec = specFor(path);
-          const parsed = spec?.schema.safeParse(value);
+          const parsed = spec?.presetSchema.safeParse(value);
           if (spec === undefined) dropped.push({ path, message: `Unknown appearance path ${path}.` });
           else if (!parsed!.success) dropped.push({ path, message: parsed!.error.issues[0]?.message ?? "Not accepted." });
           else preset[path] = value;
@@ -645,10 +674,12 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
         const edits = retire
           ? Object.fromEntries(Object.entries(revision.edits).filter(([path]) => (revision.touched[path] ?? 0) > input.expected))
           : revision.edits;
+        const handled = input.beforeCommit?.(db) ?? {};
+        const assets = { ...input.activation.assets, ...handled };
         const id = revision.id + 1;
         insertRevision(id, revision.id, "preset", {
           ...revision,
-          activation: { ...input.activation, appliedAt: now() },
+          activation: { ...input.activation, ...(Object.keys(assets).length > 0 ? { assets } : {}), appliedAt: now() },
           preset,
           edits,
         });
@@ -660,5 +691,14 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
       .immediate();
   }
 
-  return { start, read, transact, claim, publishPreset } as AppearanceStore;
+  function underClaim<T>(generation: number, body: (db: Database.Database) => T): ClaimedOutcome<T> {
+    return db
+      .transaction((): ClaimedOutcome<T> => {
+        if (requireHead().generation !== generation) return { ok: false, code: "superseded" };
+        return { ok: true, value: body(db) };
+      })
+      .immediate();
+  }
+
+  return { start, read, transact, claim, publishPreset, underClaim } as AppearanceStore;
 }

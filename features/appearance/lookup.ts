@@ -22,20 +22,34 @@ import type { z } from "zod";
  */
 export type PathKind = "themed" | "personal";
 
+/**
+ * A reference slot's lookup: the value it resolves to, or what was requested
+ * when nothing holds it. Runs inside the reading or writing transaction.
+ */
+export interface Slot {
+  resolve(db: Database.Database, value: unknown): { value: unknown } | { requested: unknown };
+}
+
 /** One path a layer may hold: a settings leaf or a reference slot. */
 export interface PathSpec {
   path: string;
+  /** What the person's layers (base and edits) may hold. */
   schema: z.ZodType;
+  /**
+   * What a theme's preset layer may hold, when a theme names the value
+   * differently: the background's media is a content address there, never a
+   * library id. Defaults to `schema`.
+   */
+  presetSchema?: z.ZodType;
   default: unknown;
   /** Defaults to `themed`. */
   kind?: PathKind;
   /**
    * Set for a reference slot (selected media, a font asset). A non-null value
-   * names something in another table; `exists` checks it inside the reading or
-   * writing transaction. A slot whose asset is missing resolves to `null`, its
-   * plain fallback, and never to a lower layer.
+   * names something in another table. A slot whose asset is missing resolves
+   * to `null`, its plain fallback, and never to a lower layer.
    */
-  slot?: { exists(db: Database.Database, value: unknown): boolean };
+  slot?: Slot;
 }
 
 /**
@@ -63,12 +77,15 @@ export interface PathFamily {
 /** What `specFor` returns: the rules for one concrete path. */
 export interface ResolvedPath {
   path: string;
+  /** The person's layers: what a write may hold. */
   schema: z.ZodType;
+  /** The preset layer: what a theme may publish and author. Equal to `schema` unless the path sets its own. */
+  presetSchema: z.ZodType;
   kind: PathKind;
   /** Whether the store resolves a default (fixed paths) or leaves the path out (families). */
   hasDefault: boolean;
   default?: unknown;
-  slot?: PathSpec["slot"];
+  slot?: Slot;
   /** Set for a family path. */
   family?: { prefix: string; key: string };
 }
@@ -100,6 +117,7 @@ export function createPathLookup(paths: readonly PathSpec[], families: readonly 
     (spec): ResolvedPath => ({
       path: spec.path,
       schema: spec.schema,
+      presetSchema: spec.presetSchema ?? spec.schema,
       kind: spec.kind ?? "themed",
       hasDefault: true,
       default: spec.default,
@@ -124,9 +142,11 @@ export function createPathLookup(paths: readonly PathSpec[], families: readonly 
     if (family === undefined) return undefined;
     const key = path.slice(family.prefix.length);
     if (!family.key.safeParse(key).success || keySegments(key, family.depth) === null) return undefined;
+    const schema = family.value(key);
     return {
       path,
-      schema: family.value(key),
+      schema,
+      presetSchema: schema,
       kind: family.kind ?? "themed",
       hasDefault: false,
       family: { prefix: family.prefix, key },

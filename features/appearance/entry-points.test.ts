@@ -25,6 +25,7 @@ import { createGenuiService } from "../genui/service";
 import { component, envFor, pack } from "../genui/test-fixtures";
 import { MIGRATIONS } from "../migrations";
 import { presetAssets, presetSections, settingsGroups } from "../settings";
+import { createPathLookup } from "./lookup";
 import { appearanceFamilies, appearancePaths } from "./paths";
 import { createAppearanceStore, type AppearanceStore, type LegacyCopy } from "./store";
 
@@ -213,4 +214,68 @@ describe("every entry point takes family paths through the shared lookup", () =>
     expect(active.entries.get(DOTTED)).toMatchObject({ status: "component-off", style: { surface: "raised" } });
     expect(active.callable).toEqual([PLAIN]);
   });
+});
+
+describe("per-layer schemas through the shared lookup", () => {
+  const CONTENT = `sha256:${"ab".repeat(32)}`;
+  const MARKER = { failed: "blocked", source: { url: "https://example.com/a.mp4" } };
+  const ID = "0a1b2c3d4e5f60718293a4b5";
+  const storeLookup = createPathLookup(appearancePaths, appearanceFamilies);
+
+  function withEntry(db: Database.Database, hash: string) {
+    db.prepare(
+      `INSERT INTO background_media (id, name, kind, mime, size, bytes, source, source_url, created_at, content_hash)
+       VALUES (?, 'clip', 'video', 'video/mp4', 1, x'00', 'upload', NULL, 1, ?)`,
+    ).run(ID, hash);
+  }
+
+  const rows: Array<[string, () => void]> = [
+    [
+      "the lookup: background.media takes an id in the person's layers and content, a marker or null in the preset",
+      () => {
+        const spec = storeLookup.specFor("background.media")!;
+        for (const value of [CONTENT, MARKER, null]) expect(spec.presetSchema.safeParse(value).success, JSON.stringify(value)).toBe(true);
+        expect(spec.presetSchema.safeParse(ID).success).toBe(false);
+        expect(spec.schema.safeParse(ID).success).toBe(true);
+        expect(spec.schema.safeParse(CONTENT).success).toBe(false);
+        expect(spec.schema.safeParse(MARKER).success).toBe(false);
+      },
+    ],
+    [
+      "the lookup: a settings leaf and a family path use one schema in every layer",
+      () => {
+        for (const path of ["background.opacity", ON, STYLE]) {
+          const spec = storeLookup.specFor(path)!;
+          expect(spec.presetSchema, path).toBe(spec.schema);
+        }
+        const contractSpec = lookup.specFor("background.opacity")!;
+        expect(contractSpec.presetSchema).toBe(contractSpec.schema);
+      },
+    ],
+    [
+      "store: a write takes the person's schema; publishPreset the preset's",
+      () => {
+        const db = database();
+        withEntry(db, CONTENT);
+        const { store } = open(db);
+        const { value } = store.transact((tx) => tx.write({ expected: null, set: { "background.media": CONTENT }, cause: "media" }));
+        expect(value).toMatchObject({ ok: false, code: "invalid" });
+        const claim = store.claim("theme:paper");
+        const outcome = store.publishPreset({ ...claim, activation: { identity: "theme:paper" }, preset: { "background.media": ID } });
+        expect(outcome.ok && outcome.dropped.map((entry) => entry.path)).toEqual(["background.media"]);
+      },
+    ],
+    [
+      "store: resolution reads the preset layer with the preset's schema and resolves content through the slot",
+      () => {
+        const db = database();
+        withEntry(db, CONTENT);
+        const { store } = open(db);
+        const claim = store.claim("theme:paper");
+        store.publishPreset({ ...claim, activation: { identity: "theme:paper" }, preset: { "background.media": CONTENT } });
+        expect(store.read()).toMatchObject({ values: { "background.media": ID }, sources: { "background.media": "preset" } });
+      },
+    ],
+  ];
+  it.each(rows)("%s", (_name, check) => check());
 });
