@@ -13,6 +13,16 @@ export const UNIT_TIMEOUT_MS = 5_000;
 export const INTEGRATION_TIMEOUT_MS = 30_000;
 
 /**
+ * How long Testing Library's findBy and waitFor wait in the integration
+ * project before they fail with the DOM they saw. They count wall-clock time
+ * while React renders between RPC answers, and at the library's 1 s default
+ * a busy host outlasted them (an editor upload still in progress). 10 s
+ * leaves room inside the 30 s test limit for the failure to name what was
+ * missing, and a wait that never ends still fails.
+ */
+export const ASYNC_UTIL_TIMEOUT_MS = 10_000;
+
+/**
  * The integration project. A test file that imports the fake host, the app
  * renderer or a plugin entry (directly or through a local module) belongs
  * here; features/test-limits.test.ts fails otherwise. The limit is set for

@@ -5,9 +5,11 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import ts from "typescript";
+import { getConfig } from "@testing-library/dom";
 import { describe, expect, it } from "vitest";
 import config from "../vitest.config";
 import {
+  ASYNC_UTIL_TIMEOUT_MS,
   FIXTURES_ENV,
   INTEGRATION_FILES,
   INTEGRATION_TIMEOUT_MS,
@@ -95,6 +97,15 @@ describe("test projects", () => {
       "features/test-limits-fixtures/js-specifier.fixture.ts",
       "features/test-limits-fixtures/mixed.fixture.ts",
     ]);
+  });
+
+  it("gives Testing Library's findBy and waitFor the integration wait in the integration project", () => {
+    // This file runs in the integration project. findBy and waitFor give up
+    // after a wall-clock wait; at the library's 1 s default an upload under
+    // load outlasted it.
+    expect(getConfig().asyncUtilTimeout).toBe(ASYNC_UTIL_TIMEOUT_MS);
+    expect(ASYNC_UTIL_TIMEOUT_MS).toBeGreaterThan(1_000);
+    expect(ASYNC_UTIL_TIMEOUT_MS).toBeLessThan(INTEGRATION_TIMEOUT_MS);
   });
 
   it("gives the integration project 30 s for tests and hooks and leaves the unit project at the defaults", () => {

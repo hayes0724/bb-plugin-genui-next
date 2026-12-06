@@ -1,7 +1,9 @@
 // Runs before every test in both projects (vitest.config.ts): records the
-// test's effective time limit and fails it unless that is its project's.
+// test's effective time limit and fails it unless that is its project's, and
+// in the integration project gives Testing Library's findBy and waitFor
+// ASYNC_UTIL_TIMEOUT_MS.
 import { beforeEach } from "vitest";
-import { PROJECT_LIMITS } from "./vitest.limits";
+import { ASYNC_UTIL_TIMEOUT_MS, PROJECT_LIMITS } from "./vitest.limits";
 
 declare module "vitest" {
   interface TaskMeta {
@@ -10,8 +12,13 @@ declare module "vitest" {
   }
 }
 
-beforeEach(({ task }) => {
+beforeEach(async ({ task }) => {
   const project = task.file.projectName ?? "";
+  if (project === "integration") {
+    // Loaded only here, so unit files do not pay for it.
+    const { configure } = await import("@testing-library/dom");
+    configure({ asyncUtilTimeout: ASYNC_UTIL_TIMEOUT_MS });
+  }
   task.meta.timeLimit = task.timeout;
   const expected = PROJECT_LIMITS[project];
   if (task.timeout !== expected) {
