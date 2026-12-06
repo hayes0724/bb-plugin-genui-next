@@ -234,7 +234,9 @@
       "title": "Libraries",
       "kind": "personal",
       "family": false,
-      "default": []
+      "default": [
+        "core"
+      ]
     },
     {
       "path": "genui.style.density",

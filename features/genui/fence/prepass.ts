@@ -1,0 +1,107 @@
+// Decides, for one fence chunk, whether and what to render. App side.
+//
+// 1. The scanner (../fence-scan.ts): the source bound, the grammar, the
+//    counts, and the normalized text. Nothing reaches lang-core before it
+//    passes.
+// 2. Every component name must be one the library knows (callable or a
+//    stand-in); anything else refuses the whole fence.
+// 3. The normalized text is parsed with createStreamingParser, and the parse
+//    is walked: elements of known names, literals, arrays and plain objects
+//    only, and the same element limits again (a second check on the
+//    scanner). Its statement count must match the scanner's.
+// 4. Once the fence is complete (closed or unclosed), a parse error, a
+//    missing root or an unavailable root refuses the fence, in that order:
+//    a root call with a bad argument reports the argument, not "no root".
+//    While it streams, errors more text could fix are not shown.
+import { createStreamingParser, type ElementNode, type ParseResult } from "@openuidev/lang-core";
+import { FENCE_LIMITS, scanFence, type FenceDiagnostic } from "../fence-scan";
+import type { FenceLibrary, FenceStatus } from "./library";
+
+export type Prepass =
+  /** Show the diagnostics above the source; do not render. */
+  | { kind: "refused"; diagnostics: FenceDiagnostic[] }
+  /** Nothing complete to render yet (streaming). */
+  | { kind: "waiting" }
+  /** Render `text`, the normalized program, whose parse root is `root`. */
+  | { kind: "render"; text: string; root: ElementNode };
+
+const at = (message: string, line = 1, column = 1): FenceDiagnostic => ({ line, column, message });
+
+/** Elements and nesting of a parse, memoized by node identity; null for a value outside the allowlist. */
+function walk(root: unknown, known: (name: string) => boolean): { elements: number; depth: number } | string {
+  const memo = new Map<object, { elements: number; depth: number }>();
+  const visit = (node: unknown, nesting: number): { elements: number; depth: number } | string => {
+    if (node === null || typeof node === "string" || typeof node === "number" || typeof node === "boolean") return { elements: 0, depth: 0 };
+    if (typeof node !== "object") return `a ${typeof node} value is not allowed`;
+    if (nesting > FENCE_LIMITS.valueDepth) return `values nested more than ${FENCE_LIMITS.valueDepth} deep`;
+    const seen = memo.get(node);
+    if (seen !== undefined) return seen;
+    let children: unknown[];
+    let isElement = false;
+    if (Array.isArray(node)) children = node;
+    else if ((node as { type?: unknown }).type === "element") {
+      const element = node as ElementNode;
+      if (!known(element.typeName)) return `${element.typeName} is not a known component`;
+      if (element.hasDynamicProps) return `${element.typeName} uses state or expressions, which fences do not allow`;
+      isElement = true;
+      children = Object.values(element.props);
+    } else if (Object.getPrototypeOf(node) === Object.prototype) {
+      if ("type" in node && typeof (node as { type?: unknown }).type === "string") return `a ${(node as { type: string }).type} value is not allowed`;
+      children = Object.values(node);
+    } else return "a value of an unexpected kind is not allowed";
+    let elements = isElement ? 1 : 0;
+    let depth = 0;
+    for (const child of children) {
+      const counted = visit(child, nesting + 1);
+      if (typeof counted === "string") return counted;
+      elements = Math.min(elements + counted.elements, FENCE_LIMITS.elements + 1);
+      depth = Math.max(depth, counted.depth);
+    }
+    const result = { elements, depth: depth + (isElement ? 1 : 0) };
+    memo.set(node, result);
+    return result;
+  };
+  return visit(root, 1);
+}
+
+export function prepass(code: string, status: FenceStatus, fence: FenceLibrary): Prepass {
+  const complete = status !== "streaming";
+  const scan = scanFence(code, { complete });
+  if (!scan.ok) return { kind: "refused", diagnostics: scan.diagnostics };
+
+  const known = (name: string) => fence.callable.has(name) || fence.unavailable.has(name);
+  const unknown = scan.types.filter((name) => !known(name));
+  if (unknown.length > 0) return { kind: "refused", diagnostics: unknown.map((name) => at(`${name} is not a known component.`)) };
+  if (scan.text === "") return complete ? { kind: "refused", diagnostics: [at("The block has no statements.")] } : { kind: "waiting" };
+
+  const parsed: ParseResult = createStreamingParser(fence.schema).set(scan.text, complete);
+  if (parsed.meta.statementCount !== scan.statements.length) {
+    return { kind: "refused", diagnostics: [at(`The scanner and the parser disagree (${scan.statements.length} and ${parsed.meta.statementCount} statements).`)] };
+  }
+  if (parsed.rootExpression !== undefined || Object.keys(parsed.stateDeclarations).length > 0 || parsed.queryStatements.length > 0 || parsed.mutationStatements.length > 0) {
+    return { kind: "refused", diagnostics: [at("State, queries and expressions are not allowed in a fence.")] };
+  }
+  const counted = walk(parsed.root, known);
+  if (typeof counted === "string") return { kind: "refused", diagnostics: [at(counted)] };
+  if (counted.elements > FENCE_LIMITS.elements || counted.depth > FENCE_LIMITS.elementDepth) {
+    return { kind: "refused", diagnostics: [at("The block is larger than a fence may render.")] };
+  }
+
+  if (complete) {
+    // lang-core drops a root call that fails validation, so a null root
+    // usually means a bad argument: its error comes first.
+    const errors = parsed.meta.errors;
+    const blocking = errors.filter((e) => e.severity !== "warning" && e.code !== "no-root");
+    if (blocking.length > 0) {
+      return { kind: "refused", diagnostics: blocking.map((e) => at(`${e.component}${e.path ? ` ${e.path}` : ""}: ${e.message}`)) };
+    }
+    if (errors.some((e) => e.code === "no-root") || !scan.statements.some((s) => s.name === "root")) {
+      return { kind: "refused", diagnostics: [at("The block has no root: name the top component's statement `root`.")] };
+    }
+    if (parsed.root === null) return { kind: "refused", diagnostics: [at("The block's root could not be read.")] };
+  }
+  const rootName = parsed.root?.typeName;
+  if (rootName !== undefined && fence.unavailable.has(rootName)) return { kind: "refused", diagnostics: [at(fence.unavailable.get(rootName)!)] };
+  if (parsed.root === null) return { kind: "waiting" };
+  return { kind: "render", text: scan.text, root: parsed.root };
+}

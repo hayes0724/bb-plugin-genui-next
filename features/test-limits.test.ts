@@ -53,6 +53,15 @@ const READS_COMPUTED_STYLE: Criterion = {
   locals: new Set([join(ROOT, "features/contract/surface.ts")]),
 };
 
+/**
+ * Starting a child process (npm, the plugin build, a tool such as mkfifo):
+ * the process start alone can take seconds on a busy host.
+ */
+const STARTS_PROCESS: Criterion = {
+  packages: /^(node:)?child_process$|^execa$|^cross-spawn$/,
+  locals: new Set(),
+};
+
 /** The repo's compiler options, so imports resolve as tsc resolves them (.js specifiers, directory indexes, paths). */
 const COMPILER_OPTIONS = (() => {
   const path = join(ROOT, "tsconfig.json");
@@ -87,10 +96,11 @@ function importsAny(criterion: Criterion, file: string, seen = new Set<string>()
 
 const drivesHost = (file: string) => importsAny(DRIVES_HOST, file);
 const readsComputedStyle = (file: string) => importsAny(READS_COMPUTED_STYLE, file);
+const startsProcess = (file: string) => importsAny(STARTS_PROCESS, file);
 
 /** Test files that meet an integration criterion but are not in the integration project. */
 const membershipErrors = (files: readonly string[]) =>
-  files.filter((file) => (drivesHost(join(ROOT, file)) || readsComputedStyle(join(ROOT, file))) && !INTEGRATION_FILES.includes(file));
+  files.filter((file) => (drivesHost(join(ROOT, file)) || readsComputedStyle(join(ROOT, file)) || startsProcess(join(ROOT, file))) && !INTEGRATION_FILES.includes(file));
 
 type Project = { test: { name: string; include?: string[]; exclude?: string[]; testTimeout?: number; hookTimeout?: number; setupFiles?: string[] } };
 
@@ -104,8 +114,15 @@ describe("test projects", () => {
     for (const file of INTEGRATION_FILES) expect(files, file).toContain(file);
   });
 
-  it("puts every test file that drives a host, loads a plugin entry, renders the app or reads computed style in the integration project", () => {
+  it("puts every test file that drives a host, loads a plugin entry, renders the app, reads computed style or starts a child process in the integration project", () => {
     expect(membershipErrors(files)).toEqual([]);
+    // Criterion 3: the supply-chain checks run npm, and the stage test runs mkfifo.
+    expect(startsProcess(join(ROOT, "scripts/supply-chain.test.ts"))).toBe(true);
+    expect(startsProcess(join(ROOT, "features/background/stage.test.ts"))).toBe(true);
+    expect(startsProcess(join(ROOT, "features/test-limits-fixtures/spawns.fixture.ts"))).toBe(true);
+    // Naming child_process in a string is not an import: the telemetry test withholds the module.
+    expect(startsProcess(join(ROOT, "features/genui/telemetry.test.ts"))).toBe(false);
+    expect(startsProcess(join(ROOT, "features/background/backdrop.test.ts"))).toBe(false);
     // The rule reaches through local modules: the migrations test drives its host through the harness.
     expect(drivesHost(join(ROOT, "features/migrations.test.ts"))).toBe(true);
     // The two criteria are separate: the backdrop test reads computed style and drives no host.
@@ -115,13 +132,14 @@ describe("test projects", () => {
     expect(readsComputedStyle(join(ROOT, "features/contract/descriptor.test.ts"))).toBe(false);
   });
 
-  it("flags the fixtures that drive a host or read computed style from the unit project, however they import it", () => {
+  it("flags the fixtures that drive a host, read computed style or start a child process from the unit project, however they import it", () => {
     expect(membershipErrors(LIMIT_FIXTURES)).toEqual([
       "features/test-limits-fixtures/commented.fixture.ts",
       "features/test-limits-fixtures/computed-style.fixture.ts",
       "features/test-limits-fixtures/directory.fixture.ts",
       "features/test-limits-fixtures/js-specifier.fixture.ts",
       "features/test-limits-fixtures/mixed.fixture.ts",
+      "features/test-limits-fixtures/spawns.fixture.ts",
     ]);
   });
 

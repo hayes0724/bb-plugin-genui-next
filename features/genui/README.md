@@ -186,3 +186,148 @@ switch) conflicts with the fresh preview. A reset must list every choice the
 base holds when it commits. A catalog change re-applies packs fetched
 beforehand to the catalog head, records the revision and rebases the head; a
 manager import can carry its own preview.
+
+## Built-in packs
+
+`engine.ts` ships the `core` pack: `CoreCardV1` (`core/card@1`),
+`CoreStackV1` (`core/stack@1`) and `CoreTextV1` (`core/text@1`), with the
+native renderers `core.card`, `core.stack` and `core.text`. It is on by
+default, so `genui.libraries` defaults to `["core"]`. Someone whose base or
+theme already holds an explicit list gets it installed but off.
+
+- **Every start** (`persist.ts`, `prepare`) installs each built-in that is
+  missing or older than shipped, leaves an identical or newer one alone, and
+  writes a new catalog revision only if something changed. A built-in that
+  does not apply never fails the start: the head stays as it is, and
+  `builtinIssues(db)` holds the reasons.
+- **Catalog changes** (`applyCatalogChanges` with `builtins`) cannot remove a
+  built-in (`builtin-pack`) or install it other than exactly as shipped.
+  No other pack may claim an alias a built-in ships (`reserved-alias`);
+  other names that merely start with `Core` are fine. Turning a built-in
+  off is `genui.libraries`.
+
+## The OpenUI language runtime
+
+Fences are parsed and rendered with `@openuidev/react-lang` and
+`@openuidev/lang-core`, pinned and audited (top-level README, "Installing
+dependencies"). Application code imports exactly five values from them:
+`Renderer`, `useRenderNode`, `createLibrary` and `defineComponent` from
+react-lang, and `createStreamingParser` from lang-core. `useRenderNode`
+lets the fence render its tree without react-lang's default content
+wrapper, which writes inline styles. `openui-imports.test.ts` fails on
+any other value import, re-export, `import()` or `require`. Type-only
+imports are allowed.
+
+`createParser`, `parse`, `validate` and `parseMessage` carry lang-core's
+runtime telemetry. In a browser it never sends, but on a server it sends a
+sampled capture once `OPENUI_RUNTIME_TELEMETRY_ENABLED` is set. **Any server
+code that parses (the checker, for one) uses `createStreamingParser` too,
+and never sets that variable.** `telemetry.test.ts` checks both in Node. Its
+positive control, through `createParser`, proves the stubbed `fetch` would
+see a capture.
+
+## The fence scanner
+
+`fence-scan.ts` is the only way fence source reaches lang-core. lang-core
+preprocesses what it is given (it keeps only code-fence blocks, strips
+comments, accepts both quote styles and clamps bracket depth). It also
+expands a reference chain that ends in an undefined name once per path, so
+20 levels take seconds. So the scanner accepts a small grammar (written out
+at the top of the file), counts what it recognized, and writes it out again
+as normalized text: one `name = value` per line, strings as JSON with the
+characters lang-core looks for escaped. Only that text is parsed and
+rendered; anything outside the grammar refuses the fence, with a line and
+column.
+
+- **Accepted and dropped:** `\r\n` line ends, indentation, blank lines, and
+  `//` or `#` comments outside strings. None of them reach the text.
+- **Refused:** anything else outside the grammar, including backticks (so
+  any nested code fence), `$`, `@`, `?`, `.`, `/* */` and a lone `\r`. Also
+  refused: a closing bracket without its opener, a line break inside a
+  string, a name defined twice, `true`/`false`/`null` as a statement name,
+  `Query`/`Mutation`/`Run`/`Set`/`Reset`, and a reference cycle.
+- **Limits** (`FENCE_LIMITS`), on every statement with each reference
+  occurrence expanded and an undefined name counted as one leaf:
+  - 32 KiB of source;
+  - 400 components, nested 24 deep;
+  - 4000 values, nested 64 deep.
+- **Streaming:** an incomplete last statement is held back (`pending`), and
+  so is a last value that may still grow (`a = 12`). Completeness never
+  depends on a trailing newline. Once the fence is complete, an incomplete
+  statement refuses it.
+
+`fence-scan.test.ts` holds the table. `fence-scan.property.test.ts` runs
+2,000 seeded generated inputs. For each one it checks that lang-core's own
+`split(tokenize(text))` gives exactly the scanner's statements, and that
+lang-core's parse stays within the scanner's counts.
+
+## What a fence renders against
+
+`genui.activeSet` (`server.ts`, read-only) projects one read of the genui
+service for rendering (`active-answer.ts`):
+- the stamp and catalog revision;
+- `enabled`, which is always true until `genui.enabled` lands;
+- the callable contracts' signatures and native renderer keys;
+- every installed contract that is not callable, with its reason
+  (`component-off`, `pack-off`, `dependency-off`, `renderer-missing`, or
+  `recipe` until custom components render), plus removed contracts the
+  ledger knows (`removed`);
+- the resolved style, apart from the library;
+- the built-ins' issues.
+
+It carries signatures only. Past `ACTIVE_SET_MAX_BYTES` (512 KiB of JSON) the
+lists are dropped and `too_large` is reported. The 100-contract acceptance
+catalog's answer is about 26 KB.
+
+`createGenuiService(db, store, catalog, { publish, log })` calls `publish`
+once after each committed write, reset or catalog change, with the committed
+stamp. The server publishes `appearance:changed`. Previews, no-ops,
+refusals and conflicts publish nothing, and a throwing `publish` is logged,
+never turning a committed change into an error.
+
+## Rendering an openui-lang fence
+
+`app.tsx` registers two things. An invisible overlay, `genui-sync`, keeps
+the window's active set current: it uses `useSyncedRead` on
+`appearance:changed`, coalescing bursts, and feeds `active-store.ts`. A code
+fence renderer, `openui-fence`, handles the `openui-lang` language. A fence
+is a pure function of its code, its status and the store's snapshot. It
+never calls RPC, `fetch` or `import()`.
+
+- **The store** keeps three keys. The library key covers the callable and
+  stand-in projections, renderer keys included; the OpenUI library is
+  rebuilt only when it changes. The style key re-renders without a rebuild.
+  The status key covers `enabled` and `issues`. A snapshot with all three
+  unchanged notifies no fence.
+- **The library** (`fence/library.tsx`):
+  - a callable alias gets its real signature and its native view
+    (`fence/views.tsx`), inside a per-node boundary;
+  - an unavailable alias gets a stand-in with the same signature, saying
+    why it is not shown, with its siblings rendered around it.
+- **The pre-pass** (`fence/prepass.ts`) runs on every chunk:
+  1. the scanner;
+  2. unknown names refuse the whole fence;
+  3. the normalized text is parsed, the parse is walked against an
+     allowlist, and a second count checks the scanner;
+  4. once the fence is complete, a parse error, a missing root or an
+     unavailable root refuses it.
+
+  While streaming, errors that more text could fix are not shown.
+- **What a fence shows** (`fence/fence.tsx`):
+  - before the first answer: the source with "Components are loading";
+  - after a failed first read: the source with "Components are unavailable
+    right now";
+  - with generative UI off: the source only;
+  - with nothing on, or with an issue such as `too_large`: the source with
+    the reason;
+  - when refused: the diagnostics above the source;
+  - while streaming with nothing complete yet: a small placeholder;
+  - otherwise the rendered tree, plus "The reply ended before this block
+    closed" for an unclosed fence.
+
+  A fence-level boundary catches anything outside the nodes, so nothing
+  reaches the host's.
+- **The DOM:** views use only `div`, `section`, `header`, `h3`, `p`, `span`,
+  `ul` and `li`, with `class`, `role`, `aria-*` and `data-*` attributes. A
+  prop only ever becomes text. The tree is rendered through `useRenderNode`
+  rather than react-lang's default content, which writes inline styles.

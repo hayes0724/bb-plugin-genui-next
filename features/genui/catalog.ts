@@ -21,6 +21,7 @@ import {
   parseContractId,
   type Descriptor,
   type Pack,
+  type PackInput,
   type RecipeNode,
 } from "./schema";
 import { flowIssue } from "./flow";
@@ -153,6 +154,38 @@ export type CatalogResult =
 export interface ApplyOptions {
   expectedRevision: number;
   env: CatalogEnvironment;
+  /**
+   * The packs the engine ships. A change may not remove one, may install one
+   * only exactly as shipped, and no other pack may claim an alias one ships.
+   * Omitted, every pack is ordinary (the tests' fixtures).
+   */
+  builtins?: readonly PackInput[];
+}
+
+interface Reserved {
+  packs: ReadonlyMap<string, Pack>;
+  /** Alias → the built-in pack that ships it. */
+  aliases: ReadonlyMap<string, string>;
+}
+
+/** The built-ins as validated packs, cached per list. A built-in that does not validate reserves nothing. */
+const reservedCache = new WeakMap<readonly PackInput[], Reserved>();
+function reservedBy(builtins: readonly PackInput[] | undefined): Reserved | null {
+  if (builtins === undefined) return null;
+  let reserved = reservedCache.get(builtins);
+  if (reserved === undefined) {
+    const packs = new Map<string, Pack>();
+    const aliases = new Map<string, string>();
+    for (const input of builtins) {
+      const result = validatePack(input);
+      if (!result.ok) continue;
+      packs.set(result.pack.id, result.pack);
+      for (const descriptor of result.pack.components) aliases.set(descriptor.alias, result.pack.id);
+    }
+    reserved = { packs, aliases };
+    reservedCache.set(builtins, reserved);
+  }
+  return reserved;
 }
 
 const EMPTY = buildSnapshot(0, [], new Map(), { engineVersion: "0.0.0", nativeRenderers: new Set() });
@@ -164,8 +197,9 @@ export function emptyCatalog(): CatalogSnapshot {
 export function applyCatalogChanges(
   current: CatalogSnapshot,
   changes: readonly CatalogChange[],
-  { expectedRevision, env }: ApplyOptions,
+  { expectedRevision, env, builtins }: ApplyOptions,
 ): CatalogResult {
+  const reserved = reservedBy(builtins);
   const fail = (issues: CatalogIssue[]): CatalogResult => ({ ok: false, snapshot: current, issues });
   if (expectedRevision !== current.revision) {
     return fail([
@@ -183,7 +217,9 @@ export function applyCatalogChanges(
   changes.forEach((change, k) => {
     const at = `changes[${k}]`;
     if (change.op === "remove") {
-      if (!draft.delete(change.packId)) {
+      if (reserved?.packs.has(change.packId)) {
+        issues.push({ code: "builtin-pack", packId: change.packId, path: at, message: `${change.packId} ships with the engine and cannot be removed; turn it off instead` });
+      } else if (!draft.delete(change.packId)) {
         issues.push({ code: "unknown-pack", packId: change.packId, path: at, message: `${change.packId} is not installed` });
       } else {
         touched.add(change.packId);
@@ -196,6 +232,25 @@ export function applyCatalogChanges(
       return;
     }
     const pack = result.pack;
+    if (reserved !== null) {
+      const shipped = reserved.packs.get(pack.id);
+      if (shipped !== undefined && !deepEqual(shipped, pack)) {
+        return void issues.push({ code: "builtin-pack", packId: pack.id, path: `${at}.pack`, message: `${pack.id} ships with the engine and cannot be replaced` });
+      }
+      if (shipped === undefined) {
+        const claimed = pack.components.findIndex((descriptor) => reserved.aliases.has(descriptor.alias));
+        if (claimed >= 0) {
+          const alias = pack.components[claimed]!.alias;
+          return void issues.push({
+            code: "reserved-alias",
+            packId: pack.id,
+            contractId: pack.components[claimed]!.id,
+            path: `${at}.pack.components[${claimed}].alias`,
+            message: `${alias} is reserved by the built-in ${reserved.aliases.get(alias)} pack`,
+          });
+        }
+      }
+    }
     const engineIssue = checkEngine(pack, env, `${at}.pack.minEngineVersion`);
     if (engineIssue) return void issues.push(engineIssue);
     draft.set(pack.id, pack);

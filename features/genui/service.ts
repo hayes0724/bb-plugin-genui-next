@@ -12,6 +12,10 @@
 //   IDs) or if its effect is no longer what was previewed (conflict
 //   `preview`, with the fresh preview). Breakage that predates the write is
 //   in both and does not count.
+// - Every committed change (a write, a reset, a catalog change) is announced
+//   through `publish` after its transaction returns, with the committed
+//   stamp. Previews, no-ops, refusals and conflicts announce nothing, and a
+//   failing `publish` never turns a committed change into an error.
 // - A catalog change (import, refresh, update, removal) takes packs fetched
 //   beforehand, outside any transaction. Inside one transaction it re-applies
 //   them to the catalog head, records the new catalog revision and rebases
@@ -109,7 +113,28 @@ class Rollback<T> {
   constructor(readonly value: T) {}
 }
 
-export function createGenuiService(db: Database.Database, store: AppearanceStore, catalog: CatalogTable): GenuiService {
+export interface GenuiServiceOptions {
+  /** Announces a committed change; the server publishes `appearance:changed`. */
+  publish?: (signal: { seq: number; epoch: string }) => void;
+  /** Where a failing `publish` is reported. */
+  log?: (message: string, error: unknown) => void;
+}
+
+export function createGenuiService(
+  db: Database.Database,
+  store: AppearanceStore,
+  catalog: CatalogTable,
+  { publish, log }: GenuiServiceOptions = {},
+): GenuiService {
+  /** Announces a committed change; never throws. */
+  const announce = (result: { changed: boolean; view: AppearanceView }) => {
+    if (!result.changed || publish === undefined) return;
+    try {
+      publish({ seq: result.view.seq, epoch: result.view.epoch });
+    } catch (error) {
+      log?.("Publishing a generative UI change failed; the change is committed.", error);
+    }
+  };
   const activeOf = (view: AppearanceView): ActiveSet =>
     resolveActiveSet(catalog.snapshot(db, view.catalogRev!), selectionFromValues(view.values));
 
@@ -151,7 +176,7 @@ export function createGenuiService(db: Database.Database, store: AppearanceStore
     guard?: (view: AppearanceView) => SelectionOutcome | null,
   ): { outcome: SelectionOutcome; preview?: SelectionPreview } {
     try {
-      return store.transact((tx) => {
+      const result = store.transact((tx) => {
         const beforeView = tx.read();
         const refused = guard?.(beforeView);
         if (refused) throw new Rollback({ outcome: refused });
@@ -175,7 +200,9 @@ export function createGenuiService(db: Database.Database, store: AppearanceStore
         const verdict = judge(preview, beforeView.revision);
         if (verdict !== null) throw new Rollback({ outcome: verdict, preview });
         return { outcome, preview };
-      }).value;
+      });
+      announce(result);
+      return result.value;
     } catch (error) {
       if (error instanceof Rollback) return error.value as { outcome: SelectionOutcome; preview?: SelectionPreview };
       throw error;
@@ -186,9 +213,9 @@ export function createGenuiService(db: Database.Database, store: AppearanceStore
     samePreview(SELECTION_FIELDS, preview, expected) ? null : ({ ok: false, code: "conflict", reason: "preview", preview, revision } as const);
 
   function applyCatalog(changes: readonly CatalogChange[], expected: CatalogPreview | undefined, commit: boolean): CatalogOutcome {
-    return store.transact((tx) => {
+    const result = store.transact((tx) => {
       const head = catalog.snapshot(db, catalog.head(db));
-      const result = applyCatalogChanges(head, changes, { expectedRevision: head.revision, env: catalog.env });
+      const result = applyCatalogChanges(head, changes, { expectedRevision: head.revision, env: catalog.env, builtins: catalog.builtins });
       if (!result.ok) return { ok: false, code: "invalid", issues: result.issues } satisfies CatalogOutcome;
       const after = result.snapshot;
       const preview: CatalogPreview = {
@@ -202,7 +229,9 @@ export function createGenuiService(db: Database.Database, store: AppearanceStore
       catalog.insert(db, after);
       tx.rebaseCatalog();
       return { ok: true, changed: true, revision: after.revision, preview } satisfies CatalogOutcome;
-    }).value;
+    });
+    announce(result);
+    return result.value;
   }
 
   return {

@@ -3,7 +3,8 @@
 import type { PluginAppBuilder } from "@get-bb/plugin-sdk/app";
 import { registerBackgroundApp } from "./background/app";
 import { registerChatApp } from "./chat/app";
+import { registerGenuiApp } from "./genui/app";
 
 export type AppFeature = (app: PluginAppBuilder) => void;
 
-export const appFeatures: readonly AppFeature[] = [registerBackgroundApp, registerChatApp];
+export const appFeatures: readonly AppFeature[] = [registerBackgroundApp, registerChatApp, registerGenuiApp];

@@ -1,0 +1,589 @@
+// The fence scanner: the only way source text reaches the OpenUI language
+// runtime. No dependencies; browser and server.
+//
+// lang-core preprocesses what it is given before it tokenizes it: it keeps
+// only code-fence blocks, strips `//` and `#` comments, accepts both quote
+// styles, clamps bracket depth at zero, and expands a reference chain that
+// ends in an undefined name once per path. So counting the source and then
+// handing lang-core that same source could count different statements from
+// the ones it builds. Instead, this scanner accepts a small grammar, counts
+// what it recognized, and writes it out again as normalized program text.
+// Only that text is parsed and rendered. Anything outside the grammar
+// refuses the fence.
+//
+// The grammar:
+//
+//   program   = { line }                    ; lines end at "\n" or "\r\n"
+//   line      = blank | statement           ; leading spaces and tabs allowed
+//   statement = NAME "=" value              ; newlines only inside brackets
+//   value     = call | array | object | string | number
+//             | "true" | "false" | "null" | NAME
+//   call      = TYPE "(" [ value { "," value } [ "," ] ] ")"
+//   array     = "[" [ value { "," value } [ "," ] ] "]"
+//   object    = "{" [ key ":" value { "," key ":" value } [ "," ] ] "}"
+//   key       = NAME | string
+//   NAME      = [a-z_][A-Za-z0-9_]*         ; not true, false or null as a statement name
+//   TYPE      = [A-Z][A-Za-z0-9_]*          ; only directly before "("
+//   string    = '"' … '"' | "'" … "'"       ; on one line; escapes \" \' \\ \/ \b \f \n \r \t \uXXXX
+//   number    = -?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?
+//
+// `//` and `#` start a comment that runs to the end of the line, outside a
+// string. Everything else is refused: a backtick (so any code fence), `$`,
+// `@`, `?`, `.`, operators, `/* */`, a lone carriage return, a closing
+// bracket without its opener, a TYPE that is not called, a name defined
+// twice, and the runtime's action and data names as a TYPE.
+//
+// The normalized text has one statement per line, `name = value`, with
+// `", "` and `": "` as separators and object keys as strings. Strings are
+// written as JSON, which lang-core decodes with JSON.parse, with `#`, `/`,
+// `'`, the backtick, `$`, `@`, U+2028 and U+2029 also written as \uXXXX. So
+// the text contains none of the characters lang-core's fence extraction,
+// comment stripping or message markers look for, every line starts with
+// `NAME =`, and brackets balance on every line: lang-core splits it into
+// exactly our statements.
+
+export const FENCE_LIMITS = {
+  /** UTF-8 bytes of the fence source. */
+  sourceBytes: 32 * 1024,
+  /** Component calls in any statement once every reference is expanded. */
+  elements: 400,
+  /** Nested component calls along any path, references expanded. */
+  elementDepth: 24,
+  /** Value nodes in any statement once every reference is expanded. */
+  values: 4000,
+  /** Nested values along any path, references expanded; also the scanner's own nesting bound. */
+  valueDepth: 64,
+} as const;
+
+/** TYPE names that are runtime actions or data access, never components. */
+const REFUSED_TYPES = new Set(["Query", "Mutation", "Run", "Set", "Reset"]);
+const LITERAL_NAMES = new Set(["true", "false", "null"]);
+
+export interface FenceDiagnostic {
+  /** 1-based line and column in the fence source. */
+  line: number;
+  column: number;
+  message: string;
+}
+
+export interface FenceCounts {
+  elements: number;
+  elementDepth: number;
+  values: number;
+  valueDepth: number;
+}
+
+export interface ScannedStatement {
+  name: string;
+  /** 1-based source line of the statement's name. */
+  line: number;
+  /** Its expanded counts. */
+  counts: FenceCounts;
+}
+
+export type FenceScan =
+  | {
+      ok: true;
+      /** The normalized program: what the parser and the renderer get. Empty when nothing is complete yet. */
+      text: string;
+      statements: ScannedStatement[];
+      /** Names referenced but defined by no statement, sorted. */
+      undefinedNames: string[];
+      /** Component names the statements call, sorted. */
+      types: string[];
+      /** True when an incomplete last statement was held back (streaming only). */
+      pending: boolean;
+    }
+  | { ok: false; diagnostics: FenceDiagnostic[] };
+
+// ---------------------------------------------------------------------------
+// Tokens
+
+type TokenKind = "name" | "type" | "string" | "number" | "punct" | "newline" | "end";
+
+interface Token {
+  kind: TokenKind;
+  /** The text for names, types, numbers and punctuation; the decoded value for strings. */
+  value: string;
+  line: number;
+  column: number;
+  /** For "end": the input stopped inside a token (a string, a number, a `/`). */
+  truncated?: boolean;
+}
+
+/** Refuses the fence at a position. */
+class Refusal extends Error {
+  constructor(readonly diagnostic: FenceDiagnostic) {
+    super(diagnostic.message);
+  }
+}
+
+/** The input ended inside a statement. */
+class Incomplete extends Error {}
+
+const PUNCT = new Set(["(", ")", "[", "]", "{", "}", ",", ":", "="]);
+const ESCAPES: Readonly<Record<string, string>> = {
+  '"': '"',
+  "'": "'",
+  "\\": "\\",
+  "/": "/",
+  b: "\b",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "\t",
+};
+const isDigit = (c: string) => c >= "0" && c <= "9";
+const isIdentStart = (c: string) => (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || c === "_";
+const isIdentPart = (c: string) => isIdentStart(c) || isDigit(c);
+const isHex = (c: string) => isDigit(c) || (c >= "a" && c <= "f") || (c >= "A" && c <= "F");
+
+function describeChar(c: string): string {
+  if (c === "`") return "a backtick (code fences are not allowed inside a fence)";
+  if (c === "\r") return "a carriage return not followed by a line feed";
+  const code = c.codePointAt(0)!;
+  if (code < 0x20 || code === 0x7f) return `the control character U+${code.toString(16).toUpperCase().padStart(4, "0")}`;
+  return `"${c}"`;
+}
+
+/** Splits `src` into tokens, refusing any character outside the grammar. Linear in its length. */
+function tokenize(src: string): Token[] {
+  const tokens: Token[] = [];
+  let i = 0;
+  let line = 1;
+  let lineStart = 0;
+  const n = src.length;
+  const col = (at: number) => at - lineStart + 1;
+  const refuse = (at: number, message: string): never => {
+    throw new Refusal({ line, column: col(at), message });
+  };
+  const end = (truncated: boolean) => {
+    tokens.push({ kind: "end", value: "", line, column: col(n), truncated });
+    return tokens;
+  };
+
+  while (i < n) {
+    const c = src[i]!;
+    if (c === " " || c === "\t") {
+      i++;
+      continue;
+    }
+    if (c === "\n" || (c === "\r" && src[i + 1] === "\n")) {
+      tokens.push({ kind: "newline", value: "\n", line, column: col(i) });
+      i += c === "\r" ? 2 : 1;
+      line++;
+      lineStart = i;
+      continue;
+    }
+    if (c === "\r" && i + 1 === n) return end(true); // may become "\r\n"
+    if (c === "#" || (c === "/" && src[i + 1] === "/")) {
+      while (i < n && src[i] !== "\n" && !(src[i] === "\r" && src[i + 1] === "\n")) i++;
+      continue;
+    }
+    if (c === "/") {
+      if (i + 1 === n) return end(true); // may become "//"
+      refuse(i, src[i + 1] === "*" ? "block comments (/* */) are not allowed" : 'a "/" outside a string or comment');
+    }
+    if (PUNCT.has(c)) {
+      tokens.push({ kind: "punct", value: c, line, column: col(i) });
+      i++;
+      continue;
+    }
+    if (isIdentStart(c)) {
+      const start = i;
+      while (i < n && isIdentPart(src[i]!)) i++;
+      const word = src.slice(start, i);
+      tokens.push({ kind: c >= "A" && c <= "Z" ? "type" : "name", value: word, line, column: col(start) });
+      continue;
+    }
+    if (c === "-" || isDigit(c)) {
+      const start = i;
+      if (c === "-") i++;
+      if (i === n) return end(true);
+      if (!isDigit(src[i]!)) refuse(start, 'a "-" that does not start a number');
+      if (src[i] === "0") i++;
+      else while (i < n && isDigit(src[i]!)) i++;
+      if (src[i] === ".") {
+        i++;
+        if (i === n) return end(true);
+        if (!isDigit(src[i]!)) refuse(i, "a number with nothing after its decimal point");
+        while (i < n && isDigit(src[i]!)) i++;
+      }
+      if (src[i] === "e" || src[i] === "E") {
+        i++;
+        if (src[i] === "+" || src[i] === "-") i++;
+        if (i === n) return end(true);
+        if (!isDigit(src[i]!)) refuse(i, "a number with nothing after its exponent");
+        while (i < n && isDigit(src[i]!)) i++;
+      }
+      if (i < n && (isIdentPart(src[i]!) || src[i] === ".")) refuse(start, "a number run together with other characters");
+      tokens.push({ kind: "number", value: src.slice(start, i), line, column: col(start) });
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      const start = i;
+      let value = "";
+      i++;
+      for (;;) {
+        if (i >= n) return end(true);
+        const d = src[i]!;
+        if (d === c) {
+          i++;
+          break;
+        }
+        if (d === "\n" || d === "\r") refuse(i, "a line break inside a string");
+        if (d === "\\") {
+          if (i + 1 >= n) return end(true);
+          const e = src[i + 1]!;
+          if (e === "u") {
+            for (let k = 2; k < 6; k++) {
+              if (i + k >= n) return end(true);
+              if (!isHex(src[i + k]!)) refuse(i, "a \\u escape without four hex digits");
+            }
+            value += String.fromCharCode(Number.parseInt(src.slice(i + 2, i + 6), 16));
+            i += 6;
+            continue;
+          }
+          const decoded = ESCAPES[e];
+          if (decoded === undefined) refuse(i, `the string escape \\${e}`);
+          value += decoded;
+          i += 2;
+          continue;
+        }
+        value += d;
+        i++;
+      }
+      tokens.push({ kind: "string", value, line, column: col(start) });
+      continue;
+    }
+    refuse(i, `${describeChar(c)} is outside the fence grammar`);
+  }
+  return end(false);
+}
+
+// ---------------------------------------------------------------------------
+// Values
+
+type Value =
+  | { kind: "call"; type: string; args: Value[] }
+  | { kind: "array"; items: Value[] }
+  | { kind: "object"; entries: Array<[string, Value]> }
+  | { kind: "string"; value: string }
+  | { kind: "number"; text: string }
+  | { kind: "literal"; text: "true" | "false" | "null" }
+  | { kind: "ref"; name: string; line: number; column: number };
+
+interface Statement {
+  name: string;
+  line: number;
+  column: number;
+  value: Value;
+}
+
+const CLOSER: Readonly<Record<string, string>> = { "(": ")", "[": "]", "{": "}" };
+
+/** Reads statements from `tokens`. Recursion is bounded by FENCE_LIMITS.valueDepth. */
+function parseProgram(tokens: Token[]): { statements: Statement[]; incomplete: boolean; lastRunsToEnd: boolean } {
+  let pos = 0;
+  const statements: Statement[] = [];
+  const peek = () => tokens[pos]!;
+  const at = (token: Token, message: string): never => {
+    throw new Refusal({ line: token.line, column: token.column, message });
+  };
+  /** The next token; inside brackets, newlines are skipped. */
+  const next = (inside: boolean): Token => {
+    if (inside) while (peek().kind === "newline") pos++;
+    const token = tokens[pos++]!;
+    if (token.kind === "end") throw new Incomplete();
+    return token;
+  };
+  const describe = (token: Token) =>
+    token.kind === "newline" ? "a line break" : token.kind === "string" ? "a string" : `"${token.value}"`;
+
+  function value(depth: number, inside: boolean): Value {
+    const token = next(inside);
+    if (depth > FENCE_LIMITS.valueDepth) at(token, `values nested more than ${FENCE_LIMITS.valueDepth} deep`);
+    switch (token.kind) {
+      case "string":
+        return { kind: "string", value: token.value };
+      case "number":
+        return { kind: "number", text: token.value };
+      case "name":
+        if (LITERAL_NAMES.has(token.value)) return { kind: "literal", text: token.value as "true" | "false" | "null" };
+        return { kind: "ref", name: token.value, line: token.line, column: token.column };
+      case "type": {
+        if (REFUSED_TYPES.has(token.value)) at(token, `${token.value} is not allowed in a fence`);
+        const open = next(inside);
+        if (open.value !== "(" || open.kind !== "punct") at(token, `the component name ${token.value} is not called`);
+        return { kind: "call", type: token.value, args: list(")", depth) };
+      }
+      case "punct":
+        if (token.value === "[") return { kind: "array", items: list("]", depth) };
+        if (token.value === "{") return { kind: "object", entries: entries(depth) };
+        return at(token, `${describe(token)} where a value should be`);
+      default:
+        return at(token, `${describe(token)} where a value should be`);
+    }
+  }
+
+  /** Comma-separated values up to `close`, a trailing comma allowed. */
+  function list(close: string, depth: number): Value[] {
+    const items: Value[] = [];
+    for (;;) {
+      if (peekInside().value === close && peekInside().kind === "punct") {
+        next(true);
+        return items;
+      }
+      items.push(value(depth + 1, true));
+      const sep = next(true);
+      if (sep.kind === "punct" && sep.value === close) return items;
+      if (sep.kind !== "punct" || sep.value !== ",") at(sep, `${describe(sep)} where "," or "${close}" should be`);
+    }
+  }
+
+  function entries(depth: number): Array<[string, Value]> {
+    const result: Array<[string, Value]> = [];
+    for (;;) {
+      const key = next(true);
+      if (key.kind === "punct" && key.value === "}") return result;
+      if (key.kind !== "name" && key.kind !== "string") at(key, `${describe(key)} where an object key should be`);
+      const colon = next(true);
+      if (colon.kind !== "punct" || colon.value !== ":") at(colon, `${describe(colon)} where ":" should be`);
+      result.push([key.value, value(depth + 1, true)]);
+      const sep = next(true);
+      if (sep.kind === "punct" && sep.value === "}") return result;
+      if (sep.kind !== "punct" || sep.value !== ",") at(sep, `${describe(sep)} where "," or "}" should be`);
+    }
+  }
+
+  /** The next significant token inside brackets, without consuming it. */
+  function peekInside(): Token {
+    let k = pos;
+    while (tokens[k]!.kind === "newline") k++;
+    const token = tokens[k]!;
+    if (token.kind === "end") throw new Incomplete();
+    return token;
+  }
+
+  const seen = new Set<string>();
+  for (;;) {
+    while (peek().kind === "newline") pos++;
+    const head = peek();
+    if (head.kind === "end") return { statements, incomplete: head.truncated === true, lastRunsToEnd: false };
+    const start = pos;
+    try {
+      const name = next(false);
+      if (name.kind !== "name") {
+        if (name.kind === "punct" && Object.values(CLOSER).includes(name.value)) at(name, `"${name.value}" without its opening bracket`);
+        at(name, `${describe(name)} where a statement name should be`);
+      }
+      if (LITERAL_NAMES.has(name.value)) at(name, `${name.value} cannot be a statement name`);
+      const eq = next(false);
+      if (eq.kind !== "punct" || eq.value !== "=") at(eq, `${describe(eq)} where "=" should be`);
+      const v = value(1, false);
+      const after = peek();
+      if (after.kind === "end" && after.truncated === true) throw new Incomplete();
+      if (after.kind !== "newline" && after.kind !== "end") {
+        if (after.kind === "punct" && Object.values(CLOSER).includes(after.value)) at(after, `"${after.value}" without its opening bracket`);
+        at(after, `${describe(after)} after the end of the statement`);
+      }
+      if (seen.has(name.value)) at(name, `${name.value} is defined twice`);
+      seen.add(name.value);
+      statements.push({ name: name.value, line: name.line, column: name.column, value: v });
+      // A statement that ends the input may still grow while streaming; the caller decides.
+      if (after.kind === "end") return { statements, incomplete: false, lastRunsToEnd: true };
+    } catch (error) {
+      if (error instanceof Incomplete) {
+        pos = start;
+        return { statements, incomplete: true, lastRunsToEnd: false };
+      }
+      throw error;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Counting
+
+interface Local {
+  /** Component names called in the statement. */
+  types: Set<string>;
+  values: number;
+  elements: number;
+  valueDepth: number;
+  elementDepth: number;
+  /** Each reference occurrence, with the value nesting it sits at and the calls around it. */
+  refs: Array<{ name: string; line: number; column: number; valueNesting: number; elementNesting: number }>;
+}
+
+function localCounts(root: Value): Local {
+  const local: Local = { types: new Set(), values: 0, elements: 0, valueDepth: 0, elementDepth: 0, refs: [] };
+  const stack: Array<{ value: Value; valueNesting: number; elementNesting: number }> = [{ value: root, valueNesting: 1, elementNesting: 0 }];
+  while (stack.length > 0) {
+    const { value, valueNesting, elementNesting } = stack.pop()!;
+    if (value.kind === "ref") {
+      local.refs.push({ name: value.name, line: value.line, column: value.column, valueNesting, elementNesting });
+      continue;
+    }
+    local.values++;
+    local.valueDepth = Math.max(local.valueDepth, valueNesting);
+    const children =
+      value.kind === "call" ? value.args : value.kind === "array" ? value.items : value.kind === "object" ? value.entries.map(([, v]) => v) : [];
+    const inner = value.kind === "call" ? elementNesting + 1 : elementNesting;
+    if (value.kind === "call") {
+      local.types.add(value.type);
+      local.elements++;
+      local.elementDepth = Math.max(local.elementDepth, inner);
+    }
+    for (const child of children) stack.push({ value: child, valueNesting: valueNesting + 1, elementNesting: inner });
+  }
+  return local;
+}
+
+/** Large enough that a capped sum still reads as over every limit. */
+const CAP = 1_000_000;
+const add = (a: number, b: number) => Math.min(CAP, a + b);
+
+/**
+ * Expanded counts for every statement: memoized over the statement graph,
+ * each reference occurrence counted (with multiplicity). An undefined name
+ * is a leaf: one value, no element, depth 1. A cycle is refused. Iterative,
+ * so a long chain of statements cannot exhaust the stack.
+ */
+function expandedCounts(statements: Statement[]): Map<string, FenceCounts> {
+  const byName = new Map(statements.map((s) => [s.name, s]));
+  const locals = new Map(statements.map((s) => [s.name, localCounts(s.value)]));
+  const done = new Map<string, FenceCounts>();
+  const active = new Set<string>();
+  const UNDEFINED: FenceCounts = { elements: 0, elementDepth: 0, values: 1, valueDepth: 1 };
+
+  for (const start of statements) {
+    if (done.has(start.name)) continue;
+    const stack: Array<{ name: string; next: number }> = [{ name: start.name, next: 0 }];
+    active.add(start.name);
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1]!;
+      const local = locals.get(frame.name)!;
+      if (frame.next < local.refs.length) {
+        const ref = local.refs[frame.next++]!;
+        if (!byName.has(ref.name) || done.has(ref.name)) continue;
+        if (active.has(ref.name)) {
+          throw new Refusal({
+            line: ref.line,
+            column: ref.column,
+            message: ref.name === frame.name ? `${ref.name} refers to itself` : `${ref.name} is part of a reference cycle`,
+          });
+        }
+        active.add(ref.name);
+        stack.push({ name: ref.name, next: 0 });
+        continue;
+      }
+      // Every target is counted: combine.
+      const counts: FenceCounts = { elements: local.elements, elementDepth: local.elementDepth, values: local.values, valueDepth: local.valueDepth };
+      for (const ref of local.refs) {
+        const target = byName.has(ref.name) ? done.get(ref.name)! : UNDEFINED;
+        counts.elements = add(counts.elements, target.elements);
+        counts.values = add(counts.values, target.values);
+        counts.elementDepth = Math.max(counts.elementDepth, ref.elementNesting + target.elementDepth);
+        counts.valueDepth = Math.max(counts.valueDepth, ref.valueNesting - 1 + target.valueDepth);
+      }
+      done.set(frame.name, counts);
+      active.delete(frame.name);
+      stack.pop();
+    }
+  }
+  return done;
+}
+
+function overLimit(counts: FenceCounts): string | null {
+  if (counts.elements > FENCE_LIMITS.elements) return `more than ${FENCE_LIMITS.elements} components once references are expanded`;
+  if (counts.elementDepth > FENCE_LIMITS.elementDepth) return `components nested more than ${FENCE_LIMITS.elementDepth} deep`;
+  if (counts.values > FENCE_LIMITS.values) return `more than ${FENCE_LIMITS.values} values once references are expanded`;
+  if (counts.valueDepth > FENCE_LIMITS.valueDepth) return `values nested more than ${FENCE_LIMITS.valueDepth} deep`;
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Normalized text
+
+const EXTRA_ESCAPES = /[#/'`$@\u2028\u2029]/g;
+const escapeExtra = (c: string) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
+const writeString = (value: string) => JSON.stringify(value).replace(EXTRA_ESCAPES, escapeExtra);
+
+function write(value: Value): string {
+  // Depth is bounded by FENCE_LIMITS.valueDepth, so recursion is safe.
+  switch (value.kind) {
+    case "call":
+      return `${value.type}(${value.args.map(write).join(", ")})`;
+    case "array":
+      return `[${value.items.map(write).join(", ")}]`;
+    case "object":
+      return `{${value.entries.map(([key, v]) => `${writeString(key)}: ${write(v)}`).join(", ")}}`;
+    case "string":
+      return writeString(value.value);
+    case "number":
+      return value.text;
+    case "literal":
+      return value.text;
+    case "ref":
+      return value.name;
+  }
+}
+
+/** Whether a statement's last value cannot grow by more input: it ends with a bracket or a closing quote. */
+const closedValue = (value: Value) => value.kind === "call" || value.kind === "array" || value.kind === "object" || value.kind === "string";
+
+const utf8Length = (text: string) => new TextEncoder().encode(text).length;
+
+/**
+ * Scans a fence's source. `complete` is true once the fence is closed (or
+ * the message ended without closing it); while streaming, an incomplete last
+ * statement is held back rather than refused.
+ */
+export function scanFence(code: string, { complete }: { complete: boolean }): FenceScan {
+  if (utf8Length(code) > FENCE_LIMITS.sourceBytes) {
+    return { ok: false, diagnostics: [{ line: 1, column: 1, message: `the fence is longer than ${FENCE_LIMITS.sourceBytes / 1024} KiB` }] };
+  }
+  try {
+    const tokens = tokenize(code);
+    const parsed = parseProgram(tokens);
+    let { statements } = parsed;
+    let pending = parsed.incomplete;
+    if (pending && complete) {
+      const end = tokens[tokens.length - 1]!;
+      throw new Refusal({ line: end.line, column: end.column, message: "the fence ends inside a statement" });
+    }
+    // While streaming, a last statement that runs to the end of the input may
+    // still grow (`a = 1` → `a = 12`) unless it ends with a closing bracket or
+    // quote. Completeness never depends on a trailing newline.
+    const last = statements[statements.length - 1];
+    if (!complete && parsed.lastRunsToEnd && last !== undefined && !closedValue(last.value)) {
+      statements = statements.slice(0, -1);
+      pending = true;
+    }
+    const counts = expandedCounts(statements);
+    for (const statement of statements) {
+      const problem = overLimit(counts.get(statement.name)!);
+      if (problem !== null) throw new Refusal({ line: statement.line, column: statement.column, message: `${statement.name} has ${problem}` });
+    }
+    const defined = new Set(statements.map((s) => s.name));
+    const undefinedNames = new Set<string>();
+    const types = new Set<string>();
+    for (const statement of statements) {
+      const local = localCounts(statement.value);
+      for (const ref of local.refs) if (!defined.has(ref.name)) undefinedNames.add(ref.name);
+      for (const type of local.types) types.add(type);
+    }
+    return {
+      ok: true,
+      text: statements.map((s) => `${s.name} = ${write(s.value)}`).join("\n"),
+      statements: statements.map((s) => ({ name: s.name, line: s.line, counts: counts.get(s.name)! })),
+      undefinedNames: [...undefinedNames].sort(),
+      types: [...types].sort(),
+      pending,
+    };
+  } catch (error) {
+    if (error instanceof Refusal) return { ok: false, diagnostics: [error.diagnostic] };
+    throw error;
+  }
+}
