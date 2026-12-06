@@ -18,7 +18,7 @@
 // Shared by the server and the app bundle: no Node or SDK runtime imports.
 import { z } from "zod";
 import type { AssetReference, PresetAsset } from "../contract/contract";
-import { FONT_STYLES, MAX_FAMILY_LENGTH, MAX_FONT_FILES, canonicalWeight, familyError } from "./format";
+import { FAMILY_JSON, FONT_STYLES, MAX_FONT_FILES, canonicalWeight, familySchema } from "./format";
 
 /** `./` then one or more segments; none empty, `.` or `..`, and no backslashes. As the clip's. */
 const PACKAGE_FILE = /^\.\/(?!\.\.?(?:\/|$))[^/\\]+(?:\/(?!\.\.?(?:\/|$))[^/\\]+)*$/;
@@ -27,12 +27,10 @@ const FONT_URL = /^https?:\/\/[^\s/?#]+\S*$/;
 const MAX_URL_LENGTH = 2048;
 /** Families a preset may declare, and files per family. */
 export const MAX_PRESET_FAMILIES = 24;
-/** Characters familyError allows, with at least one that is not blank. */
-const FAMILY = /^[^\u0000-\u001f\u007f-\u009f"\\;{}<>]*[^\s\u0000-\u001f\u007f-\u009f"\\;{}<>][^\u0000-\u001f\u007f-\u009f"\\;{}<>]*$/;
 /** "min max", each 1–1000; that min < max is checked by the validator. */
 const WEIGHT_RANGE = /^(?:[1-9]\d{0,2}|1000) (?:[1-9]\d{0,2}|1000)$/;
 
-const family = z.string().refine((value) => familyError(value) === null, { message: "Not a usable family name." });
+const family = familySchema;
 const weight = z.union([
   z.number().int().min(1).max(1000),
   z.string().regex(WEIGHT_RANGE).refine((value) => canonicalWeight(value) === value, { message: "The range must run from low to high." }),
@@ -50,7 +48,7 @@ const totalFiles = (families: ReadonlyArray<object>) =>
 export type PresetFontFace = z.infer<typeof fileFace> | z.infer<typeof urlFace>;
 export type PresetFontFamily = z.infer<typeof systemFamily> | z.infer<typeof filesFamily>;
 
-const familyJson = { type: "string", minLength: 1, maxLength: MAX_FAMILY_LENGTH, pattern: FAMILY.source };
+const familyJson = FAMILY_JSON;
 const faceJson = (source: "file" | "url") => ({
   type: "object",
   additionalProperties: false,
