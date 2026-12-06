@@ -75,6 +75,20 @@ describe("the fonts asset", () => {
     expect(fontsAsset.schema.safeParse([{ family: "Sans", files: [face({ file: "./a.woff2" }, "400 400")] }]).success).toBe(false);
   });
 
+  it("refuses more than 24 files across families (the validator only: JSON Schema cannot count across families)", () => {
+    const files = (count: number, prefix: string) => Array.from({ length: count }, (_, i) => face({ file: `./${prefix}${i}.woff2` }));
+    const at = (a: number, b: number) => [
+      { family: "Sans", files: files(a, "s") },
+      { family: "Serif", files: files(b, "r") },
+      { family: "Georgia", system: true },
+    ];
+    expect(fontsAsset.schema.safeParse(at(12, 12)).success).toBe(true);
+    const over = fontsAsset.schema.safeParse(at(12, 13));
+    expect(over.success).toBe(false);
+    expect(over.error?.issues[0]?.message).toBe("A preset declares at most 24 font files in all.");
+    expect(fromJson.safeParse(at(12, 13)).success, "JSON Schema caps each family only").toBe(true);
+  });
+
   it("accepts its example and refuses each of its invalid fixtures in both", () => {
     expect(fontsAsset.schema.safeParse(fontsAsset.example).success).toBe(true);
     expect(fromJson.safeParse(fontsAsset.example).success).toBe(true);

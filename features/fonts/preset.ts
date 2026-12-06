@@ -10,8 +10,10 @@
 //
 // The value is an array, so the envelope reads it strictly (objectKeys names
 // an object value's keys; there are none at the top). The schema bounds the
-// work a preset can ask for; the library's own limits (24 files, 256 faces)
-// still apply when the files are promoted.
+// work a preset can ask for: at most 24 files in all, which the validator
+// counts across families (JSON Schema cannot, so it caps each family's list
+// only). The library's own limits (24 files, 256 faces) still apply when the
+// files are promoted.
 //
 // Shared by the server and the app bundle: no Node or SDK runtime imports.
 import { z } from "zod";
@@ -41,6 +43,10 @@ const urlFace = z.strictObject({ url: z.string().max(MAX_URL_LENGTH).regex(FONT_
 const systemFamily = z.strictObject({ family, system: z.literal(true) });
 const filesFamily = z.strictObject({ family, files: z.array(z.union([fileFace, urlFace])).min(1).max(MAX_FONT_FILES) });
 
+/** Files across every family: the library holds at most MAX_FONT_FILES, so a preset may name no more. */
+const totalFiles = (families: ReadonlyArray<object>) =>
+  families.reduce((sum, family) => sum + ("files" in family && Array.isArray(family.files) ? family.files.length : 0), 0);
+
 export type PresetFontFace = z.infer<typeof fileFace> | z.infer<typeof urlFace>;
 export type PresetFontFamily = z.infer<typeof systemFamily> | z.infer<typeof filesFamily>;
 
@@ -68,8 +74,17 @@ export const fontsAsset: PresetAsset = {
   owner: "fonts",
   title: "Fonts",
   description:
-    "The font families the theme declares: each a system family ({ family, system: true }) or { family, files }, each file exactly one of file (./-relative, inside the theme package) or url (http or https), with weight (1–1000, or a range such as \"100 900\") and style (normal or italic). WOFF2, WOFF, TTF or OTF, up to 8 MiB each. Null declares none; omitted, it inherits.",
-  schema: z.union([z.null(), z.array(z.union([systemFamily, filesFamily])).min(1).max(MAX_PRESET_FAMILIES)]),
+    "The font families the theme declares: each a system family ({ family, system: true }) or { family, files }, each file exactly one of file (./-relative, inside the theme package) or url (http or https), with weight (1–1000, or a range such as \"100 900\") and style (normal or italic). WOFF2, WOFF, TTF or OTF, up to 8 MiB each, and at most 24 files across all families (the JSON Schema cannot count across families; the reader refuses more). Null declares none; omitted, it inherits.",
+  schema: z.union([
+    z.null(),
+    z
+      .array(z.union([systemFamily, filesFamily]))
+      .min(1)
+      .max(MAX_PRESET_FAMILIES)
+      .refine((families) => totalFiles(families) <= MAX_FONT_FILES, {
+        message: `A preset declares at most ${MAX_FONT_FILES} font files in all.`,
+      }),
+  ]),
   jsonSchema: {
     oneOf: [
       { type: "null" },
