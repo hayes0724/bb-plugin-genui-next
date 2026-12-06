@@ -7,6 +7,7 @@ import {
   invalidPresetCases,
   isLocalThemeId,
   type PresetAsset,
+  type PresetSection,
   PRESET_VERSION,
   presetEnvelopeJsonSchema,
   presetEnvelopeValidator,
@@ -239,6 +240,33 @@ describe("contractFiles and staleContractFiles", () => {
     const { "contract/settings.json": _gone, ...missing } = committed;
     expect(staleContractFiles(committed, missing)).toEqual(["contract/settings.json"]);
     expect(staleContractFiles(committed, { ...committed, "contract/old.json": "{}\n" })).toEqual(["contract/old.json"]);
+  });
+
+  it("checks a section path's invalid values against what a preset may hold, not the person's schema", () => {
+    // The person's layers hold a number; a preset names it by a string, as the
+    // background's media is a library id for the person and a content address
+    // in a preset.
+    const section = (invalid: readonly unknown[]): PresetSection => ({
+      owner: "mark",
+      title: "Mark",
+      paths: [
+        {
+          path: "mark.ref",
+          title: "Reference",
+          schema: z.number().nullable(),
+          presetSchema: z.string().startsWith("ref:").nullable(),
+          default: null,
+          jsonSchema: { oneOf: [{ type: "null" }, { type: "string", pattern: "^ref:" }] },
+          sample: "ref:a",
+          invalid,
+        },
+      ],
+      families: [],
+    });
+    // 7 is a person's value but no preset's: correctly listed as invalid.
+    expect(() => contractFiles(groups, samples, [], [section([7, "a"])])).not.toThrow();
+    // "ref:b" is a valid preset value, so listing it as invalid is wrong.
+    expect(() => contractFiles(groups, samples, [], [section(["ref:b"])])).toThrow(/mark\.ref accepts values listed as invalid/);
   });
 });
 

@@ -719,7 +719,10 @@ export function contractFiles(
   }
   for (const section of sections) {
     for (const path of section.paths) {
-      const accepted = path.invalid.filter((value) => path.schema.safeParse(value).success);
+      // A preset carries these values, so they are checked against what the
+      // preset layer may hold, which can differ from the person's layers.
+      const { presetSchema } = lookup.specFor(path.path)!;
+      const accepted = path.invalid.filter((value) => presetSchema.safeParse(value).success);
       if (accepted.length > 0) throw new Error(`${path.path} accepts values listed as invalid: ${JSON.stringify(accepted)}.`);
     }
   }
