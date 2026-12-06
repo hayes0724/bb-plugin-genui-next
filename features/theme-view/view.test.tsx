@@ -518,6 +518,31 @@ describe("Theme view: focus when a row leaves the list", () => {
   });
 });
 
+describe("Theme view: focus when the change signal's re-read lands before the reset's reply", () => {
+  it("still moves focus as the reset asked, though the reply is older than what is shown", async () => {
+    const w = await edited();
+    let answer: (() => void) | null = null;
+    const rpc: Handlers = {
+      ...w.rpc,
+      // The write commits at once; its reply is held until the signal's re-read has been shown.
+      "theme.inherit": async (input) => {
+        const reply = await w.rpc["theme.inherit"]!(input);
+        await new Promise<void>((resolve) => (answer = resolve));
+        return reply;
+      },
+    };
+    const slot = await render(w, rpc);
+    fireEvent.change(screen.getByRole("combobox", { name: "Show" }), { target: { value: "edits" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Glass: use 50%, the theme value" })));
+    await waitFor(() => expect(answer).not.toBeNull());
+    const head = await w.status();
+    await slot.emitRealtime(APPEARANCE_CHANGED_CHANNEL, { seq: head.seq, epoch: head.epoch });
+    await waitFor(() => expect(document.querySelector('[data-gnx-row="background.glass"]')).toBeNull());
+    await act(async () => answer!());
+    await waitFor(() => expect(document.activeElement).toBe(rowOf("background.fit")));
+  });
+});
+
 describe("Theme view: refresh", () => {
   it("re-reads on a change signal for a commit it has not shown", async () => {
     const w = await edited();

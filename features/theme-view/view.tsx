@@ -110,6 +110,14 @@ export function ThemeView() {
   const live = useRef(true);
   const hasConnected = useRef(false);
   const pendingFocus = useRef<PendingFocus | null>(shell?.memory?.focus === true ? { kind: "restore", memory: shell.memory.value } : null);
+  // A write's reply may be older than what is shown (its change signal's
+  // re-read landed first) and then changes nothing, so asking for focus
+  // renders by itself.
+  const [focusAsked, setFocusAsked] = useState(0);
+  const askFocus = useCallback((target: PendingFocus) => {
+    pendingFocus.current = target;
+    setFocusAsked((count) => count + 1);
+  }, []);
   const root = useRef<HTMLDivElement>(null);
   const filterRef = useRef<HTMLSelectElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -240,7 +248,7 @@ export function ThemeView() {
     const next = path === null ? null : focusAfter(before, path, order_);
     if (next === null || !focusRow(next, next === path && target.kind === "restore" ? "edit" : undefined)) filterRef.current?.focus();
     if (target.kind === "restore") shell?.restored();
-  }, [model, order_, focusRow, shell]);
+  }, [model, order_, focusRow, shell, focusAsked]);
 
   const dialogId = dialog?.id ?? null;
   const dialogPlan = dialog?.plan ?? null;
@@ -277,8 +285,8 @@ export function ThemeView() {
             setNotice(conflictNotice(reply.conflict, reply.status, rows, origin));
             return;
           }
-          if (origin.kind === "row") pendingFocus.current = { kind: "row", path: origin.path, before: origin.before };
-          else if (origin.kind === "group") pendingFocus.current = { kind: "selector", selector: `[data-gnx-group=${attr(origin.owner)}]` };
+          if (origin.kind === "row") askFocus({ kind: "row", path: origin.path, before: origin.before });
+          else if (origin.kind === "group") askFocus({ kind: "selector", selector: `[data-gnx-group=${attr(origin.owner)}]` });
         },
         (cause: unknown) => {
           if (!live.current) return;
@@ -287,7 +295,7 @@ export function ThemeView() {
         },
       );
     },
-    [rpc, show],
+    [rpc, show, askFocus],
   );
 
   const basisOf = (shown: ThemeStatus): BasisInput => ({ epoch: shown.epoch, revision: shown.revision });
@@ -375,7 +383,7 @@ export function ThemeView() {
           return;
         }
         setNotice(reply.outcome === "published" || reply.outcome === "unchanged" ? null : { kind: "info", text: reply.message ?? `Reset to theme: ${reply.outcome}.` });
-        pendingFocus.current = { kind: "selector", selector: "[data-gnx-reset-all]" };
+        askFocus({ kind: "selector", selector: "[data-gnx-reset-all]" });
       },
       (cause: unknown) => {
         if (live.current) setNotice({ kind: "error", text: `Could not reset to theme: ${messageOf(cause)}` });
