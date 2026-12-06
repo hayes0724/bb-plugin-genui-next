@@ -192,7 +192,30 @@ describe("content store", () => {
     const permutations = (items: Op[]): Op[][] =>
       items.length <= 1 ? [items] : items.flatMap((item, index) => permutations([...items.slice(0, index), ...items.slice(index + 1)]).map((rest) => [item, ...rest]));
 
-    it("ends in a state that satisfies L1–L4 for every ordering of six hold changes in one transaction", () => {
+    // The five steps that change who holds H depend on each other's order:
+    // "promote" finds a held stage row or returns "missing", then unholds
+    // every stage row of H, and "keepK2" is refused unless K2 holds H. So
+    // every ordering of those five runs (120). "removeL" only notes H for the
+    // settle at the end and no other step reads L, so its place cannot change
+    // the outcome: it takes each of its six places in turn, 20 times each.
+    // Rev 1's counterexample (a), unhold K1 then hold K2, is among the 120;
+    // (b) is row 27 below.
+    const orderings = (): Op[][] =>
+      permutations(ops.filter((op) => op !== "removeL")).map((order, index) => {
+        const place = index % ops.length;
+        return [...order.slice(0, place), "removeL" as const, ...order.slice(place)];
+      });
+
+    it("covers every ordering of the five that depend on order, and every place of removeL", () => {
+      const all = orderings();
+      expect(all).toHaveLength(120);
+      expect(new Set(all.map((order) => order.filter((op) => op !== "removeL").join())).size).toBe(120);
+      for (let place = 0; place < ops.length; place += 1) {
+        expect(all.filter((order) => order.indexOf("removeL") === place), `removeL at ${place}`).toHaveLength(20);
+      }
+    });
+
+    it("ends in a state that satisfies L1–L4 for every ordering of the hold changes in one transaction", () => {
       const bytes = mp4(200);
       const content = address(bytes);
       const db = database();
@@ -211,33 +234,38 @@ describe("content store", () => {
         if (op === "removeL") c.removeLibrary(library.id);
       };
       let committed = 0;
-      for (const order of permutations(ops)) {
-        // "keep" is refused unless K2 holds H at that moment: held by "holdK2"
-        // and not since dropped by "promote". A refusal rolls back the whole change.
-        const [hold, keep, promote] = [order.indexOf("holdK2"), order.indexOf("keepK2"), order.indexOf("promote")];
-        const refused = !(hold < keep && !(hold < promote && promote < keep));
-        // Each ordering runs in a transaction rolled back afterwards, so all start alike.
-        db.exec("BEGIN");
-        try {
-          let threw = false;
+      const problems: string[] = [];
+      // One check per ordering, here: the hook is off inside the loop, and this
+      // check covers L1–L4 and re-hashes H. It also runs after a refusal, when
+      // the savepoint must have left the starting state.
+      setContentCheck(null);
+      try {
+        for (const order of orderings()) {
+          // "keep" is refused unless K2 holds H at that moment: held by "holdK2"
+          // and not since dropped by "promote". A refusal rolls back the whole change.
+          const [hold, keep, promote] = [order.indexOf("holdK2"), order.indexOf("keepK2"), order.indexOf("promote")];
+          const refused = !(hold < keep && !(hold < promote && promote < keep));
+          // Each ordering runs in a transaction rolled back afterwards, so all start alike.
+          db.exec("BEGIN");
           try {
-            withContent(db, (c) => order.forEach((op) => run(c, op)));
-          } catch (error) {
-            expect(error, order.join(" → ")).toBeInstanceOf(ContentStoreError);
-            threw = true;
+            let threw = false;
+            try {
+              withContent(db, (c) => order.forEach((op) => run(c, op)));
+            } catch (error) {
+              if (!(error instanceof ContentStoreError)) problems.push(`${order.join(" → ")}: ${String(error)}`);
+              threw = true;
+            }
+            if (threw !== refused) problems.push(`${order.join(" → ")}: ${threw ? "refused" : "committed"}`);
+            for (const error of contentInvariantErrors(db, [content])) problems.push(`${order.join(" → ")}: ${error}`);
+            if (!threw) committed += 1;
+          } finally {
+            db.exec("ROLLBACK");
           }
-          expect(threw, order.join(" → ")).toBe(refused);
-          // The hook re-hashed what the change touched; the structure is checked here.
-          expect(contentInvariantErrors(db), order.join(" → ")).toEqual([]);
-          const holders =
-            (db.prepare("SELECT count(*) FROM background_media WHERE chunked = 1 AND content_hash = ?").pluck().get(content) as number) +
-            (db.prepare("SELECT count(*) FROM background_stage WHERE held = 1 AND content_hash = ?").pluck().get(content) as number);
-          expect(pieces(db, content) > 0, order.join(" → ")).toBe(holders > 0);
-          if (!threw) committed += 1;
-        } finally {
-          db.exec("ROLLBACK");
         }
+      } finally {
+        setContentCheck(assertContentInvariant);
       }
+      expect(problems).toEqual([]);
       expect(committed).toBeGreaterThan(0);
     });
 
