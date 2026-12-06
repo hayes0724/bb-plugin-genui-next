@@ -8,12 +8,14 @@ import { afterEach, describe, expect, it } from "vitest";
 import { assetIdentity } from "../contract/digest";
 import { MIGRATIONS } from "../migrations";
 import type { ContentAddress } from "./content";
-import { contentInvariantErrors, expectContentInvariant } from "./content-invariant.fixture";
+import { assertContentInvariant, contentInvariantErrors, expectContentInvariant } from "./content-invariant.fixture";
 import {
+  ContentInvariantError,
   ContentStoreError,
   MEDIA_CHUNK_BYTES,
   lookupMedia,
   readRange,
+  setContentCheck,
   startContent,
   uploadChunksMatch,
   withContent,
@@ -357,6 +359,29 @@ describe("content store", () => {
       expect(db.prepare("SELECT count(*) FROM background_stage").pluck().get()).toBe(0);
       expect(db.prepare("SELECT count(*) FROM background_chunk").pluck().get()).toBe(0);
     });
+
+    it("reports a failed check as a ContentInvariantError, not a refusal, and rolls the change back", () => {
+      const db = database();
+      const bytes = mp4(100);
+      setContentCheck(() => {
+        throw new Error("planted invariant break");
+      });
+      try {
+        let thrown: unknown;
+        try {
+          commit(db, (c) => c.upsertStage(stageRow("K", bytes), { bytes }));
+        } catch (error) {
+          thrown = error;
+        }
+        expect(thrown).toBeInstanceOf(ContentInvariantError);
+        expect(thrown).not.toBeInstanceOf(ContentStoreError);
+        expect((thrown as Error).message).toContain("planted invariant break");
+      } finally {
+        setContentCheck(assertContentInvariant);
+      }
+      expect(db.prepare("SELECT count(*) FROM background_stage").pluck().get()).toBe(0);
+      expect(db.prepare("SELECT count(*) FROM background_chunk").pluck().get()).toBe(0);
+    });
   });
 
   describe("conversion and hashes", () => {
@@ -471,12 +496,22 @@ const EXEMPT: Record<string, string> = {
   "features/background/test-helpers.ts": "a test fixture",
 };
 
+/** A table name as SQL may write it: bare, quoted ("", ``, [], ''; escaped in a JS string or not), or schema-qualified. */
+const quoted = (name: string) => String.raw`\\?["'\x60\[]?${name}\\?["'\x60\]]?`;
+const table = (name: string) => String.raw`(?:${quoted(String.raw`\w+`)}\s*\.\s*)?${quoted(name)}(?!\w)`;
+const INSERT = String.raw`\b(?:(?:INSERT|REPLACE)(?:\s+OR\s+\w+)?\s+INTO|DELETE\s+FROM)\s+`;
+const UPDATE = String.raw`\bUPDATE(?:\s+OR\s+\w+)?\s+`;
+const rule = (source: string) => new RegExp(source, "i");
+
 const RULES: Array<[RegExp, string]> = [
   [/background_chunk/, "names background_chunk"],
-  [/\b(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|DELETE\s+FROM|UPDATE(?:\s+OR\s+\w+)?)\s+background_stage\b/i, "writes background_stage"],
-  [/\b(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|DELETE\s+FROM)\s+background_media\b/i, "inserts into or deletes from background_media"],
-  [/\bUPDATE(?:\s+OR\s+\w+)?\s+background_media\s+SET\s+(?!name\s*=\s*\?\s+WHERE\s+id\s*=\s*\?)/i, "updates background_media beyond a rename"],
-  [/\bSELECT\b[^;`"']*?\bbytes\b[^;`"']*?\bFROM\s+background_media\b/i, "reads background_media.bytes"],
+  [rule(`(?:${INSERT}|${UPDATE})${table("background_stage")}`), "writes background_stage"],
+  [rule(INSERT + table("background_media")), "inserts into or deletes from background_media"],
+  [
+    rule(UPDATE + table("background_media") + String.raw`\s+SET\s+(?!name\s*=\s*\?\s+WHERE\s+id\s*=\s*\?)`),
+    "updates background_media beyond a rename",
+  ],
+  [rule(String.raw`\bSELECT\b[^;\x60"']*?\bbytes\b[^;\x60"']*?\bFROM\s+` + table("background_media")), "reads background_media.bytes"],
 ];
 
 /** The rules a source breaks. Exported to the test below only. */
@@ -513,9 +548,21 @@ describe("content store guard", () => {
       'db.prepare("UPDATE background_media SET chunked = 1 WHERE id = ?")',
       'db.prepare("SELECT bytes FROM background_media WHERE id = ?")',
       'db.prepare("SELECT length(bytes) AS total, substr(bytes, ?, ?) AS chunk FROM background_media WHERE id = ?")',
+      // REPLACE INTO, and names quoted or qualified.
+      'db.prepare("REPLACE INTO background_stage (source_key) VALUES (?)")',
+      "db.prepare(`replace into background_media (id) VALUES (?)`)",
+      'db.prepare(`INSERT INTO "background_stage" (source_key) VALUES (?)`)',
+      'db.prepare("DELETE FROM \\"background_media\\" WHERE id = ?")',
+      "db.prepare(`UPDATE [background_stage] SET held = 0`)",
+      "db.prepare(\"DELETE FROM `background_stage`\")",
+      "db.prepare(`UPDATE main.background_media SET chunked = 1 WHERE id = ?`)",
+      'db.prepare(`UPDATE "main"."background_media" SET bytes = NULL`)',
+      'db.prepare(`SELECT bytes FROM "background_media" WHERE id = ?`)',
     ];
     for (const source of planted) expect(contentWriters(source), source).not.toEqual([]);
     expect(contentWriters('db.prepare("UPDATE background_media SET name = ? WHERE id = ?")')).toEqual([]);
+    expect(contentWriters('db.prepare(`UPDATE "background_media" SET name = ? WHERE id = ?`)')).toEqual([]);
+    expect(contentWriters('db.prepare("DELETE FROM background_media_archive WHERE id = ?")')).toEqual([]);
     expect(contentWriters('db.prepare("SELECT id, name, size FROM background_media")')).toEqual([]);
   });
 });

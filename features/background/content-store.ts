@@ -90,10 +90,17 @@ export interface ContentTx {
   capMemo(asset: string, keep: number): void;
 }
 
-/** A broken invariant or a refused call. Never expected at run time. */
+/** A refused call. Never expected at run time. */
 export class ContentStoreError extends Error {}
 
-/** Test hook: runs after every settle, inside the transaction, with the hashes it touched. */
+/**
+ * The check hook found a broken invariant. Its own class so callers that
+ * treat a store error as an ordinary failure (the hasher skips a row whose
+ * conversion fails) can tell a bug apart and rethrow it.
+ */
+export class ContentInvariantError extends Error {}
+
+/** Test hook: runs after every settle, inside the transaction, with the hashes it touched. A throw becomes a ContentInvariantError. */
 export type ContentCheck = (db: Database.Database, touched: ReadonlySet<string>) => void;
 let contentCheck: ContentCheck | null = null;
 export function setContentCheck(check: ContentCheck | null): void {
@@ -281,7 +288,11 @@ export function withContent<T>(db: Database.Database, body: (c: ContentTx) => T)
       for (const hash of noted) {
         if (!holds(db, hash)) db.prepare("DELETE FROM background_chunk WHERE content_hash = ?").run(hash);
       }
-      contentCheck?.(db, noted);
+      try {
+        contentCheck?.(db, noted);
+      } catch (error) {
+        throw new ContentInvariantError(error instanceof Error ? error.message : String(error), { cause: error });
+      }
       return value;
     })();
   } finally {
