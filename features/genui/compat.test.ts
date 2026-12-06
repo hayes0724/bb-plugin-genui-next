@@ -95,7 +95,7 @@ describe("checkCompatibility", () => {
     expect(appended[0]!.message).toContain("new prop unit must be optional");
   });
 
-  it("checks shape inside objects and action payloads", () => {
+  it("checks shape and direction inside objects and action payloads", () => {
     const obj = (tag: { type: "enum"; values: string[] } | { type: "string"; maxLength: number }) =>
       base({
         props: [
@@ -104,9 +104,14 @@ describe("checkCompatibility", () => {
         ],
         actions: [{ name: "select", payload: [{ name: "tag", type: tag, optional: false }] }],
       });
-    expect(checkCompatibility(obj({ type: "enum", values: ["a"] }), obj({ type: "enum", values: ["a", "b"] }))).toEqual([]);
+    // Widening suits the prop (it flows in) but not the payload (it flows out).
+    const widened = checkCompatibility(obj({ type: "enum", values: ["a"] }), obj({ type: "enum", values: ["a", "b"] }));
+    expect(widened.map((i) => i.path)).toEqual(["actions"]);
+    const narrowed = checkCompatibility(obj({ type: "enum", values: ["a", "b"] }), obj({ type: "enum", values: ["a"] }));
+    expect(narrowed.map((i) => i.path)).toEqual(["props[3]"]);
     const issues = checkCompatibility(obj({ type: "enum", values: ["a"] }), obj({ type: "string", maxLength: 9 }));
     expect(issues.map((i) => i.path)).toEqual(["props[3]", "actions"]);
+    expect(issues.every((i) => i.message.includes("changed shape"))).toBe(true);
   });
 
   it("refuses an alias change", () => {
@@ -127,23 +132,32 @@ describe("checkCompatibility", () => {
     ).toEqual([]);
   });
 
-  it("checks action payloads like object types", () => {
-    const withPayload = base({
-      actions: [{ name: "select", payload: [{ name: "id", type: { type: "string", maxLength: 9 }, optional: false }] }],
-    });
-    const optionalAdded = base({
-      actions: [
-        {
-          name: "select",
-          payload: [
-            { name: "id", type: { type: "string", maxLength: 9 }, optional: false },
-            { name: "at", type: { type: "number" }, optional: true },
-          ],
-        },
-      ],
-    });
-    expect(checkCompatibility(withPayload, optionalAdded)).toEqual([]);
-    expect(checkCompatibility(optionalAdded, withPayload).map((i) => i.code)).toEqual(["incompatible-change"]);
+  it("checks action payloads in the outward direction: the old reply receives them", () => {
+    const go = (...payload: NonNullable<DescriptorInput["actions"]>[number]["payload"] & object) =>
+      base({ actions: [{ name: "select", payload }] });
+    const id = (values: string[], optional = false) => ({ name: "id", type: { type: "enum" as const, values }, optional });
+    const at = { name: "at", type: { type: "number" as const }, optional: true };
+    const verdict = (before: ReturnType<typeof go>, after: ReturnType<typeof go>) =>
+      checkCompatibility(before, after).map((i) => i.code);
+    // The reply reads fields by name: a new field is ignored, a dropped optional one was never relied on.
+    expect(verdict(go(id(["a"])), go(id(["a"]), at))).toEqual([]);
+    expect(verdict(go(id(["a"]), at), go(id(["a"])))).toEqual([]);
+    // Narrower values are fine; wider ones reach a handler never written for them.
+    expect(verdict(go(id(["a", "b"])), go(id(["a"])))).toEqual([]);
+    expect(verdict(go(id(["a"])), go(id(["a", "b"])))).toEqual(["incompatible-change"]);
+    // A field the reply relied on may no longer arrive.
+    expect(verdict(go(id(["a"])), go(id(["a"], true)))).toEqual(["incompatible-change"]);
+  });
+
+  it("holds state-bound props to the same type both ways", () => {
+    const [label, value, tone] = prev.props;
+    const bound = (t: NonNullable<DescriptorInput["props"]>[number]["type"]) =>
+      base({ props: [label!, value!, { ...tone!, type: t }], stateBindings: ["value", "tone"] });
+    const before = bound({ type: "enum", values: ["ok", "bad"] });
+    const issues = checkCompatibility(before, bound({ type: "enum", values: ["ok", "bad", "meh"] }));
+    expect(issues.map((i) => i.code)).toEqual(["incompatible-change"]);
+    expect(issues[0]!.message).toContain("state-bound prop tone");
+    expect(checkCompatibility(before, bound({ type: "enum", values: ["ok", "bad"] }))).toEqual([]);
   });
 
   it("ignores implementation, purpose, tags, examples and dependencies", () => {

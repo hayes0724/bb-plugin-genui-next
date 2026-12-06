@@ -158,6 +158,15 @@ describe("validatePack", () => {
     ).toEqual(["invalid-recipe"]);
   });
 
+  it("refuses actions on a recipe, since nothing in a template raises them", () => {
+    const recipe = {
+      dependencies: ["core/box@1"],
+      implementation: { kind: "recipe" as const, implementationId: "core.a", version: "1.0.0", template: { use: "core/box@1", props: {} } },
+    };
+    expect(codes(one(recipe))).toEqual([]);
+    expect(codes(one({ ...recipe, actions: [{ name: "go" }] }))).toEqual(["invalid-recipe"]);
+  });
+
   it("reports every problem it finds, with a path", () => {
     const result = validatePack(
       pack("core", [component("core/a@1", { alias: "A" }), component("core/b@1", { alias: "A", dependencies: ["core/b@1"] })]),

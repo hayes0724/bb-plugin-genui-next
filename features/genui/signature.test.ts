@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { descriptorSchema, type PropType, type ValueType } from "./schema";
-import { compileSignature, isAssignable, sameShape, typeDepth, validateValue } from "./signature";
+import { descriptorSchema, type ValueType } from "./schema";
+import { compileSignature, typeDepth, validateSlot, validateValue } from "./signature";
 import { component } from "./test-fixtures";
 
 const str = (maxLength: number): ValueType => ({ type: "string", maxLength });
@@ -64,77 +64,6 @@ describe("validateValue", () => {
   });
 });
 
-describe("isAssignable", () => {
-  const cases: [string, PropType, PropType, boolean][] = [
-    ["same string", str(5), str(5), true],
-    ["wider string", str(5), str(9), true],
-    ["narrower string", str(9), str(5), false],
-    ["string to number", str(5), { type: "number" }, false],
-    ["enum subset", { type: "enum", values: ["a"] }, { type: "enum", values: ["a", "b"] }, true],
-    ["enum superset", { type: "enum", values: ["a", "b"] }, { type: "enum", values: ["a"] }, false],
-    ["enum into string", { type: "enum", values: ["ab"] }, str(2), true],
-    ["enum into short string", { type: "enum", values: ["abc"] }, str(2), false],
-    ["bounded into unbounded", { type: "number", min: 0, max: 1 }, { type: "number" }, true],
-    ["unbounded into bounded", { type: "number" }, { type: "number", min: 0 }, false],
-    ["integer into number", { type: "number", integer: true }, { type: "number" }, true],
-    ["number into integer", { type: "number" }, { type: "number", integer: true }, false],
-    [
-      "object gains optional field",
-      { type: "object", fields: [{ name: "a", type: str(1), optional: false }] },
-      {
-        type: "object",
-        fields: [
-          { name: "a", type: str(1), optional: false },
-          { name: "b", type: str(1), optional: true },
-        ],
-      },
-      true,
-    ],
-    [
-      "object gains required field",
-      { type: "object", fields: [{ name: "a", type: str(1), optional: false }] },
-      {
-        type: "object",
-        fields: [
-          { name: "a", type: str(1), optional: false },
-          { name: "b", type: str(1), optional: false },
-        ],
-      },
-      false,
-    ],
-    [
-      "object loses field",
-      {
-        type: "object",
-        fields: [
-          { name: "a", type: str(1), optional: false },
-          { name: "b", type: str(1), optional: true },
-        ],
-      },
-      { type: "object", fields: [{ name: "a", type: str(1), optional: false }] },
-      false,
-    ],
-    ["single slot into list", { type: "slot", multiple: false }, { type: "slot", multiple: true, maxItems: 3 }, true],
-    ["list into single slot", { type: "slot", multiple: true, maxItems: 3 }, { type: "slot", multiple: false }, false],
-    [
-      "restricted slot into open",
-      { type: "slot", multiple: false, accepts: ["core/text@1"] },
-      { type: "slot", multiple: false },
-      true,
-    ],
-    [
-      "open slot into restricted",
-      { type: "slot", multiple: false },
-      { type: "slot", multiple: false, accepts: ["core/text@1"] },
-      false,
-    ],
-    ["value into slot", str(1), { type: "slot", multiple: false }, false],
-  ];
-  it.each(cases)("%s", (_label, from, to, expected) => {
-    expect(isAssignable(from, to)).toBe(expected);
-  });
-});
-
 describe("typeDepth", () => {
   it("counts scalars as one and each array or object level as one more", () => {
     expect(typeDepth(str(1))).toBe(1);
@@ -148,28 +77,28 @@ describe("typeDepth", () => {
   });
 });
 
-describe("sameShape", () => {
-  const obj = (tag: ValueType, extra = false): PropType => ({
-    type: "object",
-    fields: [
-      { name: "tag", type: tag, optional: false },
-      ...(extra ? [{ name: "more", type: str(1), optional: true }] : []),
-    ],
+describe("validateValue read modes", () => {
+  const obj: ValueType = { type: "object", fields: [{ name: "a", type: str(5), optional: false }] };
+  it("refuses unknown fields when strict and ignores them when read by name", () => {
+    expect(validateValue(obj, { a: "x", b: 1 }, "o")).toEqual(["o.b: unknown field"]);
+    expect(validateValue(obj, { a: "x", b: 1 }, "o", "named")).toEqual([]);
+    expect(validateValue(obj, { b: 1 }, "o", "named")).toEqual(["o.a: required"]);
   });
-  const cases: [string, PropType, PropType, boolean][] = [
-    ["wider string", str(5), str(9), true],
-    ["more enum values", { type: "enum", values: ["a"] }, { type: "enum", values: ["a", "b"] }, true],
-    ["integer to number", { type: "number", integer: true }, { type: "number" }, true],
-    ["enum to string", { type: "enum", values: ["a"] }, str(9), false],
-    ["string to enum", str(9), { type: "enum", values: ["a"] }, false],
-    ["single slot to list", { type: "slot", multiple: false }, { type: "slot", multiple: true, maxItems: 3 }, false],
-    ["longer list slot", { type: "slot", multiple: true, maxItems: 2 }, { type: "slot", multiple: true, maxItems: 3 }, true],
-    ["array of enum to array of string", { type: "array", items: { type: "enum", values: ["a"] }, maxItems: 2 }, { type: "array", items: str(5), maxItems: 2 }, false],
-    ["object gains optional field", obj(str(1)), obj(str(1), true), true],
-    ["object field changes kind", obj({ type: "enum", values: ["a"] }), obj(str(5)), false],
-    ["value to slot", str(1), { type: "slot", multiple: false }, false],
-  ];
-  it.each(cases)("%s", (_label, a, b, expected) => {
-    expect(sameShape(a, b)).toBe(expected);
+});
+
+describe("validateSlot", () => {
+  const node = { use: "core/text@1", props: {} };
+  it("takes one node for a single slot and a bounded list for a list slot", () => {
+    expect(validateSlot({ type: "slot", multiple: false }, node, "c").messages).toEqual([]);
+    expect(validateSlot({ type: "slot", multiple: false }, [node], "c").messages).toEqual(["c: expected one component"]);
+    expect(validateSlot({ type: "slot", multiple: true, maxItems: 1 }, node, "c").messages).toEqual(["c: expected a list of components"]);
+    expect(validateSlot({ type: "slot", multiple: true, maxItems: 1 }, [node, node], "c").messages).toEqual(["c: more than 1 children"]);
+  });
+
+  it("checks node shape and the contracts a slot takes, and hands valid children back", () => {
+    const slot = { type: "slot" as const, multiple: true, maxItems: 3, accepts: ["core/text@1"] };
+    const result = validateSlot(slot, [node, { use: "core/card@1", props: {} }, { use: "x" }], "c");
+    expect(result.messages).toEqual(["c[1]: does not take core/card@1", "c[2]: expected { use, props }"]);
+    expect(result.children).toEqual([{ node, path: "c[0]" }]);
   });
 });

@@ -466,6 +466,24 @@ describe("restoring from plain state", () => {
     expect(restored.state).toEqual(catalog.state);
   });
 
+  it("treats an identical reinstall after a restore as no change, explicit undefined optionals included", () => {
+    const written = pack("core", [
+      component("core/a@1", {
+        props: [{ name: "label", type: { type: "string", maxLength: 200 }, optional: false, description: undefined }],
+        stateBindings: undefined,
+      }),
+    ]);
+    const env = envFor([written]);
+    const catalog = ok(apply(emptyCatalog(), [install(written)], env));
+    const restored = ok(restoreCatalog(JSON.parse(JSON.stringify(catalog.state)), env));
+    for (const from of [catalog, restored]) {
+      const result = applyCatalogChanges(from, [install(written)], { expectedRevision: from.revision, env });
+      expect(result.ok && result.changed).toBe(false);
+      expect(result.snapshot).toBe(from);
+    }
+    expect(Object.hasOwn(catalog.state.packs[0]!.components[0]!.props[0]!, "description")).toBe(false);
+  });
+
   it("refuses ledger records that contradict their descriptors or each other", () => {
     const a = pack("a", [component("a/x@1", { alias: "X" })]);
     let catalog = ok(apply(emptyCatalog(), [install(a)]));

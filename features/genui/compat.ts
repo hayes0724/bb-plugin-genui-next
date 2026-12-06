@@ -1,15 +1,27 @@
 // Whether a new revision of a contract keeps every reply written against the
 // old one valid. Shared by the server and the app bundle.
 //
-// Compatible: the same alias; the old props in the same order, each with the
-// same shape (written the same way in a reply) and the same or wider bounds;
-// new props only at the end and optional; every old action, state binding and
-// style token still present, payloads under the same rule. Anything else needs a new major (a new
+// Compatible: the same alias; the old props in the same order and names; new
+// props only at the end and optional; every old action, state binding and style
+// token still present. Each surviving position is checked with the one rule in
+// `flow.ts`, in the direction its values travel: props and style values flow
+// in (old → new), action payloads flow out (new → old, read by name) and
+// state-bound props flow both ways. Anything else needs a new major (a new
 // contract ID) and a new alias. Implementation, purpose, tags, examples and
 // dependencies may change freely; the catalog checks dependencies separately.
+import { flowIssue, payloadMember, type Flow, type Member } from "./flow";
 import type { CatalogIssue } from "./issues";
-import type { Descriptor } from "./schema";
-import { fieldsAssignable, fieldsSameShape, isAssignable, sameShape } from "./signature";
+import type { Descriptor, StyleToken } from "./schema";
+
+/** A style token's stored value, as a member that flows in. */
+function tokenMember(token: StyleToken): Member {
+  return {
+    name: token.token,
+    // Kinds without fixed values compare by kind alone; an enum by its values.
+    type: token.values ? { type: "enum", values: token.values } : { type: "string", maxLength: 1 },
+    optional: false,
+  };
+}
 
 export function checkCompatibility(prev: Descriptor, next: Descriptor): CatalogIssue[] {
   const issues: CatalogIssue[] = [];
@@ -31,9 +43,9 @@ export function checkCompatibility(prev: Descriptor, next: Descriptor): CatalogI
     const path = `props[${i}]`;
     if (!now) return incompatible(path, `prop ${old.name} was removed`);
     if (now.name !== old.name) return incompatible(path, `position ${i} was ${old.name} and is now ${now.name}`);
-    if (old.optional && !now.optional) return incompatible(path, `prop ${old.name} became required`);
-    if (!sameShape(old.type, now.type)) return incompatible(path, `prop ${old.name} changed shape`);
-    if (!isAssignable(old.type, now.type)) return incompatible(path, `prop ${old.name} narrowed its type`);
+    const flow: Flow = prev.stateBindings.includes(old.name) ? "both" : "in";
+    const issue = flowIssue(old, now, flow);
+    if (issue) incompatible(path, `${flow === "both" ? "state-bound prop" : "prop"} ${old.name} ${issue}`);
   });
   next.props.slice(prev.props.length).forEach((added, j) => {
     if (!added.optional) incompatible(`props[${prev.props.length + j}]`, `new prop ${added.name} must be optional`);
@@ -42,9 +54,12 @@ export function checkCompatibility(prev: Descriptor, next: Descriptor): CatalogI
   const actions = new Map(next.actions.map((a) => [a.name, a]));
   for (const old of prev.actions) {
     const now = actions.get(old.name);
-    if (!now) incompatible("actions", `action ${old.name} was removed`);
-    else if (!fieldsSameShape(old.payload, now.payload)) incompatible("actions", `action ${old.name} payload changed shape`);
-    else if (!fieldsAssignable(old.payload, now.payload)) incompatible("actions", `action ${old.name} narrowed its payload`);
+    if (!now) {
+      incompatible("actions", `action ${old.name} was removed`);
+      continue;
+    }
+    const issue = flowIssue(payloadMember(old.name, old.payload), payloadMember(now.name, now.payload), "out");
+    if (issue) incompatible("actions", `action ${old.name} payload ${issue}`);
   }
 
   for (const binding of prev.stateBindings) {
@@ -54,8 +69,14 @@ export function checkCompatibility(prev: Descriptor, next: Descriptor): CatalogI
   const tokens = new Map(next.style.map((t) => [t.token, t]));
   for (const old of prev.style) {
     const now = tokens.get(old.token);
-    const sameValues = !old.values || (now?.values !== undefined && old.values.every((v) => now.values!.includes(v)));
-    if (!now || now.kind !== old.kind || !sameValues) incompatible("style", `style token ${old.token} was removed or changed`);
+    if (!now) {
+      incompatible("style", `style token ${old.token} was removed`);
+    } else if (now.kind !== old.kind) {
+      incompatible("style", `style token ${old.token} changed kind: ${old.kind} → ${now.kind}`);
+    } else {
+      const issue = flowIssue(tokenMember(old), tokenMember(now), "in");
+      if (issue) incompatible("style", `style token ${old.token} ${issue}`);
+    }
   }
 
   return issues;

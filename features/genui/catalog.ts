@@ -13,7 +13,7 @@
 // old replies were written for.
 import { checkCompatibility } from "./compat";
 import type { CatalogIssue } from "./issues";
-import { validatePack } from "./pack";
+import { canonicalJson, validatePack } from "./pack";
 import {
   GENUI_LIMITS,
   compareVersions,
@@ -21,10 +21,10 @@ import {
   parseContractId,
   type Descriptor,
   type Pack,
-  type Prop,
   type RecipeNode,
 } from "./schema";
-import { compileSignature, isAssignable, validateValue, type ContractSignature } from "./signature";
+import { flowIssue } from "./flow";
+import { compileSignature, validateProps, validateValue, type CallNode, type ContractSignature } from "./signature";
 import { z } from "zod";
 
 export interface CatalogEnvironment {
@@ -303,7 +303,7 @@ export function restoreCatalog(input: unknown, env: CatalogEnvironment): Catalog
   });
   if (issues.length) return fail(issues);
   packs.sort((a, b) => compare(a.id, b.id));
-  const ledger = new Map(parsed.data.ledger.map((r) => [r.contractId, r]));
+  const ledger = new Map(parsed.data.ledger.map((r) => [r.contractId, canonicalJson(r)]));
   const catalogIssues = validateCatalog(packs, ledger, env, new Set(packs.map((p) => p.id)));
   if (catalogIssues.length) return fail(catalogIssues);
   return { ok: true, snapshot: buildSnapshot(parsed.data.revision, packs, ledger), changed: false };
@@ -568,10 +568,6 @@ function checkExpandedRecipes(contracts: ReadonlyMap<string, Located>): CatalogI
   return issues;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 /**
  * Validates an example's named props against its contract. Slot props hold
  * `{ use, props }` nodes, each checked against its own contract; nodes may use
@@ -583,59 +579,20 @@ function validateExample(
   allowed: ReadonlySet<string>,
   lookup: (id: string) => Descriptor | undefined,
 ): string[] {
-  const messages: string[] = [];
   let nodes = 1;
   let reportedNodes = false;
-
-  const call = (params: readonly Prop[], values: Record<string, unknown>, path: string) => {
-    const known = new Set(params.map((p) => p.name));
-    for (const name of Object.keys(values)) if (!known.has(name)) messages.push(`${path}${name}: unknown prop`);
-    for (const param of params) {
-      const at = `${path}${param.name}`;
-      if (!Object.hasOwn(values, param.name)) {
-        if (!param.optional) messages.push(`${at}: required`);
-        continue;
-      }
-      const value = values[param.name];
-      if (param.type.type !== "slot") {
-        messages.push(...validateValue(param.type, value, at));
-        continue;
-      }
-      const slot = param.type;
-      const children = slot.multiple ? value : [value];
-      if (!Array.isArray(children)) {
-        messages.push(`${at}: expected a list of components`);
-        continue;
-      }
-      if (slot.multiple && children.length > slot.maxItems!) messages.push(`${at}: more than ${slot.maxItems} children`);
-      children.forEach((child, i) => {
-        const childAt = slot.multiple ? `${at}[${i}]` : at;
-        if (!isPlainObject(child) || typeof child.use !== "string" || !isPlainObject(child.props) || Object.keys(child).length !== 2) {
-          messages.push(`${childAt}: expected { use, props }`);
-          return;
-        }
-        nodes++;
-        if (nodes > GENUI_LIMITS.maxExampleNodes) {
-          if (!reportedNodes) messages.push(`${childAt}: more than ${GENUI_LIMITS.maxExampleNodes} components`);
-          reportedNodes = true;
-          return;
-        }
-        const target = lookup(child.use);
-        if (!allowed.has(child.use) || !target) {
-          messages.push(`${childAt}: ${child.use} is neither in this pack nor a dependency`);
-          return;
-        }
-        if (slot.accepts && !slot.accepts.includes(child.use)) {
-          messages.push(`${childAt}: ${param.name} does not take ${child.use}`);
-          return;
-        }
-        call(target.props, child.props, `${childAt}.`);
-      });
+  const child = (node: CallNode, path: string): string[] => {
+    nodes++;
+    if (nodes > GENUI_LIMITS.maxExampleNodes) {
+      if (reportedNodes) return [];
+      reportedNodes = true;
+      return [`${path}: more than ${GENUI_LIMITS.maxExampleNodes} components`];
     }
+    const target = lookup(node.use);
+    if (!allowed.has(node.use) || !target) return [`${path}: ${node.use} is neither in this pack nor a dependency`];
+    return validateProps(target.props, node.props, `${path}.`, child);
   };
-
-  call(descriptor.props, props, "");
-  return messages;
+  return validateProps(descriptor.props, props, "", child);
 }
 
 /** Type-checks a recipe template against the contracts it composes. */
@@ -664,11 +621,14 @@ function checkRecipe(
       if ("input" in value) {
         const source = own.get(value.input);
         if (!source) continue; // reported by the pack check
-        if (source.optional && !param.optional) {
-          messages.push(`${at}: optional input ${source.name} cannot fill a required prop`);
-        } else if (!isAssignable(source.type, param.type)) {
-          messages.push(`${at}: input ${source.name} does not fit ${node.use}'s ${param.name}`);
+        // A state-bound input also carries the target's writes back up.
+        const bound = descriptor.stateBindings.includes(source.name);
+        if (bound && !target.stateBindings.includes(param.name)) {
+          messages.push(`${at}: state-bound input ${source.name} needs a state-bindable prop, and ${param.name} is not one`);
+          continue;
         }
+        const issue = flowIssue(source, param, bound ? "both" : "in");
+        if (issue) messages.push(`${at}: input ${source.name} cannot fill ${node.use}'s ${param.name}: ${param.name} ${issue}`);
       } else if ("value" in value) {
         if (param.type.type === "slot") messages.push(`${at}: a slot takes nodes, not a literal`);
         else messages.push(...validateValue(param.type, value.value, at));

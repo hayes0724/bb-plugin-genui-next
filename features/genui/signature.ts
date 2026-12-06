@@ -1,7 +1,7 @@
 // The ordered validation and signature model shared by every consumer of a
 // contract: the catalog, the checker, discovery and the language adapter.
 // Shared by the server and the app bundle: no Node or SDK runtime imports.
-import type { Descriptor, Field, PropType, ValueType } from "./schema";
+import type { Descriptor, Field, Prop, PropType, SlotType, ValueType } from "./schema";
 
 export interface SignatureParam {
   position: number;
@@ -69,15 +69,23 @@ export function typeDepth(type: PropType): number {
   }
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+
+/**
+ * How the receiving side reads an object. Values flowing into a component are
+ * read strictly: a field it does not declare is refused. Values flowing out of
+ * a component to a reply (action payloads) are read by name: the reply takes
+ * the fields it declared and ignores any others.
+ */
+export type ReadMode = "strict" | "named";
 
 /**
  * Validates a JSON value against a value type. Returns one message per
  * problem, each prefixed with `path`; empty when the value is valid.
  */
-export function validateValue(type: ValueType, value: unknown, path: string): string[] {
+export function validateValue(type: ValueType, value: unknown, path: string, read: ReadMode = "strict"): string[] {
   switch (type.type) {
     case "string":
       if (typeof value !== "string") return [`${path}: expected a string`];
@@ -98,16 +106,21 @@ export function validateValue(type: ValueType, value: unknown, path: string): st
     case "array": {
       if (!Array.isArray(value)) return [`${path}: expected a list`];
       if (value.length > type.maxItems) return [`${path}: more than ${type.maxItems} items`];
-      return value.flatMap((item, i) => validateValue(type.items, item, `${path}[${i}]`));
+      return value.flatMap((item, i) => validateValue(type.items, item, `${path}[${i}]`, read));
     }
     case "object":
       if (!isPlainObject(value)) return [`${path}: expected an object`];
-      return validateFields(type.fields, value, path);
+      return validateFields(type.fields, value, path, read);
   }
 }
 
-/** Validates named values against fields: required present, nothing unknown. */
-export function validateFields(fields: readonly Field[], value: Record<string, unknown>, path: string): string[] {
+/** Validates named values against fields: required present, and nothing unknown when read strictly. */
+export function validateFields(
+  fields: readonly Field[],
+  value: Record<string, unknown>,
+  path: string,
+  read: ReadMode = "strict",
+): string[] {
   const messages: string[] = [];
   const known = new Set(fields.map((f) => f.name));
   for (const field of fields) {
@@ -116,87 +129,89 @@ export function validateFields(fields: readonly Field[], value: Record<string, u
       if (!field.optional) messages.push(`${fieldPath}: required`);
       continue;
     }
-    messages.push(...validateValue(field.type, value[field.name], fieldPath));
+    messages.push(...validateValue(field.type, value[field.name], fieldPath, read));
   }
-  for (const name of Object.keys(value)) {
-    if (!known.has(name)) messages.push(`${path ? `${path}.${name}` : name}: unknown field`);
+  if (read === "strict") {
+    for (const name of Object.keys(value)) {
+      if (!known.has(name)) messages.push(`${path ? `${path}.${name}` : name}: unknown field`);
+    }
   }
   return messages;
 }
 
-/**
- * Whether every value valid for `from` is also valid for `to`. Used to accept
- * widening updates and to type-check recipe projections.
- */
-export function isAssignable(from: PropType, to: PropType): boolean {
-  if (from.type === "slot" || to.type === "slot") {
-    if (from.type !== "slot" || to.type !== "slot") return false;
-    if (from.multiple && !to.multiple) return false;
-    if (to.multiple && from.multiple && (from.maxItems ?? 0) > (to.maxItems ?? 0)) return false;
-    if (to.accepts === undefined) return true;
-    if (from.accepts === undefined) return false;
-    return from.accepts.every((id) => to.accepts!.includes(id));
-  }
-  switch (to.type) {
-    case "string":
-      if (from.type === "string") return from.maxLength <= to.maxLength;
-      if (from.type === "enum") return from.values.every((v) => v.length <= to.maxLength);
-      return false;
-    case "number":
-      if (from.type !== "number") return false;
-      if (to.integer && !from.integer) return false;
-      if (to.min !== undefined && (from.min === undefined || from.min < to.min)) return false;
-      if (to.max !== undefined && (from.max === undefined || from.max > to.max)) return false;
-      return true;
-    case "boolean":
-      return from.type === "boolean";
-    case "enum":
-      return from.type === "enum" && from.values.every((v) => to.values.includes(v));
-    case "array":
-      return from.type === "array" && from.maxItems <= to.maxItems && isAssignable(from.items, to.items);
-    case "object":
-      return from.type === "object" && fieldsAssignable(from.fields, to.fields);
-  }
+/** A component call written as data: in examples, and as slot content. */
+export interface CallNode {
+  use: string;
+  props: Record<string, unknown>;
+}
+
+export interface SlotCheck {
+  messages: string[];
+  /** Children that passed the slot's own checks, for the caller to follow. */
+  children: { node: CallNode; path: string }[];
 }
 
 /**
- * Whether two types are written the same way in a reply: the same kind at
- * every level, and a single slot stays single. Bounds, enum values and
- * optional fields may differ. A compatible update needs the same shape at
- * every existing position as well as `isAssignable`.
+ * Validates a slot's content: one `{ use, props }` node for a single slot, a
+ * bounded list of them for a list slot, each one a contract the slot takes.
  */
-export function sameShape(a: PropType, b: PropType): boolean {
-  if (a.type !== b.type) return false;
-  switch (a.type) {
-    case "slot":
-      return a.multiple === (b as typeof a).multiple;
-    case "array":
-      return sameShape(a.items, (b as typeof a).items);
-    case "object":
-      return fieldsSameShape(a.fields, (b as typeof a).fields);
-    default:
-      return true;
+export function validateSlot(slot: SlotType, value: unknown, path: string): SlotCheck {
+  const out: SlotCheck = { messages: [], children: [] };
+  if (slot.multiple && !Array.isArray(value)) {
+    out.messages.push(`${path}: expected a list of components`);
+    return out;
   }
-}
-
-/** Fields present in both lists keep their shape. */
-export function fieldsSameShape(a: readonly Field[], b: readonly Field[]): boolean {
-  const other = new Map(b.map((f) => [f.name, f]));
-  return a.every((f) => {
-    const match = other.get(f.name);
-    return !match || sameShape(f.type, match.type);
+  if (!slot.multiple && Array.isArray(value)) {
+    out.messages.push(`${path}: expected one component`);
+    return out;
+  }
+  const items: unknown[] = slot.multiple ? (value as unknown[]) : [value];
+  if (slot.multiple && items.length > slot.maxItems!) out.messages.push(`${path}: more than ${slot.maxItems} children`);
+  items.forEach((child, i) => {
+    const at = slot.multiple ? `${path}[${i}]` : path;
+    if (!isPlainObject(child) || typeof child.use !== "string" || !isPlainObject(child.props) || Object.keys(child).length !== 2) {
+      out.messages.push(`${at}: expected { use, props }`);
+    } else if (slot.accepts && !slot.accepts.includes(child.use)) {
+      out.messages.push(`${at}: does not take ${child.use}`);
+    } else {
+      out.children.push({ node: { use: child.use, props: child.props }, path: at });
+    }
   });
+  return out;
 }
 
-/** Whether every object valid for `from` fields is valid for `to` fields. */
-export function fieldsAssignable(from: readonly Field[], to: readonly Field[]): boolean {
-  const target = new Map(to.map((f) => [f.name, f]));
-  for (const field of from) {
-    const next = target.get(field.name);
-    if (!next) return false;
-    if (field.optional && !next.optional) return false;
-    if (!isAssignable(field.type, next.type)) return false;
+/** Validates one prop's value, a slot's content or a plain value. */
+export function validatePropValue(type: PropType, value: unknown, path: string, read: ReadMode = "strict"): string[] {
+  return type.type === "slot" ? validateSlot(type, value, path).messages : validateValue(type, value, path, read);
+}
+
+/**
+ * Validates a call's named props: no unknown props, required ones present, and
+ * each value valid. Slot children that pass the slot's checks go to `child`,
+ * which validates them against their own contracts.
+ */
+export function validateProps(
+  params: readonly Prop[],
+  values: Record<string, unknown>,
+  path: string,
+  child?: (node: CallNode, path: string) => string[],
+): string[] {
+  const messages: string[] = [];
+  const known = new Set(params.map((p) => p.name));
+  for (const name of Object.keys(values)) if (!known.has(name)) messages.push(`${path}${name}: unknown prop`);
+  for (const param of params) {
+    const at = `${path}${param.name}`;
+    if (!Object.hasOwn(values, param.name)) {
+      if (!param.optional) messages.push(`${at}: required`);
+      continue;
+    }
+    if (param.type.type !== "slot") {
+      messages.push(...validateValue(param.type, values[param.name], at));
+      continue;
+    }
+    const slot = validateSlot(param.type, values[param.name], at);
+    messages.push(...slot.messages);
+    if (child) for (const c of slot.children) messages.push(...child(c.node, c.path));
   }
-  const source = new Set(from.map((f) => f.name));
-  return to.every((f) => f.optional || source.has(f.name));
+  return messages;
 }

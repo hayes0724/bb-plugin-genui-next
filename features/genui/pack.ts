@@ -24,6 +24,15 @@ export function jsonBytes(value: unknown): number {
   return encoder.encode(JSON.stringify(value)).length;
 }
 
+/**
+ * The JSON form of a validated value: what saving and restoring it yields.
+ * Optional keys set to `undefined` disappear, so a pack written in code equals
+ * its own round trip and identical content compares equal.
+ */
+export function canonicalJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
 function formatPath(path: readonly PropertyKey[]): string {
   return path.reduce<string>((out, part) => {
     if (typeof part === "number") return `${out}[${part}]`;
@@ -54,7 +63,7 @@ export function validatePack(input: unknown): PackResult {
       })),
     };
   }
-  const pack = parsed.data;
+  const pack = canonicalJson(parsed.data);
   const issues = checkPack(pack);
   return issues.length ? { ok: false, issues } : { ok: true, pack };
 }
@@ -88,6 +97,11 @@ function checkPack(pack: Pack): CatalogIssue[] {
       }
     });
 
+    if (d.implementation.kind === "recipe" && d.actions.length) {
+      // Payloads flow out to a reply; a template has no way to raise them, and
+      // its components' own events are not mapped to the recipe yet.
+      add("invalid-recipe", ".actions", "A recipe cannot declare actions: nothing in its template raises them");
+    }
     if (d.implementation.kind === "recipe") {
       checkRecipeShape(d, d.implementation.template, (code, path, message) =>
         add(code, `.implementation.template${path}`, message),
