@@ -42,20 +42,39 @@ a bound is accepted and one past it is refused. Recipe node and depth bounds
 apply to the full expansion: a recipe used inside another is expanded where it
 is used, each repeated reference counts, content passed to a slot counts once
 for every place that slot's recipe puts it, and each placement of a recipe's own
-slot input counts as one node.
+slot input counts as one node. That bound covers the recipe itself, not what a
+reply passes in: a slot placed twice with `maxItems` 40 renders up to 80 nodes
+from 40 written. The fence runtime needs its own bound on the expanded size of
+a reply, and so does rendering an example.
 
-## Compatibility
+## Compatibility and stand-ins
 
-`compat.ts` decides whether a new descriptor keeps old replies valid. The alias
-must stay the same. Each existing prop keeps its position, name and **shape**:
-the same kind at every level, so a string stays a string, an enum stays an enum
-and a single-child slot stays single. Within its shape a prop may widen (a longer
-`maxLength`, more enum values, looser number bounds, a larger `maxItems`, a slot
-taking more contracts, a new optional object field, required to optional). New
-props are allowed only at the end and must be optional. Existing actions, state
-bindings and style tokens must remain, payloads under the same rules.
-Implementation, purpose, tags, examples and dependencies may change. Anything
-else needs a new major with a new alias.
+`flow.ts` holds the one rule for when one declared type may stand in for
+another, and says which way values travel at each position. A giver fits a
+receiver when every value the giver's validator accepts is accepted by the
+receiver's, written the same way: the same kind at every level (a string stays
+a string, an enum an enum, a single-child slot stays single; nothing is wrapped
+into a list), with the receiver's bounds containing the giver's. Objects read
+strictly refuse fields they do not declare; objects read by name ignore them.
+
+- **In** (props, slots, style values, recipe projections): the reply gives and
+  the component reads strictly. A new revision may widen these.
+- **Out** (action payloads): the component gives and the old reply reads by
+  name. A new revision may narrow these or add fields, never widen them or make
+  a relied-on field optional.
+- **Both** (state-bound props): the view writes the value back into reply state,
+  so it must fit each way; in practice the type stays the same.
+
+`compat.ts` applies that rule to a new descriptor against the last committed
+one. The alias must stay the same; old props keep their positions and names;
+new props are allowed only at the end and must be optional; old actions, state
+bindings and style tokens must remain. Implementation, purpose, tags, examples
+and dependencies may change. Anything else needs a new major with a new alias.
+
+A recipe projection uses the same rule from the recipe's own prop to the
+target's prop. A state-bound recipe prop must project into a state-bindable
+target prop and fit both ways. A recipe cannot declare actions yet: nothing in a
+template raises them, and mapping its components' events is later work.
 
 ## Catalog
 
@@ -64,8 +83,14 @@ installs and removals and the revision it was prepared against, validates the
 whole resulting catalog and returns either a new snapshot at the next revision
 or the issues with the previous snapshot unchanged. A pack is judged by where
 the batch leaves it: removing and reinstalling it in one batch is an update and
-must still raise its revision. Snapshot lookups are read-only at runtime and
-their entries are frozen. `createCatalogStore` wraps
+must still raise its revision. Packs are compared in their JSON form, so a
+pack written in code with optional keys set to `undefined` equals its own saved
+copy. Snapshot lookups are read-only at runtime and their entries are frozen.
+
+Revisions only rise while a pack stays installed. A pack that was removed may
+return at any revision, older ones included; its contracts are still checked
+against the ledger, so old replies stay valid. Recording each pack's last
+committed revision, if wanted, belongs with persisting the active set. `createCatalogStore` wraps
 that so its current snapshot only moves on success. `restoreCatalog` rebuilds a
 snapshot from its plain `state` and revalidates it against the running engine,
 starting with the ledger: each record must agree with its own descriptor, and no
