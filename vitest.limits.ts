@@ -40,6 +40,7 @@ export const INTEGRATION_FILES: readonly string[] = [
   "features/background/editor-revision.test.tsx",
   "features/background/server.test.ts",
   "features/chat/app.test.tsx",
+  "features/chat/editor.test.tsx",
   "features/chat/server.test.ts",
 ];
 

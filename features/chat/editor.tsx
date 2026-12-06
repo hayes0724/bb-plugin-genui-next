@@ -5,8 +5,10 @@
 //
 // A click shows the new value at once and writes that one leaf. The write is
 // blind: a click states the value wanted, whatever another window did, as a
-// CLI `set` does. Answers and re-reads are admitted in commit order.
-import { useCallback, useEffect, useRef, useState } from "react";
+// CLI `set` does. Answers and re-reads are admitted in commit order. A clicked
+// value shows until the answer to that click arrives, so an answer to an
+// earlier click, or a re-read, never flicks a checkbox back.
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
 import { Checkbox } from "../../components/ui/checkbox";
 import type { Leaf } from "../contract/descriptor";
@@ -16,6 +18,9 @@ import type { rpcContract } from "./server";
 
 type Key = keyof ChatSettings;
 
+/** Shown on a part while the restyle is off: its saved value waits. */
+export const WAITS_FOR_RESTYLE = "Applies when Restyle chat is on";
+
 function ChatCheckField({
   leaf,
   checked,
@@ -24,21 +29,35 @@ function ChatCheckField({
 }: {
   leaf: Leaf;
   checked: boolean;
-  /** The feature is off, so this part does not show whatever its value. */
+  /** The restyle is off, so this part does not show whatever its value. */
   muted: boolean;
   onChange: (checked: boolean) => void;
 }) {
   const id = `gnx-chat-${leaf.key}`;
+  const hintId = useId();
+  const noteId = useId();
+  const described = [leaf.hint === undefined ? null : hintId, muted ? noteId : null].filter((part) => part !== null).join(" ");
   return (
     <div data-gnx-leaf={leaf.path} className="flex items-start gap-3 py-2">
-      <Checkbox id={id} checked={checked} onCheckedChange={(next) => onChange(next === true)} className="mt-0.5" />
-      <label htmlFor={id} className={muted ? "flex cursor-pointer flex-col gap-0.5 opacity-60" : "flex cursor-pointer flex-col gap-0.5"}>
-        <span className="text-sm font-medium text-foreground">{leaf.label}</span>
+      <Checkbox
+        id={id}
+        checked={checked}
+        onCheckedChange={(next) => onChange(next === true)}
+        aria-describedby={described === "" ? undefined : described}
+        className="mt-0.5"
+      />
+      <label htmlFor={id} className="flex cursor-pointer flex-col gap-0.5">
+        <span className={muted ? "text-sm font-medium text-muted-foreground" : "text-sm font-medium text-foreground"}>{leaf.label}</span>
         {leaf.hint === undefined ? null : (
-          <span data-gnx-leaf-hint="" className="text-xs text-muted-foreground">
+          <span id={hintId} data-gnx-leaf-hint="" className="text-xs text-muted-foreground">
             {leaf.hint}
           </span>
         )}
+        {muted ? (
+          <span id={noteId} className="text-xs text-muted-foreground">
+            {WAITS_FOR_RESTYLE}
+          </span>
+        ) : null}
       </label>
     </div>
   );
@@ -47,8 +66,9 @@ function ChatCheckField({
 export function ChatEditor() {
   const rpc = useRpc<typeof rpcContract>();
   const [settings, setSettings] = useState<ChatSettings | null>(null);
-  /** Values clicked but not yet in an admitted answer. */
-  const [pending, setPending] = useState<Partial<ChatSettings>>({});
+  /** Per leaf, the latest click whose answer has not arrived, and its token. */
+  const [pending, setPending] = useState<Partial<Record<Key, { value: boolean; token: number }>>>({});
+  const tokens = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const orderRef = useRef(createSnapshotOrder());
   const connection = useRealtimeConnectionState();
@@ -57,8 +77,17 @@ export function ChatEditor() {
 
   const show = useCallback((next: ChatSettings) => {
     setSettings(next);
-    setPending({});
     setError(null);
+  }, []);
+
+  /** Drops a leaf's pending click once the answer to that click arrives; a later click stays. */
+  const settle = useCallback((key: Key, token: number) => {
+    setPending((current) => {
+      if (current[key]?.token !== token) return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
   }, []);
 
   const read = useCallback(() => {
@@ -92,17 +121,18 @@ export function ChatEditor() {
   }, [connection, read]);
 
   const write = (key: Key, value: boolean) => {
-    setPending((current) => ({ ...current, [key]: value }));
+    const token = ++tokens.current;
+    setPending((current) => ({ ...current, [key]: { value, token } }));
     const ticket = orderRef.current.send();
     rpc.call("chat.updateSettings", { [key]: value }).then(
       (snapshot) => {
         if (!live.current) return;
         if (ticket.admit(snapshot)) show(snapshot.settings);
-        else setPending((current) => Object.fromEntries(Object.entries(current).filter(([name]) => name !== key)));
+        settle(key, token);
       },
       (cause: unknown) => {
         if (!live.current) return;
-        setPending((current) => Object.fromEntries(Object.entries(current).filter(([name]) => name !== key)));
+        settle(key, token);
         if (ticket.current()) setError(cause instanceof Error ? cause.message : "Could not save the chat settings.");
       },
     );
@@ -118,7 +148,8 @@ export function ChatEditor() {
     );
   }
 
-  const shown = { ...settings, ...pending } as ChatSettings;
+  const shown = { ...settings } as ChatSettings;
+  for (const [key, click] of Object.entries(pending)) if (click !== undefined) shown[key as Key] = click.value;
   return (
     <div className="flex flex-col">
       {chatSettings.list.map((leaf) => (
