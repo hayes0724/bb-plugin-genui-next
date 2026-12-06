@@ -186,3 +186,21 @@ switch) conflicts with the fresh preview. A reset must list every choice the
 base holds when it commits. A catalog change re-applies packs fetched
 beforehand to the catalog head, records the revision and rebases the head; a
 manager import can carry its own preview.
+
+## The OpenUI language runtime
+
+Fences are parsed and rendered with `@openuidev/react-lang` and
+`@openuidev/lang-core`, pinned and audited (top-level README, "Installing
+dependencies"). Application code imports exactly four values from them:
+`Renderer`, `createLibrary` and `defineComponent` from react-lang, and
+`createStreamingParser` from lang-core. `openui-imports.test.ts` fails on
+any other value import, re-export, `import()` or `require`. Type-only
+imports are allowed.
+
+`createParser`, `parse`, `validate` and `parseMessage` carry lang-core's
+runtime telemetry. In a browser it never sends, but on a server it sends a
+sampled capture once `OPENUI_RUNTIME_TELEMETRY_ENABLED` is set. **Any server
+code that parses (the checker, for one) uses `createStreamingParser` too,
+and never sets that variable.** `telemetry.test.ts` checks both in Node. Its
+positive control, through `createParser`, proves the stubbed `fetch` would
+see a capture.
