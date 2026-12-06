@@ -400,6 +400,12 @@
       "owner": "background",
       "title": "Background clip",
       "description": "The image or video to show: a name and exactly one of file (./-relative, inside the theme package) or url (http or https). Null clears the active media; omitted, it inherits."
+    },
+    {
+      "key": "fonts",
+      "owner": "fonts",
+      "title": "Fonts",
+      "description": "The font families the theme declares: each a system family ({ family, system: true }) or { family, files }, each file exactly one of file (./-relative, inside the theme package) or url (http or https), with weight (1–1000, or a range such as \"100 900\") and style (normal or italic). WOFF2, WOFF, TTF or OTF, up to 8 MiB each, and at most 24 files across all families (the JSON Schema cannot count across families; the reader refuses more). Null declares none; omitted, it inherits."
     }
   ],
   "sections": [

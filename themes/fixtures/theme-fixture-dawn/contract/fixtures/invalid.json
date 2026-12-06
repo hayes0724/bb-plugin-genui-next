@@ -1694,5 +1694,374 @@
       "themeId": "invalid",
       "clip": "./a.mp4"
     }
+  },
+  {
+    "path": "fonts",
+    "value": [],
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "fonts": []
+    }
+  },
+  {
+    "path": "fonts",
+    "value": [
+      {
+        "family": "Georgia"
+      }
+    ],
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "fonts": [
+        {
+          "family": "Georgia"
+        }
+      ]
+    }
+  },
+  {
+    "path": "fonts",
+    "value": [
+      {
+        "family": "Georgia",
+        "system": false
+      }
+    ],
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "fonts": [
+        {
+          "family": "Georgia",
+          "system": false
+        }
+      ]
+    }
+  },
+  {
+    "path": "fonts",
+    "value": [
+      {
+        "family": "",
+        "system": true
+      }
+    ],
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "fonts": [
+        {
+          "family": "",
+          "system": true
+        }
+      ]
+    }
+  },
+  {
+    "path": "fonts",
+    "value": [
+      {
+        "family": "A\"B",
+        "system": true
+      }
+    ],
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "fonts": [
+        {
+          "family": "A\"B",
+          "system": true
+        }
+      ]
+    }
+  },
+  {
+    "path": "fonts",
+    "value": [
+      {
+        "family": "Sans",
+        "files": []
+      }
+    ],
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "fonts": [
+        {
+          "family": "Sans",
+          "files": []
+        }
+      ]
+    }
+  },
+  {
+    "path": "fonts",
+    "value": [
+      {
+        "family": "Sans",
+        "files": [
+          {
+            "file": "./a.woff2",
+            "weight": 0,
+            "style": "normal"
+          }
+        ]
+      }
+    ],
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "fonts": [
+        {
+          "family": "Sans",
+          "files": [
+            {
+              "file": "./a.woff2",
+              "weight": 0,
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "path": "fonts",
+    "value": [
+      {
+        "family": "Sans",
+        "files": [
+          {
+            "file": "./a.woff2",
+            "weight": "bold",
+            "style": "normal"
+          }
+        ]
+      }
+    ],
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "fonts": [
+        {
+          "family": "Sans",
+          "files": [
+            {
+              "file": "./a.woff2",
+              "weight": "bold",
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "path": "fonts",
+    "value": [
+      {
+        "family": "Sans",
+        "files": [
+          {
+            "file": "./a.woff2",
+            "weight": 400,
+            "style": "oblique"
+          }
+        ]
+      }
+    ],
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "fonts": [
+        {
+          "family": "Sans",
+          "files": [
+            {
+              "file": "./a.woff2",
+              "weight": 400,
+              "style": "oblique"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "path": "fonts",
+    "value": [
+      {
+        "family": "Sans",
+        "files": [
+          {
+            "file": "./a.woff2",
+            "url": "https://example.com/a.woff2",
+            "weight": 400,
+            "style": "normal"
+          }
+        ]
+      }
+    ],
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "fonts": [
+        {
+          "family": "Sans",
+          "files": [
+            {
+              "file": "./a.woff2",
+              "url": "https://example.com/a.woff2",
+              "weight": 400,
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "path": "fonts",
+    "value": [
+      {
+        "family": "Sans",
+        "files": [
+          {
+            "file": "./../a.woff2",
+            "weight": 400,
+            "style": "normal"
+          }
+        ]
+      }
+    ],
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "fonts": [
+        {
+          "family": "Sans",
+          "files": [
+            {
+              "file": "./../a.woff2",
+              "weight": 400,
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "path": "fonts",
+    "value": [
+      {
+        "family": "Sans",
+        "files": [
+          {
+            "file": "/a.woff2",
+            "weight": 400,
+            "style": "normal"
+          }
+        ]
+      }
+    ],
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "fonts": [
+        {
+          "family": "Sans",
+          "files": [
+            {
+              "file": "/a.woff2",
+              "weight": 400,
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "path": "fonts",
+    "value": [
+      {
+        "family": "Sans",
+        "files": [
+          {
+            "url": "ftp://example.com/a.woff2",
+            "weight": 400,
+            "style": "normal"
+          }
+        ]
+      }
+    ],
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "fonts": [
+        {
+          "family": "Sans",
+          "files": [
+            {
+              "url": "ftp://example.com/a.woff2",
+              "weight": 400,
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "path": "fonts",
+    "value": [
+      {
+        "family": "Sans",
+        "system": true,
+        "files": [
+          {
+            "file": "./a.woff2",
+            "weight": 400,
+            "style": "normal"
+          }
+        ]
+      }
+    ],
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "fonts": [
+        {
+          "family": "Sans",
+          "system": true,
+          "files": [
+            {
+              "file": "./a.woff2",
+              "weight": 400,
+              "style": "normal"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "path": "fonts",
+    "value": {
+      "family": "Sans",
+      "system": true
+    },
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "fonts": {
+        "family": "Sans",
+        "system": true
+      }
+    }
   }
 ]

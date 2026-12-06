@@ -486,6 +486,137 @@
                   }
                 }
               ]
+            },
+            "fonts": {
+              "title": "Fonts",
+              "description": "The font families the theme declares: each a system family ({ family, system: true }) or { family, files }, each file exactly one of file (./-relative, inside the theme package) or url (http or https), with weight (1–1000, or a range such as \"100 900\") and style (normal or italic). WOFF2, WOFF, TTF or OTF, up to 8 MiB each, and at most 24 files across all families (the JSON Schema cannot count across families; the reader refuses more). Null declares none; omitted, it inherits.",
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 24,
+                  "items": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "family",
+                          "system"
+                        ],
+                        "properties": {
+                          "family": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 120,
+                            "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\"\\\\;{}<>]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\"\\\\;{}<>][^\\u0000-\\u001f\\u007f-\\u009f\"\\\\;{}<>]*$"
+                          },
+                          "system": {
+                            "const": true
+                          }
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "family",
+                          "files"
+                        ],
+                        "properties": {
+                          "family": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 120,
+                            "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\"\\\\;{}<>]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\"\\\\;{}<>][^\\u0000-\\u001f\\u007f-\\u009f\"\\\\;{}<>]*$"
+                          },
+                          "files": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 24,
+                            "items": {
+                              "oneOf": [
+                                {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "file",
+                                    "weight",
+                                    "style"
+                                  ],
+                                  "properties": {
+                                    "file": {
+                                      "type": "string",
+                                      "pattern": "^\\.\\/(?!\\.\\.?(?:\\/|$))[^/\\\\]+(?:\\/(?!\\.\\.?(?:\\/|$))[^/\\\\]+)*$"
+                                    },
+                                    "weight": {
+                                      "oneOf": [
+                                        {
+                                          "type": "integer",
+                                          "minimum": 1,
+                                          "maximum": 1000
+                                        },
+                                        {
+                                          "type": "string",
+                                          "pattern": "^(?:[1-9]\\d{0,2}|1000) (?:[1-9]\\d{0,2}|1000)$"
+                                        }
+                                      ]
+                                    },
+                                    "style": {
+                                      "enum": [
+                                        "normal",
+                                        "italic"
+                                      ]
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "url",
+                                    "weight",
+                                    "style"
+                                  ],
+                                  "properties": {
+                                    "url": {
+                                      "type": "string",
+                                      "maxLength": 2048,
+                                      "pattern": "^https?:\\/\\/[^\\s/?#]+\\S*$"
+                                    },
+                                    "weight": {
+                                      "oneOf": [
+                                        {
+                                          "type": "integer",
+                                          "minimum": 1,
+                                          "maximum": 1000
+                                        },
+                                        {
+                                          "type": "string",
+                                          "pattern": "^(?:[1-9]\\d{0,2}|1000) (?:[1-9]\\d{0,2}|1000)$"
+                                        }
+                                      ]
+                                    },
+                                    "style": {
+                                      "enum": [
+                                        "normal",
+                                        "italic"
+                                      ]
+                                    }
+                                  }
+                                }
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
             }
           }
         }

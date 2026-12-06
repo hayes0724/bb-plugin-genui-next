@@ -96,8 +96,8 @@ const DOWNLOAD_CODES: Partial<Record<BackgroundErrorReason, FailureCode>> = {
   fetch_failed: "unavailable",
 };
 
-/** The preset layer's value and the digest identity for a stage outcome. */
-export function presetEntry(outcome: Exclude<StageOutcome, { code: "superseded" }>): {
+/** The preset layer's value and the digest identity for a stage outcome: a clip's, or a theme font file's (fonts/stage.ts). */
+export function presetEntry<O extends { ok: true; content: ContentAddress } | { ok: false; code: FailureCode; source: StageSource }>(outcome: O): {
   value: ContentAddress | FailureMarker;
   identity: string;
   /** For a failure, what the activation records; a content outcome is recorded by the promotion. */

@@ -117,8 +117,8 @@ describe("the fonts asset", () => {
     expect([fontsAsset.key, fontsAsset.owner, fontsAsset.objectKeys, fontsAsset.v1NullMeansOmitted]).toEqual(["fonts", "fonts", [], undefined]);
   });
 
-  it("composes with the contract helpers under an explicit asset list, and is not registered yet", () => {
-    const assets = [...presetAssets, fontsAsset];
+  it("is registered, and composes with the contract helpers", () => {
+    const assets = presetAssets;
     const validator = presetValidator(settingsGroups, assets);
     const schema = z.fromJSONSchema(presetJsonSchema(settingsGroups, assets) as never);
     for (const preset of [
@@ -135,7 +135,6 @@ describe("the fonts asset", () => {
       expect(validator.safeParse(entry.preset).success).toBe(false);
       expect(schema.safeParse(entry.preset).success).toBe(false);
     }
-    expect(presetAssets.map((asset) => asset.key)).not.toContain("fonts");
-    expect(presetValidator(settingsGroups, presetAssets).safeParse({ version: 2, themeId: "paper", fonts: null }).success).toBe(false);
+    expect(presetAssets).toContain(fontsAsset);
   });
 });

@@ -3,10 +3,9 @@
 // file) or `{ family, files }`, each file exactly one of `file` (inside the
 // theme package) or `url`, with its weight and style. Null declares none.
 //
-// Not registered in `presetAssets` yet: theme sync registers it together with
-// the fonts settings and the staging wiring, so a theme's `fonts` is never
-// accepted and then ignored. Until then it is exercised through the contract
-// helpers with an explicit asset list.
+// Registered in `presetAssets`. Theme sync stages each file and writes the
+// declaration, with each file's content or failure, to `fonts.library`
+// (features/theme-sync/assets.ts).
 //
 // The value is an array, so the envelope reads it strictly (objectKeys names
 // an object value's keys; there are none at the top). The schema bounds the

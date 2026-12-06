@@ -62,6 +62,7 @@ export const INTEGRATION_FILES: readonly string[] = [
   "features/fonts/editor.test.tsx",
   "features/fonts/server.test.ts",
   "features/fonts/stage.test.ts",
+  "features/theme-sync/fonts.test.ts",
   "features/theme-sync/server.test.ts",
   "features/theme-sync/signal-panels.test.tsx",
   "features/theme-sync/transitions.test.ts",
