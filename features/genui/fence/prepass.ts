@@ -10,8 +10,9 @@
 //    only, and the same element limits again (a second check on the
 //    scanner). Its statement count must match the scanner's.
 // 4. Once the fence is complete (closed or unclosed), a parse error, a
-//    missing root or an unavailable root refuses the fence. While it
-//    streams, errors more text could fix are not shown.
+//    missing root or an unavailable root refuses the fence, in that order:
+//    a root call with a bad argument reports the argument, not "no root".
+//    While it streams, errors more text could fix are not shown.
 import { createStreamingParser, type ElementNode, type ParseResult } from "@openuidev/lang-core";
 import { FENCE_LIMITS, scanFence, type FenceDiagnostic } from "../fence-scan";
 import type { FenceLibrary, FenceStatus } from "./library";
@@ -87,14 +88,17 @@ export function prepass(code: string, status: FenceStatus, fence: FenceLibrary):
   }
 
   if (complete) {
+    // lang-core drops a root call that fails validation, so a null root
+    // usually means a bad argument: its error comes first.
     const errors = parsed.meta.errors;
-    if (parsed.root === null || errors.some((e) => e.code === "no-root")) {
-      return { kind: "refused", diagnostics: [at("The block has no root: name the top component's statement `root`.")] };
-    }
-    const blocking = errors.filter((e) => e.severity !== "warning");
+    const blocking = errors.filter((e) => e.severity !== "warning" && e.code !== "no-root");
     if (blocking.length > 0) {
       return { kind: "refused", diagnostics: blocking.map((e) => at(`${e.component}${e.path ? ` ${e.path}` : ""}: ${e.message}`)) };
     }
+    if (errors.some((e) => e.code === "no-root") || !scan.statements.some((s) => s.name === "root")) {
+      return { kind: "refused", diagnostics: [at("The block has no root: name the top component's statement `root`.")] };
+    }
+    if (parsed.root === null) return { kind: "refused", diagnostics: [at("The block's root could not be read.")] };
   }
   const rootName = parsed.root?.typeName;
   if (rootName !== undefined && fence.unavailable.has(rootName)) return { kind: "refused", diagnostics: [at(fence.unavailable.get(rootName)!)] };
