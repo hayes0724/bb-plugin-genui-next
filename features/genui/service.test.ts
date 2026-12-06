@@ -251,6 +251,39 @@ describe("selection writes", () => {
     expect(outcome).toMatchObject({ ok: false, code: "conflict", reason: "preview", preview: { lost: [], gained: idsOf("custom").sort() } });
   });
 
+  it("conflict (`preview`) when a refresh of the same theme changed its suggestion", () => {
+    const db = database();
+    const { store, genui } = start(db);
+    publish(store, "theme:a", { [LIBRARIES_PATH]: ["core", "custom"] });
+    const change = { expected: basis(genui), set: { [componentPath(CARD)]: false, [componentPath(STATUS)]: false } };
+    const shown = genui.preview(change);
+    expect(shown).toMatchObject({ ok: true, preview: { lost: [CARD, STATUS] } });
+    // The refresh drops Custom from the suggestion, so Status Card is no longer lost by this change.
+    publish(store, "theme:a", { [LIBRARIES_PATH]: ["core"] });
+    expect(genui.write({ ...change, preview: previewOf(shown) })).toMatchObject({
+      ok: false,
+      code: "conflict",
+      reason: "preview",
+      preview: { lost: [CARD] },
+    });
+  });
+
+  it("commit an unrelated toggle after an import has already broken a dependant", () => {
+    const db = database();
+    const { genui } = start(db);
+    confirm(genui, { set: { [LIBRARIES_PATH]: ["core", "custom"] } });
+    // A Core update that ships Card off by default: Status Card's dependency turns off.
+    const core = fixture.find((p) => p.id === "core")!;
+    const coreV2 = {
+      ...core,
+      revision: 2,
+      components: core.components!.map((c) => (c.id === CARD ? { ...c, enabledByDefault: false } : c)),
+    };
+    expect(genui.changeCatalog([{ op: "install", pack: coreV2 }])).toMatchObject({ ok: true, changed: true });
+    expect(genui.read().active.entries.get(STATUS)!.status).toBe("dependency-off");
+    expect(confirm(genui, { set: { [componentPath("core/view-05@1")]: false } })).toEqual({ ok: true, changed: true });
+  });
+
   it("commit an unrelated toggle while a theme publish has already broken a dependant", () => {
     const db = database();
     const { store, genui } = start(db);
