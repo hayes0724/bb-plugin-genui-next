@@ -1,7 +1,9 @@
 # Deterministic checks for every pull request and for main: a clean install
-# from the public lockfile with dependency install scripts off (npm run setup), the unit tests and the type check, on a pinned
-# Node 22 (see .nvmrc). Nothing here needs the bb CLI; the real plugin build
-# and live checks run on a BB host.
+# from the public lockfile with dependency install scripts off (npm run setup),
+# the unit tests, the type check, and the build scan of the real plugin build,
+# on a pinned Node 22 (see .nvmrc). The build uses the bb CLI from the public
+# bb-app package, pinned to the version the BB hosts run; live checks run on a
+# BB host.
 name: ci
 
 on:
@@ -48,3 +50,16 @@ jobs:
 
       - name: Type check
         run: npx tsc --noEmit
+
+      # The bb CLI builds the plugin (`bb plugin build .`) and fetches its build
+      # toolchain (esbuild, Tailwind) from the registry on first use. Both
+      # installs run with install scripts off. Keep BB_APP_VERSION on the BB
+      # hosts' version.
+      - name: Build scan
+        env:
+          BB_APP_VERSION: 0.51.0
+          npm_config_ignore_scripts: "true"
+        run: |
+          npm install --global --ignore-scripts "bb-app@${BB_APP_VERSION}"
+          bb --version
+          npm run build:scan

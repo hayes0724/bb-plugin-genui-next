@@ -706,7 +706,7 @@ counts every hook in a live BB.
 npm run setup                     # npm ci, then the one allowed install script (better-sqlite3)
 npm test                          # vitest: shell, migrations, settings contract, server, download, backdrop, overlay, editor
 npm run build                     # tsc --noEmit && bb plugin build .
-npm run build:scan                # build, then check dist/ for chunks, import() and telemetry markers
+npm run build:scan                # build, then check dist/ for chunks, import() and telemetry markers (CI runs it too)
 npm run contract                  # regenerate contract/ after changing a settings descriptor
 npm run fixture-assets            # regenerate the fixture themes' asset bytes
 bb plugin install path:. --yes    # register this directory in place
@@ -715,6 +715,12 @@ bb plugin dev                     # rebuild and reload on every save
 ```
 
 `dist/` is git-ignored; bb rebuilds it on install.
+
+`npm test` skips the build scan (`scripts/build-scan.test.ts`) because it reads
+a real build. CI's "Build scan" step installs the bb CLI from the public
+`bb-app` package, pinned to the BB hosts' version, with install scripts off,
+and runs `npm run build:scan`. On a BB host, run it through the host's load
+gate before merging.
 
 ### Installing dependencies
 
