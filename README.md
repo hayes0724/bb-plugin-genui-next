@@ -881,7 +881,7 @@ vitest.config.ts, vitest.limits.ts, vitest.setup.ts  test projects and their tim
 features/background/          the background feature (table above)
 features/chat/                the chat feature (table above)
 features/fonts/               the fonts feature (table above)
-features/shared/              server helpers more than one feature uses (the packaged-file reader)
+features/shared/              helpers more than one feature uses: the packaged-file reader (server), the synced-read hook (app)
 features/theme-sync/          theme sync: the service, the `theme` RPCs and CLI (section above)
 features/genui/               reserved for generative UI
 components/ui/, lib/          the vendored button, input, and checkbox the editor uses
