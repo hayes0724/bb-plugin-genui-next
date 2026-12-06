@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
+import { FAMILY_JSON, familySchema } from "../fonts/format";
+import { presetJsonSchema, presetValidator } from "./contract";
 import {
+  FAMILY_DEFAULT_TEXT,
   booleanLeaf,
   choiceLeaf,
   defineSettings,
+  familyLeaf,
   invalidTexts,
   invalidValues,
   leafValuesText,
@@ -166,5 +171,63 @@ describe("per-kind helpers", () => {
         expect(accepted, `${leaf.path} ${text}`).toBe(false);
       }
     }
+  });
+});
+
+describe("family leaves", () => {
+  const fonts = () =>
+    defineSettings({
+      owner: "type",
+      title: "Type",
+      editor: "type",
+      setCommand: (key, value) => ["type", "set", key, value],
+      leaves: {
+        mono: familyLeaf({ label: "Code font", surface: "code", default: null, name: { schema: familySchema, json: FAMILY_JSON } }),
+      },
+    });
+
+  it("holds a family name or null, by the feature's name rule", () => {
+    const leaf = fonts().leaves.mono;
+    for (const value of [null, "Inter", "JetBrains Mono"]) expect(leaf.schema.safeParse(value).success, String(value)).toBe(true);
+    for (const value of ["", "   ", 'A"B', 7, false, undefined]) expect(leaf.schema.safeParse(value).success, String(value)).toBe(false);
+    expect(fonts().defaults).toEqual({ mono: null });
+  });
+
+  it("reads the CLI text `default` as null and passes any other text to the schema", () => {
+    const group = fonts();
+    expect(group.parseText("mono", FAMILY_DEFAULT_TEXT)).toEqual({ ok: true, value: null });
+    expect(group.parseText("mono", "Fira Code")).toEqual({ ok: true, value: "Fira Code" });
+    expect(group.parseText("mono", "")).toEqual({ ok: true, value: "" });
+  });
+
+  it("lists values and texts its schema refuses, and says what it takes", () => {
+    const group = fonts();
+    const leaf = group.leaves.mono;
+    for (const value of invalidValues(leaf)) expect(leaf.schema.safeParse(value).success, JSON.stringify(value)).toBe(false);
+    for (const text of invalidTexts(leaf)) {
+      const parsed = group.parseText("mono", text);
+      expect(parsed.ok && leaf.schema.safeParse(parsed.value).success, text).toBe(false);
+    }
+    expect(leafValuesText(leaf)).toBe("family name, or null for BB's stack");
+  });
+
+  it("refuses a default the name rule refuses", () => {
+    expect(() =>
+      defineSettings({
+        owner: "type",
+        title: "Type",
+        editor: "type",
+        setCommand: (key, value) => ["type", "set", key, value],
+        leaves: { mono: familyLeaf({ label: "Code font", surface: "code", default: "A;B", name: { schema: familySchema, json: FAMILY_JSON } }) },
+      }),
+    ).toThrow(/default "A;B" is not allowed/);
+  });
+
+  it("writes the same rule into the author JSON Schema", () => {
+    const schema = z.fromJSONSchema(presetJsonSchema([fonts()]) as never);
+    const preset = (mono: unknown) => ({ version: 2, themeId: "paper", settings: { type: { mono } } });
+    for (const value of [null, "Inter"]) expect(schema.safeParse(preset(value)).success, String(value)).toBe(true);
+    for (const value of ["", 'A"B', 7]) expect(schema.safeParse(preset(value)).success, String(value)).toBe(false);
+    expect(presetValidator([fonts()]).safeParse(preset("Inter")).success).toBe(true);
   });
 });
