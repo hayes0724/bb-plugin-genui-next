@@ -111,6 +111,9 @@ function formatLeaf(leaf: LeafSpec): (value: unknown) => string {
     case "number":
       // A 0–1 range reads as a percentage, as the editors' sliders show it.
       return (value) => (typeof value === "number" && leaf.min >= 0 && leaf.max <= 1 ? `${Math.round(value * 100)}%` : formatGeneric(value));
+    case "family":
+      // Null is BB's own stack.
+      return (value) => (value === null || value === undefined ? "BB default" : formatGeneric(value));
   }
 }
 
@@ -129,6 +132,15 @@ function formatMedia(value: unknown): string {
     for (const field of [source.url, source.file]) if (typeof field === "string") return field;
   }
   return "Theme media";
+}
+
+/** The font families a theme declares (features/fonts/paths.ts). */
+const FONT_LIBRARY_PATH = "fonts.library";
+
+/** A theme's font declaration, summarised: how many families it names. */
+function formatFontLibrary(value: unknown): string {
+  if (!Array.isArray(value) || value.length === 0) return "None";
+  return value.length === 1 ? "1 family" : `${value.length} families`;
 }
 
 const groups = new Map<string, GroupInfo>();
@@ -157,6 +169,17 @@ const families: Array<{ prefix: string; owner: string; title: string; kind: Path
         kind: "themed",
         order: order++,
         format: formatMedia,
+        fallback: { value: null },
+      });
+    }
+    if (group.owner === "fonts") {
+      fixed.set(FONT_LIBRARY_PATH, {
+        owner: "fonts",
+        label: "Theme fonts",
+        editor: group.editor,
+        kind: "themed",
+        order: order++,
+        format: formatFontLibrary,
         fallback: { value: null },
       });
     }

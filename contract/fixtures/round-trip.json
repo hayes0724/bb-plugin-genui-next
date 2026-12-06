@@ -28,6 +28,12 @@
       "shimmer": false,
       "unreadMarker": false
     },
+    "fonts": {
+      "enabled": false,
+      "sans": "Georgia",
+      "mono": "Courier New",
+      "terminal": "Iosevka Term"
+    },
     "genui": {
       "libraries": [
         "core",

@@ -988,6 +988,201 @@
     }
   },
   {
+    "path": "fonts.enabled",
+    "value": "true",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "fonts": {
+          "enabled": "true"
+        }
+      }
+    }
+  },
+  {
+    "path": "fonts.enabled",
+    "value": 1,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "fonts": {
+          "enabled": 1
+        }
+      }
+    }
+  },
+  {
+    "path": "fonts.enabled",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "fonts": {
+          "enabled": null
+        }
+      }
+    }
+  },
+  {
+    "path": "fonts.sans",
+    "value": "",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "fonts": {
+          "sans": ""
+        }
+      }
+    }
+  },
+  {
+    "path": "fonts.sans",
+    "value": "A\"B",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "fonts": {
+          "sans": "A\"B"
+        }
+      }
+    }
+  },
+  {
+    "path": "fonts.sans",
+    "value": 7,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "fonts": {
+          "sans": 7
+        }
+      }
+    }
+  },
+  {
+    "path": "fonts.sans",
+    "value": false,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "fonts": {
+          "sans": false
+        }
+      }
+    }
+  },
+  {
+    "path": "fonts.mono",
+    "value": "",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "fonts": {
+          "mono": ""
+        }
+      }
+    }
+  },
+  {
+    "path": "fonts.mono",
+    "value": "A\"B",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "fonts": {
+          "mono": "A\"B"
+        }
+      }
+    }
+  },
+  {
+    "path": "fonts.mono",
+    "value": 7,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "fonts": {
+          "mono": 7
+        }
+      }
+    }
+  },
+  {
+    "path": "fonts.mono",
+    "value": false,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "fonts": {
+          "mono": false
+        }
+      }
+    }
+  },
+  {
+    "path": "fonts.terminal",
+    "value": "",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "fonts": {
+          "terminal": ""
+        }
+      }
+    }
+  },
+  {
+    "path": "fonts.terminal",
+    "value": "A\"B",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "fonts": {
+          "terminal": "A\"B"
+        }
+      }
+    }
+  },
+  {
+    "path": "fonts.terminal",
+    "value": 7,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "fonts": {
+          "terminal": 7
+        }
+      }
+    }
+  },
+  {
+    "path": "fonts.terminal",
+    "value": false,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "fonts": {
+          "terminal": false
+        }
+      }
+    }
+  },
+  {
     "path": "genui.libraries",
     "value": [
       "core",

@@ -1,0 +1,511 @@
+// The Fonts settings view (design §6): the overlay's switch, one picker per
+// role with its status and a Reset, a sample per role, and the font library.
+// It follows the editor convention in features/contract/round-trip.ts
+// (`data-gnx-leaf`, `data-gnx-leaf-hint`): a role is a combobox named by its
+// label whose text is the family, empty for BB's, committed on blur or Enter.
+//
+// Every settings write is checked against the revision on screen. A setting
+// changed elsewhere since answers with the conflict and the current values;
+// the view shows them and offers Keep current or Apply mine, which sends the
+// same change again against the revision now on screen. Reset is a checked
+// `theme.inherit` of the role's path, the same as the CLI's `theme inherit`.
+// Answers and re-reads are shown in commit order (background/order.ts).
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
+import { Button } from "../../components/ui/button";
+import { Checkbox } from "../../components/ui/checkbox";
+import { Input } from "../../components/ui/input";
+import type { Conflict } from "../appearance/model";
+import { createSnapshotOrder } from "../background/order";
+import type { FamilyLeafSpec, Leaf } from "../contract/descriptor";
+import type { rpcContract as themeRpcContract } from "../theme-sync/server";
+import { FONT_STYLES, familyError } from "./format";
+import {
+  FONTS_CHANGED_CHANNEL,
+  FONT_ROLES,
+  ROLE_TOKENS,
+  fontsSettings,
+  type FontRole,
+  type FontsSettings,
+  type FontsSnapshot,
+  type LibraryFace,
+  type RoleResolution,
+} from "./model";
+import { familyPresent } from "./presence";
+import type { rpcContract } from "./server";
+
+type Patch = Partial<FontsSettings>;
+
+/** One line per role in the samples. */
+const SAMPLES: Readonly<Record<FontRole, string>> = {
+  sans: "The quick brown fox jumps over the lazy dog.",
+  mono: "const glyphs = [0, O, 1, l, I] // {} => !==",
+  terminal: "$ ls -la ~/projects  ─│┌┐└┘  ✓ ✗ ▶",
+};
+
+const messageOf = (cause: unknown, fallback: string) => (cause instanceof Error && cause.message !== "" ? cause.message : fallback);
+
+/** A face set's load state, from the page's FontFace objects; null where the page cannot tell. */
+function faceState(alias: string): "loaded" | "loading" | "error" | "unloaded" | null {
+  const fonts = typeof document === "undefined" ? undefined : (document as { fonts?: FontFaceSet }).fonts;
+  if (fonts === undefined || typeof fonts.forEach !== "function") return null;
+  const states: FontFaceLoadStatus[] = [];
+  fonts.forEach((face) => {
+    if (face.family.replace(/^"|"$/g, "") === alias) states.push(face.status);
+  });
+  if (states.length === 0) return "unloaded";
+  if (states.includes("loaded")) return "loaded";
+  if (states.includes("loading")) return "loading";
+  if (states.every((state) => state === "error")) return "error";
+  return "unloaded";
+}
+
+/** What a role shows now: its file, a device font, or BB's. */
+function roleStatus(resolution: RoleResolution, enabled: boolean): string {
+  if (resolution.kind === "bb") return "BB default";
+  if (!enabled) return "Off: BB default shows";
+  if (resolution.kind === "system") {
+    const present = familyPresent(resolution.family);
+    if (present === false) return "Not on this device, using BB default";
+    return "System font";
+  }
+  switch (faceState(resolution.alias)) {
+    case "loaded":
+      return "Loaded file";
+    case "loading":
+      return "Loading file…";
+    case "error":
+      return "File did not load, using BB default";
+    default:
+      return "Library file";
+  }
+}
+
+/** Re-renders when the page loads or fails a font, so each role's status follows. */
+function useFontLoads(): void {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const fonts = (document as { fonts?: FontFaceSet }).fonts;
+    if (fonts === undefined || typeof fonts.addEventListener !== "function") return;
+    const bump = () => setTick((tick) => tick + 1);
+    fonts.addEventListener("loadingdone", bump);
+    fonts.addEventListener("loadingerror", bump);
+    return () => {
+      fonts.removeEventListener("loadingdone", bump);
+      fonts.removeEventListener("loadingerror", bump);
+    };
+  }, []);
+}
+
+function RoleField({
+  leaf,
+  value,
+  canReset,
+  status,
+  families,
+  onCommit,
+  onReset,
+}: {
+  leaf: Leaf & FamilyLeafSpec;
+  value: string | null;
+  /** The person set this role, so inheriting it changes something. */
+  canReset: boolean;
+  status: string;
+  families: readonly string[];
+  onCommit: (value: string | null) => void;
+  onReset: () => void;
+}) {
+  const id = `gnx-fonts-${leaf.key}`;
+  const hintId = useId();
+  const statusId = useId();
+  const listId = useId();
+  const [draft, setDraft] = useState(value ?? "");
+  const [problem, setProblem] = useState<string | null>(null);
+  const editing = useRef(false);
+
+  // A new value from elsewhere replaces the text unless the person is typing.
+  useEffect(() => {
+    if (!editing.current) setDraft(value ?? "");
+  }, [value]);
+
+  const commit = () => {
+    editing.current = false;
+    const text = draft.trim();
+    const next = text === "" ? null : text;
+    if (next === value) {
+      setDraft(value ?? "");
+      setProblem(null);
+      return;
+    }
+    const error = next === null ? null : familyError(next);
+    setProblem(error);
+    if (error === null) onCommit(next);
+  };
+
+  return (
+    <div data-gnx-leaf={leaf.path} className="flex flex-col gap-1 py-2">
+      <div className="flex items-center justify-between gap-2">
+        <label htmlFor={id} className="text-sm font-medium text-foreground">
+          {leaf.label}
+        </label>
+        {canReset ? (
+          <Button type="button" variant="ghost" size="sm" aria-label={`Reset ${leaf.label}`} onClick={onReset}>
+            Reset
+          </Button>
+        ) : null}
+      </div>
+      <Input
+        id={id}
+        list={listId}
+        value={draft}
+        placeholder="BB default"
+        spellCheck={false}
+        aria-describedby={[leaf.hint === undefined ? null : hintId, statusId].filter((part) => part !== null).join(" ")}
+        aria-invalid={problem === null ? undefined : true}
+        onChange={(event) => {
+          editing.current = true;
+          setDraft(event.target.value);
+        }}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            commit();
+          } else if (event.key === "Escape") {
+            editing.current = false;
+            setDraft(value ?? "");
+            setProblem(null);
+          }
+        }}
+        className="h-8 text-sm"
+      />
+      <datalist id={listId}>
+        {families.map((family) => (
+          <option key={family} value={family} />
+        ))}
+      </datalist>
+      {leaf.hint === undefined ? null : (
+        <span id={hintId} data-gnx-leaf-hint="" className="text-xs text-muted-foreground">
+          {leaf.hint}
+        </span>
+      )}
+      <span id={statusId} aria-live="polite" className="text-xs text-muted-foreground">
+        {status}
+      </span>
+      {problem === null ? null : (
+        <span role="alert" className="text-xs text-destructive">
+          {problem}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function Samples() {
+  return (
+    <section aria-label="Samples" className="flex flex-col gap-2 rounded-md border border-border p-3">
+      {FONT_ROLES.map((role) => (
+        <div key={role} className="flex flex-col gap-0.5">
+          <span className="text-xs text-muted-foreground">{fontsSettings.leaves[role].label}</span>
+          <span data-gnx-font-sample={role} style={{ fontFamily: `var(${ROLE_TOKENS[role]})` }} className="text-sm text-foreground">
+            {SAMPLES[role]}
+          </span>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+const faceLabel = (face: LibraryFace) => `${face.family} ${face.weight} ${face.style}`;
+
+function LibraryList({ library, onRemove }: { library: readonly LibraryFace[]; onRemove: (face: LibraryFace) => void }) {
+  if (library.length === 0) return <p className="text-sm text-muted-foreground">No fonts yet. Add one by URL below.</p>;
+  return (
+    <ul aria-label="Font library" className="flex flex-col divide-y divide-border">
+      {library.map((face) => (
+        <li key={face.id} className="flex items-center justify-between gap-2 py-1.5">
+          <span className="flex flex-col">
+            <span className="text-sm text-foreground">{face.family}</span>
+            <span className="text-xs text-muted-foreground">
+              {`${face.weight} ${face.style} · ${face.format.toUpperCase()} · ${Math.ceil(face.size / 1024)} KB · ${face.origin === null ? "Yours" : "From the theme"}`}
+            </span>
+          </span>
+          <Button type="button" variant="outline" size="sm" aria-label={`Remove ${faceLabel(face)}`} onClick={() => onRemove(face)}>
+            Remove
+          </Button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function AddFont({ onAdd }: { onAdd: (input: { url: string; family: string; weight: string; style: string }) => Promise<string | null> }) {
+  const [url, setUrl] = useState("");
+  const [family, setFamily] = useState("");
+  const [weight, setWeight] = useState("400");
+  const [style, setStyle] = useState<string>("normal");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ kind: "error" | "status"; text: string } | null>(null);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    const problem = familyError(family);
+    if (problem !== null) {
+      setMessage({ kind: "error", text: problem });
+      return;
+    }
+    setBusy(true);
+    setMessage(null);
+    const error = await onAdd({ url: url.trim(), family: family.trim(), weight: weight.trim(), style });
+    setBusy(false);
+    if (error === null) {
+      setUrl("");
+      setMessage({ kind: "status", text: `Added ${family.trim()}.` });
+    } else {
+      setMessage({ kind: "error", text: error });
+    }
+  };
+
+  return (
+    <form aria-label="Add a font" onSubmit={submit} className="flex flex-col gap-2">
+      <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+        Font file URL (WOFF2, WOFF, TTF or OTF)
+        <Input type="url" required value={url} onChange={(event) => setUrl(event.target.value)} className="h-8 text-sm" />
+      </label>
+      <div className="flex flex-wrap gap-2">
+        <label className="flex min-w-40 flex-1 flex-col gap-1 text-xs text-muted-foreground">
+          Family
+          <Input required value={family} onChange={(event) => setFamily(event.target.value)} className="h-8 text-sm" />
+        </label>
+        <label className="flex w-28 flex-col gap-1 text-xs text-muted-foreground">
+          Weight
+          <Input value={weight} onChange={(event) => setWeight(event.target.value)} placeholder="400 or 100 900" className="h-8 text-sm" />
+        </label>
+        <label className="flex w-28 flex-col gap-1 text-xs text-muted-foreground">
+          Style
+          <select
+            value={style}
+            onChange={(event) => setStyle(event.target.value)}
+            className="h-8 rounded-md border border-input bg-transparent px-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            {FONT_STYLES.map((entry) => (
+              <option key={entry} value={entry}>
+                {entry}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <div className="flex items-center gap-2">
+        <Button type="submit" size="sm" disabled={busy}>
+          {busy ? "Adding…" : "Add font"}
+        </Button>
+        {message === null ? null : (
+          <span role={message.kind === "error" ? "alert" : "status"} className={message.kind === "error" ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+            {message.text}
+          </span>
+        )}
+      </div>
+    </form>
+  );
+}
+
+type Notice =
+  | { kind: "conflict"; text: string; retry: () => void }
+  | { kind: "error"; text: string };
+
+export function FontsEditor() {
+  const rpc = useRpc<typeof rpcContract>();
+  const themeRpc = useRpc<typeof themeRpcContract>();
+  const [snapshot, setSnapshot] = useState<FontsSnapshot | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const orderRef = useRef(createSnapshotOrder());
+  const shownRef = useRef<FontsSnapshot | null>(null);
+  const connection = useRealtimeConnectionState();
+  const hasConnected = useRef(false);
+  const live = useRef(true);
+  useFontLoads();
+
+  const show = useCallback((next: FontsSnapshot) => {
+    shownRef.current = next;
+    setSnapshot(next);
+    setLoadError(null);
+  }, []);
+
+  const read = useCallback(() => {
+    const ticket = orderRef.current.send();
+    rpc.call("fonts.get", null).then(
+      (answer) => {
+        if (live.current && ticket.admit(answer)) show(answer);
+      },
+      (cause: unknown) => {
+        if (live.current && ticket.current()) setLoadError(messageOf(cause, "Could not read the font settings."));
+      },
+    );
+  }, [rpc, show]);
+
+  useEffect(() => {
+    live.current = true;
+    read();
+    return () => {
+      live.current = false;
+    };
+  }, [read]);
+
+  useRealtime(FONTS_CHANGED_CHANNEL, (signal) => {
+    if (orderRef.current.isNew(signal)) read();
+  });
+
+  // Plugin signals are not replayed, so a reconnect reads again.
+  useEffect(() => {
+    if (connection !== "connected") return;
+    if (hasConnected.current) read();
+    hasConnected.current = true;
+  }, [connection, read]);
+
+  const basis = () => {
+    const shown = shownRef.current;
+    return shown === null ? undefined : { epoch: shown.epoch, revision: shown.revision };
+  };
+
+  const conflictText = (conflict: Conflict) =>
+    conflict.reason === "leaf"
+      ? `Changed elsewhere since you opened this: ${conflict.conflicts.map((entry) => entry.path).join(", ")}.`
+      : "The theme changed since you opened this.";
+
+  /** A checked settings write; a conflict shows the current values and offers to send it again. */
+  const write = (patch: Patch) => {
+    const ticket = orderRef.current.send();
+    setNotice(null);
+    rpc.call("fonts.updateSettings", { ...patch, ...(basis() === undefined ? {} : { expected: basis() }) }).then(
+      (reply) => {
+        if (!live.current) return;
+        const { conflict, ...answer } = reply;
+        if (ticket.admit(answer)) show(answer);
+        if (conflict !== undefined) setNotice({ kind: "conflict", text: conflictText(conflict), retry: () => write(patch) });
+      },
+      (cause: unknown) => {
+        if (live.current) setNotice({ kind: "error", text: messageOf(cause, "Could not save the font settings.") });
+      },
+    );
+  };
+
+  /** A checked inherit of one role's path: the layer below shows again. */
+  const reset = (role: FontRole) => {
+    setNotice(null);
+    const expected = basis();
+    themeRpc.call("theme.inherit", { paths: [`fonts.${role}`], ...(expected === undefined ? {} : { expected }) }).then(
+      (reply) => {
+        if (!live.current) return;
+        read();
+        if (reply.conflict !== undefined) setNotice({ kind: "conflict", text: conflictText(reply.conflict), retry: () => reset(role) });
+      },
+      (cause: unknown) => {
+        if (live.current) setNotice({ kind: "error", text: messageOf(cause, "Could not reset the font.") });
+      },
+    );
+  };
+
+  const remove = (face: LibraryFace) => {
+    const ticket = orderRef.current.send();
+    setNotice(null);
+    rpc.call("fonts.remove", { id: face.id }).then(
+      (answer) => {
+        if (live.current && ticket.admit(answer)) show(answer);
+      },
+      (cause: unknown) => {
+        if (live.current) setNotice({ kind: "error", text: messageOf(cause, `Could not remove ${faceLabel(face)}.`) });
+      },
+    );
+  };
+
+  const add = async (input: { url: string; family: string; weight: string; style: string }): Promise<string | null> => {
+    const ticket = orderRef.current.send();
+    try {
+      const { outcome, face, ...answer } = await rpc.call("fonts.addFromUrl", input);
+      if (live.current && ticket.admit(answer)) show(answer);
+      return outcome === "exists" ? `${faceLabel(face)} is already in the library.` : null;
+    } catch (cause) {
+      return messageOf(cause, "Could not add the font.");
+    }
+  };
+
+  if (snapshot === null) {
+    return loadError === null ? (
+      <p className="text-sm text-muted-foreground">Loading…</p>
+    ) : (
+      <p role="alert" className="text-sm text-destructive">
+        {loadError}
+      </p>
+    );
+  }
+
+  const families = [...new Set(snapshot.library.map((face) => face.family))].sort((a, b) => a.localeCompare(b));
+  const enabledLeaf = fontsSettings.leaves.enabled;
+  const enabledId = "gnx-fonts-enabled";
+  return (
+    <div className="flex flex-col gap-4">
+      <div data-gnx-leaf={enabledLeaf.path} className="flex items-start gap-3 py-2">
+        <Checkbox
+          id={enabledId}
+          checked={snapshot.settings.enabled}
+          onCheckedChange={(next) => write({ enabled: next === true })}
+          aria-describedby={`${enabledId}-hint`}
+          className="mt-0.5"
+        />
+        <label htmlFor={enabledId} className="flex cursor-pointer flex-col gap-0.5">
+          <span className="text-sm font-medium text-foreground">{enabledLeaf.label}</span>
+          {enabledLeaf.hint === undefined ? null : (
+            <span id={`${enabledId}-hint`} data-gnx-leaf-hint="" className="text-xs text-muted-foreground">
+              {enabledLeaf.hint}
+            </span>
+          )}
+        </label>
+      </div>
+
+      <div className="flex flex-col">
+        {FONT_ROLES.map((role) => {
+          const leaf = fontsSettings.leaves[role] as Leaf & FamilyLeafSpec;
+          const source = snapshot.sources[role];
+          return (
+            <RoleField
+              key={role}
+              leaf={leaf}
+              value={snapshot.settings[role]}
+              canReset={source === "edit" || source === "base"}
+              status={roleStatus(snapshot.roles[role], snapshot.settings.enabled)}
+              families={families}
+              onCommit={(value) => write({ [role]: value })}
+              onReset={() => reset(role)}
+            />
+          );
+        })}
+      </div>
+
+      {notice === null ? null : notice.kind === "conflict" ? (
+        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-md border border-border p-2 text-sm text-foreground">
+          <span>{notice.text}</span>
+          <Button variant="outline" size="sm" onClick={() => setNotice(null)}>
+            Keep current
+          </Button>
+          <Button variant="outline" size="sm" onClick={notice.retry}>
+            Apply mine
+          </Button>
+        </div>
+      ) : (
+        <p role="alert" className="text-sm text-destructive">
+          {notice.text}
+        </p>
+      )}
+
+      <Samples />
+
+      <section aria-label="Library" className="flex flex-col gap-3">
+        <h3 className="text-sm font-medium text-foreground">Library</h3>
+        <LibraryList library={snapshot.library} onRemove={remove} />
+        <AddFont onAdd={add} />
+      </section>
+    </div>
+  );
+}

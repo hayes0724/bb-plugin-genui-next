@@ -216,6 +216,67 @@
                     }
                   }
                 },
+                "fonts": {
+                  "type": "object",
+                  "title": "Fonts",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "title": "Use these fonts",
+                      "description": "Turns the three fonts below on or off at once. Off, BB's own fonts show.",
+                      "default": true
+                    },
+                    "sans": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 120,
+                          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\"\\\\;{}<>]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\"\\\\;{}<>][^\\u0000-\\u001f\\u007f-\\u009f\"\\\\;{}<>]*$"
+                        }
+                      ],
+                      "title": "Interface font",
+                      "description": "BB's interface and prose. Empty uses BB's default.",
+                      "default": null
+                    },
+                    "mono": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 120,
+                          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\"\\\\;{}<>]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\"\\\\;{}<>][^\\u0000-\\u001f\\u007f-\\u009f\"\\\\;{}<>]*$"
+                        }
+                      ],
+                      "title": "Code font",
+                      "description": "Code blocks and inline code. Empty uses BB's default.",
+                      "default": null
+                    },
+                    "terminal": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 120,
+                          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\"\\\\;{}<>]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\"\\\\;{}<>][^\\u0000-\\u001f\\u007f-\\u009f\"\\\\;{}<>]*$"
+                        }
+                      ],
+                      "title": "Terminal font",
+                      "description": "The terminal. Empty uses BB's default.",
+                      "default": null
+                    }
+                  }
+                },
                 "genui": {
                   "type": "object",
                   "title": "Generative UI",
