@@ -217,6 +217,8 @@ describe("transitions (T1–T9)", () => {
 
   // The font half of T3 needs a font role, which arrives with fonts (S07).
   it.todo("T3 (fonts): a font role requesting a system family the device lacks folds that family, not the device's fallback");
+  // Retry's refetch "failed" and "all" are the same while the clip is the only asset slot.
+  it.todo("Retry with a second asset slot (fonts): only the failed asset is read again; the other answers from its memo");
 
   it("T4: inherit under A deletes the edit (preset shows); under plain the base leaf (default shows); a personal path the choice (the suggestion shows)", async () => {
     const s = await scene();

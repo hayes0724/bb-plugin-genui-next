@@ -125,11 +125,17 @@ export function createThemeSync(deps: SyncDeps) {
     let pollTimer: unknown = null;
     let retryTimer: unknown = null;
     /**
-     * Consecutive retryable failures of one target. Kept apart from the pending
-     * retry, which a retry wake clears before it observes (idle clause 1 would
-     * otherwise find it waiting); reset by a success, a new target or a request.
+     * Consecutive retryable failures of one target (its identity and supplier
+     * fingerprint). Kept apart from the pending retry, which a retry wake
+     * clears before it observes (idle clause 1 would otherwise find it
+     * waiting). Reset by a request and by a run for any other target (§7):
+     * startRun is the one place a run begins, so every path that changes the
+     * target passes it. A success needs no reset of its own: the same target
+     * with the same fingerprint runs again only on a request. A new session
+     * starts with none.
      */
-    let backoff: { identity: string; attempt: number } | null = null;
+    let backoff: { identity: string; fingerprint: string | null; attempt: number } | null = null;
+    const counting = (target: Target) => backoff !== null && backoff.identity === target.identity && backoff.fingerprint === target.fingerprint;
     const unsubscribes: Array<() => void> = [];
     const state: Omit<SyncState, "phase"> = { observed: null, last: null, hold: null, waitingSupplier: null, retry: null, lastError: null };
     /** The last {seq, epoch} this session signalled, the start signal included. */
@@ -211,8 +217,8 @@ export function createThemeSync(deps: SyncDeps) {
     }
 
     function scheduleRetry(target: Target, reason: string): void {
-      const attempt = backoff !== null && backoff.identity === target.identity ? backoff.attempt + 1 : 1;
-      backoff = { identity: target.identity, attempt };
+      const attempt = counting(target) ? backoff!.attempt + 1 : 1;
+      backoff = { identity: target.identity, fingerprint: target.fingerprint, attempt };
       if (retryTimer !== null) timers.clearTimeout(retryTimer);
       const delay = backoffFor(attempt);
       state.retry = { identity: target.identity, fingerprint: target.fingerprint, at: now() + delay, attempt, reason };
@@ -249,7 +255,6 @@ export function createThemeSync(deps: SyncDeps) {
       state.last = { identity: target.identity, fingerprint: target.fingerprint, outcome: outcome.kind, retryable: false };
       state.lastError = null;
       clearRetry();
-      backoff = null;
     }
 
     function startRun(target: Target, obs: Observation, intent: Intent): Running {
@@ -260,6 +265,7 @@ export function createThemeSync(deps: SyncDeps) {
       stopSignal.addEventListener("abort", onStop, { once: true });
       state.waitingSupplier = null;
       if (state.retry !== null && state.retry.identity !== target.identity) clearRetry();
+      if (!counting(target)) backoff = null;
       const run: Running = {
         target,
         generation,
