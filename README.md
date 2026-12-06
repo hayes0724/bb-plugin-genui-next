@@ -164,9 +164,9 @@ registers. `bb.storage.migrate` records applied statements by index in one table
 per plugin, so features cannot keep lists of their own: two lists would both
 start at index 0. Append only; never edit, reorder, merge, or drop a statement.
 Today the background owns indexes 0–5, the appearance store owns indexes
-6–8 and genui owns indexes 9–9; the next free index is 10. The index map at the top of
-`features/migrations.ts` records the same, and a test keeps both in step with
-the list. A feature never calls `bb.storage.migrate` itself.
+6–8 and genui owns index 9; the next free index is 10. The index map at the
+top of `features/migrations.ts` and each feature's section header in the list
+record the same, and a test keeps all three in step with the list. A feature never calls `bb.storage.migrate` itself.
 
 BB stores a hash of each statement's exact text and refuses to load the plugin
 when a recorded statement changes, so even a whitespace edit to an old

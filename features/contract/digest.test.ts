@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { presetAssets, settingsGroups } from "../settings";
+import { presetContract } from "../settings";
 import type { Preset } from "./contract";
 import { assetIdentity, canonicalJson, presetDigest, type DigestInput } from "./digest";
 import { readPresetAnswer } from "./envelope";
 
-const contract = { groups: settingsGroups, assets: presetAssets };
+const contract = presetContract;
 const supplier = { pluginId: "theme-paper", version: "1.2.0" };
 const clipBytes = Buffer.from("clip bytes, first cut");
 const clip = { name: "Sea", file: "./assets/sea.mp4" };

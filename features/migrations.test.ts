@@ -106,10 +106,16 @@ describe("features/migrations.ts", () => {
     expect(next, "the map covers every migration").toBe(MIGRATIONS.length);
     expect(map).toContain(`next free index: ${MIGRATIONS.length}`);
 
+    // Each feature's section header in the list names the same range.
+    const span = (from: number, to: number) => (from === to ? `${from}` : `${from}–${to}`);
+    const headers = [...source.matchAll(/^\s*\/\/ ---- (\w+) \(([^)]*)\)/gm)].map((match) => [match[1], match[2]]);
+    expect(headers, "section headers").toEqual(ranges.map(({ from, to, feature }) => [feature, span(from, to)]));
+
     const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8").replace(/\s+/g, " ");
     for (const { from, to, feature } of ranges) {
-      const recorded = new RegExp(`${feature}[^.]*indexes ${from}–${to}`).test(readme);
-      expect(recorded, `README records ${feature} at indexes ${from}–${to}`).toBe(true);
+      const words = from === to ? `index ${from}` : `indexes ${from}–${to}`;
+      const recorded = new RegExp(`${feature}[^.]*\\b${words}\\b`).test(readme);
+      expect(recorded, `README records ${feature} at ${words}`).toBe(true);
     }
     expect(readme.includes(`next free index is ${MIGRATIONS.length}`), `README: next free index is ${MIGRATIONS.length}`).toBe(true);
   });

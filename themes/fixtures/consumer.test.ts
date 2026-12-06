@@ -18,13 +18,13 @@ import { sniffMedia } from "../../features/background/media";
 import { MAX_MEDIA_BYTES } from "../../features/background/model";
 import { assetIdentity, presetDigest } from "../../features/contract/digest";
 import { presetAnswerSchema, readPresetCall, type PresetReading } from "../../features/contract/envelope";
-import { presetAssets, settingsGroups } from "../../features/settings";
+import { presetAssets, presetContract } from "../../features/settings";
 import { manifestThemeIds } from "../shared/preset-server";
 import dawnServer from "./theme-fixture-dawn/server";
 import duskServer from "./theme-fixture-dusk/server";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const contract = { groups: settingsGroups, assets: presetAssets };
+const contract = presetContract;
 /** Licences a fixture asset may carry: redistributable without conditions a test fixture cannot meet. */
 const LICENCES = new Set(["CC0-1.0", "OFL-1.1", "MIT"]);
 /** BB reads at most this much of a palette's CSS. */

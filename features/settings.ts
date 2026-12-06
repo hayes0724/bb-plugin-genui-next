@@ -14,7 +14,11 @@
 // yet, including families of one path per ID. The appearance store registers
 // the same paths (features/appearance/paths.ts), so the store and the preset
 // contract resolve every path through one lookup.
+//
+// presetContract bundles the three. Every reader of a preset (the envelope
+// reader, the digest) takes it whole, so none can leave the sections out.
 import type { PresetAsset, PresetSection } from "./contract/contract";
+import type { PresetContract } from "./contract/envelope";
 import type { AnySettingsGroup } from "./contract/descriptor";
 import { backgroundSettings } from "./background/model";
 import { backgroundClip } from "./background/preset";
@@ -25,3 +29,5 @@ export const settingsGroups: readonly AnySettingsGroup[] = [backgroundSettings];
 export const presetAssets: readonly PresetAsset[] = [backgroundClip];
 
 export const presetSections: readonly PresetSection[] = [genuiSection];
+
+export const presetContract: PresetContract = { groups: settingsGroups, assets: presetAssets, sections: presetSections };

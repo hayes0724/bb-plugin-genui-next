@@ -4,7 +4,7 @@ import { backgroundCopy } from "../background/legacy-copy";
 import { appearancePaths } from "../appearance/paths";
 import { createAppearanceStore } from "../appearance/store";
 import { MIGRATIONS } from "../migrations";
-import type { CatalogEnvironment } from "./catalog";
+import { applyCatalogChanges, type CatalogEnvironment } from "./catalog";
 import { createCatalogTable, engineRecord } from "./persist";
 import { envFor, threePackFixture } from "./test-fixtures";
 
@@ -42,6 +42,26 @@ describe("the catalog table", () => {
     expect(snapshot.revision).toBe(1);
     expect(snapshot.contracts.size).toBe(100);
     expect(table.snapshot(db, 1)).toBe(snapshot);
+  });
+
+  it("keeps each database's revisions apart when one table serves several, as the server's shared table does across reloads", () => {
+    const table = createCatalogTable({ env, builtins: fixture });
+    const first = database();
+    const second = database();
+    table.prepare(first);
+    table.prepare(second);
+    const without = (db: Database.Database, packId: string) => {
+      const result = applyCatalogChanges(table.snapshot(db, 1), [{ op: "remove", packId }], { expectedRevision: 1, env });
+      if (!result.ok) throw new Error(JSON.stringify(result.issues));
+      table.insert(db, result.snapshot);
+    };
+    without(first, "custom");
+    without(second, "reports");
+    expect([...table.snapshot(first, 2).packs.keys()].sort()).toEqual(["core", "reports"]);
+    expect([...table.snapshot(second, 2).packs.keys()].sort()).toEqual(["core", "custom"]);
+    // A fresh table reads the same rows: the cache never answers for another database.
+    const fresh = createCatalogTable({ env, builtins: fixture });
+    expect([...fresh.snapshot(first, 2).packs.keys()].sort()).toEqual(["core", "reports"]);
   });
 
   it("starts empty with no built-in packs", () => {

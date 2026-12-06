@@ -38,11 +38,16 @@ import {
 } from "./contract";
 import type { AnySettingsGroup } from "./descriptor";
 
-/** The settings groups, sections and asset declarations a reader checks a preset against. */
+/**
+ * The settings groups, sections and asset declarations a reader checks a
+ * preset against. The engine's is `presetContract` in features/settings.ts.
+ * Sections are required: a reader without them would report a theme's
+ * section settings (generative UI) as unsupported.
+ */
 export interface PresetContract {
   groups: readonly AnySettingsGroup[];
   assets: readonly PresetAsset[];
-  sections?: readonly PresetSection[];
+  sections: readonly PresetSection[];
 }
 
 const LEGACY_VERSION = 1;
@@ -307,7 +312,7 @@ function readPreset(
   const values: Record<string, unknown> = {};
   const assets: Record<string, unknown> = {};
   const unsupported: string[] = [];
-  const sections = contract.sections ?? [];
+  const sections = contract.sections;
   const lookup = registryLookup(contract.groups, sections);
   const trees = new Map(ownerTrees(contract.groups, sections).map(({ owner, tree }) => [owner, tree]));
   const declared = new Map(contract.assets.map((asset) => [asset.key, asset]));

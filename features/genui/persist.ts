@@ -35,7 +35,11 @@ export function engineRecord(env: CatalogEnvironment): EngineRecord {
 }
 
 export interface CatalogTable extends CatalogLink {
-  /** The snapshot of one catalog revision under the running engine; cached, since rows never change. */
+  /**
+   * The snapshot of one catalog revision under the running engine. Cached per
+   * database handle, since rows never change: one table outlives a reload,
+   * which opens a new handle, and may serve more than one database.
+   */
   snapshot(db: Database.Database, revision: number): CatalogSnapshot;
   /** Records `snapshot` as the next catalog revision; it must be built on the head. */
   insert(db: Database.Database, snapshot: CatalogSnapshot): void;
@@ -50,7 +54,12 @@ export interface CatalogTableOptions {
 
 export function createCatalogTable({ env, builtins, now = Date.now }: CatalogTableOptions): CatalogTable {
   const engine = JSON.stringify(engineRecord(env));
-  const cache = new Map<number, CatalogSnapshot>();
+  const caches = new WeakMap<Database.Database, Map<number, CatalogSnapshot>>();
+  const cacheOf = (db: Database.Database) => {
+    let cache = caches.get(db);
+    if (cache === undefined) caches.set(db, (cache = new Map()));
+    return cache;
+  };
 
   const headRow = (db: Database.Database) =>
     db.prepare("SELECT id, engine, state FROM genui_catalog_revision ORDER BY id DESC LIMIT 1").get() as
@@ -91,9 +100,11 @@ export function createCatalogTable({ env, builtins, now = Date.now }: CatalogTab
       db.prepare(
         "DELETE FROM genui_catalog_revision WHERE id < ? AND id < (SELECT max(id) FROM genui_catalog_revision)",
       ).run(oldest);
+      const cache = cacheOf(db);
       for (const id of cache.keys()) if (id < oldest) cache.delete(id);
     },
     snapshot(db, revision) {
+      const cache = cacheOf(db);
       const known = cache.get(revision);
       if (known !== undefined) return known;
       const row = db.prepare("SELECT state FROM genui_catalog_revision WHERE id = ?").get(revision) as
@@ -111,7 +122,7 @@ export function createCatalogTable({ env, builtins, now = Date.now }: CatalogTab
         throw new Error(`Catalog revision ${snapshot.revision} is not built on the head, ${head}.`);
       }
       write(db, snapshot.revision, snapshot.state);
-      cache.set(snapshot.revision, snapshot);
+      cacheOf(db).set(snapshot.revision, snapshot);
     },
   };
   return table;

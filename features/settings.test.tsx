@@ -34,7 +34,8 @@ import {
   writeLeafInEditor,
 } from "./contract/round-trip";
 import { describeReading, neutralize, readSurface, type SurfaceReading } from "./contract/surface";
-import { presetAssets, presetSections, settingsGroups } from "./settings";
+import { readPresetAnswer, type PresetContract } from "./contract/envelope";
+import { presetAssets, presetContract, presetSections, settingsGroups } from "./settings";
 import { settingsFixtures } from "./settings.fixtures";
 import { serverFeatures } from "./server";
 import { backgroundSettings } from "./background/model";
@@ -165,6 +166,19 @@ describe("the vendored contract under contract/", () => {
       expect(fromJson.safeParse(entry.preset).success, entry.path).toBe(false);
       expect(validator.safeParse(entry.preset).success, entry.path).toBe(false);
     }
+  });
+
+  it("gives every consumer one contract with its sections, so a theme's generative-UI settings are read, not unsupported", () => {
+    expect(presetContract).toEqual({ groups: settingsGroups, assets: presetAssets, sections: presetSections });
+    const roundTrip = JSON.parse(committedContract()["contract/fixtures/round-trip.json"]!);
+    const answer = { envelopeVersion: ENVELOPE_VERSION, themeId: roundTrip.themeId, status: "ok", preset: roundTrip };
+    const reading = readPresetAnswer(presetContract, roundTrip.themeId, answer);
+    expect(reading).toMatchObject({ status: "ok", unsupported: [] });
+    if (reading.status !== "ok") throw new Error(reading.status);
+    expect(Object.keys(reading.values).filter((path) => path.startsWith("genui."))).not.toEqual([]);
+    // @ts-expect-error A contract without its sections would read a theme's generative-UI settings as unsupported.
+    const partial: PresetContract = { groups: settingsGroups, assets: presetAssets };
+    expect(partial).not.toHaveProperty("sections");
   });
 });
 
