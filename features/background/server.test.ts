@@ -1242,6 +1242,8 @@ describe("content hashes filled after start", () => {
         const watched = done.finally(() => {
           settled = true;
         });
+        // Awaited below; handled now so a rejection while pumping is not reported as unhandled.
+        watched.catch(() => {});
         for (let round = 0; !settled && round < 1000; round += 1) {
           waiting.splice(0).forEach((resolve) => resolve());
           await new Promise((resolve) => setImmediate(resolve));

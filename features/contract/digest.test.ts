@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { presetAssets, settingsGroups } from "../settings";
 import type { Preset } from "./contract";
-import { assetIdentity, canonicalJson, presetDigest, type DigestInput } from "./digest";
+import { assetIdentity, canonicalJson, failureIdentity, presetDigest, type DigestInput } from "./digest";
 import { readPresetAnswer } from "./envelope";
 
 const contract = { groups: settingsGroups, assets: presetAssets };
@@ -34,6 +34,23 @@ describe("canonicalJson", () => {
 describe("assetIdentity", () => {
   it("names bytes by their SHA-256", () => {
     expect(assetIdentity(Buffer.from("abc"))).toBe("sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  });
+});
+
+describe("failureIdentity", () => {
+  it("names a failed import by its code and a SHA-256 of its source, and is pinned", () => {
+    const source = { file: "./assets/sea.mp4" };
+    const sourceHash = createHash("sha256").update('{"file":"./assets/sea.mp4"}').digest("hex");
+    expect(failureIdentity("escape", source)).toBe(`failed:escape:sha256:${sourceHash}`);
+    expect(failureIdentity("escape", source)).toBe("failed:escape:sha256:e5ecdb43ef797e87ceb062528e132642aa98ba849b6085f6f0dd3caa81c30248");
+  });
+
+  it("keeps a preset digest for an asset that keeps failing the same way, and changes it on success or another failure", () => {
+    const failed = failureIdentity("blocked", { file: clip.file });
+    const still = digest({ assets: { clip: failed } });
+    expect(digest({ assets: { clip: failureIdentity("blocked", { file: clip.file }) } })).toBe(still);
+    expect(digest({ assets: { clip: failureIdentity("unavailable", { file: clip.file }) } })).not.toBe(still);
+    expect(digest()).not.toBe(still);
   });
 });
 

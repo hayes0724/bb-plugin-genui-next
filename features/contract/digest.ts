@@ -56,6 +56,15 @@ export function assetIdentity(bytes: Uint8Array): string {
   return sha256(bytes);
 }
 
+/**
+ * The identity of an asset whose import failed before there were bytes: the
+ * failure code and a SHA-256 of where it came from. A refresh that fails the
+ * same way keeps the preset's digest; a success, or another failure, changes it.
+ */
+export function failureIdentity(code: string, source: unknown): string {
+  return `failed:${code}:${sha256(canonicalJson(source))}`;
+}
+
 /** The preset's canonical digest. Throws when the preset is not valid or an asset identity is missing or extra. */
 export function presetDigest(contract: PresetContract, input: DigestInput): string {
   const preset = presetValidator(contract.groups, contract.assets, contract.sections).parse(input.preset);
