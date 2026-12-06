@@ -105,6 +105,30 @@ export const chatSettings = defineSettings({
       ],
       default: "surface",
     }),
+    loader: choiceLeaf({
+      label: "Running step",
+      hint: "What a running step shows in place of its icon: square pixels sweeping, round dots sweeping, a pixel walking a ring, or BB's own icon. With reduced motion it holds still.",
+      surface: "running step icon",
+      choices: [
+        { value: "drive", label: "Pixels" },
+        { value: "dots", label: "Dots" },
+        { value: "orbit", label: "Orbit" },
+        { value: "bb", label: "BB's icon" },
+      ],
+      default: "drive",
+    }),
+    shimmer: booleanLeaf({
+      label: "Shimmer",
+      hint: "A running step's verb carries a brighter band of light. With reduced motion it stays still.",
+      surface: "running step text",
+      default: true,
+    }),
+    unreadMarker: booleanLeaf({
+      label: "Unread marker",
+      hint: "When the first new item is a step, \"New\" follows its label in place of BB's divider line.",
+      surface: "unread divider before a step",
+      default: true,
+    }),
   },
 });
 
@@ -132,6 +156,9 @@ export const CHAT_PART_OFF: { readonly [K in ChatPart]: ChatSettings[K] } = {
   treeLines: false,
   monoLabels: false,
   toolChips: "plain",
+  loader: "bb",
+  shimmer: false,
+  unreadMarker: false,
 };
 
 /** The parts that show: none while the feature is off. */

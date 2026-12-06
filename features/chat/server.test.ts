@@ -81,7 +81,7 @@ describe("chat server", () => {
 
   it("prints the parts that show in status, and plain text without --json", async () => {
     const host = await load();
-    const all = ["promptBar", "mergedBanners", "approvalCard", "userBubbles", "codeChips", "messageActions", "selectionPill", "workRows", "treeLines", "monoLabels", "toolChips"];
+    const all = ["promptBar", "mergedBanners", "approvalCard", "userBubbles", "codeChips", "messageActions", "selectionPill", "workRows", "treeLines", "monoLabels", "toolChips", "loader", "shimmer", "unreadMarker"];
     expect((await cliJson(host, "status")).parts).toEqual(all);
     // A plain tool call row is BB's own: the part does not show.
     await run(host, "set", "toolChips", "plain");

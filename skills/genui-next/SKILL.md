@@ -118,17 +118,17 @@ BB's chat looks exactly as stock.
 | Command | Effect |
 | --- | --- |
 | `bb genui-next chat status` | The settings and the parts that show. |
-| `bb genui-next chat set <part> <value>` | Turn one part on or off (`on`/`off`), or pick its look (`toolChips`: `surface`, `outline`, `plain`); `enabled` is the whole restyle. |
+| `bb genui-next chat set <part> <value>` | Turn one part on or off (`on`/`off`), or pick its look (`toolChips`: `surface`, `outline`, `plain`; `loader`: `drive`, `dots`, `orbit`, `bb`); `enabled` is the whole restyle. |
 | `bb genui-next chat enable` | Turn the restyle on. Each part keeps its own setting. |
 | `bb genui-next chat disable` | Turn it off. Each part's setting is kept. |
 | `bb genui-next chat reset` | Restore every chat setting to its default. |
 
 `set` takes `on`/`off`, `true`/`false`, `yes`/`no` or `1`/`0` for a switch, and
-one of the listed values for `toolChips`. An unknown part fails with
+one of the listed values for `toolChips` or `loader`. An unknown part fails with
 `unknown_key`, a value the part does not take with `invalid`. With
 `--json`, `status` and every change print `{"settings":{…},"parts":[…]}`, where
 `parts` lists the parts that show (none while the restyle is off; `toolChips`
-at `plain` keeps BB's own text, so it is not listed). With
+at `plain` keeps BB's own text and `loader` at `bb` BB's own icon, so they are not listed). With
 nothing showing, the restyle leaves BB's page exactly as it is.
 
 ### Settings
@@ -147,6 +147,9 @@ nothing showing, the restyle leaves BB's page exactly as it is.
 | `treeLines` | boolean | `true` | A line joins a group's steps to the group, as BB already draws for an agent's steps. The line is in BB's own tree-line colour. |
 | `monoLabels` | boolean | `true` | Commands, file names, tool names and links in a step use your theme's code font. Descriptions such as Listed files stay in the text font. So do searches, an agent's task and anything unclear: BB's icon for the step decides, not its words. |
 | `toolChips` | `surface`, `outline`, `plain` | `surface` | How a step's command, file or name is drawn: on a filled chip, on an outlined chip, or as BB's plain text. Only that detail is a chip, never the verb or a running step's time. |
+| `loader` | `drive`, `dots`, `orbit`, `bb` | `drive` | What a running step shows in place of its icon: square pixels sweeping, round dots sweeping, a pixel walking a ring, or BB's own icon. With reduced motion it holds still. |
+| `shimmer` | boolean | `true` | A running step's verb carries a brighter band of light. With reduced motion it stays still. |
+| `unreadMarker` | boolean | `true` | When the first new item is a step, "New" follows its label in place of BB's divider line. |
 
 More parts arrive as BB elements for them are confirmed; `status` lists the
 parts this build has.
