@@ -1,0 +1,73 @@
+// Chat feature, shared by the server and the app bundle: no Node or SDK
+// runtime imports.
+//
+// The chat settings are one switch for the whole feature (`enabled`) plus one
+// boolean per chat part. A part is declared only once it changes a surface
+// that exists in BB, so the registry never holds a chat setting that does
+// nothing. Adding a part is three edits, all keyed by the part's leaf key:
+//
+// 1. a `booleanLeaf` below (its label, hint and surface feed the editor, the
+//    CLI, the contract and the docs);
+// 2. a row in CHAT_MARKERS (./markers.ts), when the part needs BB elements
+//    marked, and its rule in CHAT_CSS (./styles.ts), gated on the part's token
+//    in the root attribute;
+// 3. its surface rows in the settings fixture (./settings.fixture.ts).
+//
+// Storage, RPC, CLI, the editor and the contract pick the leaf up from here.
+import { z } from "zod";
+import { basisSchema, conflictSchema } from "../appearance/model";
+import { booleanLeaf, defineSettings, type SettingsValues } from "../contract/descriptor";
+
+/** Realtime channel the server publishes after every committed chat change. */
+export const CHAT_CHANGED_CHANNEL = "chat:changed";
+
+export const chatSettings = defineSettings({
+  owner: "chat",
+  title: "Chat",
+  editor: "chat",
+  setCommand: (key, value) => ["chat", "set", key, value],
+  leaves: {
+    enabled: booleanLeaf({
+      label: "Restyle chat",
+      hint: "Turns every chat part below on or off at once.",
+      surface: "chat parts in threads",
+      default: true,
+    }),
+    codeChips: booleanLeaf({
+      label: "Code chips",
+      hint: "Inline code in messages gets a hairline edge.",
+      surface: "inline code in messages",
+      default: true,
+    }),
+  },
+});
+
+export type ChatSettings = SettingsValues<typeof chatSettings>;
+
+/** The parts: every leaf but the feature switch, in display order. */
+export type ChatPart = Exclude<keyof ChatSettings, "enabled">;
+export const CHAT_PARTS = chatSettings.keys.filter((key): key is ChatPart => key !== "enabled");
+
+export const DEFAULT_CHAT_SETTINGS: ChatSettings = chatSettings.defaults;
+
+/** The parts that show: none while the feature is off. */
+export function activeParts(settings: ChatSettings): ChatPart[] {
+  return settings.enabled ? CHAT_PARTS.filter((part) => settings[part]) : [];
+}
+
+/** Every chat RPC answers with the settings and where they sit in commit order. */
+export const chatSnapshotSchema = z.object({
+  settings: chatSettings.schema,
+  revision: z.number().int(),
+  seq: z.number().int(),
+  epoch: z.string(),
+});
+export type ChatSnapshot = z.infer<typeof chatSnapshotSchema>;
+
+/** `chat.updateSettings`: a patch, checked against `expected` when the caller sends one. */
+export const chatUpdateInputSchema = chatSettings.patchSchema.extend({ expected: basisSchema.optional() });
+export type ChatUpdateInput = z.infer<typeof chatUpdateInputSchema>;
+
+/** The snapshot after the write, or the current one with the conflict that refused it. */
+export const chatUpdateReplySchema = chatSnapshotSchema.extend({ conflict: conflictSchema.optional() });
+export type ChatUpdateReply = z.infer<typeof chatUpdateReplySchema>;

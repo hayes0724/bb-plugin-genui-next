@@ -9,6 +9,7 @@
 import type { BbPluginApi, PluginCliCommand } from "@get-bb/plugin-sdk";
 import { registerAppearanceServer } from "./appearance/server";
 import { registerBackgroundServer } from "./background/server";
+import { registerChatServer } from "./chat/server";
 
 /** What a feature's server registration hands back to `server.ts`. */
 export interface ServerFeatureRegistration {
@@ -27,4 +28,5 @@ export type ServerFeature = (
 export const serverFeatures: readonly ServerFeature[] = [
   registerAppearanceServer,
   registerBackgroundServer,
+  registerChatServer,
 ];

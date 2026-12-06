@@ -50,8 +50,8 @@
   },
   {
     "mistake": "an owner this contract does not have",
-    "path": "settings.chat",
-    "preset": { "version": 2, "themeId": "paper", "settings": { "chat": { "loader": "bb" } } }
+    "path": "settings.palette",
+    "preset": { "version": 2, "themeId": "paper", "settings": { "palette": { "loader": "bb" } } }
   },
   {
     "mistake": "font declarations, which this contract version does not have",

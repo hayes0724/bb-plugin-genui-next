@@ -2,7 +2,8 @@
 // Root `app.tsx` loops over the array in order.
 import type { PluginAppBuilder } from "@get-bb/plugin-sdk/app";
 import { registerBackgroundApp } from "./background/app";
+import { registerChatApp } from "./chat/app";
 
 export type AppFeature = (app: PluginAppBuilder) => void;
 
-export const appFeatures: readonly AppFeature[] = [registerBackgroundApp];
+export const appFeatures: readonly AppFeature[] = [registerBackgroundApp, registerChatApp];

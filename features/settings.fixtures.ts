@@ -3,5 +3,6 @@
 // round-trip preset under contract/ is built from these samples.
 import type { SettingsFixture } from "./contract/round-trip";
 import { backgroundFixture } from "./background/settings.fixture";
+import { chatFixture } from "./chat/settings.fixture";
 
-export const settingsFixtures: readonly SettingsFixture[] = [backgroundFixture];
+export const settingsFixtures: readonly SettingsFixture[] = [backgroundFixture, chatFixture];

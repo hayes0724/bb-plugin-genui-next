@@ -1,0 +1,121 @@
+// @vitest-environment jsdom
+// The Chat settings section over the whole plugin on a fake host: quick
+// clicks never flick a checkbox back while its own save is out, and with the
+// restyle off each part says it applies only when the restyle is on.
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { afterEach, describe, expect, it } from "vitest";
+import plugin from "../../server";
+import { chatSettings } from "./model";
+
+type Host = ReturnType<typeof createFakePluginHost>;
+const hosts: Host[] = [];
+afterEach(async () => {
+  cleanup();
+  await Promise.all(hosts.splice(0).map((host) => host.harness.lifecycle.dispose()));
+});
+
+async function load(): Promise<Host> {
+  const host = createFakePluginHost({ pluginId: "genui-next" });
+  hosts.push(host);
+  await plugin(host.bb);
+  return host;
+}
+
+/** Saves wait here until released, in any order; everything else goes straight to the host. */
+function holdSaves(host: Host) {
+  const held: Array<{ input: unknown; release: () => Promise<void> }> = [];
+  const rpc = Object.fromEntries(
+    host.harness.registrations.rpcMethods.map((method) => [
+      method,
+      (input: unknown) => {
+        if (method !== "chat.updateSettings") return host.harness.behavior.callRpc(method, input);
+        return new Promise((resolve, reject) => {
+          held.push({
+            input,
+            release: async () => {
+              await host.harness.behavior.callRpc(method, input).then(resolve, reject);
+              await act(async () => {});
+            },
+          });
+        });
+      },
+    ]),
+  );
+  return { rpc, held };
+}
+
+async function renderEditor(rpc: Record<string, (input: unknown) => Promise<unknown>>) {
+  const app = await loadPluginApp(() => import("../../app"));
+  const section = app.settingsSections.find((registration) => registration.id === "chat")!;
+  const slot = renderSlot(section, {}, { rpc: rpc as never });
+  await screen.findByRole("checkbox", { name: (name) => name.startsWith(chatSettings.leaves.codeChips.label) });
+  return slot;
+}
+
+const box = (label: string) => screen.getByRole("checkbox", { name: (name) => name.startsWith(label) });
+const checked = (label: string) => box(label).getAttribute("aria-checked") === "true";
+const RESTYLE = chatSettings.leaves.enabled.label;
+const CHIPS = chatSettings.leaves.codeChips.label;
+const NOTE = "Applies when Restyle chat is on";
+
+describe("Chat settings section", () => {
+  it("keeps the second of two quick clicks while only the first save has answered", async () => {
+    const host = await load();
+    const { rpc, held } = holdSaves(host);
+    await renderEditor(rpc);
+    await act(async () => {
+      fireEvent.click(box(RESTYLE));
+      fireEvent.click(box(CHIPS));
+    });
+    expect([checked(RESTYLE), checked(CHIPS)]).toEqual([false, false]);
+    expect(held).toHaveLength(2);
+    await held[0]!.release();
+    expect([checked(RESTYLE), checked(CHIPS)], "after the first answer").toEqual([false, false]);
+    await held[1]!.release();
+    expect([checked(RESTYLE), checked(CHIPS)], "after both answers").toEqual([false, false]);
+  });
+
+  it("keeps the latest of two quick clicks on one checkbox when the first answer arrives", async () => {
+    const host = await load();
+    const { rpc, held } = holdSaves(host);
+    await renderEditor(rpc);
+    await act(async () => fireEvent.click(box(CHIPS)));
+    await act(async () => fireEvent.click(box(CHIPS)));
+    expect(checked(CHIPS)).toBe(true);
+    await held[0]!.release();
+    expect(checked(CHIPS), "after the first answer").toBe(true);
+    await held[1]!.release();
+    expect(checked(CHIPS), "after both answers").toBe(true);
+  });
+
+  it("keeps a pending click when a re-read from another change answers first", async () => {
+    const host = await load();
+    const { rpc, held } = holdSaves(host);
+    const slot = await renderEditor(rpc);
+    await act(async () => fireEvent.click(box(CHIPS)));
+    await host.harness.behavior.runCli(["chat", "disable"]);
+    const signal = host.harness.inspection.realtimeSignals.filter((entry) => entry.channel === "chat:changed").at(-1)!;
+    await act(async () => slot.behavior.emitRealtime(signal.channel, signal.payload));
+    await waitFor(() => expect(checked(RESTYLE)).toBe(false));
+    expect(checked(CHIPS), "the clicked value while its save is out").toBe(false);
+    await held[0]!.release();
+    expect([checked(RESTYLE), checked(CHIPS)]).toEqual([false, false]);
+  });
+
+  it("says a part applies only when the restyle is on, keeps its saved value, and ties the note to the control", async () => {
+    const host = await load();
+    const { rpc, held } = holdSaves(host);
+    await renderEditor(rpc);
+    const field = () => document.querySelector(`[data-gnx-leaf="${chatSettings.leaves.codeChips.path}"]`) as HTMLElement;
+    expect(within(field()).queryByText(NOTE)).toBeNull();
+    await act(async () => fireEvent.click(box(RESTYLE)));
+    await held[0]!.release();
+    const note = within(field()).getByText(NOTE);
+    expect(checked(CHIPS)).toBe(true);
+    const described = (box(CHIPS).getAttribute("aria-describedby") ?? "").split(/\s+/);
+    expect(described).toContain(note.id);
+    expect(within(document.querySelector(`[data-gnx-leaf="${chatSettings.leaves.enabled.path}"]`) as HTMLElement).queryByText(NOTE)).toBeNull();
+  });
+});

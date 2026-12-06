@@ -11,6 +11,10 @@
       "fit": "contain",
       "pauseOnBlur": false
     },
+    "chat": {
+      "enabled": false,
+      "codeChips": false
+    },
     "genui": {
       "libraries": [
         "core",
