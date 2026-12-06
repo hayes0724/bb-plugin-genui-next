@@ -13,6 +13,7 @@ import {
   CHAT_SELECTION_ATTRIBUTE,
   CHAT_STYLE_ATTRIBUTE,
   CHAT_USER_ATTRIBUTE,
+  chatVariantAttribute,
   createChatMarkers,
   type ChatMarkers,
 } from "./markers";
@@ -387,6 +388,9 @@ describe("createChatMarkers", () => {
         expect(style()).toBe(1);
         expect(observers).toBe(1);
       }
+      // A choice part's value is on the root exactly while that part shows.
+      const variant = document.documentElement.getAttribute(chatVariantAttribute("toolChips"));
+      expect(variant).toBe(on.includes("toolChips") ? combination.toolChips : null);
     });
   }
 
