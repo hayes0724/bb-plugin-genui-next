@@ -114,8 +114,35 @@ const EMAIL = /[^\s@<>()"'`,;:]+@(?:[a-z0-9-]+\.)+[a-z]{2,}/gi;
  * or a word character, so path segments and versions are not hosts.
  */
 const BARE_HOST = /(?<![\w@./-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9])(:\d+)?(\/[^\s"'<>()]*)?/gi;
-/** Final labels that make a word a file name, not a host (`theme.css`, `README.md`, `Node.js`). */
+/**
+ * Final labels that make a word a file name, not a host (`theme.css`,
+ * `README.md`, `Node.js`). Some are also top-level domains (.sh, .md), so a
+ * bare host such as example.sh passes as a file name: a known gap, taken so
+ * that file names in listing text are not refused.
+ */
 const FILE_EXTENSIONS = new Set(["svg", "png", "jpg", "jpeg", "webp", "gif", "webm", "mp4", "woff", "woff2", "ttf", "otf", "json", "md", "ts", "tsx", "js", "mjs", "cjs", "css", "txt", "lock", "yml", "yaml", "html", "sh"]);
+
+/**
+ * Addresses without a name, with or without a port: IPv4 (four parts of
+ * 0-255, leading zeros allowed, not inside a longer dotted run; a four-part
+ * version such as 1.2.3.4 reads as one too), localhost, and IPv6, bracketed,
+ * or bare when it has "::" or all eight groups, an IPv4 tail included
+ * (::ffff:10.0.0.5); times like 10:30:00 and std::vector are not addresses.
+ * In this order: each match is blanked before the next pattern runs, so an
+ * address counts once.
+ */
+const OCTET = "0*(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)";
+const IPV4 = `(?:${OCTET}\\.){3}${OCTET}`;
+const HEX = "[0-9a-f]{1,4}";
+const ADDRESSES = [
+  new RegExp(`(?<![\\w.:-])${IPV4}(?::\\d+)?(?!\\.?\\d|\\w)`, "g"),
+  /(?<![\w.-])localhost(?![\w-])(?::\d+)?/gi,
+  /\[[0-9a-f]*:[0-9a-f:.]*\](?::\d+)?/gi,
+  new RegExp(
+    `(?<![\\w:.])(?=[0-9a-f:]*[0-9a-f])(?:(?:(?:${HEX}:){6}|(?:${HEX}(?::${HEX})*)?::(?:${HEX}:)*)${IPV4}|(?:${HEX}:){7}${HEX}|(?:${HEX}(?::${HEX})*)?::(?:${HEX}(?::${HEX})*)?)(?![\\w:])`,
+    "gi",
+  ),
+];
 
 /** Whether a bare host word may appear in the public catalog: the same exact hosts as isPublicUrl; bare github.com alone too. */
 function isPublicBareHost(host: string, port: string | undefined, path: string | undefined): boolean {
@@ -125,7 +152,7 @@ function isPublicBareHost(host: string, port: string | undefined, path: string |
   return isPublicUrl(`https://${host}${path ?? ""}`);
 }
 
-/** URLs off the public owner's hosts, bare hosts off them, emails and local filesystem paths, anywhere in `value`. */
+/** URLs off the public owner's hosts, bare hosts off them, IP addresses and localhost, emails and local filesystem paths, anywhere in `value`. */
 function privateReferences(value: unknown, path: string): string[] {
   const found: string[] = [];
   for (const { path: at, text } of strings(value, path)) {
@@ -143,6 +170,10 @@ function privateReferences(value: unknown, path: string): string[] {
       const last = host!.split(".").at(-1)!.toLowerCase();
       if (port === undefined && tail === undefined && FILE_EXTENSIONS.has(last)) continue;
       if (!isPublicBareHost(host!, port, tail)) found.push(`${at}: ${word}`);
+    }
+    for (const pattern of ADDRESSES) {
+      for (const [address] of rest.matchAll(pattern)) found.push(`${at}: ${address}`);
+      rest = rest.replace(pattern, " ");
     }
     if (LOCAL_PATH.test(text)) found.push(`${at}: a local path`);
   }
