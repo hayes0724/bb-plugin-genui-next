@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,10 +33,19 @@ const HOST_MODULES = /^@get-bb\/plugin-sdk\/testing(\/|$)/;
 /** The plugin entries. */
 const ENTRIES = new Set(["server.ts", "app.tsx"].map((file) => join(ROOT, file)));
 
+/** The repo's compiler options, so imports resolve as tsc resolves them (.js specifiers, directory indexes, paths). */
+const COMPILER_OPTIONS = (() => {
+  const path = join(ROOT, "tsconfig.json");
+  const { config: json, error } = ts.readConfigFile(path, ts.sys.readFile);
+  if (error !== undefined) throw new Error(ts.flattenDiagnosticMessageText(error.messageText, "\n"));
+  return ts.parseJsonConfigFileContent(json, ts.sys, ROOT, undefined, path).options;
+})();
+
+/** The local source file `specifier` resolves to from `from`, or null for a package or an unresolved import. */
 function resolveLocal(from: string, specifier: string): string | null {
-  const base = specifier.startsWith("@/") ? join(ROOT, specifier.slice(2)) : specifier.startsWith(".") ? resolve(dirname(from), specifier) : null;
-  if (base === null) return null;
-  return ["", ".ts", ".tsx", "/index.ts", "/index.tsx"].map((ext) => base + ext).find((path) => existsSync(path) && !path.endsWith("/")) ?? null;
+  const resolved = ts.resolveModuleName(specifier, from, COMPILER_OPTIONS, ts.sys).resolvedModule;
+  if (resolved === undefined || resolved.isExternalLibraryImport) return null;
+  return resolve(resolved.resolvedFileName);
 }
 
 /**
@@ -79,9 +88,11 @@ describe("test projects", () => {
     expect(drivesHost(join(ROOT, "features/background/backdrop.test.ts"))).toBe(false);
   });
 
-  it("flags the mixed and commented-out fixtures, which drive a host from the unit project", () => {
+  it("flags the fixtures that drive a host from the unit project, however they import it", () => {
     expect(membershipErrors(LIMIT_FIXTURES)).toEqual([
       "features/test-limits-fixtures/commented.fixture.ts",
+      "features/test-limits-fixtures/directory.fixture.ts",
+      "features/test-limits-fixtures/js-specifier.fixture.ts",
       "features/test-limits-fixtures/mixed.fixture.ts",
     ]);
   });
@@ -127,6 +138,8 @@ describe("test projects", () => {
       expect(Object.keys(outcome).sort()).toEqual(
         [
           "commented.fixture.ts > drives a fake host",
+          "directory.fixture.ts > loads the plugin entry through a directory import",
+          "js-specifier.fixture.ts > loads the plugin entry through a .js specifier",
           "mixed.fixture.ts > drives a fake host",
           "mixed.fixture.ts > plain check",
           "per-test-timeout.fixture.ts > options override",
@@ -141,7 +154,9 @@ describe("test projects", () => {
         });
       }
       // The rest run, at the unit limit: only membership catches the host-driving ones.
-      for (const name of ["per-test-timeout.fixture.ts > plain check", "mixed.fixture.ts > plain check", "mixed.fixture.ts > drives a fake host", "commented.fixture.ts > drives a fake host"]) {
+      for (const name of ["per-test-timeout.fixture.ts > plain check", "mixed.fixture.ts > plain check", "mixed.fixture.ts > drives a fake host", "commented.fixture.ts > drives a fake host",
+        "directory.fixture.ts > loads the plugin entry through a directory import",
+        "js-specifier.fixture.ts > loads the plugin entry through a .js specifier"]) {
         expect(outcome[fixture(name)], name).toMatchObject({ status: "passed", limit: UNIT_TIMEOUT_MS });
       }
     } finally {

@@ -40,6 +40,8 @@ export const PROJECT_LIMITS: Readonly<Record<string, number>> = {
  */
 export const LIMIT_FIXTURES: readonly string[] = [
   "features/test-limits-fixtures/commented.fixture.ts",
+  "features/test-limits-fixtures/directory.fixture.ts",
+  "features/test-limits-fixtures/js-specifier.fixture.ts",
   "features/test-limits-fixtures/mixed.fixture.ts",
   "features/test-limits-fixtures/per-test-timeout.fixture.ts",
 ];
