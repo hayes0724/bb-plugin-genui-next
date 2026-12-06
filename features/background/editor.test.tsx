@@ -48,7 +48,19 @@ function fakeServer(initial: Partial<Snapshot> = {}) {
     epoch: "epoch-1",
     ...initial,
   };
-  const copy = (): Snapshot => structuredClone(state);
+  // Like the server's seq: every answer is stamped with the commit order of
+  // what it shows, so any change to the visible state (including a test
+  // editing `state` directly, as another window would) moves it on.
+  const visible = () => JSON.stringify([state.settings, state.activeId, state.library]);
+  let stamped = visible();
+  const copy = (): Snapshot => {
+    if (visible() !== stamped) {
+      stamped = visible();
+      state.seq += 1;
+      state.revision += 1;
+    }
+    return structuredClone(state);
+  };
   const calls: Array<[string, unknown]> = [];
   const hooks: {
     addFromUrl?: (input: { url: string }) => unknown;
@@ -63,7 +75,7 @@ function fakeServer(initial: Partial<Snapshot> = {}) {
       calls.push(["get", null]);
       return copy();
     },
-    updateSettings: async (patch: SettingsPatch) => {
+    updateSettings: async ({ expected: _expected, ...patch }: SettingsPatch & { expected?: unknown }) => {
       calls.push(["updateSettings", patch]);
       await hooks.updateSettings?.(patch);
       state.settings = { ...state.settings, ...patch };
@@ -327,13 +339,13 @@ describe("read order", () => {
     expect(opacity(slot)).toBe("0.7");
   });
 
-  it("reads again after every change, so a change whose reply is outdated still ends on the server's state", async () => {
+  it("does not read again after a change: its reply says where it sits in commit order", async () => {
     const server = fakeServer({ library: [entry("b"), entry("a")], activeId: ID("a") });
     const slot = await editor(server);
     const before = server.callsTo("get").length;
     fireEvent.click(slot.getByRole("button", { name: "Use clip b" }));
     await settle();
-    expect(server.callsTo("get").length).toBe(before + 1);
+    expect(server.callsTo("get").length).toBe(before);
     expect(slot.getByText("Active: clip b")).toBeTruthy();
   });
 
@@ -718,7 +730,7 @@ describe("sliders: debounce and the local draft", () => {
     expect(slider.value).toBe("0.9");
   });
 
-  it("keeps a newer edit's draft when an older save settles first", async () => {
+  it("keeps a newer edit's draft while it waits for the older save, then sends it", async () => {
     const server = fakeServer();
     const releases: Array<() => void> = [];
     server.hooks.updateSettings = () => new Promise<void>((resolve) => releases.push(resolve));
@@ -729,10 +741,11 @@ describe("sliders: debounce and the local draft", () => {
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, SLIDER_DEBOUNCE_MS + 20)); });
     fireEvent.change(slider, { target: { value: "0.7" } });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, SLIDER_DEBOUNCE_MS + 20)); });
-    expect(releases).toHaveLength(2);
+    expect(releases).toHaveLength(1); // one save per setting in flight
 
-    await act(async () => releases[0]!()); // the older save settles
+    await act(async () => releases[0]!()); // the older save settles; the newer goes out
     await settle();
+    expect(releases).toHaveLength(2);
     await slot.behavior.emitRealtime("background:changed", null);
     await settle();
     expect(slider.value).toBe("0.7"); // still the newer draft
@@ -740,6 +753,7 @@ describe("sliders: debounce and the local draft", () => {
     await act(async () => releases[1]!());
     await settle();
     expect(slider.value).toBe("0.7");
+    expect(server.callsTo("updateSettings")).toEqual([{ glass: 0.2 }, { glass: 0.7 }]);
   });
 
   it("returns to the server's value when a save is refused", async () => {

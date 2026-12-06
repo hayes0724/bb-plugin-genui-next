@@ -137,6 +137,12 @@ export interface AppearanceStore {
    * theme) must check the generation, clear switch_pending and, when it
    * retires edits, set activation_rev; leaving any of these out breaks the
    * A→B→A and stale-edit guarantees.
+   *
+   * The boundary is the publish's commit: an edit made after the claim is
+   * carried into the new theme if it commits before the publish, and
+   * conflicts (`activation`) if it is based on a revision from before it. A
+   * drag that spans the publish keeps the value its first save committed and
+   * conflicts on its next save.
    */
   publishPreset(input: { generation: number; expected: number; activation: Activation; preset: Layer }): PublishOutcome;
   publishPreset<P>(
