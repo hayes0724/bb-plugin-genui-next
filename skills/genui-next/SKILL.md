@@ -131,12 +131,12 @@ nothing showing, the restyle leaves BB's page exactly as it is.
 
 | Key | Values | Default | Effect |
 | --- | --- | --- | --- |
-| `enabled` | boolean | `true` | The whole restyle. Off shows BB's chat unchanged; each part keeps its setting. |
-| `promptBar` | boolean | `true` | The message box has a soft shadow, its edge becomes more distinct on focus, and the empty prompt's hint is drawn at full strength. |
-| `mergedBanners` | boolean | `true` | The banners above the message box (child threads, background commands, approvals, questions) join into one card with a hairline between them. |
-| `approvalCard` | boolean | `true` | Approval, question and plan-review cards above the message box take the card surface, and a focused button gets a clear ring. Inside merged banners the merged card draws their edge. |
-| `userBubbles` | boolean | `true` | Your messages show as a filled bubble without an outline, a little snugger. |
-| `codeChips` | boolean | `true` | Inline code in messages gets a hairline edge inside BB's own chip. Code blocks, file previews and plan cards are unchanged. |
+| `enabled` | boolean | `true` | Turns every chat part below on or off at once. Off shows BB's chat unchanged; each part keeps its setting. |
+| `promptBar` | boolean | `true` | The message box has a soft shadow. Its edge becomes more distinct on focus. The empty prompt's hint is drawn at full strength. |
+| `mergedBanners` | boolean | `true` | The banners above the message box join into one card. Child threads, background commands, approvals and questions are separated by a hairline. |
+| `approvalCard` | boolean | `true` | Approvals and questions sit on a card surface, with a clear ring on the focused button. Plan-review cards too; inside merged banners the merged card draws their edge. |
+| `userBubbles` | boolean | `true` | Your messages show as a soft filled bubble without an outline. |
+| `codeChips` | boolean | `true` | Inline code in messages gets a hairline edge. The edge is drawn inside BB's own chip; code blocks, file previews and plan cards are unchanged. |
 
 More parts arrive as BB elements for them are confirmed; `status` lists the
 parts this build has.

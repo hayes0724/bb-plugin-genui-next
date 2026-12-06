@@ -20,7 +20,8 @@ import { CHAT_PARTS, DEFAULT_CHAT_SETTINGS, type ChatSettings } from "./model";
  * The same snippet three ways, as BB 0.51 renders each: a message body in a
  * timeline row's message column (with a code block), a Markdown file preview
  * in the side panel, and a plan-review card (in a timeline row, outside any
- * message column). Only the message is chat. Then a user's message, and the
+ * message column). Only the message is chat. Then a user's message, an
+ * assistant's message holding rounded cards (which are not user bubbles), and the
  * prompt box with its banner stack: a background-commands banner and an
  * approval card, and a question card nested inside a child-threads banner,
  * which BB draws inline and which stays BB's.
@@ -47,6 +48,13 @@ const MESSAGE = `
           <div class="max-w-full rounded-xl border border-border-seam bg-surface-recessed px-4 py-2.5 text-sm"><div data-markdown-preview><p>Please check it.</p></div></div>
         </div>
       </div>
+    </div>
+  </div>
+  <div data-timeline-row-id="row-4">
+    <div class="min-w-0" data-message-column>
+      <div data-markdown-preview><p>Here is the card.</p></div>
+      <div class="rounded-xl border border-border bg-card">assistant card</div>
+      <div class="flex flex-col items-end"><div class="rounded-xl">assistant aside</div></div>
     </div>
   </div>
   <aside id="file-panel"><div class="file-preview"><div data-markdown-preview>${SNIPPET}</div></div></aside>
@@ -139,8 +147,12 @@ describe("createChatMarkers", () => {
     markers.apply(settings());
     expect(carrying(CHAT_PROMPT_ATTRIBUTE)).toEqual(["form"]);
     expect(carrying(CHAT_APPROVAL_ATTRIBUTE)).toEqual(["section approval-banner"]);
+    // Only the user's bubble: not a rounded card in an assistant's message column.
     expect(carrying(CHAT_USER_ATTRIBUTE)).toEqual(["div"]);
     expect(document.querySelector(`[${CHAT_USER_ATTRIBUTE}]`)!.textContent).toBe("Please check it.");
+    for (const card of document.querySelectorAll('[data-timeline-row-id="row-4"] .rounded-xl')) {
+      expect(card.hasAttribute(CHAT_USER_ATTRIBUTE), card.textContent!).toBe(false);
+    }
   });
 
   it("marks question and plan-review cards that arrive in the banner stack, and a prompt box that mounts later", async () => {
