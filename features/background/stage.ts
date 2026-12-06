@@ -56,6 +56,8 @@ export interface StagerDeps {
   quota?: StageQuota;
   /** Test seam: runs between the path check and the open. */
   beforeOpen?: (real: string) => void | Promise<void>;
+  /** Test seam: runs between a packaged file's size check and its read. */
+  beforeRead?: () => void | Promise<void>;
   /** The path of an open descriptor, or null where it cannot be read. Default: /proc/self/fd. */
   openedPath?: (fd: number) => string | null;
 }
@@ -208,8 +210,10 @@ export function createStager(deps: StagerDeps) {
       const key = sourceKey(req, "file", file, `${info.size}:${info.mtimeNs}:${info.ino}`);
       const remembered = useMemo ? memo(key) : null;
       if (remembered !== null) return remembered;
-      // At most the cap plus one byte, so a file that grew past it is refused.
-      const buffer = Buffer.alloc(Math.min(Number(info.size), MAX_MEDIA_BYTES) + 1);
+      await deps.beforeRead?.();
+      // The size checked above, plus one byte to notice a file that grew.
+      const size = Number(info.size);
+      const buffer = Buffer.alloc(size + 1);
       let length = 0;
       for (;;) {
         const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
@@ -217,7 +221,17 @@ export function createStager(deps: StagerDeps) {
         length += bytesRead;
         if (length === buffer.length) break;
       }
-      if (length > MAX_MEDIA_BYTES) throw new StageFailure("too_large", `${file} is larger than the 64 MB limit.`);
+      // The bytes must be exactly the file that was checked: a file that grew
+      // is refused as too large; one that shrank or was rewritten in place
+      // (another size or modification time) as unavailable, so a Retry reads it
+      // again once it is stable.
+      const after = await handle.stat({ bigint: true });
+      if (length > size || after.size > info.size) {
+        throw new StageFailure("too_large", `${file} grew while it was being read.`);
+      }
+      if (length < size || after.size !== info.size || after.mtimeNs !== info.mtimeNs) {
+        throw new StageFailure("unavailable", `${file} changed while it was being read. Try again once it is stable.`);
+      }
       if (length === 0) throw new StageFailure("unsupported_type", `${file} is empty.`);
       return read(key, buffer.subarray(0, length));
     } finally {
@@ -236,7 +250,7 @@ export function createStager(deps: StagerDeps) {
         ...(deps.download?.timeoutMs === undefined ? {} : { timeoutMs: deps.download.timeoutMs }),
         signal: req.signal,
       });
-      return read(key, Buffer.from(result.bytes));
+      return read(key, result.bytes);
     } catch (error) {
       if (req.signal.aborted) throw req.signal.reason;
       if (error instanceof BackgroundError) {
@@ -329,7 +343,8 @@ export function createStager(deps: StagerDeps) {
     try {
       let item = await readSource(req.refetch !== true);
       let gate = true;
-      let rereads = 0;
+      let backfillRechecks = 0;
+      let premiseRereads = 0;
       for (;;) {
         await hasher.hashesFor(item.size);
         const committed = store.underClaim(req.generation, () => commitBody(req, item, gate));
@@ -341,15 +356,20 @@ export function createStager(deps: StagerDeps) {
         if (decision.kind === "stage_full") {
           return { ok: false, code: "stage_full", source, message: "Staged theme imports are using their whole quota." };
         }
-        rereads += 1;
         if (decision.cause === "premise") {
-          // Never read the bytes: read them now, once.
-          if (rereads > 2) throw new Error("The staged clip's memo kept going stale.");
+          // The memo answered, so the bytes were never read: read them now.
+          // Once is enough: with the bytes in hand the premise cannot fail again.
+          premiseRereads += 1;
+          if (premiseRereads > 1) throw new Error("The staged clip's memo went stale twice.");
           item = await readSource(false);
-        } else if (rereads > 1) {
-          // A same-size row appeared after the wait (an older build): stage
-          // without dedupe; the worst case is a duplicate entry.
-          gate = false;
+        } else {
+          // The loop waits for the hasher again and commits the same bytes;
+          // nothing is read again. If a same-size row is still unhashed after
+          // that (an older build added it meanwhile), commit without the gate:
+          // dedupe against hashed rows still applies, and the worst case is a
+          // duplicate entry, never a wrong selection.
+          backfillRechecks += 1;
+          if (backfillRechecks > 1) gate = false;
         }
       }
     } catch (error) {

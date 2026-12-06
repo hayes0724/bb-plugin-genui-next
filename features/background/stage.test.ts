@@ -3,7 +3,20 @@
 // the per-kind quota, and the claim check. Real SQLite with the shipped
 // migrations and real temp directories; the network is stubbed.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  closeSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  utimesSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -234,6 +247,83 @@ describe("stageClip: a packaged file", () => {
     expect(failed(await t.stage(generation, file("./assets/clip.mp4")))).toBe("escape");
   });
 
+  it("refuses the same swap made at the open and undone before the fallback check, by the descriptor's device and inode", async () => {
+    let undo = () => {};
+    const t = setup({
+      deps: {
+        beforeOpen: () => {
+          renameSync(join(t.root, "assets"), join(t.root, "moved"));
+          symlinkSync(t.outside, join(t.root, "assets"));
+          undo = () => {
+            rmSync(join(t.root, "assets"));
+            renameSync(join(t.root, "moved"), join(t.root, "assets"));
+          };
+        },
+        // No /proc: the swap is undone before the path is checked again.
+        openedPath: () => {
+          undo();
+          return null;
+        },
+      },
+    });
+    writeFileSync(join(t.root, "assets/clip.mp4"), mp4(3000));
+    writeFileSync(join(t.outside, "clip.mp4"), mp4(3001));
+    const { generation } = t.store.claim("acme:theme");
+    const outcome = await t.stage(generation, file("./assets/clip.mp4"));
+    expect(outcome.ok && outcome.content === assetIdentity(mp4(3001)), "the outside file's bytes were staged").toBe(false);
+    expect(outcome).toMatchObject({ ok: false, code: "escape", message: expect.stringMatching(/moved outside/) });
+  });
+
+  it("opens with O_NOFOLLOW: a final component swapped to a symlink is refused even when the descriptor check passes", async () => {
+    let real = "";
+    const t = setup({
+      deps: {
+        beforeOpen: (path) => {
+          real = path;
+          rmSync(path);
+          writeFileSync(join(t.outside, "clip.mp4"), mp4(3001));
+          symlinkSync(join(t.outside, "clip.mp4"), path);
+        },
+        // A descriptor check that reports the checked path, so only the open flag stands.
+        openedPath: () => real,
+      },
+    });
+    writeFileSync(join(t.root, "assets/clip.mp4"), mp4(3000));
+    const { generation } = t.store.claim("acme:theme");
+    const outcome = await t.stage(generation, file("./assets/clip.mp4"));
+    expect(outcome.ok && outcome.content === assetIdentity(mp4(3001)), "the outside file's bytes were staged").toBe(false);
+    expect(outcome).toMatchObject({ ok: false, code: "escape", message: expect.stringMatching(/changed to a symlink/) });
+  });
+
+  it.each([
+    ["grew", "too_large"],
+    ["shrank", "unavailable"],
+    ["was rewritten in place at the same size", "unavailable"],
+  ])("refuses a file that %s between the size check and the read: %s", async (change, expected) => {
+    const original = mp4(3000);
+    const t = setup({
+      deps: {
+        beforeRead: () => {
+          const path = join(t.root, "assets/clip.mp4");
+          if (change === "grew") appendFileSync(path, Buffer.alloc(500, 1));
+          else if (change === "shrank") truncateSync(path, 2000);
+          else {
+            const fd = openSync(path, "r+");
+            writeSync(fd, webm(3000), 0, 3000, 0);
+            closeSync(fd);
+            // A distinct modification time, whatever the file system's timestamp granularity.
+            utimesSync(path, new Date(), new Date(Date.now() + 60_000));
+          }
+        },
+      },
+    });
+    writeFileSync(join(t.root, "assets/clip.mp4"), original);
+    const { generation } = t.store.claim("acme:theme");
+    const outcome = await t.stage(generation, file("./assets/clip.mp4"));
+    expect(failed(outcome)).toBe(expected);
+    expect(stageRows(t.db)).toEqual([]);
+  });
+
   it("re-reads a file edited in place under the same version, and keeps the earlier bytes' row", async () => {
     const t = setup();
     const path = join(t.root, "assets/a.mp4");
@@ -364,6 +454,31 @@ describe("stageClip: dedupe, the backfill gate and the memo", () => {
     expect(outcome).toMatchObject({ ok: true, via: "fetched" });
     expect(t.fetch).toHaveBeenCalledTimes(2);
     expect(stageRows(t.db)).toEqual([expect.objectContaining({ has_bytes: 1 })]);
+  });
+
+  it("counts the two re-checks apart: a stale memo's re-read does not use up the wait for a same-size row", async () => {
+    const bytes = mp4(2500);
+    let waits = 0;
+    const hasher: Pick<MediaHasher, "hashesFor"> = {
+      hashesFor: async () => {
+        waits += 1;
+        // Second stage, first wait: the entry the memo relied on goes, so the run reads again.
+        if (waits === 2) t.db.prepare("DELETE FROM background_media").run();
+        // After the re-read: an older build has added the same bytes, unhashed.
+        if (waits === 3) insertLibrary(t.db, bytes, null);
+        // The hasher reaches that row only on a later wait.
+        if (waits === 5) t.db.prepare("UPDATE background_media SET content_hash = ? WHERE content_hash IS NULL").run(assetIdentity(bytes));
+      },
+    };
+    const t = setup({ routes: { [URL_A]: () => ok(bytes) }, deps: { hasher } });
+    insertLibrary(t.db, bytes);
+    expect(await t.stage(t.store.claim("acme:theme").generation, url(URL_A))).toMatchObject({ via: "library" });
+    // 2: premise gone, read again; 3: gate (first backfill re-check); 4: gate
+    // (second, the gate is dropped); 5: hashed, so dedupe still finds the row.
+    const outcome = await t.stage(t.store.claim("acme:theme").generation, url(URL_A));
+    expect(outcome, "a duplicate was staged").toMatchObject({ ok: true, via: "library" });
+    expect(waits).toBe(5);
+    expect(t.fetch).toHaveBeenCalledTimes(2);
   });
 
   it("fails, never hangs, when the hasher has stopped", async () => {

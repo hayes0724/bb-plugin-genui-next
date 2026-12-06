@@ -437,9 +437,17 @@ change supersedes can never become the active background.
     followed) is inside the supplier's canonical root, and the descriptor
     actually opened, read back through `/proc/self/fd`, is the same file. It is
     opened with `O_NOFOLLOW` and must be a regular file within 64 MB. Where
-    `/proc` is absent (macOS), the path is resolved again after opening and its
-    device and inode compared, which catches a swapped directory that is still
-    in place; a swap made and undone between the two checks is not caught.
+    `/proc` is absent (macOS), the path is resolved again after opening and
+    must still be the checked path, and the opened descriptor's device and
+    inode must match the file that path names. A directory swapped at the open
+    is caught whether it is still in place or was undone afterwards, because
+    the descriptor still names the outside file.
+  - The bytes read must be exactly the file that was checked. A file that grows
+    while it is read is refused as `too_large`; one that shrinks, or is
+    rewritten in place (another size or modification time), as `unavailable`,
+    so a Retry reads it again once it is stable. A rewrite in place that keeps
+    both the size and the modification time, within the file system's timestamp
+    granularity, is not detected.
   - A `url` goes through the same download guards as add by URL.
   - Both are sniffed from their bytes.
   - Content already in the library is only remembered; it needs neither bytes
