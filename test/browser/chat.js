@@ -9,7 +9,9 @@
 // Without TIMING, on THREAD_ID it reports:
 //   - hooks: the count of each BB hook styles.ts and markers.ts rely on, so a BB
 //     upgrade that renames one shows up as a zero.
-//   - markers and root: the data-gnx-chat* markers and <html> attributes.
+//   - markers and root: the data-gnx-chat* markers and <html> attributes, and
+//     codeOutsideMessages: code chips outside a message body (a file preview,
+//     a plan-review card), which must be 0.
 //   - surfaces: the reading column, the prompt bar and the merged banner card.
 //     For each, its colour at the saved glass, whether it is opaque, and the
 //     worst-case body-text contrast: the colour composited over pure white,
@@ -82,6 +84,7 @@ if (typeof TIMING === "undefined" || !TIMING) {
     for (const name of ["code", "pending", "pending-below", "nested", "bundle", "unread-work", "banners", "streaming", "stop", "log"]) {
       markers[name] = count(`[data-gnx-chat-${name}]`);
     }
+    const codeOutsideMessages = [...document.querySelectorAll("[data-gnx-chat-code]")].filter((element) => element.closest("[data-message-column]") === null).length;
     const root = Object.fromEntries(
       document.documentElement
         .getAttributeNames()
@@ -111,6 +114,7 @@ if (typeof TIMING === "undefined" || !TIMING) {
         'section[data-testid="user-question-banner"]': count('section[data-testid="user-question-banner"]'),
       },
       markers,
+      codeOutsideMessages,
       surfaces: {
         column: surface(panel?.querySelector(".thread-scrollbar > div > .mx-auto"), "[data-markdown-preview] p"),
         promptBar: surface(panel?.querySelector("[data-app-composer] form[data-promptbox]"), "[contenteditable], textarea"),
@@ -119,6 +123,7 @@ if (typeof TIMING === "undefined" || !TIMING) {
     };
   });
   report.pass =
+    report.codeOutsideMessages === 0 &&
     report.surfaces.column !== null &&
     report.surfaces.column.worstCaseContrast >= 4.5 &&
     (report.surfaces.promptBar === null || (report.surfaces.promptBar.opaque && report.surfaces.promptBar.textContrast >= 4.5)) &&
