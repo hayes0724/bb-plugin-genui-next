@@ -11,7 +11,8 @@
 //
 // Each of these names may be referenced only where the table below says, and
 // only in the form it says: a reference of any other kind (an alias, a
-// destructured binding, a re-export, a string naming it) is a finding. The run
+// destructured binding, a re-export, a string naming it, however the string
+// is spelled) is a finding. The run
 // and commit modules may not be imported whole (namespace, import(), require
 // or export *), so their entries are reached only by name. What this cannot
 // see is a computed name on the store object (store["fold" + "Plain"]); the
@@ -173,6 +174,19 @@ export interface Scan {
   guarded: string[];
 }
 
+/**
+ * A string's value as the program sees it. TypeScript cooks escapes in node.text,
+ * but leaves a JSX attribute's entities as written; numeric ones can spell any
+ * letter (named entities spell no letter or digit).
+ */
+function cooked(node: ts.StringLiteralLike): string {
+  if (!ts.isJsxAttribute(node.parent)) return node.text;
+  return node.text.replace(/&#(?:x([0-9a-f]+)|([0-9]+));/gi, (entity, hex: string | undefined, decimal: string | undefined) => {
+    const code = hex !== undefined ? Number.parseInt(hex, 16) : Number(decimal);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : entity;
+  });
+}
+
 export function scan(file: string, text: string): Scan {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const violations: string[] = [];
@@ -190,8 +204,8 @@ export function scan(file: string, text: string): Scan {
       else if (RULES[node.text]!.where[file]?.some((form) => form === "guarded" || form === "guarded-store") && !ts.isImportSpecifier(node.parent)) {
         guarded.push(`${node.text} guarded`);
       }
-    } else if (ts.isStringLiteralLike(node) && Object.hasOwn(RULES, node.text) && covers(RULES[node.text]!, file)) {
-      if (RULES[node.text]!.where[file]?.includes("defines") !== true) violations.push(`${where(node)} ${node.text}: named by a string`);
+    } else if (ts.isStringLiteralLike(node) && Object.hasOwn(RULES, cooked(node)) && covers(RULES[cooked(node)]!, file)) {
+      if (RULES[cooked(node)]!.where[file]?.includes("defines") !== true) violations.push(`${where(node)} ${cooked(node)}: named by a string`);
     } else if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       const bindings = node.importClause?.namedBindings;
       if (bindings !== undefined && ts.isNamespaceImport(bindings)) whole(node, "namespace import", node.moduleSpecifier.text);
@@ -213,6 +227,29 @@ export function scan(file: string, text: string): Scan {
   return { violations, guarded };
 }
 
+/**
+ * Whether `text` (of `file`) can hold a finding: a name whose rule covers the
+ * file, or a module specifier ending in run or commit (the only ones that
+ * resolve to the run and commit modules), matched on the text as strings
+ * cook it: an escaped ordinary letter drops its backslash and a line
+ * continuation joins the line ("fold\Plain" is foldPlain). Escapes that spell
+ * a character by number (\u, \x, octal; TypeScript reads `executeRun` as
+ * executeRun) and JSX entities (&#80;) always send the file to the parser.
+ * Only such files are parsed; the rest of the tree cannot break a rule, and
+ * parsing all of it was most of this file's time. This assumes code that
+ * compiles: a specifier that only resolve() normalizes ("./run/.") or a parse
+ * error is not a finding the build would let through.
+ */
+export function mayMatter(file: string, text: string): boolean {
+  if (/\\[ux0-7]|&#/.test(text)) return true;
+  const plain = text.replace(/\\(\r\n|[\s\S])/g, (_match, next: string) => (/^[\r\n\u2028\u2029]/.test(next) ? "" : next));
+  const names = Object.keys(RULES).filter((name) => covers(RULES[name]!, file));
+  // Names on the raw text as well: a line ending in a backslash outside a
+  // string (a comment) joins nothing, and the joined text would hide the next line.
+  if (names.length > 0 && new RegExp(`\\b(?:${names.join("|")})\\b`).test(`${text}\n${plain}`)) return true;
+  return /["'`][^"'`]*\b(?:run|commit)(?:\.[cm]?[jt]s)?["'`]/.test(plain);
+}
+
 function sourceFiles(dir = ROOT): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     if (SKIP.has(entry.name)) return [];
@@ -222,16 +259,23 @@ function sourceFiles(dir = ROOT): string[] {
   });
 }
 
+/** The tree, walked and read once for every test here: each file's text, and its scan when its text may matter. */
+let tree: Array<{ file: string; text: string; result: Scan | null }> | null = null;
+const scannedTree = () =>
+  (tree ??= sourceFiles().map((file) => {
+    const text = readFileSync(posix.join(ROOT, file), "utf8");
+    return { file, text, result: mayMatter(file, text) ? scan(file, text) : null };
+  }));
+
 describe("theme sync's commit paths, on the syntax tree", () => {
   it("every commit goes through the commit step, and the service commits (runs and edits) only through its guard", () => {
-    const files = sourceFiles();
-    const results = files.map((file) => ({ file, ...scan(file, readFileSync(posix.join(ROOT, file), "utf8")) }));
+    const results = scannedTree().flatMap(({ file, result }) => (result === null ? [] : [{ file, ...result }]));
     expect(results.flatMap((result) => result.violations)).toEqual([]);
     // Not vacuous: the service's guard holds each committing call.
     const service = results.find((result) => result.file === SERVICE)!;
     expect([...new Set(service.guarded)].sort()).toEqual(["commitFailure guarded", "executeRun guarded", "transact guarded"]);
     // One guard: a second declaration under the same name would pass as the guard.
-    const text = readFileSync(posix.join(ROOT, SERVICE), "utf8");
+    const text = scannedTree().find((entry) => entry.file === SERVICE)!.text;
     const declarations: ts.Node[] = [];
     const find = (node: ts.Node): void => {
       if (ts.isFunctionDeclaration(node) && node.name?.text === "guarded") declarations.push(node);
@@ -242,7 +286,7 @@ describe("theme sync's commit paths, on the syntax tree", () => {
   });
 
   it("the table names files that exist", () => {
-    const files = sourceFiles();
+    const files = scannedTree().map((entry) => entry.file);
     for (const rule of Object.values(RULES)) for (const file of Object.keys(rule.where)) expect(files, file).toContain(file);
     for (const file of TEST_SUPPORT) expect(files, file).toContain(file);
   });
@@ -302,6 +346,37 @@ describe("theme sync's commit paths, on the syntax tree", () => {
       "guarded(s, (deps) => { later = () => executeRun(deps, i); return x; }, f);",
       [`${SERVICE}:1 executeRun: is called in a function nested in the guard's work`],
     ],
+    ["an alias spelled with an escape", SERVICE, "const go = \\u0065xecuteRun;", [`${SERVICE}:1 executeRun: reference`]],
+    // Strings as the scan reads them, cooked: an escaped ordinary letter, a
+    // line continuation (LF, CRLF, U+2028), \x and octal escapes, and an
+    // entity in a JSX attribute all spell the bare name.
+    ["a store operation by string, a letter escaped", "features/chat/server.ts", 'store["fold\\Plain"](x);', ["features/chat/server.ts:1 foldPlain: named by a string"]],
+    ["the commit step by string, a letter escaped", "features/theme-sync/sneak.ts", 'const step = "commit\\Step";', ["features/theme-sync/sneak.ts:1 commitStep: named by a string"]],
+    ["a name split by a line continuation", "features/chat/server.ts", 'store["fold\\\nPlain"](x);', ["features/chat/server.ts:1 foldPlain: named by a string"]],
+    ["a name split by a CRLF continuation", "features/chat/server.ts", 'store["fold\\\r\nPlain"](x);', ["features/chat/server.ts:1 foldPlain: named by a string"]],
+    ["a name split by a U+2028 continuation", "features/chat/server.ts", 'store["fold\\\u2028Plain"](x);', ["features/chat/server.ts:1 foldPlain: named by a string"]],
+    ["a name with a hex escape", "features/chat/server.ts", 'store["\\x66oldPlain"](x);', ["features/chat/server.ts:1 foldPlain: named by a string"]],
+    ["a name with an octal escape", "features/chat/server.ts", 'store["\\146oldPlain"](x);', ["features/chat/server.ts:1 foldPlain: named by a string"]],
+    ["a template literal, a letter escaped", "features/chat/server.ts", "store[`fold\\Plain`](x);", ["features/chat/server.ts:1 foldPlain: named by a string"]],
+    // A comment ending in a backslash joins nothing: the next line is code.
+    ["a call after a comment ending in a backslash", "features/chat/server.ts", '// see C:\\dir\\\nfoldPlain(s);', ["features/chat/server.ts:2 foldPlain: call outside features/appearance/store.ts, features/theme-sync/commit.ts"]],
+    ["the same with CRLF", "features/chat/server.ts", '// see C:\\dir\\\r\nfoldPlain(s);', ["features/chat/server.ts:2 foldPlain: call outside features/appearance/store.ts, features/theme-sync/commit.ts"]],
+    ["the same with U+2028", "features/chat/server.ts", '// see C:\\dir\\\u2028foldPlain(s);', ["features/chat/server.ts:2 foldPlain: call outside features/appearance/store.ts, features/theme-sync/commit.ts"]],
+    // The raw and cooked texts are matched apart: glued, a word character at either end would hide the name.
+    ["a name at the very end, after a comment ending in a backslash", "features/chat/server.ts", 'a //x\\\nfoldPlain', ["features/chat/server.ts:2 foldPlain: reference outside features/appearance/store.ts, features/theme-sync/commit.ts"]],
+    ["a run entry after a comment ending in a backslash", SERVICE, '// x\\\nexecuteRun(d, i);', [`${SERVICE}:2 executeRun: is called outside the commit guard`]],
+    ["a JSX attribute with an entity", "features/chat/view.tsx", 'const a = <b op="fold&#80;lain" />;', ["features/chat/view.tsx:1 foldPlain: named by a string"]],
+    ["a JSX attribute with a hex entity", "features/chat/view.tsx", 'const a = <b op="&#x66;oldPlain" />;', ["features/chat/view.tsx:1 foldPlain: named by a string"]],
+    ["a computed key", "features/theme-sync/sneak.ts", 'const o = { ["exe\\cuteRun"]: go };', ["features/theme-sync/sneak.ts:1 executeRun: named by a string"]],
+    ["a computed key destructured", "features/chat/server.ts", 'const { ["publish\\Preset"]: p } = store;', ["features/chat/server.ts:1 publishPreset: named by a string"]],
+    ["an import specifier by string", SERVICE, 'import { "execute\\Run" as go } from "./run";', [`${SERVICE}:1 executeRun: named by a string`]],
+    ["an export specifier by string", "features/theme-sync/index.ts", 'export { "commit\\Failure" as fail } from "./run";', ["features/theme-sync/index.ts:1 commitFailure: named by a string"]],
+    ["a namespace import, a letter escaped", SERVICE, 'import * as c from "./c\\ommit";', [`${SERVICE}:1 ${COMMIT}: namespace import`]],
+    ["export * split by a line continuation", "features/theme-sync/index.ts", 'export * from "./ru\\\nn";', [`features/theme-sync/index.ts:1 ${RUN}: export *`]],
+    ["a namespace import with an extension", SERVICE, 'import * as r from "./run.js";', [`${SERVICE}:1 ${RUN}: namespace import`]],
+    ["require, a letter escaped", "features/theme-sync/sneak.ts", 'const c = require("./c\\ommit");', [`features/theme-sync/sneak.ts:1 ${COMMIT}: require`]],
+    ["require of a template literal", "features/theme-sync/sneak.ts", "const c = require(`./commit`);", [`features/theme-sync/sneak.ts:1 ${COMMIT}: require`]],
+    ["import() of a template literal, a letter escaped", SERVICE, "const c = await import(`./co\\mmit`);", [`${SERVICE}:1 ${COMMIT}: import()`]],
     ["a stand-in guard", SERVICE, "const guarded = (s, w) => w(d);\nguarded(s, (deps) => executeRun(deps, i), f);", [`${SERVICE}:1 guarded: variable`]],
     ["the guard passed around", SERVICE, "const g = guarded;", [`${SERVICE}:1 guarded: reference`]],
     ["a store operation destructured", "features/chat/server.ts", "const { publishPreset } = store;", ["features/chat/server.ts:1 publishPreset: destructured binding outside features/appearance/store.ts, features/theme-sync/commit.ts"]],
@@ -316,5 +391,7 @@ describe("theme sync's commit paths, on the syntax tree", () => {
     ["test support (out of scope)", "features/theme-sync/harness.ts", "store.transact((tx) => tx.write(x));", []],
   ] as const)("%s", (_name, file, text, expected) => {
     expect(scan(file, text).violations).toEqual(expected);
+    // The prefilter never skips a text with a finding.
+    if (expected.length > 0) expect(mayMatter(file, text)).toBe(true);
   });
 });
