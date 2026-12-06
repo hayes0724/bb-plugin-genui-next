@@ -402,8 +402,10 @@ bb plugin dev                     # rebuild and reload on every save
 
 `npm test` runs two vitest projects (`vitest.config.ts`). `integration` holds
 the test files listed in `vitest.limits.ts`: every one that imports the fake
-host, the app renderer or a plugin entry, directly or through a local module.
-They take several seconds on a busy host, so tests and hooks get 30 s, and
+host, the app renderer or a plugin entry, or reads computed style through
+`features/contract/surface.ts` (jsdom's first `getComputedStyle` in a file is
+slow), directly or through a local module. They take several seconds on a busy
+host, so tests and hooks get 30 s, and
 Testing Library's `findBy` and `waitFor` wait up to 10 s instead of 1 s. `unit`
 holds every other test file at vitest's 5 s default. A test may not set its own
 limit: `vitest.setup.ts` fails any test whose effective limit is not its

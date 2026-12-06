@@ -6,9 +6,9 @@ export const UNIT_TIMEOUT_MS = 5_000;
 
 /**
  * The limit for tests and hooks in the integration project. These load a
- * plugin entry, drive a fake host or render the app, and take 1–7 s on a busy
- * shared host. 30 s is four times the slowest seen under heavy load, and a
- * test that hangs still fails.
+ * plugin entry, drive a fake host, render the app or read computed style, and
+ * take 1–7 s on a busy shared host. 30 s is four times the slowest seen under
+ * heavy load, and a test that hangs still fails.
  */
 export const INTEGRATION_TIMEOUT_MS = 30_000;
 
@@ -23,10 +23,16 @@ export const INTEGRATION_TIMEOUT_MS = 30_000;
 export const ASYNC_UTIL_TIMEOUT_MS = 10_000;
 
 /**
- * The integration project. A test file that imports the fake host, the app
- * renderer or a plugin entry (directly or through a local module) belongs
- * here; features/test-limits.test.ts fails otherwise. The limit is set for
- * the whole file, never per test.
+ * The integration project. A test file belongs here when it meets either
+ * criterion, directly or through a local module it imports;
+ * features/test-limits.test.ts fails otherwise:
+ *
+ * 1. It imports the fake host, the app renderer or a plugin entry.
+ * 2. It reads computed style through features/contract/surface.ts. jsdom's
+ *    first getComputedStyle in a file costs about 0.6 s, and such files
+ *    passed the unit limit alone but took over 5 s on a host at load 50.
+ *
+ * The limit is set for the whole file, never per test.
  */
 export const INTEGRATION_FILES: readonly string[] = [
   "shell.test.ts",
@@ -35,11 +41,13 @@ export const INTEGRATION_FILES: readonly string[] = [
   "features/test-limits.test.ts",
   "features/appearance/server.test.ts",
   "features/background/app.test.tsx",
+  "features/background/backdrop.test.ts",
   "features/background/docs.test.ts",
   "features/background/editor.test.tsx",
   "features/background/editor-revision.test.tsx",
   "features/background/server.test.ts",
   "features/contract/producer.test.ts",
+  "features/contract/surface.test.ts",
 ];
 
 /** Each project's effective limit; the setup file fails any test that runs with another. */
@@ -54,6 +62,7 @@ export const PROJECT_LIMITS: Readonly<Record<string, number>> = {
  */
 export const LIMIT_FIXTURES: readonly string[] = [
   "features/test-limits-fixtures/commented.fixture.ts",
+  "features/test-limits-fixtures/computed-style.fixture.ts",
   "features/test-limits-fixtures/directory.fixture.ts",
   "features/test-limits-fixtures/js-specifier.fixture.ts",
   "features/test-limits-fixtures/mixed.fixture.ts",

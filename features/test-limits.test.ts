@@ -30,10 +30,30 @@ function testFiles(dir = ROOT): string[] {
   });
 }
 
-/** The fake host and the app renderer. */
-const HOST_MODULES = /^@get-bb\/plugin-sdk\/testing(\/|$)/;
-/** The plugin entries. */
-const ENTRIES = new Set(["server.ts", "app.tsx"].map((file) => join(ROOT, file)));
+/**
+ * Why a test file belongs in the integration project. Each criterion names
+ * the packages and the local modules whose import, direct or through a local
+ * module, puts a file there.
+ */
+interface Criterion {
+  packages: RegExp | null;
+  locals: ReadonlySet<string>;
+}
+
+/** Driving the fake host or the app renderer, or loading a plugin entry: 1–7 s per test under load. */
+const DRIVES_HOST: Criterion = {
+  packages: /^@get-bb\/plugin-sdk\/testing(\/|$)/,
+  locals: new Set(["server.ts", "app.tsx"].map((file) => join(ROOT, file))),
+};
+
+/**
+ * Reading computed style through the surface reader: jsdom's first
+ * getComputedStyle in a file costs about 0.6 s, and over 5 s on a busy host.
+ */
+const READS_COMPUTED_STYLE: Criterion = {
+  packages: null,
+  locals: new Set([join(ROOT, "features/contract/surface.ts")]),
+};
 
 /** The repo's compiler options, so imports resolve as tsc resolves them (.js specifiers, directory indexes, paths). */
 const COMPILER_OPTIONS = (() => {
@@ -51,25 +71,28 @@ function resolveLocal(from: string, specifier: string): string | null {
 }
 
 /**
- * Whether `file` imports the fake host, the app renderer or a plugin entry,
- * itself or through a local module it imports (the migration harness, say).
- * Imports are read with TypeScript's own scanner, so commented-out imports
- * do not count and dynamic `import()` calls do.
+ * Whether `file` imports what `criterion` names, itself or through a local
+ * module it imports (the migration harness, say). Imports are read with
+ * TypeScript's own scanner, so commented-out imports do not count and dynamic
+ * `import()` calls do.
  */
-function drivesHost(file: string, seen = new Set<string>()): boolean {
+function importsAny(criterion: Criterion, file: string, seen = new Set<string>()): boolean {
   if (seen.has(file)) return false;
   seen.add(file);
   const { importedFiles } = ts.preProcessFile(readFileSync(file, "utf8"), true, true);
   return importedFiles.some(({ fileName }) => {
-    if (HOST_MODULES.test(fileName)) return true;
+    if (criterion.packages?.test(fileName) === true) return true;
     const local = resolveLocal(file, fileName);
-    return local !== null && (ENTRIES.has(local) || drivesHost(local, seen));
+    return local !== null && (criterion.locals.has(local) || importsAny(criterion, local, seen));
   });
 }
 
-/** Test files that drive a host but are not in the integration project. */
+const drivesHost = (file: string) => importsAny(DRIVES_HOST, file);
+const readsComputedStyle = (file: string) => importsAny(READS_COMPUTED_STYLE, file);
+
+/** Test files that meet an integration criterion but are not in the integration project. */
 const membershipErrors = (files: readonly string[]) =>
-  files.filter((file) => drivesHost(join(ROOT, file)) && !INTEGRATION_FILES.includes(file));
+  files.filter((file) => (drivesHost(join(ROOT, file)) || readsComputedStyle(join(ROOT, file))) && !INTEGRATION_FILES.includes(file));
 
 type Project = { test: { name: string; include?: string[]; exclude?: string[]; testTimeout?: number; hookTimeout?: number; setupFiles?: string[] } };
 
@@ -83,16 +106,21 @@ describe("test projects", () => {
     for (const file of INTEGRATION_FILES) expect(files, file).toContain(file);
   });
 
-  it("puts every test file that drives a host, loads a plugin entry or renders the app in the integration project", () => {
+  it("puts every test file that drives a host, loads a plugin entry, renders the app or reads computed style in the integration project", () => {
     expect(membershipErrors(files)).toEqual([]);
     // The rule reaches through local modules: the migrations test drives its host through the harness.
     expect(drivesHost(join(ROOT, "features/migrations.test.ts"))).toBe(true);
+    // The two criteria are separate: the backdrop test reads computed style and drives no host.
     expect(drivesHost(join(ROOT, "features/background/backdrop.test.ts"))).toBe(false);
+    expect(readsComputedStyle(join(ROOT, "features/background/backdrop.test.ts"))).toBe(true);
+    expect(readsComputedStyle(join(ROOT, "features/contract/surface.test.ts"))).toBe(true);
+    expect(readsComputedStyle(join(ROOT, "features/contract/descriptor.test.ts"))).toBe(false);
   });
 
-  it("flags the fixtures that drive a host from the unit project, however they import it", () => {
+  it("flags the fixtures that drive a host or read computed style from the unit project, however they import it", () => {
     expect(membershipErrors(LIMIT_FIXTURES)).toEqual([
       "features/test-limits-fixtures/commented.fixture.ts",
+      "features/test-limits-fixtures/computed-style.fixture.ts",
       "features/test-limits-fixtures/directory.fixture.ts",
       "features/test-limits-fixtures/js-specifier.fixture.ts",
       "features/test-limits-fixtures/mixed.fixture.ts",
@@ -149,6 +177,7 @@ describe("test projects", () => {
       expect(Object.keys(outcome).sort()).toEqual(
         [
           "commented.fixture.ts > drives a fake host",
+          "computed-style.fixture.ts > reads computed style",
           "directory.fixture.ts > loads the plugin entry through a directory import",
           "js-specifier.fixture.ts > loads the plugin entry through a .js specifier",
           "mixed.fixture.ts > drives a fake host",
@@ -166,6 +195,7 @@ describe("test projects", () => {
       }
       // The rest run, at the unit limit: only membership catches the host-driving ones.
       for (const name of ["per-test-timeout.fixture.ts > plain check", "mixed.fixture.ts > plain check", "mixed.fixture.ts > drives a fake host", "commented.fixture.ts > drives a fake host",
+        "computed-style.fixture.ts > reads computed style",
         "directory.fixture.ts > loads the plugin entry through a directory import",
         "js-specifier.fixture.ts > loads the plugin entry through a .js specifier"]) {
         expect(outcome[fixture(name)], name).toMatchObject({ status: "passed", limit: UNIT_TIMEOUT_MS });
