@@ -2,8 +2,9 @@
 // The settings contract, checked for every registered leaf: its default,
 // refusal of invalid input on every entry point, a CLI write and an editor
 // write that survive a reload and read back through another entry point, and
-// a preset round trip. It also keeps the vendored files under contract/
-// current; `npm run contract` regenerates them.
+// a preset round trip. It also checks that each editor control matches its
+// descriptor and that each write reaches its consuming surface, and keeps the
+// vendored files under contract/ current; `npm run contract` regenerates them.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,7 +22,9 @@ import {
 } from "./contract/contract";
 import { defineSettings, invalidTexts, numberLeaf, type Leaf } from "./contract/descriptor";
 import {
+  expectLeafControl,
   loadSettingsHost,
+  observeSurface,
   readLeafInEditor,
   reloadSettingsHost,
   renderSettingsEditor,
@@ -85,6 +88,12 @@ describe("the settings registry", () => {
           expect(Math.abs(steps - Math.round(steps)), leaf.path).toBeLessThan(1e-9);
         }
       }
+    }
+  });
+
+  it("names a surface probe for every leaf and nothing else", () => {
+    for (const fixture of settingsFixtures) {
+      expect(Object.keys(fixture.surface.probes).sort(), fixture.group.owner).toEqual([...fixture.group.keys].sort());
     }
   });
 
@@ -153,6 +162,18 @@ for (const fixture of settingsFixtures) {
         expect((await fixture.read(host))[leaf.key]).toEqual(leaf.default);
         const slot = await renderSettingsEditor(host, group);
         expect(readLeafInEditor(slot, leaf)).toEqual(leaf.default);
+      });
+
+      it("renders its editor control from the descriptor: label, hint, choices or bounds", async () => {
+        const host = track(await loadSettingsHost());
+        expectLeafControl(await renderSettingsEditor(host, group), leaf);
+      });
+
+      it(`changes its surface (${leaf.surface}) from the default to the sample`, async () => {
+        const host = track(await loadSettingsHost());
+        expect(await observeSurface(fixture, host, leaf.key)).toEqual(leaf.default);
+        await fixture.apply(host, { [leaf.key]: sample });
+        expect(await observeSurface(fixture, host, leaf.key)).toEqual(sample);
       });
 
       it("refuses invalid input from a preset, the settings RPC and the CLI, and keeps the stored value", async () => {

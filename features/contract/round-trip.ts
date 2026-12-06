@@ -3,10 +3,16 @@
 // then drives every leaf through the whole plugin on a fake host and through
 // the feature's real settings section. Not imported by the plugin bundles.
 //
-// Editors meet one convention so this harness can drive any of them: each leaf
-// is a control named by its descriptor's label. A boolean is a checkbox whose
-// name starts with the label, a choice is a radiogroup named by the label with
-// one radio per choice label, and a number is a slider named by the label.
+// Editors meet one convention so this harness can drive any of them. Each leaf
+// has one field marked `data-gnx-leaf="<path>"` that shows the descriptor's
+// label, holds the control and, when the descriptor has a hint, shows it in an
+// element marked `data-gnx-leaf-hint`. A boolean is a checkbox whose name
+// starts with the label, a choice is a radiogroup named by the label with one
+// radio per choice label in order, and a number is a slider named by the label
+// with the descriptor's min, max and step.
+//
+// Each fixture also names how to observe every leaf on the surface that
+// consumes it, so a write that is stored but never reaches its surface fails.
 import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
@@ -27,6 +33,15 @@ export interface SettingsFixture<G extends AnySettingsGroup = AnySettingsGroup> 
   readCli(host: SettingsHost): Promise<Record<string, unknown>>;
   /** Writes a patch through the feature's settings RPC; rejects what the feature refuses. */
   apply(host: SettingsHost, patch: Record<string, unknown>): Promise<void>;
+  /** The leaves' consuming surfaces (each descriptor's `surface`), rendered from the host's stored state. */
+  surface: SettingsSurface<G>;
+}
+
+export interface SettingsSurface<G extends AnySettingsGroup = AnySettingsGroup> {
+  /** Renders whatever consumes the group's settings over the host's RPC, once it has applied them; returns a disposer. */
+  render(host: SettingsHost): Promise<() => void | Promise<void>>;
+  /** Per leaf: the value the rendered surface shows for it, read from the DOM. */
+  probes: { readonly [K in keyof SettingsValues<G>]: () => unknown };
 }
 
 /** Types a fixture against its group, so a leaf without a sample is a compile error. */
@@ -71,14 +86,60 @@ export async function renderSettingsEditor(host: SettingsHost, group: AnySetting
   return slot;
 }
 
+/** The leaf's one field in the editor. */
+function field(slot: SettingsSlot, leaf: Leaf): HTMLElement {
+  const fields = slot.container.querySelectorAll<HTMLElement>(`[data-gnx-leaf="${leaf.path}"]`);
+  if (fields.length !== 1) throw new Error(`${leaf.path}: expected one field, found ${fields.length}`);
+  return fields[0]!;
+}
+
 function control(slot: SettingsSlot, leaf: Leaf): HTMLElement {
+  const scope = within(field(slot, leaf));
   switch (leaf.kind) {
     case "boolean":
-      return slot.getByRole("checkbox", { name: (name) => name.startsWith(leaf.label) });
+      return scope.getByRole("checkbox", { name: (name) => name.startsWith(leaf.label) });
     case "choice":
-      return slot.getByRole("radiogroup", { name: leaf.label });
+      return scope.getByRole("radiogroup", { name: leaf.label });
     case "number":
-      return slot.getByRole("slider", { name: leaf.label });
+      return scope.getByRole("slider", { name: leaf.label });
+  }
+}
+
+/** Asserts the leaf's field shows the descriptor's label, hint, choices or bounds. */
+export function expectLeafControl(slot: SettingsSlot, leaf: Leaf): void {
+  const element = control(slot, leaf);
+  const box = field(slot, leaf);
+  expect(within(box).getAllByText(leaf.label, { exact: true }).length, `${leaf.path}: label`).toBeGreaterThan(0);
+  const hints = [...box.querySelectorAll("[data-gnx-leaf-hint]")].map((hint) => hint.textContent);
+  expect(hints, `${leaf.path}: hint`).toEqual(leaf.hint === undefined ? [] : [leaf.hint]);
+  switch (leaf.kind) {
+    case "boolean":
+      break;
+    case "choice":
+      expect(
+        within(element).getAllByRole("radio").map((radio) => radio.textContent),
+        `${leaf.path}: choices`,
+      ).toEqual(leaf.choices.map((choice) => choice.label));
+      break;
+    case "number": {
+      const input = element as HTMLInputElement;
+      expect([input.min, input.max, input.step].map(Number), `${leaf.path}: min, max, step`).toEqual([
+        leaf.min,
+        leaf.max,
+        leaf.step,
+      ]);
+      break;
+    }
+  }
+}
+
+/** Renders the group's surface over the host, reads one leaf's probe, then disposes. */
+export async function observeSurface(fixture: SettingsFixture, host: SettingsHost, key: string): Promise<unknown> {
+  const dispose = await fixture.surface.render(host);
+  try {
+    return (fixture.surface.probes as Record<string, () => unknown>)[key]!();
+  } finally {
+    await dispose();
   }
 }
 

@@ -299,39 +299,53 @@ function useSettingsDraft(
 
 // ---- Small controls --------------------------------------------------------
 
-// Labels, hints, choices and slider bounds come from the leaf descriptors in
-// model.ts, so the Theme view and the contract name each control the same way.
+// Every control takes its label, hint, choices and slider bounds from its leaf
+// descriptor in model.ts, through leafProps and leafRange only, so the Theme
+// view, the author schema and the editor describe each setting the same way.
+// `data-gnx-leaf` marks the control's field and `data-gnx-leaf-hint` its hint;
+// the settings round-trip test checks both against the descriptor.
 const leaves = backgroundSettings.leaves;
 
-const leafText = (leaf: Leaf): { label: string; hint?: string } =>
-  leaf.hint === undefined ? { label: leaf.label } : { label: leaf.label, hint: leaf.hint };
+interface LeafProps {
+  path: string;
+  label: string;
+  hint?: string;
+}
+
+const leafProps = (leaf: Leaf): LeafProps =>
+  leaf.hint === undefined
+    ? { path: leaf.path, label: leaf.label }
+    : { path: leaf.path, label: leaf.label, hint: leaf.hint };
 
 const leafRange = (leaf: Leaf<NumberLeafSpec>) => ({ min: leaf.min, max: leaf.max, step: leaf.step });
 
-function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+function Field({ path, label, hint, children }: LeafProps & { children: ReactNode }) {
   return (
-    <div className="flex flex-col gap-1.5 py-2">
+    <div data-gnx-leaf={path} className="flex flex-col gap-1.5 py-2">
       <div className="text-sm font-medium text-foreground">{label}</div>
       {children}
-      {hint === undefined ? null : <p className="text-xs text-muted-foreground">{hint}</p>}
+      {hint === undefined ? null : (
+        <p data-gnx-leaf-hint="" className="text-xs text-muted-foreground">
+          {hint}
+        </p>
+      )}
     </div>
   );
 }
 
 function CheckField({
+  path,
   label,
   hint,
   checked,
   onChange,
-}: {
-  label: string;
-  hint?: string;
+}: LeafProps & {
   checked: boolean;
   onChange: (checked: boolean) => void;
 }) {
   const id = `gnx-bg-${label.replace(/\W+/g, "-").toLowerCase()}`;
   return (
-    <div className="flex items-start gap-3 py-2">
+    <div data-gnx-leaf={path} className="flex items-start gap-3 py-2">
       <Checkbox
         id={id}
         checked={checked}
@@ -340,7 +354,11 @@ function CheckField({
       />
       <label htmlFor={id} className="flex cursor-pointer flex-col gap-0.5">
         <span className="text-sm font-medium text-foreground">{label}</span>
-        {hint === undefined ? null : <span className="text-xs text-muted-foreground">{hint}</span>}
+        {hint === undefined ? null : (
+          <span data-gnx-leaf-hint="" className="text-xs text-muted-foreground">
+            {hint}
+          </span>
+        )}
       </label>
     </div>
   );
@@ -381,6 +399,7 @@ function Segmented<T extends string>({
 }
 
 function SliderField({
+  path,
   label,
   hint,
   value,
@@ -388,9 +407,7 @@ function SliderField({
   max,
   step,
   onChange,
-}: {
-  label: string;
-  hint?: string;
+}: LeafProps & {
   value: number;
   min: number;
   max: number;
@@ -398,7 +415,7 @@ function SliderField({
   onChange: (value: number) => void;
 }) {
   return (
-    <Field label={label} {...(hint === undefined ? {} : { hint })}>
+    <Field path={path} label={label} {...(hint === undefined ? {} : { hint })}>
       <div className="flex items-center gap-3">
         <input
           type="range"
@@ -702,7 +719,7 @@ export function BackgroundEditor() {
     <div className="flex flex-col gap-5">
       <div>
         <CheckField
-          label={leaves.enabled.label}
+          {...leafProps(leaves.enabled)}
           checked={settings.enabled}
           onChange={(checked) => set("enabled", checked)}
         />
@@ -784,7 +801,7 @@ export function BackgroundEditor() {
       </section>
 
       <section aria-label="Controls" className="flex flex-col divide-y divide-border">
-        <Field label={leaves.scope.label}>
+        <Field {...leafProps(leaves.scope)}>
           <Segmented
             label={leaves.scope.label}
             value={settings.scope}
@@ -793,23 +810,23 @@ export function BackgroundEditor() {
           />
         </Field>
         <CheckField
-          {...leafText(leaves.halfOnNewThread)}
+          {...leafProps(leaves.halfOnNewThread)}
           checked={settings.halfOnNewThread}
           onChange={(checked) => set("halfOnNewThread", checked)}
         />
         <SliderField
-          {...leafText(leaves.opacity)}
+          {...leafProps(leaves.opacity)}
           {...leafRange(leaves.opacity)}
           value={settings.opacity}
           onChange={(value) => set("opacity", value, SLIDER_DEBOUNCE_MS)}
         />
         <SliderField
-          {...leafText(leaves.glass)}
+          {...leafProps(leaves.glass)}
           {...leafRange(leaves.glass)}
           value={settings.glass}
           onChange={(value) => set("glass", value, SLIDER_DEBOUNCE_MS)}
         />
-        <Field label={leaves.fit.label}>
+        <Field {...leafProps(leaves.fit)}>
           <Segmented
             label={leaves.fit.label}
             value={settings.fit}
@@ -818,7 +835,7 @@ export function BackgroundEditor() {
           />
         </Field>
         <CheckField
-          {...leafText(leaves.pauseOnBlur)}
+          {...leafProps(leaves.pauseOnBlur)}
           checked={settings.pauseOnBlur}
           onChange={(checked) => set("pauseOnBlur", checked)}
         />

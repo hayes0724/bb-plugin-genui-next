@@ -75,12 +75,20 @@ fixtures to `contract/` (see [contract/README.md](contract/README.md)).
 `features/settings.test.tsx` checks every registered leaf on the whole plugin:
 its default, refusal of invalid values from a preset, the settings RPC and the
 CLI, a CLI write and an editor write that each survive a reload and read back
-through another entry point, and a preset round trip. Each group needs a
-round-trip fixture in `features/settings.fixtures.ts` with one non-default
-sample per leaf (the background's is `features/background/settings.fixture.ts`),
-and its editor must name each leaf's control by the leaf's label: a checkbox
-for a boolean, a radiogroup of choice labels for a choice, a slider for a
-number. The same test fails when the files under `contract/` are stale.
+through another entry point, a preset round trip, that its editor control shows
+the descriptor's label, hint, choices or bounds, and that a write changes the
+surface it consumes. Each group needs a round-trip fixture in
+`features/settings.fixtures.ts` (the background's is
+`features/background/settings.fixture.ts`) with one non-default sample per leaf
+and a surface probe per leaf: the fixture renders what consumes the settings
+(for the background, the real overlay and backdrop) and each probe reads its
+leaf's value back from the DOM, so a leaf without a probe fails. Its editor
+wraps each leaf's control in an element marked `data-gnx-leaf="<path>"` that
+shows the label and, when the descriptor has a hint, shows it in an element
+marked `data-gnx-leaf-hint`; the control is a checkbox for a boolean, a
+radiogroup of choice labels for a choice, and a slider with the descriptor's
+min, max and step for a number. The same test fails when the files under
+`contract/` are stale.
 
 To add settings to a feature: declare its group, add it to `settingsGroups`,
 add its fixture to `settingsFixtures`, then run `npm run contract` and commit
