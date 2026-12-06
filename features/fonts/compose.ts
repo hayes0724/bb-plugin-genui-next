@@ -38,12 +38,17 @@ function fontFace(alias: string, face: RoleFace): string {
   return `@font-face { font-family: "${alias}"; src: url("${face.url}") format("${CSS_FORMAT[face.format]}"); font-weight: ${face.weight}; font-style: ${face.style}; font-display: swap; }`;
 }
 
-/** The overlay's whole stylesheet, or null when it has nothing to change. */
+/**
+ * The overlay's two sheets: the faces, and the token rule. They are separate
+ * elements so the token rule can be taken out to read BB's own stacks without
+ * touching the faces, which would reload them. Null when there is nothing to
+ * change.
+ */
 export function composeFontCss(input: {
   enabled: boolean;
   roles: Readonly<Record<FontRole, RoleResolution>>;
   stacks: BbStacks;
-}): string | null {
+}): { faces: string; tokens: string } | null {
   if (!input.enabled) return null;
   const faces: string[] = [];
   const declared = new Set<string>();
@@ -65,5 +70,5 @@ export function composeFontCss(input: {
     tokens.push(`${ROLE_TOKENS[role]}: ${first}, ${stack === "" ? GENERIC[role] : stack} !important;`);
   }
   if (tokens.length === 0) return null;
-  return [...faces, `:root { ${tokens.join(" ")} }`].join("\n");
+  return { faces: faces.join("\n"), tokens: `:root { ${tokens.join(" ")} }` };
 }
