@@ -143,9 +143,9 @@ nothing showing, the restyle leaves BB's page exactly as it is.
 | `codeChips` | boolean | `true` | Inline code in messages gets a hairline edge. The edge is drawn inside BB's own chip; code blocks, file previews and plan cards are unchanged. |
 | `messageActions` | boolean | `true` | The actions under a message get a soft rounded hover, and a clear ring when focused. They still appear on hover or focus, as in BB. |
 | `selectionPill` | boolean | `true` | The menu over selected text becomes a rounded pill. It holds the same actions, such as Add to chat. |
-| `workRows` | boolean | `true` | Each command, file read or tool call sits on a taller row, with a soft rounded hover and a clear ring when focused. Steps inside a group, and an agent's steps, line up at the same inset. |
+| `workRows` | boolean | `true` | Each command, file read or tool call sits on a taller row, with a soft rounded hover and a clear ring when focused. Steps inside a group, and an agent's steps, line up at the same inset. Finished steps show at full strength instead of BB's fade, as they do with `monoLabels` or a chip on; connectors alone keep BB's fade. |
 | `treeLines` | boolean | `true` | A line joins a group's steps to the group, as BB already draws for an agent's steps. The line is in BB's own tree-line colour. |
-| `monoLabels` | boolean | `true` | Commands, file names, searches, tool names and links in a step use your theme's code font. An agent's task and a web search stay in the text font. |
+| `monoLabels` | boolean | `true` | Commands, file names, tool names and links in a step use your theme's code font. Descriptions such as Listed files stay in the text font. So do searches, an agent's task and anything unclear: BB's icon for the step decides, not its words. |
 | `toolChips` | `surface`, `outline`, `plain` | `surface` | How a step's command, file or name is drawn: on a filled chip, on an outlined chip, or as BB's plain text. Only that detail is a chip, never the verb or a running step's time. |
 
 More parts arrive as BB elements for them are confirmed; `status` lists the

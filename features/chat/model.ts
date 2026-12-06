@@ -90,7 +90,7 @@ export const chatSettings = defineSettings({
     }),
     monoLabels: booleanLeaf({
       label: "Step labels",
-      hint: "Commands, file names, searches, tool names and links in a step use your theme's code font.",
+      hint: "Commands, file names, tool names and links in a step use your theme's code font. Descriptions such as Listed files stay in the text font.",
       surface: "step labels",
       default: true,
     }),

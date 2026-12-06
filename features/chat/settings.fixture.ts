@@ -104,6 +104,8 @@ export const BB_UTILITIES_CSS = `
   .shadow-md { box-shadow: 0 1px 3px silver; }
   .px-0 { padding-left: 0px; padding-right: 0px; }
   .px-2 { padding-left: 0.5rem; padding-right: 0.5rem; }
+  .opacity-40 { opacity: 0.4; }
+  .opacity-70 { opacity: 0.7; }
 `;
 
 export const INLINE_CODE = "[data-message-column] [data-markdown-preview] p > code";
@@ -126,6 +128,13 @@ export const COMMAND_STEP = header(WORK_IDS.c1);
 export const READ_STEP = `${row(WORK_IDS.read)} > div > div`;
 export const COMMAND_LABEL = `${header(WORK_IDS.c1)} span[title] > span + span`;
 export const AGENT_LABEL = `${header(WORK_IDS.task)} span[title] > span + span`;
+/** What BB dims on a finished step: a button's content, a line step's box. */
+export const COMMAND_FADE = `${header(WORK_IDS.c1)} > span > span`;
+export const READ_FADE = `${row(WORK_IDS.read)} > div`;
+export const AGENT_READ_FADE = `${row(WORK_IDS.k2)} > div`;
+/** Inside the agent: BB's "Listed files in features" (a description) and "Read styles.ts" (a file). */
+export const AGENT_LIST_LABEL = `${row(WORK_IDS.k1)} span[title] > span + span`;
+export const AGENT_READ_LABEL = `${row(WORK_IDS.k2)} span[title] > span + span`;
 export const RUNNING_ELAPSED = `${header(WORK_IDS.c2)} span[title] > span:last-child`;
 export const SUMMARY_STEPS = `${row(WORK_IDS.summary)} > div > div.grid > div > div > [data-timeline-row-list="bundle"]`;
 /** A summary inside a delegated agent: its list sits in a scroll box. */
@@ -159,6 +168,10 @@ const BB_STEP_ROOM = "0px";
 const TREE_LINE = "inset 1px 0 0 silver";
 /** jsdom's reading of a property no rule sets. */
 const UNSET = "";
+/** BB's dimming of a finished step, and the lift the header parts give it. */
+const BB_FADE = "0.4";
+const BB_DETAIL_FADE = "0.7";
+const LIFTED = "1";
 
 /**
  * The real overlay (ChatSync and its marker controller) over the host's RPC,
@@ -235,6 +248,9 @@ export const chatFixture = defineSettingsFixture({
         { consumer: COMMAND_STEP, read: { css: "padding-left" }, atDefault: STEP_ROOM, atSample: BB_STEP_ROOM },
         { consumer: SUMMARY_STEPS, read: { css: "box-shadow" }, atDefault: TREE_LINE, atSample: UNSET },
         { consumer: COMMAND_LABEL, read: { css: "box-shadow" }, atDefault: CHIP_RING, atSample: UNSET },
+        { consumer: COMMAND_FADE, read: { css: "opacity" }, atDefault: LIFTED, atSample: BB_FADE },
+        { consumer: READ_FADE, read: { css: "opacity" }, atDefault: LIFTED, atSample: BB_FADE },
+        { consumer: COMMAND_LABEL, read: { css: "opacity" }, atDefault: LIFTED, atSample: BB_DETAIL_FADE },
       ],
       // prompt box
       promptBar: [
@@ -290,6 +306,8 @@ export const chatFixture = defineSettingsFixture({
         { consumer: READ_STEP, read: { css: "padding-left" }, atDefault: STEP_ROOM, atSample: BB_STEP_ROOM },
         { consumer: COMMAND_STEP, read: { css: "padding-right" }, atDefault: STEP_ROOM, atSample: BB_STEP_ROOM },
         { consumer: COMMAND_LABEL, read: { css: "box-shadow" }, atDefault: CHIP_RING, atSample: CHIP_RING },
+        // Step labels and the chips lift BB's fade too, so it stays lifted.
+        { consumer: COMMAND_FADE, read: { css: "opacity" }, atDefault: LIFTED, atSample: LIFTED },
       ],
       // nested connectors
       treeLines: [
@@ -298,12 +316,15 @@ export const chatFixture = defineSettingsFixture({
         // A delegated agent's steps keep BB's own line, and get no second one.
         { consumer: AGENT_STEPS, read: { css: "box-shadow" }, atDefault: UNSET, atSample: UNSET },
         { consumer: COMMAND_STEP, read: { css: "padding-left" }, atDefault: STEP_ROOM, atSample: STEP_ROOM },
+        // A connector does not restyle a header, so it does not lift the fade (./app.test.tsx turns the others off).
+        { consumer: COMMAND_FADE, read: { css: "opacity" }, atDefault: LIFTED, atSample: LIFTED },
       ],
       // step labels: jsdom computes no inherited font, so this reads the
       // part's token; ./app.test.tsx and the live check read the font itself.
       monoLabels: [
         { consumer: `${CHAT_ROOT}[data-gnx-chat~="monoLabels"]`, read: { present: true }, atDefault: true, atSample: false },
         { consumer: COMMAND_LABEL, read: { css: "box-shadow" }, atDefault: CHIP_RING, atSample: CHIP_RING },
+        { consumer: READ_FADE, read: { css: "opacity" }, atDefault: LIFTED, atSample: LIFTED },
       ],
       // tool call row: the sample is plain, BB's own text
       toolChips: [
@@ -312,6 +333,7 @@ export const chatFixture = defineSettingsFixture({
         // Only the detail is a chip: never the verb or a running step's elapsed time.
         { consumer: RUNNING_ELAPSED, read: { css: "box-shadow" }, atDefault: UNSET, atSample: UNSET },
         { consumer: SUMMARY_STEPS, read: { css: "box-shadow" }, atDefault: TREE_LINE, atSample: TREE_LINE },
+        { consumer: COMMAND_FADE, read: { css: "opacity" }, atDefault: LIFTED, atSample: LIFTED },
       ],
     },
   },

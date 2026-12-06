@@ -3,9 +3,6 @@
 // only from BB's theme variables, and runs any motion only under
 // `prefers-reduced-motion: no-preference`; ./styles.test.ts checks all three.
 
-/** The step kinds whose label is code: a command, a path, a pattern, a tool's name or a URL. */
-const CODE_LABELS = ["command", "file-read", "file-change", "search", "tool", "web-fetch"];
-
 export const CHAT_CSS = `
 /* GenUI Next chat parts. The look of each part is ported from Beautiful UI
    (MIT, github.com/slev12397/beautiful-ui, commit 44a274e) onto BB's theme
@@ -180,12 +177,31 @@ export const CHAT_CSS = `
   box-shadow: inset 1px 0 0 var(--border-seam);
 }
 
+/* workRows, monoLabels and toolChips: a finished step stays readable. BB
+   dims a finished step's header (its content to 40%, a line step's whole box,
+   and the detail in it to 70% more); a part that restyles the header shows
+   it at full strength in BB's own text colours instead: the summary in its
+   subtle text, the verb in its muted text, the detail in its foreground (a
+   description's in its muted text). A running step keeps BB's shimmer and
+   its elapsed time to tell it apart. Connectors alone leave the header as BB
+   draws it. */
+:root[data-gnx-chat~="workRows"] [data-gnx-chat-dim],
+:root[data-gnx-chat~="workRows"] [data-gnx-chat-label],
+:root[data-gnx-chat~="monoLabels"] [data-gnx-chat-dim],
+:root[data-gnx-chat~="monoLabels"] [data-gnx-chat-label],
+:root[data-gnx-chat~="toolChips"] [data-gnx-chat-dim],
+:root[data-gnx-chat~="toolChips"] [data-gnx-chat-label] {
+  opacity: 1;
+}
+
 /* monoLabels, from components/primitives/ToolChips.tsx (a chip that holds
    code is set in the mono face): a step's label is set in the theme's code
-   font when it holds code, a little smaller so it sits with the verb. An
-   agent's task, a web search and other prose stay in the text font. A chip's
-   own size, below, wins. */
-${CODE_LABELS.map((kind) => `:root[data-gnx-chat~="monoLabels"] [data-gnx-chat-label="${kind}"]`).join(",\n")} {
+   font when it is a literal, a little smaller so it sits with the verb: a
+   command, a file, a tool's name, a link. The markers read that from BB's
+   icon for the step, not from its words; a description BB words itself
+   ("Listed files in features", "Searched for x"), an agent's task and
+   anything unclear stay in the text font. A chip's own size, below, wins. */
+:root[data-gnx-chat~="monoLabels"] [data-gnx-chat-label="code"] {
   font-family: var(--font-mono);
   font-size: 0.8125rem;
 }

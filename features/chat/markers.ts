@@ -15,9 +15,11 @@
 // Work rows (commands, reads, tools, a delegated agent's steps) carry marks
 // while a part that reads them shows (WORK_PARTS): their kind, whether they
 // are nested under a delegated agent, and whether BB shows them running; a
-// row's header (its step), the detail in it (its label: the command, file or
-// name), and a summary's list of steps (its tree). With no such part showing
-// there are no work marks and no attribute is watched.
+// row's header (its step), the element BB dims a finished header with (its
+// dim), the detail in the header (its label: code for a command, file or link,
+// text for a description, by BB's icon for the step), and a summary's list of
+// steps (its tree). With no such part showing there are no work marks and no
+// attribute is watched.
 //
 // Hot-path rules: one MutationObserver, and only while a part shows. Its
 // callback only queues, into two sets. The first holds the added elements,
@@ -52,7 +54,12 @@ export const CHAT_NESTED_ATTRIBUTE = "data-gnx-chat-nested";
 export const CHAT_RUNNING_ATTRIBUTE = "data-gnx-chat-running";
 /** On a work row's header (a button, or a file read's line): the row's kind. */
 export const CHAT_STEP_ATTRIBUTE = "data-gnx-chat-step";
-/** On the detail in a work row's header (the command, file or name): the row's kind. */
+/** On the element BB dims a finished work row's header with: a button's content, or a line step's box. */
+export const CHAT_DIM_ATTRIBUTE = "data-gnx-chat-dim";
+/**
+ * On the detail in a work row's header: `code` for a literal (a command, tool
+ * name, file or link), `text` for a description ("files in features").
+ */
 export const CHAT_LABEL_ATTRIBUTE = "data-gnx-chat-label";
 /** On a summary row's list of steps. */
 export const CHAT_TREE_ATTRIBUTE = "data-gnx-chat-tree";
@@ -243,11 +250,25 @@ function unmark(marker: ChatMarker): void {
 }
 
 const ROW_MARKS = [CHAT_WORK_ATTRIBUTE, CHAT_NESTED_ATTRIBUTE, CHAT_RUNNING_ATTRIBUTE];
-const WORK_MARKS = [...ROW_MARKS, CHAT_STEP_ATTRIBUTE, CHAT_LABEL_ATTRIBUTE, CHAT_TREE_ATTRIBUTE];
+const WORK_MARKS = [...ROW_MARKS, CHAT_STEP_ATTRIBUTE, CHAT_DIM_ATTRIBUTE, CHAT_LABEL_ATTRIBUTE, CHAT_TREE_ATTRIBUTE];
+
+/**
+ * BB 0.51's icons for a step whose detail is a literal: a raw command or tool
+ * name (Terminal), a file read (FileText) or change (EditFile), a skill's file
+ * (Zap), a fetched link (Globe). BB picks the icon from what it parsed, so a
+ * command it words as a description gets that description's icon instead
+ * (Folder: "files in features"; Search: "for x in y"). Any other icon, a
+ * tool's own glyph included, or none, reads as text.
+ */
+const CODE_ICONS = new Set(["Terminal", "FileText", "EditFile", "Zap", "Globe"]);
 
 interface RowParts {
   /** The header: the button in `.group/timeline-row`, or a file read's line. */
   step: Element | null;
+  /** What BB dims once the step finishes: the button's content, or the line step's box. */
+  dim: Element | null;
+  /** BB's icon for the step, by name (`data-icon`). */
+  icon: string | null;
   /** The detail in the header's title, after the verb. */
   label: Element | null;
   /** The body's list of rows. */
@@ -263,7 +284,8 @@ interface RowParts {
  * the list) as its sibling. A step with nothing to open (a file read, an
  * agent's command) has a box holding only its line. The header
  * holds a span, then a span holding the icon and the title; the title holds
- * the verb, the detail and, while running, the elapsed time.
+ * the verb, the detail and, while running, the elapsed time. A finished
+ * button's content span carries BB's dimming, as a line step's box does.
  */
 function rowParts(row: Element): RowParts {
   const box = row.firstElementChild;
@@ -271,9 +293,13 @@ function rowParts(row: Element): RowParts {
   let step: Element | null = null;
   if (top?.classList.contains("group/timeline-row")) step = top.firstElementChild?.tagName === "BUTTON" ? top.firstElementChild : null;
   else if (top?.tagName === "DIV" && top.firstElementChild?.tagName === "SPAN") step = top;
+  const content = step?.firstElementChild?.firstElementChild ?? null;
+  const dim = step === null ? null : step.tagName === "BUTTON" ? content : box!;
   let title: Element | null = null;
-  for (const child of step?.firstElementChild?.firstElementChild?.children ?? []) {
+  let icon: string | null = null;
+  for (const child of content?.children ?? []) {
     if (child.hasAttribute("title")) title = child;
+    else if (child.hasAttribute("data-icon")) icon = child.getAttribute("data-icon");
   }
   const label = title !== null && title.children.length >= 2 ? title.children[1]! : null;
   // Stale label marks on the title's other children (a verb re-rendered in place).
@@ -282,7 +308,7 @@ function rowParts(row: Element): RowParts {
   // A summary inside a delegated agent holds its list in a scroll box: the area's second child.
   if (inner?.getAttribute("data-detail-scroll") === "summary") inner = inner.firstElementChild?.children[1]?.firstElementChild ?? null;
   const list = inner?.hasAttribute("data-timeline-row-list") ? inner : null;
-  return { step, label, list };
+  return { step, dim, icon, label, list };
 }
 
 const setMark = (element: Element, attribute: string, value: string) => {
@@ -297,8 +323,9 @@ function markWorkRow(row: Element): boolean {
     // Only a row that was work has marks to drop; a message row is not walked.
     if (!row.hasAttribute(CHAT_WORK_ATTRIBUTE)) return false;
     for (const attribute of ROW_MARKS) row.removeAttribute(attribute);
-    const { step, label, list } = rowParts(row);
+    const { step, dim, label, list } = rowParts(row);
     step?.removeAttribute(CHAT_STEP_ATTRIBUTE);
+    dim?.removeAttribute(CHAT_DIM_ATTRIBUTE);
     label?.removeAttribute(CHAT_LABEL_ATTRIBUTE);
     list?.removeAttribute(CHAT_TREE_ATTRIBUTE);
     return false;
@@ -307,12 +334,13 @@ function markWorkRow(row: Element): boolean {
   const depth = nestingDepth(id);
   if (depth > 0) setMark(row, CHAT_NESTED_ATTRIBUTE, String(depth));
   else row.removeAttribute(CHAT_NESTED_ATTRIBUTE);
-  const { step, label, list } = rowParts(row);
+  const { step, dim, icon, label, list } = rowParts(row);
   if (step !== null) setMark(step, CHAT_STEP_ATTRIBUTE, kind);
+  if (dim !== null) setMark(dim, CHAT_DIM_ATTRIBUTE, "");
   // A running summary's title splits "Running" from its count; a count is not a detail.
   if (label !== null) {
     if (kind === "summary") label.removeAttribute(CHAT_LABEL_ATTRIBUTE);
-    else setMark(label, CHAT_LABEL_ATTRIBUTE, kind);
+    else setMark(label, CHAT_LABEL_ATTRIBUTE, icon !== null && CODE_ICONS.has(icon) ? "code" : "text");
   }
   if (list !== null) {
     // BB draws a delegated agent's tree line itself; a summary's list gets ours.

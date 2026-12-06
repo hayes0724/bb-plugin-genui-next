@@ -250,7 +250,7 @@
       "key": "monoLabels",
       "kind": "boolean",
       "label": "Step labels",
-      "hint": "Commands, file names, searches, tool names and links in a step use your theme's code font.",
+      "hint": "Commands, file names, tool names and links in a step use your theme's code font. Descriptions such as Listed files stay in the text font.",
       "scope": "app",
       "surface": "step labels",
       "editor": "chat",

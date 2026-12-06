@@ -9,6 +9,10 @@
  * still running. A step's header is a button in `.group/timeline-row`, except
  * a file read's, which is not interactive; its title holds the verb, then the
  * detail (the command, file or name), then, while running, the elapsed time.
+ * Before the title sits BB's icon for the step (`data-icon`: Terminal for a
+ * command, FileText for a file read, Folder for a listing). Inside the agent,
+ * BB words a command it understands: "Listed files in features" (Folder),
+ * "Read styles.ts" (FileText).
  */
 export const WORK_IDS = {
   summary: "thr_w:t1:work-summary:thr_w:command:c1",
@@ -17,6 +21,7 @@ export const WORK_IDS = {
   task: "thr_w:delegation:task",
   childSummary: "thr_w:t1:work-summary:thr_w:delegation:task:child:thr_w:command:k1",
   k1: "thr_w:delegation:task:child:thr_w:command:k1",
+  k2: "thr_w:delegation:task:child:thr_w:command:k2",
   c2: "thr_w:command:c2",
 } as const;
 
@@ -37,11 +42,14 @@ function title(verb: string, detail: string | null, running: boolean): string {
   return `<span title="${detail === null ? verb : `${verb} ${detail}`}" class="min-w-0 max-w-full text-sm leading-5 inline-flex items-baseline gap-1 overflow-hidden whitespace-nowrap">${parts}</span>`;
 }
 
+/** BB's icon: an svg naming its glyph (seen in a running BB). */
+const iconMarkup = (icon: string) => `<svg data-icon="${icon}" data-icon-root="" class="bb-icon-stroke size-3.5 shrink-0 text-muted-foreground" aria-hidden="true"></svg>`;
+
 /** A step with a header button and a collapsible body. */
 export function workStep(id: string, verb: string, detail: string | null, { icon, body = "", running = false, open = body !== "" }: StepOptions = {}): string {
   const dim = running ? "" : " opacity-40";
   return `<div data-timeline-row-id="${id}"><div class="rounded-md text-muted-foreground w-full">
-    <div class="group/timeline-row"><button type="button" aria-expanded="${open}" class="items-center gap-1 overflow-hidden text-left text-sm text-foreground cursor-pointer ${detail === null ? "px-2" : "px-0"} flex w-full max-w-full justify-start py-0 leading-5"><span class="min-w-0 max-w-full"><span class="inline-flex min-w-0 max-w-full items-center gap-1.5${dim}">${icon === undefined ? "" : `<svg data-icon="${icon}"></svg>`}${title(verb, detail, running)}</span></span><svg data-icon="null"></svg></button></div>
+    <div class="group/timeline-row"><button type="button" aria-expanded="${open}" class="items-center gap-1 overflow-hidden text-left text-sm text-foreground cursor-pointer ${detail === null ? "px-2" : "px-0"} flex w-full max-w-full justify-start py-0 leading-5"><span class="min-w-0 max-w-full"><span class="inline-flex min-w-0 max-w-full items-center gap-1.5${dim}">${icon === undefined ? "" : iconMarkup(icon)}${title(verb, detail, running)}</span></span><svg data-icon="null"></svg></button></div>
     <div aria-hidden="${!open}" class="grid"><div class="overflow-hidden"><div class="${detail === null ? "px-2" : "px-0"} pb-1 pt-0.5">${open ? body : ""}</div></div></div>
   </div></div>`;
 }
@@ -49,7 +57,7 @@ export function workStep(id: string, verb: string, detail: string | null, { icon
 /** A step with nothing to open (a file read, or a delegated agent's command): a line, no button, no body. */
 export function lineStep(id: string, verb: string, detail: string, icon: string): string {
   return `<div data-timeline-row-id="${id}"><div class="w-full rounded-md text-muted-foreground opacity-40">
-    <div class="items-center gap-1 overflow-hidden text-left text-sm text-muted-foreground px-0 flex w-full max-w-full justify-start py-0 leading-5"><span class="min-w-0 max-w-full"><span class="inline-flex min-w-0 max-w-full items-center gap-1.5"><svg data-icon="${icon}"></svg>${title(verb, detail, false).replace("text-foreground opacity-70", "text-muted-foreground").replace("font-medium ", "")}</span></span></div>
+    <div class="items-center gap-1 overflow-hidden text-left text-sm text-muted-foreground px-0 flex w-full max-w-full justify-start py-0 leading-5"><span class="min-w-0 max-w-full"><span class="inline-flex min-w-0 max-w-full items-center gap-1.5">${iconMarkup(icon)}${title(verb, detail, false).replace("text-foreground opacity-70", "text-muted-foreground").replace("font-medium ", "")}</span></span></div>
   </div></div>`;
 }
 
@@ -75,10 +83,12 @@ export const WORK_MARKUP = workStep(WORK_IDS.summary, "Ran 2 commands, explored 
       workStep(WORK_IDS.task, "Ran subagent:", "Check the styles", {
         icon: "UserRoundPlus",
         body: delegationBody(
-          workStep(WORK_IDS.childSummary, "Ran 1 command", null, { body: scrollingBundle(lineStep(WORK_IDS.k1, "Ran", "ls features", "Terminal")) }),
+          workStep(WORK_IDS.childSummary, "Explored 1 list, 1 file", null, {
+            body: scrollingBundle(lineStep(WORK_IDS.k1, "Listed", "files in features", "Folder") + lineStep(WORK_IDS.k2, "Read", "styles.ts", "FileText")),
+          }),
         ),
       }),
-      workStep(WORK_IDS.c2, "Running", "sleep 600", { running: true }),
+      workStep(WORK_IDS.c2, "Running", "sleep 600", { icon: "Terminal", running: true }),
     ].join(""),
   ),
 });

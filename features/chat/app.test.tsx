@@ -11,13 +11,18 @@ import { effectiveStyle } from "../contract/surface";
 import { CHAT_CODE_ATTRIBUTE, CHAT_ROOT_ATTRIBUTE, CHAT_STYLE_ATTRIBUTE } from "./markers";
 import {
   AGENT_LABEL,
+  AGENT_LIST_LABEL,
+  AGENT_READ_FADE,
+  AGENT_READ_LABEL,
   APPROVAL_CARD,
   BANNER_STACK,
+  COMMAND_FADE,
   COMMAND_LABEL,
   COMMAND_STEP,
   INLINE_CODE,
   MESSAGE_ACTION,
   PROMPT_BOX,
+  READ_FADE,
   READ_STEP,
   SECOND_BANNER,
   SELECTION_BUTTON,
@@ -187,7 +192,7 @@ describe("chat overlay", () => {
     // Every step BB draws flush starts at the same inset, the file read's and a delegated agent's own included;
     // a summary keeps BB's own room.
     const steps = [...document.querySelectorAll("[data-gnx-chat-step]")];
-    expect(steps).toHaveLength(7);
+    expect(steps).toHaveLength(8);
     expect(new Set(steps.filter((step) => step.getAttribute("data-gnx-chat-step") !== "summary").map((step) => effectiveStyle(step, "padding-left")))).toEqual(new Set(["0.1875rem"]));
     expect(effectiveStyle(document.querySelector('[data-gnx-chat-step="summary"]')!, "padding-left")).toBe("0.5rem");
     expect(effectiveStyle(document.querySelector(READ_STEP)!, "min-height")).toBe("1.75rem");
@@ -205,11 +210,38 @@ describe("chat overlay", () => {
     await mount.update();
     await until(() => !document.documentElement.hasAttribute("data-gnx-chat-tool-chips"), "the plain variant");
     expect([read("background-color"), read("box-shadow"), read("font-family"), read("font-size")]).toEqual([NO_FILL, "", "monospace", "0.8125rem"]);
+    // The code font is for literals: a command, a file, nested ones included; a description keeps the text font.
+    expect([AGENT_READ_LABEL, AGENT_LIST_LABEL, AGENT_LABEL].map((label) => effectiveStyle(document.querySelector(label)!, "font-family"))).toEqual([
+      "monospace",
+      BB_FONT,
+      BB_FONT,
+    ]);
 
-    for (const part of ["workRows", "treeLines", "monoLabels"]) await cli(host, "set", part, "off");
+    // A finished step's header is readable history: a part that restyles headers lifts BB's fade,
+    // a button's and a line step's, and the detail's own, Plain included.
+    const fades = () => [COMMAND_FADE, READ_FADE, COMMAND_LABEL, AGENT_READ_FADE].map((selector) => effectiveStyle(document.querySelector(selector)!, "opacity"));
+    expect(fades()).toEqual(["1", "1", "1", "1"]);
+    await cli(host, "set", "workRows", "off");
     await mount.update();
-    await until(() => document.querySelector("[data-gnx-chat-step], [data-gnx-chat-label], [data-gnx-chat-tree], [data-gnx-chat-work]") === null, "the work marks to go");
+    await until(() => !document.documentElement.getAttribute(CHAT_ROOT_ATTRIBUTE)!.includes("workRows"), "work steps off");
+    expect(fades(), "with Step labels alone").toEqual(["1", "1", "1", "1"]);
+    await cli(host, "set", "monoLabels", "off");
+    await mount.update();
+    await until(() => !document.documentElement.getAttribute(CHAT_ROOT_ATTRIBUTE)!.includes("monoLabels"), "step labels off");
+    // Connectors alone leave the headers as BB draws them.
+    expect(effectiveStyle(tree, "box-shadow")).toBe("inset 1px 0 0 silver");
+    expect(fades(), "with only connectors").toEqual(["0.4", "0.4", "0.7", "0.4"]);
+    await cli(host, "set", "toolChips", "outline");
+    await mount.update();
+    await until(() => document.documentElement.getAttribute("data-gnx-chat-tool-chips") === "outline", "the outline variant again");
+    expect(fades(), "with chips alone").toEqual(["1", "1", "1", "1"]);
+
+    await cli(host, "set", "toolChips", "plain");
+    await cli(host, "set", "treeLines", "off");
+    await mount.update();
+    await until(() => document.querySelector("[data-gnx-chat-step], [data-gnx-chat-dim], [data-gnx-chat-label], [data-gnx-chat-tree], [data-gnx-chat-work]") === null, "the work marks to go");
     expect([read("background-color"), read("box-shadow"), read("font-family"), read("font-size")]).toEqual([NO_FILL, "", BB_FONT, BB_SIZE]);
+    expect(fades()).toEqual(["0.4", "0.4", "0.7", "0.4"]);
     expect(effectiveStyle(document.querySelector(COMMAND_STEP)!, "min-height")).toBe("auto");
     expect(["box-shadow", "margin-left", "padding-left"].map((property) => effectiveStyle(tree, property))).toEqual(["", "0", "0"]);
     // The other parts still show.

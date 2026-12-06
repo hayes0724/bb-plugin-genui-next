@@ -176,7 +176,7 @@
                     "monoLabels": {
                       "type": "boolean",
                       "title": "Step labels",
-                      "description": "Commands, file names, searches, tool names and links in a step use your theme's code font.",
+                      "description": "Commands, file names, tool names and links in a step use your theme's code font. Descriptions such as Listed files stay in the text font.",
                       "default": true
                     },
                     "toolChips": {

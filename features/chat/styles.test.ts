@@ -4,7 +4,7 @@
 // and the port is credited with its licence.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { CHAT_LABEL_ATTRIBUTE, CHAT_MARKERS, CHAT_ROOT_ATTRIBUTE, CHAT_STEP_ATTRIBUTE, CHAT_TREE_ATTRIBUTE } from "./markers";
+import { CHAT_DIM_ATTRIBUTE, CHAT_LABEL_ATTRIBUTE, CHAT_MARKERS, CHAT_ROOT_ATTRIBUTE, CHAT_STEP_ATTRIBUTE, CHAT_TREE_ATTRIBUTE } from "./markers";
 import { CHAT_PARTS } from "./model";
 import { CHAT_CSS } from "./styles";
 
@@ -88,7 +88,7 @@ describe("the chat stylesheet", () => {
   it("styles every part, and every marker it sets", () => {
     for (const part of CHAT_PARTS) expect(CHAT_CSS, part).toContain(`[${CHAT_ROOT_ATTRIBUTE}~="${part}"]`);
     for (const marker of CHAT_MARKERS) expect(CHAT_CSS, marker.attribute).toContain(`[${marker.attribute}]`);
-    for (const attribute of [CHAT_STEP_ATTRIBUTE, CHAT_LABEL_ATTRIBUTE, CHAT_TREE_ATTRIBUTE]) expect(CHAT_CSS, attribute).toContain(`[${attribute}`);
+    for (const attribute of [CHAT_STEP_ATTRIBUTE, CHAT_DIM_ATTRIBUTE, CHAT_LABEL_ATTRIBUTE, CHAT_TREE_ATTRIBUTE]) expect(CHAT_CSS, attribute).toContain(`[${attribute}`);
   });
 
   it("takes colours only from BB's theme variables", () => {
@@ -141,7 +141,8 @@ describe("the chat stylesheet", () => {
   });
 
   it("draws tool chips only for the surface and outline variants, with a fill only on surface", () => {
-    const chipRules = rules.filter((rule) => rule.selector.includes('~="toolChips"'));
+    // The fade lift, which every header part shares, is checked on its own below.
+    const chipRules = rules.filter((rule) => rule.selector.includes('~="toolChips"') && !rule.selector.includes("data-gnx-chat-dim"));
     for (const selector of chipRules.flatMap(selectors)) {
       expect(selector).toMatch(/^:root\[data-gnx-chat~="toolChips"\]\[data-gnx-chat-tool-chips="(surface|outline)"\] \[data-gnx-chat-label\]$/);
     }
@@ -155,12 +156,21 @@ describe("the chat stylesheet", () => {
     );
   });
 
-  it("sets in the code font only the labels that hold code: commands, files, searches, tools and URLs", () => {
+  it("sets in the code font only the labels the markers read as code: a command, file, tool name or link", () => {
     const mono = rules.filter((rule) => rule.body.includes("font-family: var(--font-mono)"));
     expect(mono).toHaveLength(1);
-    expect(selectors(mono[0]!)).toEqual(
-      ["command", "file-read", "file-change", "search", "tool", "web-fetch"].map((kind) => `:root[data-gnx-chat~="monoLabels"] [data-gnx-chat-label="${kind}"]`),
+    expect(selectors(mono[0]!)).toEqual([':root[data-gnx-chat~="monoLabels"] [data-gnx-chat-label="code"]']);
+  });
+
+  it("lifts BB's fade on a finished header, and its detail's, only under the parts that restyle headers", () => {
+    // A connector does not restyle a header, so it leaves BB's fade alone.
+    const lifts = rules.filter((rule) => /(^|;)\s*opacity: 1;/.test(rule.body) && rule.selector.includes("data-gnx-chat-dim"));
+    expect(lifts).toHaveLength(1);
+    expect(lifts[0]!.within).toEqual([]);
+    expect(selectors(lifts[0]!).sort()).toEqual(
+      ["monoLabels", "toolChips", "workRows"].flatMap((part) => [`:root[data-gnx-chat~="${part}"] [data-gnx-chat-dim]`, `:root[data-gnx-chat~="${part}"] [data-gnx-chat-label]`]).sort(),
     );
+    expect(CHAT_CSS).not.toMatch(/treeLines"\][^{]*\[data-gnx-chat-dim\]/);
   });
 
   it("draws the tree line in BB's own tree-line colour, on a summary's list only", () => {

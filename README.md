@@ -659,10 +659,14 @@ How it works:
   `data-gnx-chat-work`, a delegated agent's rows with how many agents deep
   they are in `data-gnx-chat-nested`, and a row whose own header shows BB's
   running shimmer with `data-gnx-chat-running`. Inside the row it marks the
-  header with the kind in `data-gnx-chat-step`, the detail in the header's
-  title (the command, file or name, after the verb) with the kind in
-  `data-gnx-chat-label`, and a summary's list of steps with
-  `data-gnx-chat-tree`. Each is found by walking a fixed path down from the
+  header with the kind in `data-gnx-chat-step`, the element BB dims a
+  finished header with in `data-gnx-chat-dim`, the detail in the header's
+  title (after the verb) in `data-gnx-chat-label`, as `code` for a literal (a
+  command, file, tool name or link) or `text` for a description, and a
+  summary's list of steps with `data-gnx-chat-tree`. Code or text is read
+  from BB's icon for the step (`data-icon`), never from its words: BB picks
+  the icon from what it parsed, so "Listed files in features" has a folder
+  and "Read styles.ts" a file. Each is found by walking a fixed path down from the
   row, never by a scan of its body. Only then does the observer
   watch attributes: a row's id, and class changes, of which only the shimmer
   coming or going is acted on (a string test, before any DOM walk). With no
@@ -701,7 +705,9 @@ How it works:
 | `[role="group"][aria-label="Selection actions"]` | The menu over selected text, in a portal at the end of the body: `selectionPill`. From BB's client code; it opens only on a pointer selection. BB uses the same menu over file previews, code and diff line selections and the terminal, and the pill applies there too on purpose, so the menu looks the same wherever it opens. |
 | `[data-timeline-row-id]`, kind read from the id | A timeline row. BB 0.51's ids are `<thread>:<kind>:<item>` (`command`, `file-read`, `delegation`, …), `<thread>:<turn>:work-summary:<first row id>` for a summary, and `<thread>:delegation:<item>:child:<row id>` for a delegated agent's rows. Seen in a running BB. |
 | A row's box, then `.group/timeline-row > button`, or for a step with nothing to open the box's first `div` | A step's header: `data-gnx-chat-step` (`workRows`). A file read's line, and a delegated agent's command with no output, are not buttons, so they get no hover or ring. Seen in a running BB. |
-| In the header, `span > span > span[title]`, its second child | A step's detail (the command, file or name) after the verb, and before a running step's elapsed time: `data-gnx-chat-label` (`toolChips`, `monoLabels`). A summary has no detail: its title has one child, or while running "Running" and its count, which is not marked. Seen in a running BB. |
+| In the header, `span > span`, for a button; the row's box, for a line step | What BB dims on a finished step: `opacity-40` on a button's content, or on a line step's whole box. `data-gnx-chat-dim`, lifted to full strength by `workRows`, `monoLabels` and a visible `toolChips` chip. Seen in a running BB. |
+| In the header, `span > span > svg[data-icon]` | BB's icon for the step, named in `data-icon`: `Terminal` (a raw command or tool), `FileText` (a read), `EditFile`, `Zap` (a skill's file) and `Globe` (a fetched link) mark a literal detail; `Folder` (a listing), `Search` and any other icon a description. From BB's client code; Terminal, FileText, Folder and UserRoundPlus seen in a running BB. |
+| In the header, `span > span > span[title]`, its second child | A step's detail after the verb, and before a running step's elapsed time: `data-gnx-chat-label`, `code` or `text` (`toolChips`, `monoLabels`). BB fades it to 70% more when it emphasises it. A summary has no detail: its title has one child, or while running "Running" and its count, which is not marked. Seen in a running BB. |
 | The box's second child, then three first children: `[data-timeline-row-list]`; inside a delegated agent, `[data-detail-scroll="summary"]` there, then its area's second child's first child | A summary's list of steps (`bundle`), which inside a delegated agent sits in a scroll box: `data-gnx-chat-tree` (`treeLines`). A delegated agent's list (`nested`) sits inside BB's own tree line (`[data-detail-scroll="delegation"]`, `before:` in `bg-border-seam`) and is left alone. Seen in a running BB. |
 | `.group/timeline-row` as a row's first grandchild, then `.animate-shine` in it | A row's own header (its body, holding nested rows, is a sibling), found by walking down rather than by a subtree scan, and BB's running shimmer on its verb ("Running"): `data-gnx-chat-running`. BB draws the shimmer with an animated mask image, not a CSS animation. Seen in a running BB. |
 | `[data-message-column] [data-markdown-preview] code`, not inside `pre` | Inline code in a user or assistant message: `codeChips`. File previews and plan-review cards render the same markdown outside any message column. |

@@ -9,6 +9,7 @@
 // never scanned again for output streaming into it.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  CHAT_DIM_ATTRIBUTE,
   CHAT_LABEL_ATTRIBUTE,
   CHAT_NESTED_ATTRIBUTE,
   CHAT_ROOT_ATTRIBUTE,
@@ -24,7 +25,7 @@ import {
   type ChatMarkers,
 } from "./markers";
 import { DEFAULT_CHAT_SETTINGS, type ChatSettings } from "./model";
-import { WORK_IDS, WORK_MARKUP, bundle, workStep } from "./work.fixture";
+import { WORK_IDS, WORK_MARKUP, bundle, lineStep, workStep } from "./work.fixture";
 
 /** The controller with a part that shows by default standing in for a part that reads work marks. */
 const WORK = { workParts: ["codeChips"] } as const;
@@ -88,7 +89,7 @@ const nested = () =>
 const running = () => [...document.querySelectorAll(`[${CHAT_RUNNING_ATTRIBUTE}]`)].map((element) => element.getAttribute("data-timeline-row-id"));
 const anyWorkMark = () =>
   document.querySelector(
-    [CHAT_WORK_ATTRIBUTE, CHAT_NESTED_ATTRIBUTE, CHAT_RUNNING_ATTRIBUTE, CHAT_STEP_ATTRIBUTE, CHAT_LABEL_ATTRIBUTE, CHAT_TREE_ATTRIBUTE]
+    [CHAT_WORK_ATTRIBUTE, CHAT_NESTED_ATTRIBUTE, CHAT_RUNNING_ATTRIBUTE, CHAT_STEP_ATTRIBUTE, CHAT_DIM_ATTRIBUTE, CHAT_LABEL_ATTRIBUTE, CHAT_TREE_ATTRIBUTE]
       .map((attribute) => `[${attribute}]`)
       .join(", "),
   ) !== null;
@@ -267,20 +268,66 @@ describe("step marks", () => {
       [WORK_IDS.task, "button", "delegation"],
       [WORK_IDS.childSummary, "button", "summary"],
       [WORK_IDS.k1, "div", "command"],
+      [WORK_IDS.k2, "div", "command"],
       [WORK_IDS.c2, "button", "command"],
     ]);
   });
 
-  it("mark each step's detail with its kind, never the verb, the elapsed time or a summary's text", () => {
+  it("mark the element BB dims a finished header with: a button's content, or a line step's whole box", () => {
+    markers = createChatMarkers();
+    markers.apply(settings());
+    const dims = [...document.querySelectorAll(`[${CHAT_DIM_ATTRIBUTE}]`)];
+    const header = (dim: Element) => dim.querySelector(`[${CHAT_STEP_ATTRIBUTE}]`) ?? dim.closest(`[${CHAT_STEP_ATTRIBUTE}]`);
+    expect(dims.map((dim) => [dim.closest("[data-timeline-row-id]")!.getAttribute("data-timeline-row-id"), dim.tagName.toLowerCase(), header(dim)?.tagName.toLowerCase()])).toEqual([
+      [WORK_IDS.summary, "span", "button"],
+      [WORK_IDS.c1, "span", "button"],
+      [WORK_IDS.read, "div", "div"],
+      [WORK_IDS.task, "span", "button"],
+      [WORK_IDS.childSummary, "span", "button"],
+      [WORK_IDS.k1, "div", "div"],
+      [WORK_IDS.k2, "div", "div"],
+      [WORK_IDS.c2, "span", "button"],
+    ]);
+    // Each is the element BB puts its opacity class on, finished or not (a running step has none yet).
+    for (const dim of dims) {
+      const id = dim.closest("[data-timeline-row-id]")!.getAttribute("data-timeline-row-id");
+      expect(dim.classList.contains("opacity-40"), id!).toBe(id !== WORK_IDS.c2);
+    }
+  });
+
+  it("mark each step's detail as code or text by BB's icon for the step, never the verb, the elapsed time or a summary's text", () => {
     markers = createChatMarkers();
     markers.apply(settings());
     expect(marked(CHAT_LABEL_ATTRIBUTE)).toEqual([
-      [WORK_IDS.c1, "span", "command", "npm test"],
-      [WORK_IDS.read, "span", "file-read", "README.md"],
-      [WORK_IDS.task, "span", "delegation", "Check the styles"],
-      [WORK_IDS.k1, "span", "command", "ls features"],
-      [WORK_IDS.c2, "span", "command", "sleep 600"],
+      [WORK_IDS.c1, "span", "code", "npm test"],
+      [WORK_IDS.read, "span", "code", "README.md"],
+      [WORK_IDS.task, "span", "text", "Check the styles"],
+      // Inside an agent BB words a command it understands: a listing is a description, a read names its file.
+      [WORK_IDS.k1, "span", "text", "files in features"],
+      [WORK_IDS.k2, "span", "code", "styles.ts"],
+      [WORK_IDS.c2, "span", "code", "sleep 600"],
     ]);
+  });
+
+  it.each([
+    // A literal: a raw command or tool name, a file read or change, a skill's file, a fetched link.
+    ["Terminal", "code"],
+    ["FileText", "code"],
+    ["EditFile", "code"],
+    ["Zap", "code"],
+    ["Globe", "code"],
+    // A description: a listing, a search, an agent's task, a tool's own glyph, or no icon at all.
+    ["Folder", "text"],
+    ["Search", "text"],
+    ["UserRoundPlus", "text"],
+    ["Puzzle", "text"],
+    [null, "text"],
+  ])("read a detail beside BB's %s icon as %s", (icon, reading) => {
+    document.body.innerHTML = lineStep(WORK_IDS.c1, "Ran", "detail", icon ?? "");
+    if (icon === null) document.querySelector("[data-icon]")!.remove();
+    markers = createChatMarkers();
+    markers.apply(settings());
+    expect(marked(CHAT_LABEL_ATTRIBUTE)).toEqual([[WORK_IDS.c1, "span", reading, "detail"]]);
   });
 
   it("never mark a summary's count as a detail, though a running summary's title splits it from the verb", () => {
@@ -288,7 +335,7 @@ describe("step marks", () => {
     document.body.innerHTML = workStep(WORK_IDS.summary, "Running", "4 commands", { running: true, body: bundle(workStep(WORK_IDS.c2, "Running", "sleep 600", { running: true })) });
     markers = createChatMarkers();
     markers.apply(settings());
-    expect(marked(CHAT_LABEL_ATTRIBUTE)).toEqual([[WORK_IDS.c2, "span", "command", "sleep 600"]]);
+    expect(marked(CHAT_LABEL_ATTRIBUTE)).toEqual([[WORK_IDS.c2, "span", "text", "sleep 600"]]);
     expect(running()).toEqual([WORK_IDS.summary, WORK_IDS.c2]);
   });
 
@@ -309,7 +356,7 @@ describe("step marks", () => {
     const title = rowOf(WORK_IDS.c2).querySelector("span[title]")!;
     title.outerHTML = '<span title="Ran sleep 600"><span class="shrink-0">Ran</span><span class="truncate">sleep 600</span><span class="tabular-nums">10m</span></span>';
     await nextFrame();
-    expect(marked(CHAT_LABEL_ATTRIBUTE).at(-1)).toEqual([WORK_IDS.c2, "span", "command", "sleep 600"]);
+    expect(marked(CHAT_LABEL_ATTRIBUTE).at(-1)).toEqual([WORK_IDS.c2, "span", "code", "sleep 600"]);
     expect(running()).toEqual([]);
     // The summary collapses: BB empties its body; then opens again.
     const body = rowOf(WORK_IDS.summary).firstElementChild!.children[1]!.firstElementChild!.firstElementChild!;
@@ -320,7 +367,7 @@ describe("step marks", () => {
     body.innerHTML = steps;
     await nextFrame();
     expect(document.querySelectorAll(`[${CHAT_TREE_ATTRIBUTE}]`)).toHaveLength(2);
-    expect(marked(CHAT_STEP_ATTRIBUTE)).toHaveLength(7);
+    expect(marked(CHAT_STEP_ATTRIBUTE)).toHaveLength(8);
   });
 
   it("drop a reused row's step marks when its id stops naming work", async () => {
@@ -330,9 +377,33 @@ describe("step marks", () => {
     const summary = rowOf(WORK_IDS.summary);
     summary.setAttribute("data-timeline-row-id", "thr_w:assistant:kind:assistant|x");
     await nextFrame();
-    expect(summary.querySelectorAll(`[${CHAT_STEP_ATTRIBUTE}], [${CHAT_TREE_ATTRIBUTE}]`)).toHaveLength(1);
+    expect(summary.querySelectorAll(`[${CHAT_STEP_ATTRIBUTE}], [${CHAT_DIM_ATTRIBUTE}], [${CHAT_TREE_ATTRIBUTE}]`)).toHaveLength(2);
     // What is left is the inner step's, which is still a command row.
     expect(marked(CHAT_STEP_ATTRIBUTE)).toEqual([[WORK_IDS.c1, "button", "command", "Rannpm test"]]);
+  });
+
+  it("drop a detail's mark when the detail is left as the title's only text", async () => {
+    markers = createChatMarkers();
+    markers.apply(settings());
+    const title = rowOf(WORK_IDS.c1).querySelector("span[title]")!;
+    expect(title.children[1]!.hasAttribute(CHAT_LABEL_ATTRIBUTE)).toBe(true);
+    // The verb goes; the marked detail is now the title's first and only child.
+    title.firstElementChild!.remove();
+    await nextFrame();
+    expect(title.children).toHaveLength(1);
+    expect(title.firstElementChild!.hasAttribute(CHAT_LABEL_ATTRIBUTE)).toBe(false);
+  });
+
+  it("drop a summary's tree mark when its row is reused for another kind of step", async () => {
+    markers = createChatMarkers();
+    markers.apply(settings());
+    const summary = rowOf(WORK_IDS.summary);
+    const list = summary.querySelector('[data-timeline-row-list="bundle"]')!;
+    expect(list.hasAttribute(CHAT_TREE_ATTRIBUTE)).toBe(true);
+    summary.setAttribute("data-timeline-row-id", "thr_w:delegation:other");
+    await nextFrame();
+    expect(summary.getAttribute(CHAT_WORK_ATTRIBUTE)).toBe("delegation");
+    expect(list.hasAttribute(CHAT_TREE_ATTRIBUTE)).toBe(false);
   });
 
   it("put a choice part's value on the root, and take it off with the restyle", () => {
