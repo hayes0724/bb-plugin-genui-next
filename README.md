@@ -290,7 +290,9 @@ every write goes through one boundary.
   `null`, and is reported; it is not rewritten, so removing an entry changes no
   layer.
 - **What a theme names.** A path may give the preset layer its own schema
-  (`presetSchema`). The background's media is one: the person's layers name a
+  (`presetSchema`), which `specFor` returns beside the person's `schema`, so
+  the store's publish and resolution, the contract's validator and the preset
+  reader all take it from the one lookup. The background's media is one: the person's layers name a
   library id, a theme's preset names content (a `sha256:` address) or a failure
   marker, never an id. A reference slot resolves its value (`slot.resolve`), so
   content resolves to the oldest library entry holding it, and a miss or a

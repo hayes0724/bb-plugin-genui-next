@@ -464,7 +464,7 @@ async function run(row: Row) {
       signal: controller.signal,
       pause: () => new Promise<void>((resolve) => waiting.push(resolve)),
       fill: (id, hash) => {
-        store.transact((tx) => recordHash(db, store, tx, { id, hash, path: "background.media" }));
+        store.transact((tx) => recordHash(db, tx, { id, hash, path: "background.media" }));
       },
     });
     stager = createStager({

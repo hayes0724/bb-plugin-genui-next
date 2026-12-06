@@ -618,7 +618,7 @@ export function registerBackgroundServer(
     db,
     signal: lifecycle.signal,
     fill: (id, hash) => {
-      change((tx) => recordHash(db, store, tx, { id, hash, path: MEDIA_PATH }));
+      change((tx) => recordHash(db, tx, { id, hash, path: MEDIA_PATH }));
     },
     ...deps.hasher,
   });

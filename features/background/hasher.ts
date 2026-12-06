@@ -12,7 +12,7 @@
 // whose size matches; it awaits `hashesFor(size)`.
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
-import type { AppearanceStore, Tx } from "../appearance/store";
+import type { Tx } from "../appearance/store";
 
 const SLICE_BYTES = 4 * 1024 * 1024;
 
@@ -162,13 +162,8 @@ export function startMediaHasher(options: MediaHasherOptions): MediaHasher {
  * stored the same bytes as a theme names), so when the resolved media differs
  * it bumps `seq`: the legacy copy is rewritten and clients are signalled.
  */
-export function recordHash(
-  db: Database.Database,
-  store: AppearanceStore,
-  tx: Tx,
-  input: { id: string; hash: string; path: string },
-): void {
-  const resolved = () => store.read((view) => view.values[input.path] ?? null);
+export function recordHash(db: Database.Database, tx: Tx, input: { id: string; hash: string; path: string }): void {
+  const resolved = () => tx.read().values[input.path] ?? null;
   const before = resolved();
   const result = db
     .prepare("UPDATE background_media SET content_hash = ? WHERE id = ? AND content_hash IS NULL")
