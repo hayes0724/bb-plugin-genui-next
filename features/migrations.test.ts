@@ -1,10 +1,12 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DESTRUCTIVE_MIGRATIONS, MIGRATIONS, TRIGGER_MIGRATIONS } from "./migrations";
 import Database from "better-sqlite3";
 import { MAX_CHUNK_BYTES, type Snapshot } from "./background/model";
 import type { AppearanceSnapshot } from "./appearance/model";
 import { openAppearanceStore } from "./appearance/server";
+import { png } from "./background/test-helpers";
+import { assetIdentity } from "./contract/digest";
 import {
   BASELINE_MIGRATIONS,
   BASELINE_SEED,
@@ -741,5 +743,65 @@ describe("appearance head on start", () => {
 
     const again = await upgraded(back, undefined, { verify: false });
     expect(openAppearanceStore(again.bb).read().revision).toBe(view.revision);
+  });
+});
+
+describe("media content hashes (10–13)", () => {
+  const seed = BASELINE_SEED;
+  const db = (host: UpgradeHost) => host.bb.storage.database();
+  const hashes = (host: UpgradeHost) =>
+    Object.fromEntries(
+      (db(host).prepare("SELECT id, content_hash FROM background_media").all() as Array<{ id: string; content_hash: string | null }>).map(
+        (row) => [row.id, row.content_hash],
+      ),
+    );
+  /** The hasher runs after registration; wait until it has filled every row. */
+  const hashed = (host: UpgradeHost) =>
+    vi.waitFor(() => expect(Object.values(hashes(host))).not.toContain(null), { timeout: 10_000 });
+
+  it("adds the hash and origin columns, the content index and the stage table", async () => {
+    const host = await upgraded(await seeded(), undefined, { verify: false });
+    expect(columns(host, "background_media")).toEqual(expect.arrayContaining(["content_hash", "origin"]));
+    const indexes = db(host).prepare("PRAGMA index_list(background_media)").all() as Array<{ name: string; unique: number }>;
+    expect(indexes).toContainEqual(expect.objectContaining({ name: "background_media_content", unique: 0 }));
+    expect(columns(host, "background_stage")).toEqual([
+      "source_key",
+      "asset",
+      "content_hash",
+      "mime",
+      "media_kind",
+      "size",
+      "bytes",
+      "generation",
+      "staged_at",
+    ]);
+  });
+
+  it("upgrades a populated library: ids, bytes and the selection are kept, and every row gets its content hash", async () => {
+    const host = await upgraded(await seeded(), undefined, { verify: false });
+    await hashed(host);
+    expect(hashes(host)).toEqual(Object.fromEntries(seed.media.map((entry) => [entry.id, assetIdentity(entry.bytes)])));
+    // Rows, bytes, the active selection, the ranged read and the write tour.
+    await expectSeedIntact(host);
+    const origins = db(host).prepare("SELECT origin FROM background_media").pluck().all();
+    expect(origins).toEqual(seed.media.map(() => null));
+  });
+
+  it("hashes a row an older build inserted without one, after the next start", async () => {
+    const host = await upgraded(await seeded(), undefined, { verify: false });
+    await hashed(host);
+    // An older build names its columns, so it leaves the hash NULL.
+    const bytes = png(1234);
+    db(host)
+      .prepare(
+        `INSERT INTO background_media (id, name, kind, mime, size, bytes, source, source_url, created_at)
+         VALUES ('abcdefabcdefabcdefabcdef', 'later', 'image', 'image/png', ?, ?, 'upload', NULL, 1)`,
+      )
+      .run(bytes.length, bytes);
+    const back = await upgraded(host, undefined, { verify: false });
+    await hashed(back);
+    expect(hashes(back)["abcdefabcdefabcdefabcdef"]).toBe(assetIdentity(bytes));
+    db(back).prepare("DELETE FROM background_media WHERE id = 'abcdefabcdefabcdefabcdef'").run();
+    await expectSeedIntact(back);
   });
 });

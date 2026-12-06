@@ -6,7 +6,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import plugin from "../../server";
 import { DEFAULT_SETTINGS, type Snapshot } from "../background/model";
 import { mp4, png } from "../background/test-helpers";
+import { assetIdentity } from "../contract/digest";
 import { APPEARANCE_CHANGED_CHANNEL, type AppearanceSnapshot } from "./model";
+import { openAppearanceStore } from "./server";
 
 type Host = ReturnType<typeof createFakePluginHost>;
 const hosts: Host[] = [];
@@ -230,5 +232,49 @@ describe("appearance adapters", () => {
     const view = await appearance(host);
     expect(view.values).toMatchObject({ "background.opacity": 0.7, "background.media": added.activeId });
     expect(view.catalogRev).toBe(1);
+  });
+
+  describe("a theme's content-addressed clip", () => {
+    /** Publishes a preset naming `content`, as a reconciliation run does. */
+    function publishContent(host: Host, content: string) {
+      const store = openAppearanceStore(host.bb);
+      const claim = store.claim("acme:theme");
+      const assets = { clip: { source: { file: "./clip.mp4" }, identity: content, outcome: "reused" } };
+      const outcome = store.publishPreset({
+        ...claim,
+        activation: { identity: "acme:theme", supplierVersion: "1.0.0", assets },
+        preset: { "background.media": content },
+      });
+      expect(outcome.ok).toBe(true);
+      return assets;
+    }
+
+    it("resolves to the library entry holding the content, and reports each asset's outcome", async () => {
+      const host = await load();
+      const bytes = mp4(700);
+      const added = await upload(host, "clip", bytes);
+      await upload(host, "other", png(300));
+      const assets = publishContent(host, assetIdentity(bytes));
+      const view = await appearance(host);
+      expect(view.values["background.media"]).toBe(added.activeId);
+      expect(view.sources["background.media"]).toBe("preset");
+      expect(view.activation).toMatchObject({ identity: "acme:theme", assets });
+      expectAgree(await readers(host));
+    });
+
+    it("shows no background once that entry is removed, with the content requested", async () => {
+      const host = await load();
+      const bytes = mp4(700);
+      const added = await upload(host, "clip", bytes);
+      publishContent(host, assetIdentity(bytes));
+      await background(host, "remove", { id: added.activeId });
+      const view = await appearance(host);
+      expect(view.values["background.media"]).toBeNull();
+      expect(view.issues).toContainEqual(
+        expect.objectContaining({ path: "background.media", layer: "preset", kind: "missing", requested: assetIdentity(bytes) }),
+      );
+      expect((await background(host, "get")).activeId).toBeNull();
+      expectAgree(await readers(host));
+    });
   });
 });

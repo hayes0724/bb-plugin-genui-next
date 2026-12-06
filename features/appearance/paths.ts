@@ -4,6 +4,7 @@
 // its own column (store.ts).
 // Server only (slot checks query SQLite).
 import { z } from "zod";
+import { isContentAddress, isFailureMarker, presetMediaSchema } from "../background/content";
 import { MEDIA_ID_PATTERN } from "../background/model";
 import { presetSections, settingsGroups } from "../settings";
 import type { PathFamily, PathSpec } from "./store";
@@ -12,13 +13,31 @@ const leafPaths: PathSpec[] = settingsGroups.flatMap((group) =>
   group.list.map((leaf) => ({ path: leaf.path, schema: leaf.schema, default: leaf.default })),
 );
 
-/** The selected background media. A missing item shows no background. */
+/**
+ * The selected background media. The person's layers name a library id; a
+ * theme's preset names content (features/background/content.ts), which
+ * resolves to the oldest entry holding it. A missing item, and a failed
+ * import, show no background.
+ */
 const backgroundMedia: PathSpec = {
   path: "background.media",
   schema: z.string().regex(MEDIA_ID_PATTERN).nullable(),
+  presetSchema: presetMediaSchema,
   default: null,
   slot: {
-    exists: (db, value) => db.prepare("SELECT 1 FROM background_media WHERE id = ?").get(value) !== undefined,
+    resolve(db, value) {
+      if (isFailureMarker(value)) return { requested: value.source };
+      if (isContentAddress(value)) {
+        const id = db
+          .prepare("SELECT id FROM background_media WHERE content_hash = ? ORDER BY created_at, rowid LIMIT 1")
+          .pluck()
+          .get(value);
+        return id === undefined ? { requested: value } : { value: id };
+      }
+      return db.prepare("SELECT 1 FROM background_media WHERE id = ?").get(value) === undefined
+        ? { requested: value }
+        : { value };
+    },
   },
 };
 

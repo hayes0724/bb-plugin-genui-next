@@ -3,7 +3,7 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import plugin from "../../server";
 import { serverFeatures } from "../server";
 import { runMigrations } from "../migrations";
-import { ensureAppearanceHead } from "../appearance/server";
+import { ensureAppearanceHead, openAppearanceStore } from "../appearance/server";
 import { registerBackgroundServer as registerFeature, nameFromUrl } from "./server";
 
 /** Registers the feature directly, after the migrations and the appearance head the root entry starts. */
@@ -13,6 +13,7 @@ const registerBackgroundServer: typeof registerFeature = (bb, deps) => {
   return registerFeature(bb, deps);
 };
 import { serveMedia } from "./media";
+import { assetIdentity } from "../contract/digest";
 import {
   DEFAULT_SETTINGS,
   MAX_CHUNK_BYTES,
@@ -78,14 +79,31 @@ function backgroundChanged(host: Host) {
 }
 
 describe("storage", () => {
-  it("applies the migrations and creates the media, state, upload, and chunk tables", async () => {
+  it("applies the migrations and creates the media, stage, state, upload, and chunk tables", async () => {
     const host = await load();
     const tables = host.bb.storage
       .database()
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'background_%' ORDER BY name")
       .all()
       .map((row) => (row as { name: string }).name);
-    expect(tables).toEqual(["background_media", "background_state", "background_upload", "background_upload_chunk"]);
+    expect(tables).toEqual([
+      "background_media",
+      "background_stage",
+      "background_state",
+      "background_upload",
+      "background_upload_chunk",
+    ]);
+  });
+
+  it("stores the content hash with an entry added from a URL, in the same insert", async () => {
+    const bytes = mp4(9000);
+    const host = await load({ [CLIP]: () => ok(bytes) });
+    const snapshot = await rpc(host, "addFromUrl", { url: CLIP });
+    const row = host.bb.storage
+      .database()
+      .prepare("SELECT content_hash, origin FROM background_media WHERE id = ?")
+      .get(snapshot.activeId) as { content_hash: string; origin: string | null };
+    expect(row).toEqual({ content_hash: assetIdentity(bytes), origin: null });
   });
 
   it("is idempotent across a reload", async () => {
@@ -891,6 +909,8 @@ describe("chunked upload", () => {
 
     const snapshot = await finish();
     expect(snapshot.library).toHaveLength(1);
+    // The hash is taken over the chunks and stored with the bytes.
+    expect(db.prepare("SELECT content_hash FROM background_media").pluck().get()).toBe(assetIdentity(bytes));
     expect(snapshot.library[0]).toMatchObject({
       name: "Night city",
       kind: "video",
@@ -1207,5 +1227,92 @@ describe("chunked upload", () => {
       headers: { Range: `bytes=${MAX_MEDIA_BYTES - 4}-` },
     });
     expect(tail.headers.get("content-range")).toBe(`bytes ${MAX_MEDIA_BYTES - 4}-${MAX_MEDIA_BYTES - 1}/${MAX_MEDIA_BYTES}`);
+  });
+});
+
+describe("content hashes filled after start", () => {
+  /** A hasher pause the test releases, so rows can be added before it reaches them. */
+  function gatedHasher() {
+    const waiting: Array<() => void> = [];
+    return {
+      pause: () => new Promise<void>((resolve) => waiting.push(resolve)),
+      /** Releases the hasher until `done` settles. */
+      async pump<T>(done: Promise<T>): Promise<T> {
+        let settled = false;
+        const watched = done.finally(() => {
+          settled = true;
+        });
+        // Awaited below; handled now so a rejection while pumping is not reported as unhandled.
+        watched.catch(() => {});
+        for (let round = 0; !settled && round < 1000; round += 1) {
+          waiting.splice(0).forEach((resolve) => resolve());
+          await new Promise((resolve) => setImmediate(resolve));
+        }
+        return watched;
+      },
+    };
+  }
+
+  const appearanceChanged = (host: Host) =>
+    host.harness.inspection.realtimeSignals.filter((signal) => signal.channel === "appearance:changed").length;
+
+  /** An older build's insert: its columns only, so no content hash. */
+  function insertAsOlderBuild(host: Host, id: string, bytes: Buffer) {
+    host.bb.storage
+      .database()
+      .prepare(
+        `INSERT INTO background_media (id, name, kind, mime, size, bytes, source, source_url, created_at)
+         VALUES (?, 'older', 'video', 'video/mp4', ?, ?, 'upload', NULL, 5)`,
+      )
+      .run(id, bytes.length, bytes);
+  }
+
+  it("27: a filled hash that makes the theme's content resolve again commits, rewrites the legacy copy and signals", async () => {
+    const gate = gatedHasher();
+    const host = await load({}, lookupStub(), { hasher: { pause: gate.pause } });
+    const bytes = binaryMp4(3000);
+    const { uploadId } = await rpc<{ uploadId: string }>(host, "beginUpload", { name: "P", mime: "video/mp4", size: bytes.length });
+    await rpc(host, "appendChunk", { uploadId, index: 0, base64: b64(bytes) });
+    const added = await rpc(host, "finishUpload", { uploadId });
+    const content = assetIdentity(bytes);
+
+    // The active theme names P's content.
+    const store = openAppearanceStore(host.bb);
+    const claim = store.claim("acme:theme");
+    expect(store.publishPreset({ ...claim, activation: { identity: "acme:theme" }, preset: { "background.media": content } }).ok).toBe(true);
+    expect((await rpc(host, "get")).activeId).toBe(added.activeId);
+
+    // While downgraded, an older build stored the same bytes as U, unhashed.
+    const U = "ab".repeat(12);
+    insertAsOlderBuild(host, U, bytes);
+    // Back here, the person removes P before the hasher reaches U: plain.
+    const removed = await rpc(host, "remove", { id: added.activeId });
+    expect(removed.activeId).toBeNull();
+    const before = { background: backgroundChanged(host), appearance: appearanceChanged(host) };
+
+    await gate.pump(host.feature.hasher.hashesFor(bytes.length));
+
+    const after = await rpc(host, "get");
+    expect(after.activeId).toBe(U);
+    expect(after.seq).toBe(removed.seq + 1);
+    expect(after.revision).toBe(removed.revision);
+    expect(backgroundChanged(host)).toBe(before.background + 1);
+    expect(appearanceChanged(host)).toBe(before.appearance + 1);
+    const legacy = host.bb.storage.database().prepare("SELECT active_id FROM background_state WHERE id = 1").pluck().get();
+    expect(legacy).toBe(U);
+  });
+
+  it("a filled hash that changes nothing resolved commits without a seq bump or a signal", async () => {
+    const gate = gatedHasher();
+    const host = await load({}, lookupStub(), { hasher: { pause: gate.pause } });
+    const bytes = binaryMp4(2000);
+    insertAsOlderBuild(host, "cd".repeat(12), bytes);
+    const before = await rpc(host, "get");
+    const signals = backgroundChanged(host);
+    await gate.pump(host.feature.hasher.hashesFor());
+    const row = host.bb.storage.database().prepare("SELECT content_hash FROM background_media").pluck().get();
+    expect(row).toBe(assetIdentity(bytes));
+    expect((await rpc(host, "get")).seq).toBe(before.seq);
+    expect(backgroundChanged(host)).toBe(signals);
   });
 });

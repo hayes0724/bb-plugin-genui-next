@@ -25,6 +25,8 @@ import {
 
 const M = "0a1b2c3d4e5f60718293a4b5";
 const N = "f0e1d2c3b4a5968778695a4b";
+/** The content address the table's media rows carry: one per id. */
+const C = (id: string) => `sha256:${id}${"0".repeat(40)}`;
 
 const opened: Database.Database[] = [];
 const dirs: string[] = [];
@@ -53,12 +55,18 @@ function store(
   return createAppearanceStore(db, { paths, families, copy, newEpoch: () => `epoch-${(epochs += 1)}`, keep: 50 });
 }
 
-function addMedia(s: AppearanceStore, db: Database.Database, id: string): void {
+let created = 0;
+function insertMedia(db: Database.Database, id: string, hash: string | null = C(id)): void {
+  created += 1;
+  db.prepare(
+    `INSERT INTO background_media (id, name, kind, mime, size, bytes, source, source_url, created_at, content_hash)
+     VALUES (?, 'clip', 'video', 'video/mp4', 1, x'00', 'upload', NULL, ?, ?)`,
+  ).run(id, created, hash);
+}
+
+function addMedia(s: AppearanceStore, db: Database.Database, id: string, hash?: string | null): void {
   s.transact((tx) => {
-    db.prepare(
-      `INSERT INTO background_media (id, name, kind, mime, size, bytes, source, source_url, created_at)
-       VALUES (?, 'clip', 'video', 'video/mp4', 1, x'00', 'upload', NULL, 1)`,
-    ).run(id);
+    insertMedia(db, id, hash);
     tx.bumpSeq();
   });
 }
@@ -325,13 +333,13 @@ const rows: Row[] = [
     steps: [
       { write: { "background.media": N }, expect: { ok: true, changed: true } },
       { claim: "theme:a", as: "g1" },
-      { publish: "g1", identity: "theme:a", preset: { "background.media": M }, expect: "ok" },
+      { publish: "g1", identity: "theme:a", preset: { "background.media": C(M) }, expect: "ok" },
       { removeMedia: M },
     ],
     final: {
       values: { "background.media": null },
       sources: { "background.media": "fallback" },
-      issues: [{ path: "background.media", layer: "preset", kind: "missing", requested: M }],
+      issues: [{ path: "background.media", layer: "preset", kind: "missing", requested: C(M) }],
     },
   },
   {
@@ -571,12 +579,7 @@ function run(row: Row): { view: AppearanceView; db: Database.Database } {
     );
   }
   let s = store(db, row.paths, row.families);
-  for (const id of row.media ?? []) {
-    db.prepare(
-      `INSERT INTO background_media (id, name, kind, mime, size, bytes, source, source_url, created_at)
-       VALUES (?, 'clip', 'video', 'video/mp4', 1, x'00', 'upload', NULL, 1)`,
-    ).run(id);
-  }
+  for (const id of row.media ?? []) insertMedia(db, id);
   s.start();
   const bases = new Map<string, Basis>();
   const claims = new Map<string, { generation: number; expected: number }>();
@@ -899,5 +902,183 @@ describe("the catalog reference", () => {
     // Only revisions 3–5 remain, all under catalog revision 5.
     expect(catalogRevs(db).map(([id]) => id)).toEqual([3, 4, 5]);
     expect(link.calls.collected.at(-1)).toBe(5);
+  });
+});
+
+describe("content addresses, failure markers and staged imports", () => {
+  const marker = { failed: "blocked", source: { url: "https://example.com/a.mp4" } };
+
+  function started(media: Array<[string, string | null]> = []) {
+    const db = database();
+    migrate(db);
+    const s = store(db);
+    for (const [id, hash] of media) insertMedia(db, id, hash);
+    s.start();
+    return { db, s };
+  }
+
+  function publish(s: AppearanceStore, preset: Record<string, unknown>, extra: Partial<Parameters<AppearanceStore["publishPreset"]>[0]> = {}) {
+    const claim = s.claim("theme:a");
+    return s.publishPreset({ ...claim, activation: { identity: "theme:a" }, preset, ...extra });
+  }
+
+  it("the preset layer takes a content address, a failure marker or null, and drops a library id", () => {
+    const { s } = started([[M, C(M)]]);
+    for (const value of [C(M), marker, null]) {
+      const outcome = publish(s, { "background.media": value });
+      expect(outcome, JSON.stringify(value)).toMatchObject({ ok: true, dropped: [] });
+      expect(s.read().layers.preset).toEqual({ "background.media": value });
+    }
+    const outcome = publish(s, { "background.media": M, "background.glass": 0.5 });
+    expect(outcome.ok && outcome.dropped.map((entry) => entry.path)).toEqual(["background.media"]);
+    expect(s.read().layers.preset).toEqual({ "background.glass": 0.5 });
+  });
+
+  it("a user write takes a library id and refuses a content address or a marker", () => {
+    const { s } = started([[M, C(M)]]);
+    for (const value of [C(M), marker]) {
+      const { value: outcome } = s.transact((tx) => tx.write({ expected: null, set: { "background.media": value }, cause: "media" }));
+      expect(outcomeOf(outcome), JSON.stringify(value)).toEqual({ invalid: ["background.media"] });
+    }
+    const { value: outcome } = s.transact((tx) => tx.write({ expected: null, set: { "background.media": M }, cause: "media" }));
+    expect(outcomeOf(outcome)).toEqual({ ok: true, changed: true });
+  });
+
+  it("a content address resolves to the oldest row holding that content", () => {
+    const shared = C(M);
+    const { s } = started([[N, shared], [M, shared]]);
+    publish(s, { "background.media": shared });
+    expect(s.read()).toMatchObject({ values: { "background.media": N }, sources: { "background.media": "preset" }, issues: [] });
+  });
+
+  it("a content address nobody holds resolves to the plain backdrop with the content requested, never the base's media", () => {
+    const { s } = started([[N, C(N)]]);
+    s.transact((tx) => tx.write({ expected: null, set: { "background.media": N }, cause: "media" }));
+    publish(s, { "background.media": C(M) });
+    expect(s.read()).toMatchObject({
+      values: { "background.media": null },
+      sources: { "background.media": "fallback" },
+      issues: [{ path: "background.media", layer: "preset", kind: "missing", requested: C(M) }],
+    });
+  });
+
+  it("a failure marker always resolves to the plain backdrop with its source requested", () => {
+    const { s } = started([[N, C(N)]]);
+    s.transact((tx) => tx.write({ expected: null, set: { "background.media": N }, cause: "media" }));
+    publish(s, { "background.media": marker });
+    expect(s.read()).toMatchObject({
+      values: { "background.media": null },
+      sources: { "background.media": "fallback" },
+      issues: [{ path: "background.media", layer: "preset", kind: "missing", requested: marker.source }],
+    });
+  });
+
+  it("16: an older build, whose preset schema is ids only, shows the base's media under a content address", () => {
+    const { db, s } = started([[N, C(N)], [M, C(M)]]);
+    s.transact((tx) => tx.write({ expected: null, set: { "background.media": N }, cause: "media" }));
+    publish(s, { "background.media": C(M) });
+    expect(s.read().values["background.media"]).toBe(M);
+    const older = appearancePaths.map((spec) =>
+      spec.path === "background.media"
+        ? {
+            path: spec.path,
+            schema: z.string().regex(/^[0-9a-f]{24}$/).nullable(),
+            default: null,
+            slot: { resolve: (_db: Database.Database, value: unknown) => ({ value }) },
+          }
+        : spec,
+    );
+    const view = store(db, older).read();
+    expect(view.values["background.media"]).toBe(N);
+    expect(view.sources["background.media"]).toBe("base");
+    expect(view.issues).toContainEqual(expect.objectContaining({ path: "background.media", layer: "preset", kind: "invalid" }));
+    // Back on this build, the same revision resolves the content again.
+    expect(store(db).read().values["background.media"]).toBe(M);
+  });
+
+  it("underClaim runs its body only under the current generation and writes no revision", () => {
+    const { db, s } = started();
+    const before = s.read();
+    const first = s.claim("theme:a");
+    const ran: number[] = [];
+    expect(s.underClaim(first.generation, () => ran.push(1))).toEqual({ ok: true, value: 1 });
+    s.claim("theme:b");
+    expect(s.underClaim(first.generation, () => ran.push(2))).toEqual({ ok: false, code: "superseded" });
+    expect(ran).toEqual([1]);
+    expect(s.read()).toMatchObject({ revision: before.revision, seq: before.seq });
+    expect((db.prepare("SELECT count(*) AS n FROM appearance_revision").get() as { n: number }).n).toBe(1);
+  });
+
+  it("underClaim rolls back what its body wrote when the body throws", () => {
+    const { db, s } = started();
+    const { generation } = s.claim("theme:a");
+    expect(() =>
+      s.underClaim(generation, () => {
+        insertMedia(db, M);
+        throw new Error("no");
+      }),
+    ).toThrow("no");
+    expect(db.prepare("SELECT count(*) AS n FROM background_media").pluck().get()).toBe(0);
+  });
+
+  it("beforeCommit runs inside the publish, after the generation check, and its outcomes are recorded", () => {
+    const { db, s } = started();
+    const assets = { clip: { source: { file: "./a.mp4" }, identity: C(M), outcome: "promoted" } };
+    const outcome = publish(s, { "background.media": C(M) }, {
+      beforeCommit: (tx) => {
+        insertMedia(tx, M);
+        return assets;
+      },
+    });
+    expect(outcome.ok).toBe(true);
+    const view = s.read();
+    expect(view.values["background.media"]).toBe(M);
+    expect(view.activation).toMatchObject({ identity: "theme:a", assets });
+    expect(db.prepare("SELECT count(*) AS n FROM background_media").pluck().get()).toBe(1);
+  });
+
+  it("beforeCommit keeps the outcomes the caller passed for assets it does not handle", () => {
+    const { s } = started();
+    const failed = { clip: { source: marker.source, identity: "failed:blocked:x", outcome: "blocked" } };
+    publish(s, { "background.media": marker }, {
+      activation: { identity: "theme:a", assets: failed },
+      beforeCommit: () => ({}),
+    });
+    expect(s.read().activation?.assets).toEqual(failed);
+  });
+
+  it("a superseded publish never runs beforeCommit", () => {
+    const { db, s } = started();
+    const claim = s.claim("theme:a");
+    s.claim("theme:b");
+    let ran = false;
+    const outcome = s.publishPreset({
+      ...claim,
+      activation: { identity: "theme:a" },
+      preset: { "background.media": C(M) },
+      beforeCommit: (tx) => {
+        ran = true;
+        insertMedia(tx, M);
+        return {};
+      },
+    });
+    expect(outcome).toMatchObject({ ok: false, code: "superseded" });
+    expect(ran).toBe(false);
+    expect(db.prepare("SELECT count(*) AS n FROM background_media").pluck().get()).toBe(0);
+  });
+
+  it("a throw in beforeCommit rolls back the library row and the revision", () => {
+    const { db, s } = started();
+    const before = s.read();
+    expect(() =>
+      publish(s, { "background.media": C(M) }, {
+        beforeCommit: (tx) => {
+          insertMedia(tx, M);
+          throw new Error("disk full");
+        },
+      }),
+    ).toThrow("disk full");
+    expect(s.read()).toMatchObject({ revision: before.revision, seq: before.seq });
+    expect(db.prepare("SELECT count(*) AS n FROM background_media").pluck().get()).toBe(0);
   });
 });

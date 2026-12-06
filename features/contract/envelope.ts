@@ -319,7 +319,7 @@ function readPreset(
 
   /** A known path's value, checked strictly through the registry lookup. */
   const take = (settingPath: string, child: unknown, at: string): void => {
-    const parsed = lookup.specFor(settingPath)!.schema.safeParse(child);
+    const parsed = lookup.specFor(settingPath)!.presetSchema.safeParse(child);
     if (!parsed.success) refuse("invalid_preset", where(at), `${at}: ${parsed.error.issues[0]?.message ?? "not allowed"}.`);
     values[settingPath] = parsed.data;
   };

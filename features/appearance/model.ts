@@ -39,6 +39,10 @@ export const appearanceSnapshotSchema = z.strictObject({
       supplierVersion: z.string().optional(),
       digest: z.string().optional(),
       appliedAt: z.number().optional(),
+      /** Per asset reference id: where it came from, its digest identity and what the publish did with it. */
+      assets: z
+        .record(z.string(), z.strictObject({ source: z.unknown(), identity: z.string(), outcome: z.string() }))
+        .optional(),
     })
     .nullable(),
   layers: z.strictObject({ base: layerSchema, preset: layerSchema.nullable(), edits: layerSchema }),

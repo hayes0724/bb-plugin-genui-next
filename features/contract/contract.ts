@@ -254,7 +254,7 @@ function familyValidator(family: SectionFamily, lookup: PathLookup): z.ZodType {
         ctx.addIssue({ code: "custom", path: entry.segments, message: `${entry.key} is not a ${family.title} key.` });
         continue;
       }
-      const parsed = spec.schema.safeParse(entry.value);
+      const parsed = spec.presetSchema.safeParse(entry.value);
       if (!parsed.success) ctx.addIssue({ code: "custom", path: entry.segments, message: parsed.error.issues[0]?.message ?? "Not allowed." });
     }
   });
@@ -301,7 +301,7 @@ function treeValidator(tree: Tree, lookup: PathLookup): z.ZodType {
           ? treeValidator(node, lookup)
           : node instanceof FamilyNode
             ? familyValidator(node.family, lookup)
-            : lookup.specFor(node.path)!.schema
+            : lookup.specFor(node.path)!.presetSchema
         ).optional(),
       ]),
     ),
@@ -715,7 +715,7 @@ export function contractFiles(
   const sectionValues = sectionSamples(sections);
   for (const [path, value] of Object.entries(sectionValues)) {
     const spec = lookup.specFor(path);
-    if (spec === undefined || !spec.schema.safeParse(value).success) throw new Error(`The section sample for ${path} is not allowed.`);
+    if (spec === undefined || !spec.presetSchema.safeParse(value).success) throw new Error(`The section sample for ${path} is not allowed.`);
   }
   for (const section of sections) {
     for (const path of section.paths) {
