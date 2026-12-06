@@ -27,8 +27,9 @@
 // - reload: the same page loads again. From the frame's first animation
 //   frame until the card shows, the card's frame is held (reserved, busy) at
 //   exactly its settled height. After the card shows, no request goes to the
-//   plugin or another origin; BB's own requests (it is still loading the
-//   page lazily) are counted, not failed.
+//   plugin's RPC or another origin. Asset fetches (BB's lazy chunks, and the
+//   plugin chunks BB fetches from each bundle's chunk list) and BB's other
+//   requests are counted, not failed: BB is still loading the page.
 // - delayed: a page script installed before load holds the plugin's
 //   genui.activeSet read until `holdMs` after the first fence frame mounts.
 //   The frame is reserved and busy, then at `reserveMs` shows the source with
@@ -39,7 +40,8 @@
 //   nothing stays busy and the page reports no error.
 // - scroll: the card is scrolled out of BB's window (its frame unmounts) and
 //   back. It comes back as a new node, rendered at once at the same height,
-//   with no request to the plugin or to another origin meanwhile.
+//   with no request to the plugin's RPC or to another origin meanwhile
+//   (asset fetches and BB's requests are counted).
 //
 // Every step fails on a page error. Settings are never written.
 //
@@ -67,7 +69,7 @@ const expect = (check, ok, expected, actual) => {
 };
 
 const origin = new URL(BASE).origin;
-/** plugin (its RPC or assets), server (the rest of the instance), daemon-status, daemon, data, blob or other. */
+/** plugin (its RPC), assets (any plugin's bundle files), server (the rest of the instance), daemon-status, daemon, data, blob or other. */
 const kindOf = (url) => {
   if (url.startsWith("data:")) return "data";
   if (url.startsWith("blob:")) return "blob";
@@ -77,7 +79,7 @@ const kindOf = (url) => {
   } catch {
     return "other";
   }
-  if (parsed.origin === origin) return parsed.pathname.startsWith(PLUGIN_HTTP) || /plugin-app-assets\//.test(parsed.pathname) ? "plugin" : "server";
+  if (parsed.origin === origin) return parsed.pathname.startsWith(PLUGIN_HTTP) ? "plugin" : /plugin-app-assets\//.test(parsed.pathname) ? "assets" : "server";
   if (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost") return parsed.pathname === "/status" ? "daemon-status" : "daemon";
   return "other";
 };
@@ -280,8 +282,9 @@ try {
       expect("the frame keeps the settled width", held.every((sample) => sample.width === settled.width), settled.width, held.map((sample) => sample.width));
       const after = requests.filter((request) => request.at >= appearedAt);
       const outside = after.filter((request) => ["plugin", "other", "daemon", "data", "blob"].includes(request.kind)).map((request) => ({ url: request.url, kind: request.kind, atMs: request.at - appearedAt }));
-      expect("no request to the plugin or another origin after the card shows", outside.length === 0, [], outside);
-      result.requestsAfterCard = { outside, server: after.filter((request) => request.kind === "server").map((request) => new URL(request.url).pathname) };
+      expect("no request to the plugin's RPC or another origin after the card shows", outside.length === 0, [], outside);
+      const pathsOf = (kind) => after.filter((request) => request.kind === kind).map((request) => new URL(request.url).pathname);
+      result.requestsAfterCard = { outside, assets: pathsOf("assets"), server: pathsOf("server") };
     } else {
       const heldReads = await page.evaluate(() => window.__gnxHeld ?? 0);
       result.heldReads = heldReads;
@@ -350,8 +353,9 @@ try {
       expect("it keeps its height", samples.every((sample) => sample.width !== settled.width || sample.height === settled.height), settled.height, samples.map((sample) => [sample.width, sample.height]));
     }
     const meanwhile = requests.filter((request) => request.at >= from && ["plugin", "other", "daemon", "data", "blob"].includes(request.kind)).map((request) => ({ url: request.url, kind: request.kind }));
-    result.requestsWhileScrolling = { plugin: meanwhile, server: requests.filter((request) => request.at >= from && request.kind === "server").length };
-    expect("no request to the plugin or another origin while scrolling", meanwhile.length === 0, [], meanwhile);
+    const countOf = (kind) => requests.filter((request) => request.at >= from && request.kind === kind).length;
+    result.requestsWhileScrolling = { plugin: meanwhile, assets: countOf("assets"), server: countOf("server") };
+    expect("no request to the plugin's RPC or another origin while scrolling", meanwhile.length === 0, [], meanwhile);
   }
 } catch (error) {
   if (failures.length === 0) failures.push({ check: "the step ran", expected: "no error", actual: String(error?.message ?? error) });

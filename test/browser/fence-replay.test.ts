@@ -175,10 +175,11 @@ describe("fence-replay probe: reload", () => {
         page.after(150, () => page.show(thread(rendered({ h: 120 }))));
         page.after(250, () => page.request(`${DAEMON}/status`));
         page.after(260, () => page.request(`${BASE}/assets/Lazy-abc.js`));
+        page.after(265, () => page.request(`${BASE}/api/v1/plugin-app-assets/0123456789abcdef/chunks/lazy-ABC.js`));
       },
     });
     expect(checks(result)).toEqual([]);
-    expect(result.requestsAfterCard).toEqual({ outside: [], server: ["/assets/Lazy-abc.js"] });
+    expect(result.requestsAfterCard).toEqual({ outside: [], assets: ["/api/v1/plugin-app-assets/0123456789abcdef/chunks/lazy-ABC.js"], server: ["/assets/Lazy-abc.js"] });
     expect(stub.beforeLoad.size).toBe(0);
     expect((result.samples as Array<{ state: string }>).map((s) => s.state)).toEqual(["reserved", "rendered"]);
   });
@@ -215,7 +216,7 @@ describe("fence-replay probe: reload", () => {
         page.after(250, () => page.request(`${BASE}/api/v1/plugins/genui-next/rpc/genui.activeSet`));
       },
     });
-    expect(checks(result)).toEqual(["no request to the plugin or another origin after the card shows"]);
+    expect(checks(result)).toEqual(["no request to the plugin's RPC or another origin after the card shows"]);
   });
 
   it("fails before reloading when the card was never settled", async () => {
@@ -338,7 +339,7 @@ describe("fence-replay probe: scroll", () => {
   it("passes when the fence comes back as a new node at its height, with only BB's own requests meanwhile", async () => {
     const { result } = await run("scroll", scroller({ during: [`${BASE}/api/v1/threads/t/timeline?before=9`, `${DAEMON}/status`] }));
     expect(checks(result)).toEqual([]);
-    expect(result.requestsWhileScrolling).toEqual({ plugin: [], server: 1 });
+    expect(result.requestsWhileScrolling).toEqual({ plugin: [], assets: 0, server: 1 });
   });
 
   it("fails when the same node comes back", async () => {
@@ -353,6 +354,6 @@ describe("fence-replay probe: scroll", () => {
 
   it("fails on a request to the plugin while scrolling", async () => {
     const { result } = await run("scroll", scroller({ during: [`${BASE}/api/v1/plugins/genui-next/rpc/genui.activeSet`] }));
-    expect(checks(result)).toEqual(["no request to the plugin or another origin while scrolling"]);
+    expect(checks(result)).toEqual(["no request to the plugin's RPC or another origin while scrolling"]);
   });
 });
