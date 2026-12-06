@@ -2,7 +2,7 @@
 import { act, waitFor } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { defineSettingsFixture, realtimeBridge, type SettingsHost, type SurfaceMount } from "../contract/round-trip";
-import { chatSettings, type ChatSnapshot } from "./model";
+import { activeParts, chatSettings, type ChatSnapshot } from "./model";
 
 const call = (host: SettingsHost, method: string, input?: unknown) => host.harness.behavior.callRpc(`chat.${method}`, input);
 
@@ -89,7 +89,7 @@ export async function renderChat(host: SettingsHost): Promise<SurfaceMount> {
   const slot = renderSlot(sync, {}, { rpc: rpc as never });
   const settings = ((await call(host, "get")) as ChatSnapshot).settings;
   await waitFor(() => {
-    if (document.documentElement.hasAttribute("data-gnx-chat") !== settings.enabled) {
+    if (document.documentElement.hasAttribute("data-gnx-chat") !== activeParts(settings).length > 0) {
       throw new Error("the chat overlay has not applied the settings");
     }
   });

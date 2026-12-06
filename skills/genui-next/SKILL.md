@@ -124,7 +124,8 @@ own switch. With the restyle off, BB's chat looks exactly as stock.
 `set` takes `on`/`off`, `true`/`false`, `yes`/`no` or `1`/`0`. An unknown part
 fails with `unknown_key`, a value that is not a switch with `invalid`. With
 `--json`, `status` and every change print `{"settings":{…},"parts":[…]}`, where
-`parts` lists the parts that show (none while the restyle is off).
+`parts` lists the parts that show (none while the restyle is off). With
+nothing showing, the restyle leaves BB's page exactly as it is.
 
 ### Settings
 
