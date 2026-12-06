@@ -8,15 +8,17 @@
 // renames a hook is a change to one CHAT_MARKERS row.
 //
 // Hot-path rules: one MutationObserver, and only while a part that needs
-// markers shows. Its callback only queues the added elements; one animation
-// frame marks everything queued since the last one, so streaming text costs
-// one pass per frame at most. No :has() on timeline rows.
+// markers shows. Its callback only queues the added elements, and the parent
+// of a child change when that parent is a kind marked by its children (a
+// banner stack gaining its first banner or losing its last); one animation frame checks everything queued since the
+// last one, so streaming text costs one pass per frame at most. No :has().
 import { activeParts, chatSettings, type ChatPart, type ChatSettings } from "./model";
 import { CHAT_CSS } from "./styles";
 
 export const CHAT_ROOT_ATTRIBUTE = "data-gnx-chat";
 export const CHAT_STYLE_ATTRIBUTE = "data-gnx-chat-style";
 export const CHAT_CODE_ATTRIBUTE = "data-gnx-chat-code";
+export const CHAT_BANNERS_ATTRIBUTE = "data-gnx-chat-banners";
 
 export interface ChatMarker {
   part: ChatPart;
@@ -26,14 +28,23 @@ export interface ChatMarker {
   selector: string;
   /** Matching elements inside one of these are left unmarked. */
   exclude?: string;
+  /**
+   * When set, a matching element is marked only while it has a child matching
+   * this, and is re-checked whenever its children change (no :has()).
+   */
+  withChild?: string;
 }
 
 /**
- * One row per marker. BB 0.51 renders a message body (a user's or an
- * assistant's, streaming or not) as a markdown preview inside the row's
- * message column; inline code is a <code> there, and a code block a <code>
- * inside a <pre>. The same markdown renderer also draws file previews and
- * plan-review cards, outside any message column, and those stay BB's.
+ * One row per marker, as BB 0.51 renders each element:
+ * - a message body (a user's or an assistant's, streaming or not) is a
+ *   markdown preview inside the row's message column; inline code is a <code>
+ *   there, and a code block a <code> inside a <pre>. The same markdown
+ *   renderer also draws file previews and plan-review cards, outside any
+ *   message column, and those stay BB's;
+ * - the banners above the prompt box (child threads, background commands,
+ *   approvals, questions) are each a <section aria-label> in one grid, which
+ *   BB renders even when it holds none.
  */
 export const CHAT_MARKERS: readonly ChatMarker[] = [
   {
@@ -41,6 +52,12 @@ export const CHAT_MARKERS: readonly ChatMarker[] = [
     attribute: CHAT_CODE_ATTRIBUTE,
     selector: "[data-message-column] [data-markdown-preview] code",
     exclude: "pre",
+  },
+  {
+    part: "mergedBanners",
+    attribute: CHAT_BANNERS_ATTRIBUTE,
+    selector: "[data-app-composer] > div.grid",
+    withChild: ":scope > section[aria-label]",
   },
 ];
 
@@ -53,15 +70,18 @@ export interface ChatMarkers {
 
 const isElement = (node: Node): node is Element => node.nodeType === 1;
 
-function matches(marker: ChatMarker, element: Element): boolean {
-  return element.matches(marker.selector) && (marker.exclude === undefined || element.closest(marker.exclude) === null);
+/** Sets or clears the marker on an element that matches its selector. */
+function check(marker: ChatMarker, element: Element): void {
+  const wanted =
+    (marker.exclude === undefined || element.closest(marker.exclude) === null) &&
+    (marker.withChild === undefined || element.querySelector(marker.withChild) !== null);
+  if (wanted) element.setAttribute(marker.attribute, "");
+  else element.removeAttribute(marker.attribute);
 }
 
 function markWithin(marker: ChatMarker, scope: Element): void {
-  if (matches(marker, scope)) scope.setAttribute(marker.attribute, "");
-  for (const element of scope.querySelectorAll(marker.selector)) {
-    if (marker.exclude === undefined || element.closest(marker.exclude) === null) element.setAttribute(marker.attribute, "");
-  }
+  if (scope.matches(marker.selector)) check(marker, scope);
+  for (const element of scope.querySelectorAll(marker.selector)) check(marker, element);
 }
 
 function unmark(marker: ChatMarker): void {
@@ -90,6 +110,10 @@ export function createChatMarkers(): ChatMarkers {
     observer = new MutationObserver((records) => {
       for (const record of records) {
         for (const node of record.addedNodes) if (isElement(node)) queued.add(node);
+        const target = record.target as Element;
+        if (live.some((marker) => marker.withChild !== undefined && target.matches(marker.selector))) {
+          queued.add(target);
+        }
       }
       if (queued.size > 0 && frame === null) frame = requestAnimationFrame(flush);
     });

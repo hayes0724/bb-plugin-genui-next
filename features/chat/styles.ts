@@ -13,4 +13,24 @@ export const CHAT_CSS = `
 :root[data-gnx-chat~="codeChips"] [data-gnx-chat-code] {
   box-shadow: inset 0 0 0 1px var(--border);
 }
+
+/* mergedBanners, from components/primitives/ApprovalCard.tsx (the card's
+   radius, surface and hairline ring): the stacked banners share one card,
+   with a hairline between them. */
+:root[data-gnx-chat~="mergedBanners"] [data-gnx-chat-banners] {
+  gap: 0;
+  overflow: hidden;
+  border-radius: calc(var(--radius) + 2px);
+  background-color: var(--card);
+  box-shadow: 0 0 0 1px var(--border);
+}
+:root[data-gnx-chat~="mergedBanners"] [data-gnx-chat-banners] > section {
+  border-width: 0;
+  border-radius: 0;
+}
+:root[data-gnx-chat~="mergedBanners"] [data-gnx-chat-banners] > section + section {
+  border-top-width: 1px;
+  border-top-style: solid;
+  border-top-color: var(--border);
+}
 `;

@@ -39,6 +39,12 @@ export const chatSettings = defineSettings({
       surface: "inline code in messages",
       default: true,
     }),
+    mergedBanners: booleanLeaf({
+      label: "Merged banners",
+      hint: "The banners above the message box join into one card.",
+      surface: "banner stack above the message box",
+      default: true,
+    }),
   },
 });
 
