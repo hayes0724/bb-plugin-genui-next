@@ -10,7 +10,7 @@
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { defineRpcContract, experimental_PluginRpcCallError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -68,7 +68,14 @@ afterEach(async () => {
   await Promise.all(hosts.splice(0).map((host) => host.harness.lifecycle.dispose()));
 });
 
-/** GenUI Next on its own fake host; plugins.callRpc reaches only loaded packages, with the host's RPC semantics. */
+/**
+ * GenUI Next on its own fake host. plugins.callRpc reaches only loaded
+ * packages, with the host's RPC semantics, and fails as BB's does, with the
+ * SDK's experimental_PluginRpcCallError: plugin_not_running for a package that
+ * is not loaded, the supplier host's own error (unknown_method, invalid_output)
+ * for a failed call, and invalid_response when the answer fails the caller's
+ * output schema.
+ */
 function engine(): Host {
   const host = createFakePluginHost({
     pluginId: "genui-next",
@@ -76,11 +83,21 @@ function engine(): Host {
       plugins: {
         callRpc: async ({ pluginId, method, input, outputSchema }) => {
           const supplier = loaded.get(pluginId);
-          if (supplier === undefined) throw new Error(`Plugin ${pluginId} is not loaded.`);
+          if (supplier === undefined) {
+            throw new experimental_PluginRpcCallError({ code: "plugin_not_running", message: `plugin "${pluginId}" is not running` });
+          }
           const result = await supplier.harness.behavior.callRpc(method, input, {
             experimental_caller: { kind: "plugin", pluginId: "genui-next" },
           });
-          return outputSchema.parse(result);
+          const parsed = outputSchema.safeParse(result);
+          if (!parsed.success) {
+            throw new experimental_PluginRpcCallError({
+              code: "invalid_response",
+              message: "rpc response validation failed",
+              issues: parsed.error.issues.map((issue) => ({ message: issue.message, path: issue.path.map((part) => (typeof part === "number" ? part : String(part))) })),
+            });
+          }
+          return parsed.data;
         },
       },
     },
@@ -89,8 +106,8 @@ function engine(): Host {
   return host;
 }
 
-async function load(fixture: Fixture): Promise<Host> {
-  const host = createFakePluginHost({ pluginId: pluginIdOf(manifestOf(fixture).name) });
+async function load(fixture: Fixture | { pluginId: string; server: (bb: BbPluginApi) => void }): Promise<Host> {
+  const host = createFakePluginHost({ pluginId: "pluginId" in fixture ? fixture.pluginId : pluginIdOf(manifestOf(fixture).name) });
   hosts.push(host);
   await fixture.server(host.bb);
   loaded.set(host.bb.pluginId, host);
@@ -231,6 +248,39 @@ describe("reading the fixture palettes", () => {
     expect(dawn.assets.clip).not.toEqual(dusk.assets.clip);
   });
 
+  it("tells apart a palette from another publisher with no preset.get, which the caller treats as plain", async () => {
+    const cssOnly = await load({ pluginId: "theme-css-only", server: () => {} });
+    expect(await callPreset(cssOnly, "slate")).toMatchObject({ status: "unavailable", reason: "no_preset_method", callCode: "unknown_method" });
+  });
+
+  it("reads a malformed answer's fault from the answer itself, or from the supplier's output check", async () => {
+    // preset.get with a loose output schema answering ok without a preset: it reaches the reader.
+    const loose = await load({
+      pluginId: "theme-loose",
+      server: (bb) =>
+        bb.rpc.register(
+          defineRpcContract({ "preset.get": { input: z.object({ themeId: z.string() }), output: z.record(z.string(), z.json()) } }),
+          { "preset.get": ({ themeId }) => ({ envelopeVersion: 1, themeId, status: "ok" }) },
+        ),
+    });
+    expect(await callPreset(loose, "slate")).toMatchObject({ status: "unavailable", reason: "invalid_envelope", path: "preset" });
+    // preset.get whose answer fails its own output schema: the host refuses it with invalid_output.
+    const strict = await load({
+      pluginId: "theme-strict",
+      server: (bb) =>
+        bb.rpc.register(
+          defineRpcContract({ "preset.get": { input: z.object({ themeId: z.string() }), output: z.object({ envelopeVersion: z.literal(1), status: z.string() }) } }),
+          { "preset.get": () => ({ envelopeVersion: 2, status: "ok" }) as never },
+        ),
+    });
+    expect(await callPreset(strict, "slate")).toMatchObject({
+      status: "unavailable",
+      reason: "invalid_envelope",
+      path: "envelopeVersion",
+      callCode: "invalid_output",
+    });
+  });
+
   it("tells apart no preset, a malformed preset and an unloaded supplier", async () => {
     const dawn = await load(fixtures.dawn!);
     const dusk = await load(fixtures.dusk!);
@@ -242,7 +292,11 @@ describe("reading the fixture palettes", () => {
       path: "settings.background.glass",
     });
     await unload(dusk);
-    expect(await callPreset(dusk, "dusk")).toMatchObject({ status: "unavailable", reason: "supplier_unreachable" });
+    expect(await callPreset(dusk, "dusk")).toMatchObject({
+      status: "unavailable",
+      reason: "supplier_unreachable",
+      callCode: "plugin_not_running",
+    });
     // The other package is unaffected.
     expect((await callPreset(dawn, "dawn")).status).toBe("ok");
   });

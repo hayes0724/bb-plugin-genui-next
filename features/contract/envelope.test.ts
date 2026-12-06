@@ -1,7 +1,8 @@
+import { experimental_PluginRpcCallError } from "@get-bb/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import { presetAssets, settingsGroups } from "../settings";
 import { presetValidator } from "./contract";
-import { presetAnswerSchema, readPresetAnswer, readPresetCall, type PresetReading } from "./envelope";
+import { CALL_FAILURES, presetAnswerSchema, readPresetAnswer, readPresetCall, type PresetReading } from "./envelope";
 
 const contract = { groups: settingsGroups, assets: presetAssets };
 const read = (answer: unknown, requested = "paper") => readPresetAnswer(contract, requested, answer);
@@ -217,10 +218,24 @@ describe("the caller's output schema", () => {
     }
   });
 
-  it("refuses what is neither an envelope nor a version 1 preset", () => {
-    for (const answer of [null, "ok", [], {}, v2(), { envelopeVersion: 1, themeId: "paper", status: "pending" }, { envelopeVersion: 1, status: "none" }]) {
+  it("refuses only what is not a JSON object", () => {
+    for (const answer of [null, "ok", [], 1, true]) {
       expect(presetAnswerSchema.safeParse(answer).success, JSON.stringify(answer)).toBe(false);
     }
+  });
+
+  // A malformed answer must reach readPresetAnswer, which names its fault: if
+  // the output schema refused it, callRpc would throw and the reason and path
+  // would be lost.
+  it.each<[string, unknown, string]>([
+    ["an ok without a preset", { envelopeVersion: 1, themeId: "paper", status: "ok" }, "preset"],
+    ["a bogus status", { envelopeVersion: 1, themeId: "paper", status: "bogus" }, "status"],
+    ["a numeric reason", { envelopeVersion: 1, themeId: "paper", status: "unavailable", reason: 1 }, "reason"],
+    ["no theme id", { envelopeVersion: 1, status: "none" }, "themeId"],
+    ["an unwrapped version 2 preset", v2(), "envelopeVersion"],
+  ])("passes %s through, and the reader names it", (_, answer, path) => {
+    expect(presetAnswerSchema.parse(answer)).toEqual(answer);
+    expect(read(presetAnswerSchema.parse(answer))).toMatchObject({ status: "unavailable", reason: "invalid_envelope", path });
   });
 });
 
@@ -232,16 +247,59 @@ describe("readPresetCall", () => {
     });
   });
 
-  it("reads a call that fails (the supplier is not loaded, or did not answer) as supplier_unreachable", async () => {
-    const reading = await readPresetCall(contract, "paper", async () => {
-      throw new Error("plugin theme-paper is not loaded");
-    });
-    expect(reading).toEqual({
-      status: "unavailable",
-      themeId: "paper",
-      reason: "supplier_unreachable",
-      message: "plugin theme-paper is not loaded",
-    });
+  const fail = (error: unknown) => readPresetCall(contract, "paper", async () => Promise.reject(error));
+  const sdkError = (code: string, issues?: Array<{ message: string; path?: Array<string | number> }>) =>
+    new experimental_PluginRpcCallError({ code: code as never, message: `failed: ${code}`, ...(issues === undefined ? {} : { issues }) });
+
+  // One row per code the SDK defines, by what the caller should do with it.
+  const CODE_ROWS: Array<[string, Record<string, unknown>]> = [
+    // The loaded owner has no preset.get: a CSS-only palette, which the caller treats as plain.
+    ["unknown_method", { reason: "no_preset_method" }],
+    // The answer broke the output contract: the same answer fails the same way, so no retry.
+    ["invalid_output", { reason: "invalid_envelope", path: "preset.settings" }],
+    ["invalid_response", { reason: "invalid_envelope", path: "preset.settings" }],
+    ["non_json_result", { reason: "invalid_envelope" }],
+    // The supplier or the host refused the call itself.
+    ["invalid_input", { reason: "call_refused" }],
+    ["invalid_json", { reason: "call_refused" }],
+    ["invalid", { reason: "call_refused" }],
+    ["forbidden", { reason: "call_refused" }],
+    ["not_found", { reason: "call_refused" }],
+    ["conflict", { reason: "call_refused" }],
+    ["invalid_caller", { reason: "call_refused" }],
+    ["forbidden_origin", { reason: "call_refused" }],
+    ["unsupported_media_type", { reason: "call_refused" }],
+    // Not loaded, gone, or failed this time: retry later.
+    ["plugin_not_found", { reason: "supplier_unreachable" }],
+    ["plugin_not_running", { reason: "supplier_unreachable" }],
+    ["transport_error", { reason: "supplier_unreachable" }],
+    ["handler_error", { reason: "supplier_unreachable" }],
+    ["unknown_error", { reason: "supplier_unreachable" }],
+  ];
+
+  it("has one row per code in the reading table", () => {
+    expect(CODE_ROWS.map(([code]) => code).sort()).toEqual(Object.keys(CALL_FAILURES).sort());
+    expect(CODE_ROWS).toHaveLength(18);
+  });
+
+  it.each(CODE_ROWS)("reads a failed call with code %s", async (code, expected) => {
+    const issues = code.startsWith("invalid_") && code !== "invalid_input" && code !== "invalid_json" && code !== "invalid_caller"
+      ? [{ message: "Expected object", path: ["preset", "settings"] }]
+      : undefined;
+    const reading = await fail(sdkError(code, issues));
+    expect(reading).toMatchObject({ status: "unavailable", themeId: "paper", callCode: code, ...expected });
+    if (!("path" in expected)) expect(reading).not.toHaveProperty("path");
+    expect((reading as { message: string }).message).toBe(`failed: ${code}`);
+  });
+
+  it.each<[string, unknown]>([
+    ["a plain error", new Error("socket closed")],
+    ["an abort", new DOMException("The operation was aborted.", "AbortError")],
+    ["a thrown string", "timeout"],
+  ])("reads %s as supplier_unreachable", async (_, error) => {
+    const reading = await fail(error);
+    expect(reading).toMatchObject({ status: "unavailable", reason: "supplier_unreachable" });
+    expect(reading).not.toHaveProperty("callCode");
   });
 
   it("checks the requested id before calling", async () => {
