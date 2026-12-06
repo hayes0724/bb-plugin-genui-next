@@ -9,9 +9,6 @@
 // and it is a regular file within the size cap. A URL goes through
 // downloadMedia's guards (every hop's host, redirects, size, timeout). Both
 // are sniffed; the name and the remote type never decide.
-import { constants, readlinkSync } from "node:fs";
-import { open, realpath, stat, type FileHandle } from "node:fs/promises";
-import { resolve, sep } from "node:path";
 import type Database from "better-sqlite3";
 import type { ActivationAsset, AppearanceStore } from "../appearance/store";
 import { assetIdentity, canonicalJson, failureIdentity } from "../contract/digest";
@@ -22,6 +19,7 @@ import type { MediaHasher } from "./hasher";
 import { SNIFF_BYTES, sniffMedia } from "./media";
 import { BackgroundError, MAX_MEDIA_BYTES, type BackgroundErrorReason } from "./model";
 import type { PresetClip } from "./preset";
+import { openPackageFile, PackageFileError } from "../shared/package-file";
 
 const MiB = 1024 * 1024;
 
@@ -98,16 +96,6 @@ const DOWNLOAD_CODES: Partial<Record<BackgroundErrorReason, FailureCode>> = {
   fetch_failed: "unavailable",
 };
 
-function procPath(fd: number): string | null {
-  try {
-    return readlinkSync(`/proc/self/fd/${fd}`);
-  } catch {
-    return null;
-  }
-}
-
-const errorCode = (error: unknown) => (error as NodeJS.ErrnoException | undefined)?.code;
-
 /** The preset layer's value and the digest identity for a stage outcome. */
 export function presetEntry(outcome: Exclude<StageOutcome, { code: "superseded" }>): {
   value: ContentAddress | FailureMarker;
@@ -128,59 +116,10 @@ export function createStager(deps: StagerDeps) {
   const { db, store, hasher } = deps;
   const now = deps.now ?? Date.now;
   const quota = deps.quota ?? STAGE_QUOTA;
-  const openedPath = deps.openedPath ?? procPath;
   const asset = "clip" as const;
 
   const inLibrary = (content: string) =>
     db.prepare("SELECT 1 FROM background_media WHERE content_hash = ? LIMIT 1").get(content) !== undefined;
-
-  /** Opens a packaged file after canonical containment, and checks the descriptor it got. */
-  async function openContained(rootDir: string, file: string): Promise<FileHandle> {
-    let root: string;
-    try {
-      root = await realpath(rootDir);
-      if (!(await stat(root)).isDirectory()) throw new StageFailure("not_found", "The theme package is not a directory.");
-    } catch (error) {
-      if (error instanceof StageFailure) throw error;
-      throw new StageFailure("not_found", "The theme package cannot be found.");
-    }
-    const candidate = resolve(root, file);
-    const inside = (path: string) => path.startsWith(root + sep);
-    let real: string;
-    try {
-      real = await realpath(candidate);
-    } catch (error) {
-      if (errorCode(error) === "ELOOP") throw new StageFailure("escape", `${file} is a symlink loop.`);
-      throw new StageFailure("not_found", `${file} is not in the theme package.`);
-    }
-    if (!inside(real)) throw new StageFailure("escape", `${file} resolves outside the theme package.`);
-    await deps.beforeOpen?.(real);
-    let handle: FileHandle;
-    try {
-      handle = await open(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    } catch (error) {
-      if (errorCode(error) === "ELOOP") throw new StageFailure("escape", `${file} changed to a symlink.`);
-      throw new StageFailure("not_found", `${file} cannot be opened.`);
-    }
-    try {
-      // The descriptor's own path, so a directory swapped between the check and
-      // the open is caught. Where it cannot be read, check the path again.
-      const opened = openedPath(handle.fd);
-      if (opened !== null) {
-        if (opened !== real) throw new StageFailure("escape", `${file} moved outside the theme package.`);
-      } else {
-        const again = await realpath(candidate).catch(() => null);
-        const [now, held] = await Promise.all([again === null ? null : stat(again, { bigint: true }), handle.stat({ bigint: true })]);
-        if (again !== real || now === null || now.dev !== held.dev || now.ino !== held.ino) {
-          throw new StageFailure("escape", `${file} moved outside the theme package.`);
-        }
-      }
-      return handle;
-    } catch (error) {
-      await handle.close();
-      throw error;
-    }
-  }
 
   function sniffed(bytes: Buffer): Pick<Read, "mime" | "kind" | "size"> {
     const media = sniffMedia(bytes.subarray(0, SNIFF_BYTES));
@@ -203,40 +142,30 @@ export function createStager(deps: StagerDeps) {
 
   /** Reads a packaged file: its source key (with the file's stamp) and, unless the memo answers, its bytes. */
   async function readFile(req: StageRequest, file: string, useMemo: boolean): Promise<Read> {
-    const handle = await openContained(req.supplier.rootDir, file);
+    let opened;
     try {
-      const info = await handle.stat({ bigint: true });
-      if (!info.isFile()) throw new StageFailure("not_a_file", `${file} is not a regular file.`);
-      if (info.size > BigInt(MAX_MEDIA_BYTES)) throw new StageFailure("too_large", `${file} is larger than the 64 MB limit.`);
-      const key = sourceKey(req, "file", file, `${info.size}:${info.mtimeNs}:${info.ino}`);
+      opened = await openPackageFile(req.supplier.rootDir, file, {
+        maxBytes: MAX_MEDIA_BYTES,
+        ...(deps.beforeOpen === undefined ? {} : { beforeOpen: deps.beforeOpen }),
+        ...(deps.openedPath === undefined ? {} : { openedPath: deps.openedPath }),
+      });
+    } catch (error) {
+      throw error instanceof PackageFileError ? new StageFailure(error.code, error.message) : error;
+    }
+    try {
+      const key = sourceKey(req, "file", file, opened.stamp);
       const remembered = useMemo ? memo(key) : null;
       if (remembered !== null) return remembered;
       await deps.beforeRead?.();
-      // The size checked above, plus one byte to notice a file that grew.
-      const size = Number(info.size);
-      const buffer = Buffer.alloc(size + 1);
-      let length = 0;
-      for (;;) {
-        const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
-        if (bytesRead === 0) break;
-        length += bytesRead;
-        if (length === buffer.length) break;
+      let bytes: Buffer;
+      try {
+        bytes = await opened.read();
+      } catch (error) {
+        throw error instanceof PackageFileError ? new StageFailure(error.code, error.message) : error;
       }
-      // The bytes must be exactly the file that was checked: a file that grew
-      // is refused as too large; one that shrank or was rewritten in place
-      // (another size or modification time) as unavailable, so a Retry reads it
-      // again once it is stable.
-      const after = await handle.stat({ bigint: true });
-      if (length > size || after.size > info.size) {
-        throw new StageFailure("too_large", `${file} grew while it was being read.`);
-      }
-      if (length < size || after.size !== info.size || after.mtimeNs !== info.mtimeNs) {
-        throw new StageFailure("unavailable", `${file} changed while it was being read. Try again once it is stable.`);
-      }
-      if (length === 0) throw new StageFailure("unsupported_type", `${file} is empty.`);
-      return read(key, buffer.subarray(0, length));
+      return read(key, bytes);
     } finally {
-      await handle.close();
+      await opened.close();
     }
   }
 

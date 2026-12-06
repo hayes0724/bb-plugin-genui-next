@@ -402,6 +402,38 @@ describe("downloadMedia", () => {
     ).toBe("timeout");
   });
 
+  it("keeps the backdrop's defaults: its accept header and its refusal text", async () => {
+    const fetch = fetchStub({
+      "https://example.com/clip.mp4": () => ok(mp4(2048)),
+      "https://example.com/page": () => ok(html()),
+    });
+    await downloadMedia("https://example.com/clip.mp4", { fetch, lookup: lookupStub() });
+    const init = (fetch.mock.calls[0] as [URL, RequestInit])[1];
+    expect(new Headers(init.headers).get("accept")).toBe("video/*,image/*;q=0.9,*/*;q=0.1");
+    await expect(downloadMedia("https://example.com/page", { fetch, lookup: lookupStub() })).rejects.toThrow(
+      "That file isn't a supported type. GenUI Next accepts MP4, WebM, PNG, JPEG, and WebP.",
+    );
+  });
+
+  it("takes another sniffer with its window, accept header and refusal text, and returns what it found", async () => {
+    const sniff = vi.fn((head: Uint8Array) => (Buffer.from(head).toString("latin1") === "wOF2" ? ({ format: "woff2" } as const) : null));
+    const options = { sniff, sniffBytes: 4, accept: "font/woff2", unsupportedMessage: "Not a font." };
+    const fetch = fetchStub({
+      "https://example.com/a.woff2": () => ok(Buffer.concat([Buffer.from("wOF2"), Buffer.alloc(60)])),
+      "https://example.com/clip.mp4": () => ok(mp4(2048)),
+    });
+    const result = await downloadMedia("https://example.com/a.woff2", { fetch, lookup: lookupStub(), ...options });
+    expect(result.media).toEqual({ format: "woff2" });
+    expect(result.bytes.byteLength).toBe(64);
+    expect(sniff.mock.calls[0]![0]).toHaveLength(4);
+    const init = (fetch.mock.calls[0] as [URL, RequestInit])[1];
+    expect(new Headers(init.headers).get("accept")).toBe("font/woff2");
+    await expect(downloadMedia("https://example.com/clip.mp4", { fetch, lookup: lookupStub(), ...options })).rejects.toMatchObject({
+      reason: "unsupported_type",
+      message: "Not a font.",
+    });
+  });
+
   it("stops when the caller aborts", async () => {
     const controller = new AbortController();
     const fetch = vi.fn(

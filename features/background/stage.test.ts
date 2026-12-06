@@ -332,6 +332,18 @@ describe("stageClip: a packaged file", () => {
     expect(stageRows(t.db)).toEqual([]);
   });
 
+  it("answers a second stage of an unchanged file from the memo, reading no bytes", async () => {
+    let reads = 0;
+    const t = setup({ deps: { beforeRead: () => void (reads += 1) } });
+    writeFileSync(join(t.root, "assets/a.mp4"), mp4(3000));
+    const first = await t.stage(t.store.claim("acme:theme").generation, file("./assets/a.mp4"));
+    expect(first).toMatchObject({ ok: true, via: "fetched" });
+    expect(reads).toBe(1);
+    const second = await t.stage(t.store.claim("acme:theme").generation, file("./assets/a.mp4"));
+    expect(second).toMatchObject({ ok: true, content: assetIdentity(mp4(3000)), via: "stage" });
+    expect(reads, "the memo answered before any read").toBe(1);
+  });
+
   it("re-reads a file edited in place under the same version, and keeps the earlier bytes' row", async () => {
     const t = setup();
     const path = join(t.root, "assets/a.mp4");

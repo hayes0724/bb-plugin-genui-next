@@ -176,7 +176,16 @@ export function pinnedLookup(addresses: Array<{ address: string; family: number 
   };
 }
 
-export interface DownloadOptions {
+export interface DownloadOptions<T = SniffedMedia> {
+  /**
+   * Decides the type from the first `sniffBytes` bytes, or refuses the body
+   * with `unsupportedMessage`. Default: the backdrop's media sniffer.
+   */
+  sniff?: (head: Uint8Array) => T | null;
+  sniffBytes?: number;
+  /** The Accept header; default the backdrop's media types. */
+  accept?: string;
+  unsupportedMessage?: string;
   fetch?: typeof fetch;
   lookup?: LookupFn;
   maxBytes?: number;
@@ -186,22 +195,32 @@ export interface DownloadOptions {
   signal?: AbortSignal;
 }
 
-export interface DownloadResult {
+export interface DownloadResult<T = SniffedMedia> {
   bytes: Buffer;
   /** The URL that served the bytes, after redirects. */
   finalUrl: URL;
-  media: SniffedMedia;
+  media: T;
 }
+
+/** What one download sniffs with: the sniffer, its window and its refusal. */
+interface Sniffing<T> {
+  sniff: (head: Uint8Array) => T | null;
+  bytes: number;
+  message: string;
+}
+
+const MEDIA_ACCEPT = "video/*,image/*;q=0.9,*/*;q=0.1";
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 class DownloadTimeout extends Error {}
 
-async function readBody(
+async function readBody<T>(
   response: Response,
   maxBytes: number,
   signal: AbortSignal,
-): Promise<{ bytes: Buffer; media: SniffedMedia }> {
+  sniffing: Sniffing<T>,
+): Promise<{ bytes: Buffer; media: T }> {
   const limitMessage = (size?: number) =>
     `That file is ${size === undefined ? "larger" : formatBytes(size)}; the limit is ${formatBytes(maxBytes)}.`;
   const declared = Number(response.headers.get("content-length"));
@@ -215,7 +234,7 @@ async function readBody(
   }
   const chunks: Uint8Array[] = [];
   let total = 0;
-  let media: SniffedMedia | null = null;
+  let media: T | null = null;
   try {
     for (;;) {
       // The abort is raced here too, so a body that ignores it cannot outlive
@@ -227,10 +246,10 @@ async function readBody(
         throw new BackgroundError("too_large", limitMessage());
       }
       chunks.push(value);
-      if (media === null && total >= SNIFF_BYTES) {
-        media = sniffMedia(Buffer.concat(chunks).subarray(0, SNIFF_BYTES));
+      if (media === null && total >= sniffing.bytes) {
+        media = sniffing.sniff(Buffer.concat(chunks).subarray(0, sniffing.bytes));
         if (media === null) {
-          throw new BackgroundError("unsupported_type", UNSUPPORTED_TYPE_MESSAGE);
+          throw new BackgroundError("unsupported_type", sniffing.message);
         }
       }
     }
@@ -240,21 +259,30 @@ async function readBody(
     throw error;
   }
   const bytes = Buffer.concat(chunks);
-  media ??= sniffMedia(bytes.subarray(0, SNIFF_BYTES));
+  media ??= sniffing.sniff(bytes.subarray(0, sniffing.bytes));
   if (media === null) {
-    throw new BackgroundError("unsupported_type", UNSUPPORTED_TYPE_MESSAGE);
+    throw new BackgroundError("unsupported_type", sniffing.message);
   }
   return { bytes, media };
 }
 
 /**
- * Downloads one media file. Follows at most `maxRedirects` redirects, checking
- * every hop's host first, and gives up after `timeoutMs` for the whole transfer.
+ * Downloads one file. Follows at most `maxRedirects` redirects, checking
+ * every hop's host first, and gives up after `timeoutMs` for the whole
+ * transfer. The defaults sniff for the backdrop's media; another feature
+ * passes its own sniffer, window, Accept header and refusal.
  */
-export async function downloadMedia(
+export async function downloadMedia(rawUrl: string, options?: DownloadOptions<SniffedMedia>): Promise<DownloadResult<SniffedMedia>>;
+export async function downloadMedia<T>(
   rawUrl: string,
-  options: DownloadOptions = {},
-): Promise<DownloadResult> {
+  options: DownloadOptions<T> & { sniff: (head: Uint8Array) => T | null },
+): Promise<DownloadResult<T>>;
+export async function downloadMedia<T>(rawUrl: string, options: DownloadOptions<T> = {}): Promise<DownloadResult<T>> {
+  const sniffing: Sniffing<T> = {
+    sniff: options.sniff ?? (sniffMedia as unknown as (head: Uint8Array) => T | null),
+    bytes: options.sniffBytes ?? SNIFF_BYTES,
+    message: options.unsupportedMessage ?? UNSUPPORTED_TYPE_MESSAGE,
+  };
   const fetchImpl = options.fetch ?? fetch;
   const lookup = options.lookup ?? defaultLookup;
   const maxBytes = options.maxBytes ?? MAX_MEDIA_BYTES;
@@ -281,7 +309,7 @@ export async function downloadMedia(
         dispatcher: agent,
         redirect: "manual",
         signal: controller.signal,
-        headers: { accept: "video/*,image/*;q=0.9,*/*;q=0.1" },
+        headers: { accept: options.accept ?? MEDIA_ACCEPT },
       };
       const response = await fetchImpl(url, init);
       if (REDIRECT_STATUSES.has(response.status)) {
@@ -309,7 +337,7 @@ export async function downloadMedia(
           `The server answered ${response.status}${response.statusText === "" ? "" : ` ${response.statusText}`}.`,
         );
       }
-      const { bytes, media } = await readBody(response, maxBytes, controller.signal);
+      const { bytes, media } = await readBody(response, maxBytes, controller.signal, sniffing);
       return { bytes, finalUrl: url, media };
     }
   } catch (error) {
