@@ -3,7 +3,13 @@
 // in the integration project gives Testing Library's findBy and waitFor
 // ASYNC_UTIL_TIMEOUT_MS.
 import { beforeEach } from "vitest";
+import { assertContentInvariant } from "./features/background/content-invariant.fixture";
+import { setContentCheck } from "./features/background/content-store";
 import { ASYNC_UTIL_TIMEOUT_MS, PROJECT_LIMITS } from "./vitest.limits";
+
+// The background's content store checks its invariants after every change to
+// who holds media bytes, in every test (features/background/content-store.ts).
+setContentCheck(assertContentInvariant);
 
 declare module "vitest" {
   interface TaskMeta {

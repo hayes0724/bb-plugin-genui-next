@@ -9,6 +9,8 @@ import { assetIdentity } from "../contract/digest";
 import { MIGRATIONS } from "../migrations";
 import { backgroundCopy } from "./legacy-copy";
 import { MAX_LIBRARY_ENTRIES, mediaInfoSchema } from "./model";
+import type { ContentAddress } from "./content";
+import { lookupMedia, readRange, withContent } from "./content-store";
 import { promoteStaged, type PromotionRef } from "./promote";
 import { mp4, png } from "./test-helpers";
 
@@ -39,12 +41,14 @@ function fill(db: Database.Database, count: number) {
   for (let index = 0; index < count; index += 1) insertLibrary(db, png(100 + index));
 }
 
+/** A stage row that holds its content's pieces, as a stage commit leaves it. */
 function stageBytes(db: Database.Database, bytes: Buffer, key = "key-1") {
-  db.prepare(
-    `INSERT INTO background_stage (source_key, asset, content_hash, mime, media_kind, size, bytes, generation, staged_at)
-     VALUES (?, 'clip', ?, 'video/mp4', 'video', ?, ?, 1, 1)`,
-  ).run(key, assetIdentity(bytes), bytes.length, bytes);
+  const row = { key, asset: "clip", content: assetIdentity(bytes) as ContentAddress, mime: "video/mp4", kind: "video", size: bytes.length, generation: 1, stagedAt: 1 };
+  db.transaction(() => withContent(db, (c) => c.upsertStage(row, { bytes })))();
 }
+
+const stageHeld = (db: Database.Database) => db.prepare("SELECT held FROM background_stage").pluck().get();
+const pieceRows = (db: Database.Database) => db.prepare("SELECT rowid FROM background_chunk ORDER BY rowid").pluck().all();
 
 const ref = (bytes: Buffer, source: PromotionRef["source"] = { file: "./assets/a.mp4" }): PromotionRef => ({
   id: "clip",
@@ -78,9 +82,19 @@ describe("promoteStaged", () => {
       origin: "acme:theme",
     });
     expect(added.id).toMatch(/^[0-9a-f]{24}$/);
-    expect(db.prepare("SELECT bytes FROM background_media WHERE id = ?").pluck().get(added.id)).toEqual(bytes);
-    // The staged bytes are released; the memo stays.
-    expect(db.prepare("SELECT bytes IS NULL FROM background_stage").pluck().get()).toBe(1);
+    expect(readRange(db, lookupMedia(db, added.id as string)!, 0, bytes.length - 1)?.equals(bytes)).toBe(true);
+    // The stage hold is dropped; the memo stays.
+    expect(stageHeld(db)).toBe(0);
+  });
+
+  it("copies no bytes: the entry uses the pieces the stage commit wrote", () => {
+    const { db } = setup();
+    const bytes = mp4(2 * 1024 * 1024 + 50);
+    stageBytes(db, bytes);
+    const before = pieceRows(db);
+    expect(promoteStaged(db, { refs: [ref(bytes)], origin: "acme:theme", now: 42 }).clip!.outcome).toBe("promoted");
+    expect(pieceRows(db)).toEqual(before);
+    expect(db.prepare("SELECT chunked, length(bytes) FROM background_media").raw().get()).toEqual([1, 0]);
   });
 
   it("records a URL clip as a url entry, so an older build's schema still reads the library", () => {
@@ -101,7 +115,7 @@ describe("promoteStaged", () => {
     stageBytes(db, bytes);
     expect(promoteStaged(db, { refs: [ref(bytes)], origin: "acme:theme", now: 42 }).clip!.outcome).toBe("full");
     expect(library(db)).toEqual(before);
-    expect(db.prepare("SELECT bytes IS NOT NULL FROM background_stage").pluck().get()).toBe(1);
+    expect(stageHeld(db)).toBe(1);
   });
 
   it("5: reuses content already in the library at capacity, the person's own upload included", () => {
@@ -140,6 +154,30 @@ describe("promotion inside publishPreset", () => {
     expect(view.activation?.assets?.clip?.outcome).toBe("promoted");
   });
 
+  it("25: a publish whose staged bytes were dropped still commits, with missing and the plain fallback", () => {
+    const { db, store } = setup();
+    const bytes = mp4(3000);
+    stageBytes(db, bytes);
+    // The kind's quota drops the hold before the publish.
+    db.transaction(() => withContent(db, (c) => c.unholdStage("key-1")))();
+    expect(db.prepare("SELECT count(*) FROM background_chunk").pluck().get()).toBe(0);
+    const claim = store.claim("acme:theme");
+    const content = assetIdentity(bytes);
+    const outcome = store.publishPreset({
+      ...claim,
+      activation: { identity: "acme:theme" },
+      preset: { "background.media": content, "background.opacity": 0.3 },
+      beforeCommit: (tx) => promoteStaged(tx, { refs: [ref(bytes)], origin: "acme:theme", now: 42 }),
+    });
+    expect(outcome.ok).toBe(true);
+    const view = store.read();
+    expect(view.activation?.assets?.clip?.outcome).toBe("missing");
+    expect(view.values["background.media"]).toBeNull();
+    expect(view.values["background.opacity"]).toBe(0.3);
+    expect(view.issues).toContainEqual(expect.objectContaining({ path: "background.media", kind: "missing", requested: content }));
+    expect(library(db)).toEqual([]);
+  });
+
   it("2: a superseded publish promotes nothing", () => {
     const { db, store } = setup();
     const bytes = mp4(3000);
@@ -154,6 +192,6 @@ describe("promotion inside publishPreset", () => {
     });
     expect(outcome).toMatchObject({ ok: false, code: "superseded" });
     expect(library(db)).toEqual([]);
-    expect(db.prepare("SELECT bytes IS NOT NULL FROM background_stage").pluck().get()).toBe(1);
+    expect(stageHeld(db)).toBe(1);
   });
 });

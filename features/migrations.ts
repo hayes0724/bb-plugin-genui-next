@@ -18,7 +18,9 @@
 //   9    genui (catalog revisions)
 //   10–13 background (content hashes, origin, the content index, staged
 //        imports)
-//   next free index: 14
+//   14–17 background (content chunks, the chunked flag, stage holds, dropping
+//        staged BLOBs)
+//   next free index: 18
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 export const MIGRATIONS: readonly string[] = [
@@ -120,6 +122,23 @@ export const MIGRATIONS: readonly string[] = [
     generation INTEGER NOT NULL,
     staged_at INTEGER NOT NULL
   )`,
+
+  // ---- background (14–17) -------------------------------------------------
+  // Media bytes in 2 MiB pieces keyed by content address, so a range read
+  // loads only the pieces it covers; see features/background/content-store.ts.
+  `CREATE TABLE background_chunk (
+    content_hash TEXT NOT NULL,
+    chunk_index INTEGER NOT NULL,
+    bytes BLOB NOT NULL,
+    PRIMARY KEY (content_hash, chunk_index)
+  )`,
+  // 1 once a library row's bytes live in background_chunk (its own `bytes` is
+  // then empty); NULL while they are still in that column.
+  `ALTER TABLE background_media ADD COLUMN chunked INTEGER`,
+  // 1 while a stage row holds its content's chunks; replaces a non-NULL `bytes`.
+  `ALTER TABLE background_stage ADD COLUMN held INTEGER`,
+  // Staged bytes are a cache of a theme's file or URL; see DESTRUCTIVE_MIGRATIONS.
+  `UPDATE background_stage SET bytes = NULL WHERE bytes IS NOT NULL`,
 ];
 
 /** A reviewed reason to append a migration that drops a table or column or deletes rows. */
@@ -133,9 +152,15 @@ export interface DestructiveAllowance {
 /**
  * Appended migrations allowed to drop or delete data, keyed by index. The
  * migration test refuses a destructive append without an entry here, and an
- * entry whose preservation test does not exist. Empty today.
+ * entry whose preservation test does not exist.
  */
-export const DESTRUCTIVE_MIGRATIONS: Readonly<Record<number, DestructiveAllowance>> = {};
+export const DESTRUCTIVE_MIGRATIONS: Readonly<Record<number, DestructiveAllowance>> = {
+  17: {
+    reason:
+      "Staged bytes are a cache of a theme's packaged file or URL: a stage row without them is a memo, and the next run reads the source again. No run spans an upgrade, because a reload aborts it.",
+    preservationTest: "migration 17 keeps every stage row's key, content and generation, and the library",
+  },
+};
 
 /**
  * Appended migrations allowed to create a trigger, keyed by index. A trigger

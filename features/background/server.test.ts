@@ -13,6 +13,7 @@ const registerBackgroundServer: typeof registerFeature = (bb, deps) => {
   return registerFeature(bb, deps);
 };
 import { serveMedia } from "./media";
+import { lookupMedia, readRange } from "./content-store";
 import { assetIdentity } from "../contract/digest";
 import {
   DEFAULT_SETTINGS,
@@ -79,7 +80,7 @@ function backgroundChanged(host: Host) {
 }
 
 describe("storage", () => {
-  it("applies the migrations and creates the media, stage, state, upload, and chunk tables", async () => {
+  it("applies the migrations and creates the media, piece, stage, state, upload, and chunk tables", async () => {
     const host = await load();
     const tables = host.bb.storage
       .database()
@@ -87,6 +88,7 @@ describe("storage", () => {
       .all()
       .map((row) => (row as { name: string }).name);
     expect(tables).toEqual([
+      "background_chunk",
       "background_media",
       "background_stage",
       "background_state",
@@ -467,10 +469,29 @@ describe("rpc updateSettings, setActive, rename, remove, reset", () => {
   });
 });
 
-describe("GET and HEAD /background/media", () => {
+/**
+ * Puts a library row back in the layout an older build stored: its bytes in
+ * its own column, no pieces. The hasher has already finished its pass over an
+ * empty library, so nothing converts it again during the test.
+ */
+function toOlderLayout(host: Host, id: string, bytes: Buffer): void {
+  const db = host.bb.storage.database();
+  const hash = db.prepare("SELECT content_hash FROM background_media WHERE id = ?").pluck().get(id) as string;
+  db.transaction(() => {
+    db.prepare("UPDATE background_media SET bytes = ?, chunked = NULL WHERE id = ?").run(bytes, id);
+    db.prepare("DELETE FROM background_chunk WHERE content_hash = ?").run(hash);
+  })();
+}
+
+describe.each(["chunked", "older"] as const)("GET and HEAD /background/media (%s layout)", (layout) => {
   async function stored(body = mp4(1000)) {
     const host = await load({ [CLIP]: () => ok(body, "video/mp4") });
     const entry = (await rpc(host, "addFromUrl", { url: CLIP })).library[0]!;
+    await host.feature.hasher.hashesFor();
+    if (layout === "older") toOlderLayout(host, entry.id, body);
+    expect(
+      host.bb.storage.database().prepare("SELECT chunked FROM background_media WHERE id = ?").pluck().get(entry.id),
+    ).toBe(layout === "chunked" ? 1 : null);
     const fetchMedia = (method: string, headers: Record<string, string> = {}, id = entry.id) =>
       host.harness.behavior.fetchHttp(method, `/background/media?id=${id}`, { method, headers });
     return { host, entry, body, fetchMedia };
@@ -615,8 +636,62 @@ describe("GET and HEAD /background/media", () => {
   it("serves a still image with its sniffed type", async () => {
     const host = await load({ "https://example.com/p.png": () => ok(png(), "text/html") });
     const entry = (await rpc(host, "addFromUrl", { url: "https://example.com/p.png" })).library[0]!;
+    if (layout === "older") toOlderLayout(host, entry.id, png());
     const response = await host.harness.behavior.fetchHttp("GET", `/background/media?id=${entry.id}`, { method: "GET" });
     expect(response.headers.get("content-type")).toBe("image/png");
+  });
+
+  it("serves ranges across a 2 MiB piece edge with the right bytes", async () => {
+    const big = mp4(5 * 1024 * 1024 + 3);
+    const { fetchMedia } = await stored(big);
+    const edge = MAX_CHUNK_BYTES;
+    for (const [start, end] of [
+      [edge - 1, edge],
+      [edge - 10, 2 * edge + 10],
+      [2 * edge, 2 * edge],
+      [big.length - 5, big.length - 1],
+    ] as const) {
+      const response = await fetchMedia("GET", { Range: `bytes=${start}-${end}` });
+      expect(response.status, `${start}-${end}`).toBe(206);
+      expect(response.headers.get("content-range")).toBe(`bytes ${start}-${end}/${big.length}`);
+      expect(Buffer.from(await response.arrayBuffer()).equals(big.subarray(start, end + 1)), `${start}-${end}`).toBe(true);
+    }
+    const open = await fetchMedia("GET", { Range: `bytes=${edge + 1}-` });
+    expect(open.headers.get("content-range")).toBe(`bytes ${edge + 1}-${big.length - 1}/${big.length}`);
+    expect(Buffer.from(await open.arrayBuffer()).equals(big.subarray(edge + 1))).toBe(true);
+  });
+});
+
+describe("GET /background/media on pieces", () => {
+  async function chunked(body: Buffer) {
+    const host = await load({ [CLIP]: () => ok(body, "video/mp4") });
+    const entry = (await rpc(host, "addFromUrl", { url: CLIP })).library[0]!;
+    const db = host.bb.storage.database();
+    const hash = db.prepare("SELECT content_hash FROM background_media WHERE id = ?").pluck().get(entry.id) as string;
+    const fetchMedia = (range: string) =>
+      host.harness.behavior.fetchHttp("GET", `/background/media?id=${entry.id}`, { method: "GET", headers: { Range: range } });
+    return { db, hash, fetchMedia };
+  }
+
+  it("answers an open-ended range from at most three pieces, never the whole content", async () => {
+    const big = mp4(9 * 1024 * 1024);
+    const { db, hash, fetchMedia } = await chunked(big);
+    // Only the pieces a 4 MiB range from 3 MiB covers are left: 1, 2 and 3.
+    db.prepare("DELETE FROM background_chunk WHERE content_hash = ? AND chunk_index NOT BETWEEN 1 AND 3").run(hash);
+    const start = 3 * 1024 * 1024;
+    const response = await fetchMedia(`bytes=${start}-`);
+    expect(response.status).toBe(206);
+    expect(Buffer.from(await response.arrayBuffer()).equals(big.subarray(start, start + 4 * 1024 * 1024))).toBe(true);
+  });
+
+  it("answers 404, not a short body, when a piece is missing", async () => {
+    const big = mp4(3 * 1024 * 1024);
+    const { db, hash, fetchMedia } = await chunked(big);
+    db.prepare("DELETE FROM background_chunk WHERE content_hash = ? AND chunk_index = 1").run(hash);
+    expect((await fetchMedia("bytes=0-99")).status).toBe(206);
+    const broken = await fetchMedia(`bytes=${2 * 1024 * 1024}-`);
+    expect(broken.status).toBe(404);
+    expect(broken.headers.get("accept-ranges")).toBeNull();
   });
 });
 
@@ -901,7 +976,7 @@ describe("chunked upload", () => {
     return { host, uploadId, append, sendAll, finish, db, count, clock };
   }
 
-  it("assembles the chunks byte for byte, stores them as a BLOB, and makes the entry active", async () => {
+  it("stores the chunks byte for byte as the entry's pieces, and makes the entry active", async () => {
     const bytes = binaryMp4(5 * 1024 * 1024 + 123); // 3 chunks: 2 MiB, 2 MiB, 1 MiB + 123
     const { host, sendAll, finish, db, count } = await started(bytes, { name: "  Night city  " });
     expect(await sendAll()).toEqual({ received: bytes.length });
@@ -922,12 +997,14 @@ describe("chunked upload", () => {
     expect(snapshot.activeId).toBe(snapshot.library[0]?.id);
     expect(backgroundChanged(host)).toBe(before + 1);
 
-    const row = db
-      .prepare("SELECT typeof(bytes) AS type, length(bytes) AS length, bytes FROM background_media")
-      .get() as { type: string; length: number; bytes: Buffer };
-    expect(row.type).toBe("blob");
-    expect(row.length).toBe(bytes.length);
-    expect(row.bytes.equals(bytes)).toBe(true);
+    const row = db.prepare("SELECT id, chunked, length(bytes) AS stored FROM background_media").get() as {
+      id: string;
+      chunked: number;
+      stored: number;
+    };
+    expect(row).toMatchObject({ chunked: 1, stored: 0 });
+    const stored = readRange(db, lookupMedia(db, row.id)!, 0, bytes.length - 1);
+    expect(stored?.equals(bytes)).toBe(true);
     expect(count("background_upload")).toBe(0);
     expect(count("background_upload_chunk")).toBe(0);
   });
@@ -1141,6 +1218,55 @@ describe("chunked upload", () => {
       expect(backgroundChanged(host)).toBe(0);
     });
 
+    it("stores the upload's pieces as the entry's, row for row, with its own column empty", async () => {
+      const bytes = binaryMp4(2 * MAX_CHUNK_BYTES + 77);
+      const { sendAll, finish, db, count } = await started(bytes);
+      await sendAll();
+      const entry = (await finish()).library[0]!;
+      const row = db.prepare("SELECT content_hash, chunked, length(bytes) AS stored FROM background_media WHERE id = ?").get(entry.id);
+      expect(row).toEqual({ content_hash: assetIdentity(bytes), chunked: 1, stored: 0 });
+      const pieces = db
+        .prepare("SELECT chunk_index, bytes FROM background_chunk WHERE content_hash = ? ORDER BY chunk_index")
+        .all(assetIdentity(bytes)) as { chunk_index: number; bytes: Buffer }[];
+      expect(pieces.map((piece) => piece.chunk_index)).toEqual([0, 1, 2]);
+      pieces.forEach((piece) =>
+        expect(piece.bytes.equals(bytes.subarray(piece.chunk_index * MAX_CHUNK_BYTES, (piece.chunk_index + 1) * MAX_CHUNK_BYTES))).toBe(true),
+      );
+      expect(count("background_upload_chunk")).toBe(0);
+    });
+
+    it("refuses an upload whose stored pieces do not add up to its size, and frees it", async () => {
+      const bytes = binaryMp4(MAX_CHUNK_BYTES + 300);
+      const { host, sendAll, finish, db, count } = await started(bytes);
+      await sendAll();
+      // A hand-made row: appendChunk itself never stores a short piece.
+      db.prepare("UPDATE background_upload_chunk SET bytes = substr(bytes, 1, 10) WHERE chunk_index = 0").run();
+      const error = await refusal(finish());
+      expect(error.issues?.[0]?.message).toBe("invalid");
+      expect(count("background_media")).toBe(0);
+      expect(count("background_upload")).toBe(0);
+      expect(count("background_chunk")).toBe(0);
+      expect(backgroundChanged(host)).toBe(0);
+    });
+
+    it("shares one set between two uploads of the same bytes; removing either keeps it", async () => {
+      const bytes = binaryMp4(MAX_CHUNK_BYTES + 5);
+      const first = await started(bytes);
+      await first.sendAll();
+      const a = (await first.finish()).library[0]!;
+      const { uploadId } = await rpc<{ uploadId: string }>(first.host, "beginUpload", { name: "again", mime: "video/mp4", size: bytes.length });
+      await rpc(first.host, "appendChunk", { uploadId, index: 0, base64: b64(bytes.subarray(0, MAX_CHUNK_BYTES)) });
+      await rpc(first.host, "appendChunk", { uploadId, index: 1, base64: b64(bytes.subarray(MAX_CHUNK_BYTES)) });
+      const b = (await rpc(first.host, "finishUpload", { uploadId })).library[0]!;
+      expect(first.count("background_chunk")).toBe(2);
+      await rpc(first.host, "remove", { id: a.id });
+      expect(first.count("background_chunk")).toBe(2);
+      const response = await first.host.harness.behavior.fetchHttp("GET", `/background/media?id=${b.id}`, { method: "GET" });
+      expect(Buffer.from(await response.arrayBuffer()).equals(bytes)).toBe(true);
+      await rpc(first.host, "remove", { id: b.id });
+      expect(first.count("background_chunk")).toBe(0);
+    });
+
     it("cannot finish twice", async () => {
       const bytes = binaryMp4(300);
       const { sendAll, finish } = await started(bytes);
@@ -1220,8 +1346,10 @@ describe("chunked upload", () => {
     expect(await sendAll()).toEqual({ received: MAX_MEDIA_BYTES });
     const snapshot = await finish();
     expect(snapshot.library[0]?.size).toBe(MAX_MEDIA_BYTES);
-    const stored = db.prepare("SELECT typeof(bytes) AS type, length(bytes) AS length FROM background_media").get();
-    expect(stored).toEqual({ type: "blob", length: MAX_MEDIA_BYTES });
+    const stored = db
+      .prepare("SELECT count(*) AS pieces, sum(length(bytes)) AS length FROM background_chunk WHERE content_hash = ?")
+      .get(assetIdentity(bytes));
+    expect(stored).toEqual({ pieces: 32, length: MAX_MEDIA_BYTES });
     const tail = await host.harness.behavior.fetchHttp("GET", `/background/media?id=${snapshot.library[0]!.id}`, {
       method: "GET",
       headers: { Range: `bytes=${MAX_MEDIA_BYTES - 4}-` },
