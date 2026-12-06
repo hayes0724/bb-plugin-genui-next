@@ -1,0 +1,278 @@
+// Test-only: a scriptable BB for the theme sync service (theme area, catalog,
+// plugin list, preset.get, events), a fake clock, and a started store on real
+// SQLite. Each test drives it step by step.
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import type { ChangeSignal } from "../appearance/model";
+import { appearanceFamilies, appearancePaths } from "../appearance/paths";
+import { createAppearanceStore, type AppearanceStore, type AppearanceView } from "../appearance/store";
+import { backgroundCopy } from "../background/legacy-copy";
+import { MIGRATIONS } from "../migrations";
+import type { AssetStep } from "./assets";
+import type { Fault } from "./commit";
+import type { PluginRow, Timers } from "./observe";
+import { createThemeSync, type SyncEvent, type SyncHost, type ThemeSync } from "./service";
+
+/** Lets every pending promise and immediate run. */
+export async function settle(rounds = 30): Promise<void> {
+  for (let round = 0; round < rounds; round += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
+export class FakeClock implements Timers {
+  t = 1_000_000;
+  private queue: Array<{ at: number; id: number; callback: () => void }> = [];
+  private ids = 0;
+  now = (): number => this.t;
+  setTimeout = (callback: () => void, ms: number): unknown => {
+    const id = (this.ids += 1);
+    this.queue.push({ at: this.t + ms, id, callback });
+    return id;
+  };
+  clearTimeout = (handle: unknown): void => {
+    this.queue = this.queue.filter((entry) => entry.id !== handle);
+  };
+  get pending(): number {
+    return this.queue.length;
+  }
+  /** Moves time forward, firing each due timer in order and settling after each. */
+  async advance(ms: number): Promise<void> {
+    const end = this.t + ms;
+    for (;;) {
+      await settle();
+      const due = this.queue.filter((entry) => entry.at <= end).sort((a, b) => a.at - b.at || a.id - b.id)[0];
+      if (due === undefined) break;
+      this.queue = this.queue.filter((entry) => entry !== due);
+      this.t = due.at;
+      due.callback();
+    }
+    this.t = end;
+    await settle();
+  }
+  /** Advances poll interval by poll interval: `count` ticks of 10 s. */
+  async ticks(count: number, pollMs = 10_000): Promise<void> {
+    for (let tick = 0; tick < count; tick += 1) await this.advance(pollMs);
+  }
+}
+
+export const plugin = (id: string, extra: Partial<PluginRow> = {}): PluginRow => ({
+  id,
+  enabled: true,
+  status: "running",
+  version: "1.0.0",
+  updatedAt: "2026-12-01T00:00:00.000Z",
+  rootDir: `/plugins/${id}`,
+  ...extra,
+});
+
+/** A supplier's `ok` envelope for a palette with these settings. */
+export function okAnswer(localId: string, settings: Record<string, unknown>, extra: Record<string, unknown> = {}) {
+  return { envelopeVersion: 1, themeId: localId, status: "ok", preset: { version: 2, themeId: localId, settings, ...extra } };
+}
+
+type Answer = Record<string, unknown> | { error: string } | "hang";
+
+interface Deferred {
+  promise: Promise<void>;
+  release(): void;
+}
+function deferred(): Deferred {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => (release = resolve));
+  return { promise, release };
+}
+
+/** BB as the service sees it. Palettes: plugin:acme:a, plugin:acme:b, plugin:other:c, file:sepia, default. */
+export class FakeBb {
+  themeId = "default";
+  catalog = {
+    custom: ["file:sepia"],
+    plugins: [
+      { id: "plugin:acme:a", pluginId: "acme" },
+      { id: "plugin:acme:b", pluginId: "acme" },
+      { id: "plugin:other:c", pluginId: "other" },
+    ],
+  };
+  plugins: PluginRow[] = [plugin("acme"), plugin("other")];
+  answers = new Map<string, Answer>();
+  /** When set, the next preset.get calls wait for release(). */
+  gate: Deferred | null = null;
+  /** Called on each preset.get, before it answers (tests change the world here). */
+  onPreset: ((localId: string) => void) | null = null;
+  /** Called on each theme.get; may return a different theme id for this read only. */
+  onThemeGet: ((count: number) => string | "hang" | "fail" | void) | null = null;
+  counts = { themeGet: 0, catalog: 0, list: 0, preset: 0, set: 0 };
+  presetCalls: string[] = [];
+  listeners = new Map<string, Set<(payload: unknown) => void>>();
+
+  hold(): Deferred {
+    this.gate = deferred();
+    return this.gate;
+  }
+
+  emit(event: SyncEvent, payload: unknown = {}): void {
+    for (const listener of [...(this.listeners.get(event) ?? [])]) listener(payload);
+  }
+
+  /** The person selects a palette; BB commits it and raises the config event unless `silent`. */
+  select(themeId: string, options: { silent?: boolean } = {}): void {
+    this.themeId = themeId;
+    if (options.silent !== true) this.emit("system:config-changed");
+  }
+
+  setPlugin(id: string, extra: Partial<PluginRow> | null): void {
+    this.plugins = this.plugins.filter((row) => row.id !== id);
+    if (extra !== null) this.plugins.push(plugin(id, extra));
+  }
+
+  get listenerCount(): number {
+    return [...this.listeners.values()].reduce((sum, set) => sum + set.size, 0);
+  }
+
+  host: SyncHost = {
+    themeGet: async (signal) => {
+      this.counts.themeGet += 1;
+      const override = this.onThemeGet?.(this.counts.themeGet);
+      if (override === "hang") await new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+      if (override === "fail") throw new Error("theme.get failed");
+      return { themeId: typeof override === "string" ? override : this.themeId };
+    },
+    themeCatalog: async () => {
+      this.counts.catalog += 1;
+      return this.catalog;
+    },
+    pluginsList: async () => {
+      this.counts.list += 1;
+      return { plugins: this.plugins.map((row) => ({ ...row })) };
+    },
+    callPreset: async ({ localId, signal }) => {
+      this.counts.preset += 1;
+      this.presetCalls.push(localId);
+      if (this.gate !== null) {
+        const gate = this.gate;
+        await gate.promise;
+      }
+      this.onPreset?.(localId);
+      const answer = this.answers.get(localId);
+      if (answer === undefined) throw Object.assign(new Error("unknown method"), { code: "unknown_method" });
+      if (answer === "hang") {
+        await new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+      }
+      if (typeof answer === "object" && typeof answer.error === "string") throw Object.assign(new Error(answer.error), { code: answer.error });
+      return answer;
+    },
+    subscribe: (event, callback) => {
+      let set = this.listeners.get(event);
+      if (set === undefined) this.listeners.set(event, (set = new Set()));
+      set.add(callback);
+      return () => set!.delete(callback);
+    },
+  };
+}
+
+/** No asset is named in these presets; staging must not be reached. */
+export const noAssets: AssetStep = {
+  prepare: async (input) => {
+    if (Object.keys(input.reading.assets).length > 0) throw new Error("this harness stages no assets");
+    return { ok: true, layer: {}, identities: {}, assets: {} };
+  },
+};
+
+export interface World {
+  db: Database.Database;
+  file: string;
+  store: AppearanceStore;
+  bb: FakeBb;
+  clock: FakeClock;
+  signals: ChangeSignal[];
+  /** Claims the store saw (generation numbers in order). */
+  sync: ThemeSync;
+  start(): Promise<void>;
+  stop(): Promise<void>;
+  /** A new service instance on the same store (a service restart in the same process). */
+  restartService(options?: { fault?: Fault }): Promise<void>;
+  head(): AppearanceView;
+  edit(set: Record<string, unknown>): void;
+  generation(): number;
+  close(): void;
+}
+
+const cleanups: Array<() => void> = [];
+export function cleanupWorlds(): void {
+  cleanups.splice(0).forEach((cleanup) => cleanup());
+}
+
+export function openStore(db: Database.Database, now: () => number): AppearanceStore {
+  const store = createAppearanceStore(db, { paths: appearancePaths, families: appearanceFamilies, copy: backgroundCopy, now });
+  store.start();
+  return store;
+}
+
+export function world(options: { file?: string; bb?: FakeBb; clock?: FakeClock; fault?: Fault; assets?: AssetStep } = {}): World {
+  let file = options.file;
+  if (file === undefined) {
+    const dir = mkdtempSync(join(tmpdir(), "theme-sync-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    file = join(dir, "plugin.db");
+    const first = new Database(file);
+    for (const statement of MIGRATIONS) first.exec(statement);
+    first.close();
+  }
+  const db = new Database(file);
+  cleanups.push(() => db.open && db.close());
+  const clock = options.clock ?? new FakeClock();
+  const bb = options.bb ?? new FakeBb();
+  const store = openStore(db, clock.now);
+  const signals: ChangeSignal[] = [];
+  let controller = new AbortController();
+  let running: Promise<void> = Promise.resolve();
+  const make = (fault?: Fault) =>
+    createThemeSync({
+      host: bb.host,
+      store,
+      assets: options.assets ?? noAssets,
+      signal: (view) => signals.push(view),
+      now: clock.now,
+      timers: clock,
+      ...(fault === undefined ? {} : { fault }),
+    });
+  const w: World = {
+    db,
+    file,
+    store,
+    bb,
+    clock,
+    signals,
+    sync: make(options.fault),
+    async start() {
+      controller = new AbortController();
+      running = w.sync.start(controller.signal);
+      await settle();
+    },
+    async stop() {
+      controller.abort(new Error("stopped"));
+      await running;
+      await settle();
+    },
+    async restartService(restart = {}) {
+      await w.stop();
+      w.sync = make(restart.fault);
+      await w.start();
+    },
+    head: () => store.read(),
+    edit(set) {
+      store.transact((tx) => tx.write({ expected: null, set, cause: "edit" }));
+    },
+    generation: () => (db.prepare("SELECT generation FROM appearance_head WHERE id = 1").pluck().get() as number),
+    close() {
+      controller.abort(new Error("closed"));
+    },
+  };
+  cleanups.push(() => controller.abort(new Error("cleanup")));
+  return w;
+}
+
+export const A = "acme:plugin:acme:a";
+export const B = "acme:plugin:acme:b";
+export const C = "other:plugin:other:c";

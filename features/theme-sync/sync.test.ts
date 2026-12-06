@@ -1,0 +1,595 @@
+// The theme sync interleaving table (design §6), the rows the service owns:
+// 1–6, 10, 11, 17, 22–24 and 27–42. Each row is its steps written out on a
+// scriptable BB and a fake clock, over a real SQLite store. A numbered test
+// name is the row's number in the design.
+import { afterEach, describe, expect, it } from "vitest";
+import { A, B, C, cleanupWorlds, FakeBb, FakeClock, okAnswer, settle, world, type World } from "./harness";
+
+afterEach(() => cleanupWorlds());
+
+const GLASS = (value: number) => ({ background: { glass: value } });
+
+/** A world with palette A selected and applied (glass 0.4 from A's preset). */
+async function appliedA(options: Parameters<typeof world>[0] = {}): Promise<World> {
+  const w = world(options);
+  w.bb.answers.set("a", okAnswer("a", GLASS(0.4)));
+  w.bb.answers.set("b", okAnswer("b", GLASS(0.7)));
+  w.bb.select("plugin:acme:a", { silent: true });
+  await w.start();
+  expect(w.head().activation).toMatchObject({ identity: A });
+  expect(w.head().values["background.glass"]).toBe(0.4);
+  return w;
+}
+
+const fetches = (w: World) => w.bb.counts.preset;
+
+describe("theme sync: observation and steady state", () => {
+  it("1: startup with A applied and unchanged: the start signal, one run, a no-op, no further signal", async () => {
+    const w = await appliedA();
+    const before = w.head();
+    await w.restartService();
+    const after = w.head();
+    expect(after.revision).toBe(before.revision);
+    expect(after.seq).toBe(before.seq);
+    expect(after.activation?.appliedAt).toBe(before.activation?.appliedAt);
+    // First start: start signal + the publish's signal. Second start: the start signal only.
+    expect(w.signals.slice(2)).toEqual([{ seq: before.seq, epoch: before.epoch }]);
+    expect(fetches(w)).toBe(2);
+  });
+
+  it("2: a hover commits nothing, so there is no event; a poll tick costs three reads and is idle", async () => {
+    const w = await appliedA();
+    const counts = { ...w.bb.counts };
+    await w.clock.ticks(1);
+    expect(w.bb.counts.themeGet - counts.themeGet).toBe(1);
+    expect(w.bb.counts.catalog - counts.catalog).toBe(1);
+    expect(w.bb.counts.list - counts.list).toBe(1);
+    expect(fetches(w)).toBe(counts.preset);
+    expect(w.sync.state().phase).toBe("idle");
+  });
+
+  it("2 (plain): a poll tick on a plain palette costs two reads", async () => {
+    const w = world();
+    await w.start();
+    const counts = { ...w.bb.counts };
+    await w.clock.ticks(1);
+    expect([w.bb.counts.themeGet - counts.themeGet, w.bb.counts.catalog - counts.catalog, w.bb.counts.list - counts.list]).toEqual([1, 1, 0]);
+  });
+
+  it("3: an unrelated config change: one observation, idle, no fetch, no revision", async () => {
+    const w = await appliedA();
+    const before = w.head();
+    w.bb.emit("system:config-changed");
+    await settle();
+    expect(fetches(w)).toBe(1);
+    expect(w.head().revision).toBe(before.revision);
+  });
+
+  it("4: ten events in a burst while B's run is in flight: one run, one fetch, one follow-up observation that is idle", async () => {
+    const w = await appliedA();
+    const gate = w.bb.hold();
+    const generation = w.generation();
+    w.bb.select("plugin:acme:b");
+    await settle();
+    for (let event = 0; event < 10; event += 1) w.bb.emit("system:config-changed");
+    await settle();
+    const reads = w.bb.counts.themeGet;
+    gate.release();
+    w.bb.gate = null;
+    await settle();
+    expect(w.head().activation).toMatchObject({ identity: B });
+    expect(w.bb.presetCalls).toEqual(["a", "b"]);
+    expect(w.generation()).toBe(generation + 1);
+    // The run's pre-commit re-check, then exactly one follow-up observation.
+    expect(w.bb.counts.themeGet - reads).toBe(2);
+  });
+
+  it("5: an event lost: the 10 s poll sees the change and applies it", async () => {
+    const w = await appliedA();
+    w.bb.select("plugin:acme:b", { silent: true });
+    await settle();
+    expect(w.head().activation).toMatchObject({ identity: A });
+    await w.clock.ticks(1);
+    expect(w.head().activation).toMatchObject({ identity: B });
+  });
+
+  it("6: a reconnect observes: idle when nothing changed, a run when the selection changed while down", async () => {
+    const w = await appliedA();
+    w.bb.emit("realtime:connection", { reconnected: true, state: "connected", reconnectDelayMs: null });
+    await settle();
+    expect(fetches(w)).toBe(1);
+    w.bb.select("plugin:acme:b", { silent: true });
+    w.bb.emit("realtime:connection", { reconnected: false, state: "connected", reconnectDelayMs: null });
+    await settle();
+    expect(w.head().activation).toMatchObject({ identity: A });
+    w.bb.emit("realtime:connection", { reconnected: true, state: "connected", reconnectDelayMs: null });
+    await settle();
+    expect(w.head().activation).toMatchObject({ identity: B });
+  });
+
+  it("10: two observations race and the older read returns last: it is dropped", async () => {
+    const w = await appliedA();
+    let releaseOld!: () => void;
+    const old = new Promise<void>((resolve) => (releaseOld = resolve));
+    const baseline = w.bb.counts.themeGet;
+    const original = w.bb.host.themeGet;
+    w.bb.host.themeGet = async (signal) => {
+      const read = w.bb.counts.themeGet + 1 - baseline;
+      if (read === 1) {
+        const theme = { themeId: w.bb.themeId };
+        w.bb.counts.themeGet += 1;
+        await old;
+        return theme;
+      }
+      return original(signal);
+    };
+    w.bb.select("plugin:other:c");
+    await settle();
+    w.bb.select("plugin:acme:b");
+    await settle();
+    releaseOld();
+    await settle();
+    expect(w.head().activation).toMatchObject({ identity: B });
+    expect(w.bb.presetCalls.slice(1)).toEqual(["b"]);
+  });
+
+  it("10 (re-check): a run whose selection moved before its commit is superseded and wakes; the newer selection applies", async () => {
+    const w = await appliedA();
+    w.bb.onPreset = (localId) => {
+      if (localId === "b") w.bb.select("plugin:acme:a", { silent: true });
+    };
+    w.bb.select("plugin:acme:b");
+    await settle();
+    w.bb.onPreset = null;
+    expect(w.head().activation).toMatchObject({ identity: A });
+    expect(w.bb.presetCalls).toEqual(["a", "b", "a"]);
+  });
+
+  it("11: a selection made after the run's re-check commits after it: the layers converge", async () => {
+    const w = await appliedA();
+    let reads = 0;
+    w.bb.onThemeGet = () => {
+      reads += 1;
+      // The run's re-check (its second read) still names B; then the person picks C.
+      if (reads === 2) queueMicrotask(() => w.bb.select("plugin:other:c"));
+    };
+    w.bb.answers.set("c", okAnswer("c", GLASS(0.9)));
+    w.bb.select("plugin:acme:b");
+    await settle();
+    expect(w.head().activation).toMatchObject({ identity: C });
+    expect(w.head().values["background.glass"]).toBe(0.9);
+  });
+
+  it("17: a plugin reload mid-run: the service signal aborts the run, nothing is written; the new instance applies", async () => {
+    const w = await appliedA();
+    const before = w.head();
+    w.bb.hold();
+    w.bb.select("plugin:acme:b");
+    await settle();
+    await w.stop();
+    w.bb.gate!.release();
+    w.bb.gate = null;
+    await settle();
+    expect(w.head().revision).toBe(before.revision);
+    expect(w.head().activation).toMatchObject({ identity: A });
+    await w.restartService();
+    expect(w.head().activation).toMatchObject({ identity: B });
+  });
+});
+
+describe("theme sync: suppliers away, holds and failures", () => {
+  it("22: A's package is removed (BB reports default, A unlisted): held for 60 s, then the fold; reinstalled, a switch to shipped A", async () => {
+    const w = await appliedA();
+    w.edit({ "background.glass": 0.2 });
+    const generation = w.generation();
+    w.bb.setPlugin("acme", null);
+    w.bb.select("default");
+    await settle();
+    expect(w.sync.state().phase).toBe("holding");
+    await w.clock.ticks(5);
+    expect(w.generation()).toBe(generation);
+    expect(w.head().activation).toMatchObject({ identity: A });
+    await w.clock.ticks(1);
+    expect(w.head().activation).toBeNull();
+    expect(w.head().layers.base).toMatchObject({ "background.glass": 0.2 });
+    w.bb.setPlugin("acme", {});
+    w.bb.select("plugin:acme:a");
+    await settle();
+    expect(w.head().activation).toMatchObject({ identity: A });
+    expect(w.head().values["background.glass"]).toBe(0.4);
+  });
+
+  it("23: A's supplier is starting while theme.get names A: waiting, no claim, no fetch; running again, idle", async () => {
+    const w = await appliedA();
+    const generation = w.generation();
+    w.bb.setPlugin("acme", { status: "starting" });
+    w.bb.emit("system:changed");
+    await settle();
+    expect(w.sync.state().phase).toBe("waiting_supplier");
+    await w.clock.ticks(3);
+    expect([w.generation(), fetches(w)]).toEqual([generation, 1]);
+    w.bb.setPlugin("acme", {});
+    await w.clock.ticks(1);
+    expect([w.generation(), fetches(w)]).toEqual([generation, 1]);
+    expect(w.sync.state().phase).toBe("idle");
+  });
+
+  it("24: Retry clicked while the selection moves to B: the request is superseded; B runs", async () => {
+    const w = await appliedA();
+    w.bb.answers.set("a", { error: "invalid_output" });
+    w.bb.emit("system:changed");
+    w.bb.setPlugin("acme", { version: "1.0.1" });
+    await w.clock.ticks(1);
+    expect(w.sync.state().lastError).toMatchObject({ reason: "invalid_envelope" });
+    w.bb.select("plugin:acme:b", { silent: true });
+    const answer = await w.sync.request("retry");
+    expect(answer).toEqual({ kind: "superseded" });
+    await settle();
+    expect(w.head().activation).toMatchObject({ identity: B });
+  });
+
+  it("27: two processes start at once: the higher generation commits; the other is superseded and wakes once", async () => {
+    const one = await appliedA();
+    await one.stop();
+    const two = world({ file: one.file, bb: one.bb, clock: one.clock });
+    one.bb.select("plugin:acme:b", { silent: true });
+    const gate = one.bb.hold();
+    await one.start();
+    await two.start();
+    const observed = one.bb.counts.themeGet;
+    gate.release();
+    one.bb.gate = null;
+    await settle();
+    expect(one.head().activation).toMatchObject({ identity: B });
+    expect(one.head().revision).toBe(two.head().revision);
+    // The superseded instance observed once more, at once (not 10 s later), and found B applied.
+    expect(one.bb.counts.themeGet - observed).toBeGreaterThanOrEqual(3);
+    expect(one.bb.presetCalls.filter((id) => id === "b")).toHaveLength(2);
+  });
+
+  it("28 (T1): a same-version reload (updatedAt changes): one fetch, a no-op, then idle; one fetch in ten ticks", async () => {
+    const w = await appliedA();
+    const before = w.head();
+    w.bb.setPlugin("acme", { updatedAt: "2026-12-02T00:00:00.000Z" });
+    w.bb.emit("system:changed");
+    await w.clock.ticks(10);
+    expect(fetches(w)).toBe(2);
+    const after = w.head();
+    expect([after.revision, after.seq, after.activation?.appliedAt]).toEqual([before.revision, before.seq, before.activation?.appliedAt]);
+    expect(w.signals).toHaveLength(2);
+  });
+
+  it("29 (T1): as 28, then a service restart: the startup run fetches once, a no-op; later ticks idle", async () => {
+    const w = await appliedA();
+    w.bb.setPlugin("acme", { updatedAt: "2026-12-02T00:00:00.000Z" });
+    await w.clock.ticks(2);
+    await w.restartService();
+    await w.clock.ticks(10);
+    expect(fetches(w)).toBe(3);
+  });
+
+  it("30 (T2): A reloads for 25 s with default reported: held with no claim; A runs and is named again: idle; the edit kept throughout", async () => {
+    const w = await appliedA();
+    w.edit({ "background.glass": 0.2 });
+    const generation = w.generation();
+    w.bb.setPlugin("acme", { status: "starting" });
+    w.bb.select("default");
+    await w.clock.advance(25_000);
+    expect(w.sync.state().phase).toBe("holding");
+    expect([w.generation(), w.head().claim, w.head().switchPending]).toEqual([generation, A, false]);
+    expect(w.head().sources["background.glass"]).toBe("edit");
+    w.bb.setPlugin("acme", {});
+    w.bb.select("plugin:acme:a");
+    await settle();
+    expect(w.generation()).toBe(generation);
+    expect(w.head().values["background.glass"]).toBe(0.2);
+    expect(w.sync.state().hold).toBeNull();
+  });
+
+  it("31 (T2): an update removes and re-adds the package within the bound: held throughout; then a refresh that keeps the edit", async () => {
+    const w = await appliedA();
+    w.edit({ "background.glass": 0.2 });
+    w.bb.answers.set("a", okAnswer("a", { background: { glass: 0.4, fit: "contain" } }));
+    w.bb.setPlugin("acme", null);
+    w.bb.select("default");
+    await w.clock.ticks(2);
+    w.bb.setPlugin("acme", { status: "starting", version: "1.1.0" });
+    await w.clock.ticks(1);
+    expect(w.head().claim).toBe(A);
+    w.bb.setPlugin("acme", { version: "1.1.0" });
+    w.bb.select("plugin:acme:a");
+    await settle();
+    expect(w.head().values).toMatchObject({ "background.glass": 0.2, "background.fit": "contain" });
+    expect(w.head().activation?.supplier?.version).toBe("1.1.0");
+  });
+
+  it("32 (T2): a true uninstall: held 60 s, then the plain claim and the fold: glass 0.2 moves into the base", async () => {
+    const w = await appliedA();
+    w.edit({ "background.glass": 0.2 });
+    w.bb.setPlugin("acme", null);
+    w.bb.select("default");
+    await w.clock.ticks(5);
+    expect(w.head().activation).not.toBeNull();
+    await w.clock.ticks(1);
+    expect(w.head()).toMatchObject({ activation: null, claim: "plain:default", layers: { base: { "background.glass": 0.2 } } });
+  });
+
+  it("33 (T2): an explicit switch to default while A runs is not held: the fold at once", async () => {
+    const w = await appliedA();
+    w.bb.select("default");
+    await settle();
+    expect(w.head()).toMatchObject({ activation: null, claim: "plain:default" });
+  });
+
+  it("34 (T3): A answers unknown_method while it starts a reload: supplier_unreachable, nothing folded, a retry scheduled", async () => {
+    const w = await appliedA();
+    const before = w.head();
+    w.bb.answers.delete("a");
+    w.bb.onPreset = () => w.bb.setPlugin("acme", { status: "starting" });
+    await w.sync.request("reapply");
+    expect(w.head().revision).toBe(before.revision);
+    expect(w.head().activation).toMatchObject({ identity: A, digest: before.activation?.digest });
+    expect(w.sync.state()).toMatchObject({ phase: "waiting_retry", lastError: { reason: "supplier_unreachable" } });
+  });
+
+  it("34 (T3, confirmed): unknown_method with the same running supplier before and after: plain, the fold", async () => {
+    const w = await appliedA();
+    w.bb.answers.delete("a");
+    await w.sync.request("reapply");
+    expect(w.head()).toMatchObject({ activation: null, claim: A });
+  });
+
+  it("35 (T4): A→B→A, B never published, A's return is unreachable: nothing commits, the switch stays pending, retried; success restores shipped A", async () => {
+    const w = await appliedA();
+    w.edit({ "background.glass": 0.2 });
+    w.bb.answers.set("b", "hang");
+    w.bb.select("plugin:acme:b");
+    await settle();
+    w.bb.answers.set("a", { error: "plugin_not_running" });
+    w.bb.select("plugin:acme:a");
+    await settle();
+    expect(w.head()).toMatchObject({ claim: A, switchPending: true, values: { "background.glass": 0.2 } });
+    expect(w.sync.state()).toMatchObject({ phase: "waiting_retry", retry: { attempt: 1 } });
+    w.bb.answers.set("a", okAnswer("a", GLASS(0.4)));
+    await w.clock.advance(2_000);
+    expect(w.head()).toMatchObject({ switchPending: false, values: { "background.glass": 0.4 }, layers: { edits: {} } });
+  });
+
+  it.each(["process", "service"] as const)(
+    "20: a crash after the commit, before its signal, then a %s restart: the new snapshot, and exactly one signal (the start signal, at the head's seq)",
+    async (restart) => {
+      let crash = false;
+      const w = await appliedA({
+        fault: (point) => {
+          if (crash && point === "after-commit") throw new Error("crash after commit");
+        },
+      });
+      crash = true;
+      const sent = w.signals.length;
+      w.bb.select("plugin:acme:b");
+      await settle();
+      const committed = w.head();
+      expect(committed.activation).toMatchObject({ identity: B });
+      expect(w.signals).toHaveLength(sent);
+      crash = false;
+      let after: World;
+      if (restart === "service") {
+        await w.restartService();
+        after = w;
+      } else {
+        await w.stop();
+        w.db.close();
+        after = world({ file: w.file, bb: w.bb, clock: w.clock });
+        await after.start();
+      }
+      const head = after.head();
+      // The startup run found B's digest unchanged: no new revision.
+      expect([head.revision, head.seq, head.activation?.appliedAt]).toEqual([committed.revision, committed.seq, committed.activation?.appliedAt]);
+      const since = restart === "service" ? after.signals.slice(sent) : after.signals;
+      expect(since).toEqual([{ seq: head.seq, epoch: head.epoch }]);
+    },
+  );
+
+  it("36 (T5): the run's signal is lost; a service restart in the same process sends the head's seq once", async () => {
+    const w = await appliedA({ fault: (point) => (point === "before-signal" ? "drop" : undefined) });
+    // appliedA's own publish lost its signal too: only the first start signal was sent.
+    expect(w.signals).toHaveLength(1);
+    await w.restartService();
+    const head = w.head();
+    expect(w.signals).toEqual([w.signals[0], { seq: head.seq, epoch: head.epoch }]);
+    expect(w.signals[1]!.seq).toBeGreaterThan(w.signals[0]!.seq);
+  });
+
+  it("37 (N1): A disabled while theme.get names A: waiting, no fetch, no fold over ticks; re-enabled: idle, or a refresh if the fingerprint changed", async () => {
+    const w = await appliedA();
+    w.bb.setPlugin("acme", { enabled: false, status: "disabled" });
+    await w.clock.ticks(10);
+    expect(fetches(w)).toBe(1);
+    expect(w.head().activation).toMatchObject({ identity: A });
+    expect(w.sync.state().phase).toBe("waiting_supplier");
+    w.bb.setPlugin("acme", {});
+    await w.clock.ticks(2);
+    expect(fetches(w)).toBe(1);
+    w.bb.setPlugin("acme", { enabled: false, status: "disabled" });
+    await w.clock.ticks(1);
+    w.bb.setPlugin("acme", { version: "1.0.1" });
+    await w.clock.ticks(1);
+    expect(fetches(w)).toBe(2);
+  });
+
+  it("38 (N2): superseded by another process's claim with no newer run here: one wake in the same turn", async () => {
+    const w = await appliedA();
+    w.bb.hold();
+    w.bb.setPlugin("acme", { version: "1.0.1" });
+    w.bb.emit("system:changed");
+    await settle();
+    w.store.claim(A);
+    const reads = w.bb.counts.themeGet;
+    w.bb.gate!.release();
+    w.bb.gate = null;
+    await settle();
+    expect(w.bb.counts.themeGet).toBeGreaterThan(reads);
+    expect(w.head().activation?.supplier?.version).toBe("1.0.1");
+  });
+
+  it("39 (N4): theme.get times out on a poll tick: a skipped tick, nothing claimed; the next tick observes normally", async () => {
+    const w = await appliedA();
+    const generation = w.generation();
+    w.bb.select("plugin:acme:b", { silent: true });
+    w.bb.onThemeGet = () => "hang";
+    await w.clock.advance(10_000);
+    await w.clock.advance(10_000);
+    expect(w.generation()).toBe(generation);
+    expect(w.sync.state().lastError).toBeNull();
+    w.bb.onThemeGet = null;
+    await w.clock.ticks(1);
+    expect(w.head().activation).toMatchObject({ identity: B });
+  });
+
+  it("40 (R1): A→B→A, B never published, A answers invalid_preset: nothing commits; one fetch in ten ticks; an update runs it again and restores shipped A", async () => {
+    const w = await appliedA();
+    w.edit({ "background.glass": 0.2 });
+    w.bb.answers.set("b", "hang");
+    w.bb.select("plugin:acme:b");
+    await settle();
+    w.bb.answers.set("a", okAnswer("a", { background: { glass: 7 } }));
+    w.bb.select("plugin:acme:a");
+    await settle();
+    const fetched = fetches(w);
+    await w.clock.ticks(10);
+    expect(fetches(w)).toBe(fetched);
+    expect(w.head()).toMatchObject({ claim: A, switchPending: true, values: { "background.glass": 0.2 } });
+    expect(w.sync.state().lastError).toMatchObject({ reason: "invalid_preset" });
+    w.bb.answers.set("a", okAnswer("a", GLASS(0.4)));
+    w.bb.setPlugin("acme", { version: "1.0.1" });
+    await w.clock.ticks(1);
+    expect(w.head()).toMatchObject({ switchPending: false, values: { "background.glass": 0.4 }, layers: { edits: {} } });
+  });
+
+  it("41 (R2): B applied; A selected while its plugin is disabled: a failed activation; enabled with the same version: fetched and published, keeping edits made in between", async () => {
+    const w = world();
+    w.bb.answers.set("b", okAnswer("b", GLASS(0.7)));
+    w.bb.answers.set("c", okAnswer("c", GLASS(0.3)));
+    w.bb.select("plugin:other:c", { silent: true });
+    await w.start();
+    expect(w.head().activation).toMatchObject({ identity: C });
+    w.bb.answers.set("a", okAnswer("a", GLASS(0.4)));
+    w.bb.setPlugin("acme", { enabled: false, status: "disabled" });
+    w.bb.select("plugin:acme:a");
+    await settle();
+    expect(w.head().activation).toMatchObject({ identity: A, failure: { reason: "supplier_unreachable" } });
+    w.edit({ "background.fit": "contain" });
+    const fetched = fetches(w);
+    await w.clock.ticks(5);
+    expect(fetches(w)).toBe(fetched);
+    w.bb.setPlugin("acme", {});
+    await w.clock.ticks(1);
+    expect(fetches(w)).toBe(fetched + 1);
+    expect(w.head()).toMatchObject({ values: { "background.glass": 0.4, "background.fit": "contain" } });
+    expect(w.head().activation?.failure).toBeUndefined();
+  });
+
+  it("42 (R3): held; one poll shows A running while default is still reported: confirming, no claim; the next names A: kept", async () => {
+    const w = await appliedA();
+    w.edit({ "background.glass": 0.2 });
+    const generation = w.generation();
+    w.bb.setPlugin("acme", { status: "starting" });
+    w.bb.select("default");
+    await w.clock.ticks(1);
+    w.bb.setPlugin("acme", {});
+    await w.clock.ticks(1);
+    expect(w.sync.state().hold).toMatchObject({ confirming: true });
+    expect(w.generation()).toBe(generation);
+    w.bb.select("plugin:acme:a", { silent: true });
+    await w.clock.ticks(1);
+    expect(w.generation()).toBe(generation);
+    expect(w.head().values["background.glass"]).toBe(0.2);
+  });
+
+  it("42 (R3, variant): the next poll still reports default with A running: the plain claim and the fold, one poll later", async () => {
+    const w = await appliedA();
+    w.edit({ "background.glass": 0.2 });
+    w.bb.setPlugin("acme", { status: "starting" });
+    w.bb.select("default");
+    await w.clock.ticks(1);
+    w.bb.setPlugin("acme", {});
+    await w.clock.ticks(1);
+    expect(w.head().activation).not.toBeNull();
+    await w.clock.ticks(1);
+    expect(w.head()).toMatchObject({ activation: null, layers: { base: { "background.glass": 0.2 } } });
+  });
+});
+
+describe("theme sync: the service's lifecycle", () => {
+  /** Brings a fresh world into one phase; returns it started. */
+  const PHASES: Record<string, () => Promise<World>> = {
+    idle: async () => appliedA(),
+    observing: async () => {
+      const w = await appliedA();
+      w.bb.onThemeGet = () => "hang";
+      w.bb.emit("system:config-changed");
+      await settle();
+      return w;
+    },
+    running: async () => {
+      const w = await appliedA();
+      w.bb.hold();
+      w.bb.select("plugin:acme:b");
+      await settle();
+      return w;
+    },
+    holding: async () => {
+      const w = await appliedA();
+      w.bb.setPlugin("acme", null);
+      w.bb.select("default");
+      await settle();
+      return w;
+    },
+    waiting_supplier: async () => {
+      const w = await appliedA();
+      w.bb.setPlugin("acme", { status: "starting" });
+      w.bb.emit("system:changed");
+      await settle();
+      return w;
+    },
+    waiting_retry: async () => {
+      const w = await appliedA();
+      w.bb.answers.set("b", { error: "plugin_not_running" });
+      w.bb.select("plugin:acme:b");
+      await settle();
+      return w;
+    },
+  };
+
+  it.each(Object.keys(PHASES))("aborted while %s: stopped, with no listener, timer or run left, and nothing written after", async (phase) => {
+    const w = await PHASES[phase]!();
+    expect(w.sync.state().phase).toBe(phase);
+    expect(w.bb.listenerCount).toBe(3);
+    const before = w.head();
+    await w.stop();
+    expect(w.sync.state().phase).toBe("stopped");
+    expect(w.bb.listenerCount).toBe(0);
+    expect(w.clock.pending).toBe(0);
+    // A late answer or event finds nothing to act on.
+    w.bb.gate?.release();
+    w.bb.gate = null;
+    w.bb.onThemeGet = null;
+    w.bb.emit("system:config-changed");
+    await w.clock.ticks(10);
+    expect(w.head().revision).toBe(before.revision);
+    expect(w.clock.pending).toBe(0);
+  });
+
+  it("sends the start signal once per start, before the first run's commit", async () => {
+    const w = world();
+    w.bb.answers.set("a", okAnswer("a", GLASS(0.4)));
+    w.bb.select("plugin:acme:a", { silent: true });
+    const seq = w.head().seq;
+    await w.start();
+    expect(w.signals[0]).toEqual({ seq, epoch: w.head().epoch });
+    expect(w.signals).toHaveLength(2);
+    await w.restartService();
+    expect(w.signals).toHaveLength(3);
+    expect(w.signals[2]!.seq).toBe(w.head().seq);
+  });
+});
