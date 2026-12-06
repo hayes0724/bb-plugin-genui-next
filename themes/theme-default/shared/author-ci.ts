@@ -11,7 +11,7 @@
 // every asset a preset names is inside the package with a licence.
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { firstInstallPalette } from "./install-hook";
@@ -144,6 +144,51 @@ export function runtimeImportProblem(specifier: string, manifest: { dependencies
   if (Object.hasOwn(manifest.dependencies ?? {}, name)) return null;
   if (hostProvided(specifier)) return null;
   return Object.hasOwn(manifest.devDependencies ?? {}, name) ? `${specifier} is a devDependency, which a Git install leaves out` : `${specifier} is not a dependency`;
+}
+
+/** A relative import's file: as written, then with .ts or .tsx, then as a directory's index. */
+function resolveLocal(from: string, specifier: string): string | null {
+  const base = join(from, "..", specifier);
+  for (const candidate of [base, `${base}.ts`, `${base}.tsx`, join(base, "index.ts"), join(base, "index.tsx")]) {
+    if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
+  }
+  return null;
+}
+
+/**
+ * Every runtime import problem in a package: from its server and app entries
+ * (and every shared/ module but the test runner), it follows relative imports
+ * through the package's own modules and checks each package import it reaches
+ * with runtimeImportProblem. A relative import must stay inside the package
+ * and name a file.
+ */
+export function runtimeProblems(packageDir: string, manifest: { dependencies?: Record<string, string>; devDependencies?: Record<string, string>; bb?: { server?: unknown; app?: unknown } }): string[] {
+  const root = realpathSync(packageDir);
+  const queue = [manifest.bb?.server, manifest.bb?.app].filter((entry): entry is string => typeof entry === "string").map((entry) => join(root, entry));
+  const shared = join(root, "shared");
+  if (existsSync(shared)) for (const file of treeFiles(shared, (path) => sourceFilter(path) && path !== TEST_RUNNER.file && /\.tsx?$/.test(path))) queue.push(join(shared, file));
+  const seen = new Set<string>();
+  const problems: string[] = [];
+  const name = (file: string) => relative(root, file).split(sep).join("/");
+  while (queue.length > 0) {
+    const file = queue.shift()!;
+    if (seen.has(file)) continue;
+    seen.add(file);
+    if (!/\.tsx?$/.test(file)) continue;
+    for (const specifier of importSpecifiers(readFileSync(file, "utf8"))) {
+      if (!specifier.startsWith(".")) {
+        const problem = runtimeImportProblem(specifier, manifest);
+        if (problem !== null) problems.push(`${name(file)}: ${problem}`);
+        continue;
+      }
+      const target = resolveLocal(file, specifier);
+      const rel = target === null ? relative(root, join(file, "..", specifier)) : relative(root, realpathSync(target));
+      if (rel.startsWith("..") || isAbsolute(rel)) problems.push(`${name(file)}: ${specifier} leaves the package`);
+      else if (target === null) problems.push(`${name(file)}: ${specifier} names no file in the package`);
+      else queue.push(realpathSync(target));
+    }
+  }
+  return problems;
 }
 
 // ---- CSS -------------------------------------------------------------------------------------
@@ -298,15 +343,7 @@ export function authorChecks(options: AuthorCheckOptions): void {
 
       it("declares its runtime dependencies, and imports nothing at runtime that a Git install leaves out", () => {
         expect(Object.keys(manifest.dependencies ?? {})).toEqual(expect.arrayContaining(["zod", "@get-bb/plugin-sdk"]));
-        const runtime = [manifest.bb.server, manifest.bb.app].filter((entry): entry is string => typeof entry === "string").map((entry) => inside(packageDir, entry));
-        for (const file of treeFiles(sharedDir, (path) => sourceFilter(path) && path !== TEST_RUNNER.file && /\.tsx?$/.test(path))) runtime.push(join(sharedDir, file));
-        const problems = runtime.flatMap((file) =>
-          importSpecifiers(readFileSync(file, "utf8")).flatMap((specifier) => {
-            const problem = runtimeImportProblem(specifier, manifest);
-            return problem === null ? [] : [`${relative(packageDir, file)}: ${problem}`];
-          }),
-        );
-        expect(problems).toEqual([]);
+        expect(runtimeProblems(packageDir, manifest)).toEqual([]);
       });
     }
 

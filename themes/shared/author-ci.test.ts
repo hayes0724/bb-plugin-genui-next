@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { assetNotices, cssProblems, firstInstallSentence, GITATTRIBUTES, importAllowed, importSpecifiers, MAX_THEME_CSS, runtimeImportProblem, treeFiles, treeHash, vendorInto } from "./author-ci";
+import { assetNotices, cssProblems, firstInstallSentence, GITATTRIBUTES, runtimeProblems, importAllowed, importSpecifiers, MAX_THEME_CSS, runtimeImportProblem, treeFiles, treeHash, vendorInto } from "./author-ci";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const temps: string[] = [];
@@ -177,5 +177,35 @@ describe("the install sentence a listing must carry", () => {
     ["undeclared", "First install selects undeclared."],
   ] as const)("firstInstall %s", (firstInstall, sentence) => {
     expect(firstInstallSentence({ bb: { themes }, ...(firstInstall === undefined ? {} : { genuiNext: { firstInstall } }) })).toBe(sentence);
+  });
+});
+
+describe("runtime imports, followed through a theme's own modules", () => {
+  const manifest = { dependencies: { zod: "^4", "@get-bb/plugin-sdk": "0.6.216" }, devDependencies: { vitest: "^5", "left-pad": "^1" }, bb: { server: "./server.ts", app: "./app.tsx" } };
+
+  it("walks relative imports from the entries and reports where a devDependency is reached", () => {
+    const pkg = temp();
+    write(pkg, {
+      "server.ts": 'import { helper } from "./lib/helper";\nimport data from "./lib/data.json" with { type: "json" };\nimport { z } from "zod";\nexport default () => [helper, data, z];\n',
+      "app.tsx": 'import { themeApp } from "./shared/theme-app";\nexport default themeApp();\n',
+      "lib/helper.ts": 'export { pad as helper } from "./deep";\n',
+      "lib/deep/index.ts": 'import pad from "left-pad";\nexport { pad };\n',
+      "lib/data.json": "{}",
+      "lib/unused.ts": 'import "vitest";\n',
+      "shared/theme-app.tsx": 'import { useState } from "react";\nexport const themeApp = () => useState;\n',
+      "shared/author-ci.ts": 'import { it } from "vitest";\nexport { it };\n',
+    });
+    expect(runtimeProblems(pkg, manifest)).toEqual(["lib/deep/index.ts: left-pad is a devDependency, which a Git install leaves out"]);
+  });
+
+  it("reports a relative import that leaves the package or names no file", () => {
+    const outer = temp();
+    write(outer, { "outside.ts": "export const x = 1;\n" });
+    const pkg = join(outer, "pkg");
+    write(pkg, {
+      "server.ts": 'import { x } from "../outside";\nimport { y } from "./missing";\nexport default () => [x, y];\n',
+      "app.tsx": "export default null;\n",
+    });
+    expect(runtimeProblems(pkg, manifest)).toEqual(["server.ts: ../outside leaves the package", "server.ts: ./missing names no file in the package"]);
   });
 });
