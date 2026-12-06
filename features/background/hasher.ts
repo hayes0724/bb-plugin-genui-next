@@ -29,7 +29,7 @@ import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { Tx } from "../appearance/store";
 import type { ContentAddress } from "./content";
-import { readLegacy, startContent, withContent } from "./content-store";
+import { ContentInvariantError, readLegacy, startContent, withContent } from "./content-store";
 
 const SLICE_BYTES = 4 * 1024 * 1024;
 
@@ -56,10 +56,12 @@ export interface MediaHasherOptions {
   log?: (message: string) => void;
   /**
    * Runs once after a pass that converted rows, to give back the WAL's
-   * high-water mark (about one row). Default: `wal_checkpoint(TRUNCATE)`,
-   * which can wait up to the busy timeout if another connection reads.
+   * high-water mark (about one row); returns false when it was busy. A busy
+   * or failed checkpoint stays owed, and the next pass runs it even if that
+   * pass converts nothing. Default: `wal_checkpoint(TRUNCATE)`, which can
+   * wait up to the busy timeout if another connection reads.
    */
-  checkpoint?: () => void;
+  checkpoint?: () => boolean;
 }
 
 export interface MediaHasher {
@@ -89,7 +91,7 @@ export function startMediaHasher(options: MediaHasherOptions): MediaHasher {
     options.checkpoint ??
     (() => {
       const [result] = db.pragma("wal_checkpoint(TRUNCATE)") as Array<{ busy: number }>;
-      if (result !== undefined && result.busy !== 0) log("The WAL checkpoint after converting backgrounds was busy; the next pass tries again.");
+      return result === undefined || result.busy === 0;
     });
   const waiters: Waiter[] = [];
   /** Rows whose conversion failed in this process: hashed, left in the older layout. */
@@ -97,6 +99,7 @@ export function startMediaHasher(options: MediaHasherOptions): MediaHasher {
   let stopReason: Error | null = null;
   let running = false;
   let started = false;
+  /** Rows converted since the last checkpoint that completed. */
   let converted = 0;
 
   const pending = (size: number | undefined): boolean =>
@@ -163,6 +166,8 @@ export function startMediaHasher(options: MediaHasherOptions): MediaHasher {
     try {
       commit({ id: row.id, hash, bytes });
     } catch (error) {
+      // A broken invariant is a bug, not a failed conversion: stop (run's catch).
+      if (error instanceof ContentInvariantError) throw error;
       skipped.add(row.id);
       log(`Background ${row.id} stays in its own column for now: ${error instanceof Error ? error.message : String(error)}`);
       // A throw here stops the hasher (run's catch): recording hashes is what dedupe waits for.
@@ -172,8 +177,13 @@ export function startMediaHasher(options: MediaHasherOptions): MediaHasher {
     const after = hashStored(row.id);
     if (after === undefined) return;
     if (after.content_hash !== hash) throw new Error(`The hash of background ${row.id} was not recorded.`);
-    if (after.chunked === 1) converted += 1;
-    else skipped.add(row.id);
+    if (after.chunked === 1) {
+      converted += 1;
+    } else {
+      // The commit succeeded without converting: skip the row, or the loop would pick it again.
+      skipped.add(row.id);
+      log(`Background ${row.id} was not converted; it stays in its own column for now.`);
+    }
   }
 
   async function run(): Promise<void> {
@@ -203,9 +213,9 @@ export function startMediaHasher(options: MediaHasherOptions): MediaHasher {
         handle(row, bytes, hash);
       }
       if (converted > 0) {
-        converted = 0;
         try {
-          checkpoint();
+          if (checkpoint()) converted = 0;
+          else log("The WAL checkpoint after converting backgrounds was busy; the WAL file keeps its size until a later pass checkpoints it.");
         } catch (error) {
           log(`The WAL checkpoint after converting backgrounds failed: ${error instanceof Error ? error.message : String(error)}`);
         }

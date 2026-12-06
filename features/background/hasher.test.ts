@@ -7,7 +7,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { assetIdentity } from "../contract/digest";
 import { MIGRATIONS } from "../migrations";
 import { expectContentInvariant } from "./content-invariant.fixture";
-import { lookupMedia, readRange, withContent } from "./content-store";
+import { assertContentInvariant } from "./content-invariant.fixture";
+import { ContentInvariantError, lookupMedia, readRange, setContentCheck, withContent } from "./content-store";
 import { startMediaHasher, type HasherCommit } from "./hasher";
 import { mp4, png } from "./test-helpers";
 
@@ -65,7 +66,7 @@ function start(db: Database.Database, options: Partial<Parameters<typeof startMe
   const controller = new AbortController();
   controllers.push(controller);
   const log = vi.fn();
-  const hasher = startMediaHasher({ db, commit: plainCommit(db), signal: controller.signal, log, checkpoint: vi.fn(), ...options });
+  const hasher = startMediaHasher({ db, commit: plainCommit(db), signal: controller.signal, log, checkpoint: vi.fn(() => true), ...options });
   return { hasher, controller, log };
 }
 
@@ -309,7 +310,7 @@ describe("media hasher", () => {
 
     it("runs one WAL checkpoint after a pass that converted rows, and none after a pass that did not", async () => {
       const db = database();
-      const checkpoint = vi.fn();
+      const checkpoint = vi.fn(() => true);
       const { hasher } = start(db, { checkpoint });
       await hasher.hashesFor();
       await new Promise((resolve) => setImmediate(resolve));
@@ -322,6 +323,91 @@ describe("media hasher", () => {
       await vi.waitFor(() => expect(checkpoint).toHaveBeenCalledTimes(1));
       await new Promise((resolve) => setImmediate(resolve));
       expect(checkpoint).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps a busy checkpoint owed: the next pass runs it even when that pass converts nothing", async () => {
+      const db = database();
+      insertOlder(db, mp4(2000));
+      const checkpoint = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+      const plain = plainCommit(db);
+      // Conversions of 3000-byte rows fail, so the later passes convert nothing.
+      const commit = vi.fn((input: HasherCommit) => {
+        if (input.bytes !== null && input.bytes.length === 3000) throw new Error("SQLITE_FULL: database or disk is full");
+        plain(input);
+      });
+      const { hasher, log } = start(db, { checkpoint, commit });
+      await hasher.hashesFor();
+      await vi.waitFor(() => expect(checkpoint).toHaveBeenCalledTimes(1));
+      expect(log.mock.calls.flat().join("\n")).toMatch(/checkpoint .* was busy; the WAL file keeps its size until a later pass checkpoints it/);
+
+      insertUnhashed(db, mp4(3000));
+      await hasher.hashesFor(3000);
+      await vi.waitFor(() => expect(checkpoint).toHaveBeenCalledTimes(2));
+
+      // Paid: a third pass that converts nothing runs no checkpoint.
+      insertUnhashed(db, mp4(3000));
+      await hasher.hashesFor(3000);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(checkpoint).toHaveBeenCalledTimes(2);
+    });
+
+    it("skips and logs a row whose commit succeeds without converting it, so the loop moves on", async () => {
+      const db = database();
+      const bytes = mp4(2500);
+      const id = insertUnhashed(db, bytes);
+      // A commit that records the hash and ignores the bytes.
+      const commit = vi.fn((input: HasherCommit) => {
+        db.transaction(() => withContent(db, (c) => c.recordHash(input.id, input.hash)))();
+      });
+      const { hasher, log } = start(db, { commit });
+      await expect(hasher.hashesFor()).resolves.toBeUndefined();
+      await vi.waitFor(() => expect(log.mock.calls.flat().join("\n")).toContain(`Background ${id} was not converted`));
+      expect(hasher.stopped).toBe(false);
+      expect(hashOf(db, id)).toBe(assetIdentity(bytes));
+      expect(layoutOf(db, id).chunked).toBeNull();
+      // Not picked again in this process.
+      await expect(hasher.hashesFor()).resolves.toBeUndefined();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(commit).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuses to convert a row whose bytes do not match its size: logged, hashed, kept in its column", async () => {
+      const db = database();
+      const bytes = mp4(4000);
+      const id = insertUnhashed(db, bytes);
+      db.prepare("UPDATE background_media SET size = 4001 WHERE id = ?").run(id);
+      const commit = plainCommit(db);
+      const { hasher, log } = start(db, { commit });
+      await expect(hasher.hashesFor(4001)).resolves.toBeUndefined();
+      expect(log.mock.calls.flat().join("\n")).toContain(`The bytes read for ${id} do not match its size.`);
+      expect(hasher.stopped).toBe(false);
+      expect(commit.mock.calls.map(([input]) => input.bytes === null)).toEqual([false, true]);
+      expect(hashOf(db, id)).toBe(assetIdentity(bytes));
+      expect(layoutOf(db, id)).toEqual({ chunked: null, stored: 4000 });
+      expect(db.prepare("SELECT count(*) FROM background_chunk").pluck().get()).toBe(0);
+    });
+
+    it("stops on a broken store invariant instead of skipping the row as a failed conversion", async () => {
+      const db = database();
+      const id = insertUnhashed(db, mp4(2200));
+      const broken = new Set<string>();
+      setContentCheck((_db, touched) => {
+        for (const hash of touched) broken.add(hash);
+        throw new Error("planted invariant break");
+      });
+      try {
+        const commit = plainCommit(db);
+        const { hasher } = start(db, { commit });
+        await expect(hasher.hashesFor()).rejects.toBeInstanceOf(ContentInvariantError);
+        expect(hasher.stopped).toBe(true);
+        // No hash-only fallback after a broken invariant, and nothing committed.
+        expect(commit).toHaveBeenCalledTimes(1);
+        expect(broken.size).toBe(1);
+        expect(layoutOf(db, id).chunked).toBeNull();
+        expect(hashOf(db, id)).toBeNull();
+      } finally {
+        setContentCheck(assertContentInvariant);
+      }
     });
   });
 });
