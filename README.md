@@ -664,9 +664,11 @@ host, so tests and hooks get 30 s, and
 Testing Library's `findBy` and `waitFor` wait up to 10 s instead of 1 s. `unit`
 holds every other test file at vitest's 5 s default. A test may not set its own
 limit: `vitest.setup.ts` fails any test whose effective limit is not its
-project's, and `features/test-limits.test.ts` checks the membership, the
-project limits and that runtime check against the negative fixtures in
-`features/test-limits-fixtures/`.
+project's. `features/test-limits.test.ts` checks the membership against the
+negative fixtures in `features/test-limits-fixtures/`, the project limits,
+and that runtime check, on tests that raise or lower their own limit in each
+project (`features/test-limits-runtime.ts`, used by it and by
+`features/test-limits-unit.test.ts`).
 
 ### Continuous integration
 

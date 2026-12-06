@@ -1,21 +1,19 @@
-import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { readFileSync, readdirSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import ts from "typescript";
 import { getConfig } from "@testing-library/dom";
 import { describe, expect, it } from "vitest";
 import config from "../vitest.config";
+import { describeRuntimeCheck } from "./test-limits-runtime";
 import {
   ASYNC_UTIL_TIMEOUT_MS,
-  FIXTURES_ENV,
   INTEGRATION_FILES,
   INTEGRATION_TIMEOUT_MS,
   LIMIT_FIXTURES,
   PROJECT_LIMITS,
   UNIT_TIMEOUT_MS,
+  limitError,
 } from "../vitest.limits";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -151,57 +149,23 @@ describe("test projects", () => {
     for (const name of ["integration", "unit"]) expect(project(name).setupFiles).toEqual(["vitest.setup.ts"]);
   });
 
-  it("fails, at runtime, a test whose effective limit is not its project's", async () => {
-    const out = mkdtempSync(join(tmpdir(), "test-limits-"));
-    try {
-      const report = join(out, "report.json");
-      await promisify(execFile)(
-        process.execPath,
-        [join(ROOT, "node_modules/vitest/vitest.mjs"), "run", "--project", "unit", "--reporter=json", `--outputFile=${report}`],
-        { cwd: ROOT, env: { ...process.env, [FIXTURES_ENV]: "1" } },
-      ).catch((error: { code?: number }) => {
-        if (error.code !== 1) throw error; // 1: some fixture tests failed, as they should
-      });
-      const results = JSON.parse(readFileSync(report, "utf8")) as {
-        testResults: { name: string; assertionResults: { title: string; status: string; failureMessages: string[]; meta?: { timeLimit?: number } }[] }[];
-      };
-      const outcome = Object.fromEntries(
-        results.testResults.flatMap((file) =>
-          file.assertionResults.map((test) => [
-            `${relative(ROOT, file.name)} > ${test.title}`,
-            { status: test.status, limit: test.meta?.timeLimit, message: test.failureMessages.join("\n") },
-          ]),
-        ),
+  // The setup file's runtime check against the real setup file, here in
+  // both directions; features/test-limits-unit.test.ts runs it in the unit
+  // project. The check looks only at limits, so it never catches a file in
+  // the wrong project: that is the membership test's job, above.
+  describeRuntimeCheck("integration", [60_000, UNIT_TIMEOUT_MS]);
+
+  describe("the check itself", () => {
+    it("passes each project's own limit, names both limits otherwise, and fails a project the limits do not name", () => {
+      const check = (project: string, timeout: number) => limitError({ name: "t", project, timeout });
+      expect(check("unit", UNIT_TIMEOUT_MS)).toBeNull();
+      expect(check("unit", INTEGRATION_TIMEOUT_MS)).toBe(
+        '"t" runs with a 30000 ms limit, but the unit project\'s is 5000 ms. ' +
+          "Move the file between projects in vitest.limits.ts instead of setting a limit on the test.",
       );
-      const fixture = (name: string) => `features/test-limits-fixtures/${name}`;
-      expect(Object.keys(outcome).sort()).toEqual(
-        [
-          "commented.fixture.ts > drives a fake host",
-          "computed-style.fixture.ts > reads computed style",
-          "directory.fixture.ts > loads the plugin entry through a directory import",
-          "js-specifier.fixture.ts > loads the plugin entry through a .js specifier",
-          "mixed.fixture.ts > drives a fake host",
-          "mixed.fixture.ts > plain check",
-          "per-test-timeout.fixture.ts > options override",
-          "per-test-timeout.fixture.ts > plain check",
-          "per-test-timeout.fixture.ts > positional override",
-        ].map(fixture),
-      );
-      for (const name of ["options override", "positional override"]) {
-        expect(outcome[fixture(`per-test-timeout.fixture.ts > ${name}`)]).toMatchObject({
-          status: "failed",
-          message: expect.stringContaining("runs with a 30000 ms limit, but the unit project's is 5000 ms"),
-        });
-      }
-      // The rest run, at the unit limit: only membership catches the host-driving ones.
-      for (const name of ["per-test-timeout.fixture.ts > plain check", "mixed.fixture.ts > plain check", "mixed.fixture.ts > drives a fake host", "commented.fixture.ts > drives a fake host",
-        "computed-style.fixture.ts > reads computed style",
-        "directory.fixture.ts > loads the plugin entry through a directory import",
-        "js-specifier.fixture.ts > loads the plugin entry through a .js specifier"]) {
-        expect(outcome[fixture(name)], name).toMatchObject({ status: "passed", limit: UNIT_TIMEOUT_MS });
-      }
-    } finally {
-      rmSync(out, { recursive: true, force: true });
-    }
+      expect(check("integration", INTEGRATION_TIMEOUT_MS)).toBeNull();
+      // A project the limits do not name fails every test.
+      expect(check("other", UNIT_TIMEOUT_MS)).not.toBeNull();
+    });
   });
 });
