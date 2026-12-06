@@ -14,8 +14,9 @@
 // Index map:
 //   0–5  background (media, state, upload, the upload reset, upload chunks, the
 //        upload cleanup trigger)
-//   6–7  appearance (revisions, the head pointer)
-//   next free index: 8
+//   6–8  appearance (revisions, the head pointer, each revision's catalog revision)
+//   9    genui (catalog revisions)
+//   next free index: 10
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 export const MIGRATIONS: readonly string[] = [
@@ -79,6 +80,21 @@ export const MIGRATIONS: readonly string[] = [
     claim TEXT,
     switch_pending INTEGER NOT NULL,
     mirror TEXT NOT NULL
+  )`,
+  // The component catalog revision each appearance revision was committed
+  // under. NULL on revisions from before it, read as catalog revision 1.
+  `ALTER TABLE appearance_revision ADD COLUMN catalog_rev INTEGER`,
+
+  // ---- genui (9) ------------------------------------------------------------
+  // Immutable component catalog revisions; the head is the highest id. `engine`
+  // is the engine version and sorted native renderer keys the revision was
+  // recorded under, `state` the installed packs and the ledger. See
+  // features/genui/persist.ts.
+  `CREATE TABLE genui_catalog_revision (
+    id INTEGER PRIMARY KEY,
+    committed_at INTEGER NOT NULL,
+    engine TEXT NOT NULL,
+    state TEXT NOT NULL
   )`,
 ];
 

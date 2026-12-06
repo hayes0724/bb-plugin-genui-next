@@ -697,6 +697,17 @@ describe("appearance head on start", () => {
     await expectSeedIntact(reloaded);
   });
 
+  it("records the built-in catalog as revision 1 on the upgrade, and every revision names it", async () => {
+    const host = await upgraded(await seeded(), undefined, { verify: false });
+    const db = host.bb.storage.database();
+    expect(db.prepare("SELECT id FROM genui_catalog_revision").all()).toEqual([{ id: 1 }]);
+    expect(db.prepare("SELECT id, catalog_rev FROM appearance_revision").all()).toEqual([{ id: 1, catalog_rev: 1 }]);
+    expect(((await host.harness.behavior.callRpc("appearance.get", null)) as AppearanceSnapshot).catalogRev).toBe(1);
+    const again = await upgraded(host, undefined, { verify: false });
+    expect(again.bb.storage.database().prepare("SELECT count(*) AS n FROM genui_catalog_revision").get()).toEqual({ n: 1 });
+    await expectSeedIntact(again);
+  });
+
   it("writes a fresh epoch on every start and seeds once", async () => {
     const first = await upgraded(await seeded(), undefined, { verify: false });
     const epoch = head(first)[0]!.epoch;

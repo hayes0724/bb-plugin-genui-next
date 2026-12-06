@@ -16,6 +16,7 @@ import {
   type AppearanceStore,
   type AppearanceView,
   type Basis,
+  type CatalogLink,
   type LegacyCopy,
   type PathFamily,
   type PathSpec,
@@ -118,7 +119,7 @@ const rows: Row[] = [
     name: "fresh install: factory values, no media",
     steps: [],
     final: {
-      values: { "background.opacity": 1, "background.media": null, "genui.catalog": null },
+      values: { "background.opacity": 1, "background.media": null },
       sources: { "background.opacity": "default", "background.media": "default" },
       revision: 1,
       seq: 1,
@@ -731,18 +732,172 @@ describe("appearance store", () => {
     expect((db.prepare("SELECT count(*) AS n FROM appearance_revision").get() as { n: number }).n).toBe(1);
   });
 
-  it("carries the settings, the selected media and the catalog binding in one revision", () => {
+  it("carries the settings and the selected media in one revision", () => {
     const db = database();
     migrate(db);
     const s = store(db);
     s.start();
     addMedia(s, db, M);
-    s.transact((tx) =>
-      tx.write({ expected: null, set: { "background.opacity": 0.4, "background.media": M, "genui.catalog": null }, cause: "edit" }),
-    );
+    s.transact((tx) => tx.write({ expected: null, set: { "background.opacity": 0.4, "background.media": M }, cause: "edit" }));
     const row = db
       .prepare("SELECT base FROM appearance_revision WHERE id = (SELECT revision_id FROM appearance_head)")
       .get() as { base: string };
-    expect(JSON.parse(row.base)).toEqual({ "background.opacity": 0.4, "background.media": M, "genui.catalog": null });
+    expect(JSON.parse(row.base)).toEqual({ "background.opacity": 0.4, "background.media": M });
+  });
+});
+
+// ---- The catalog reference -------------------------------------------------------
+
+/** A catalog whose head the test moves by hand; records what start and GC asked of it. */
+interface FakeCatalog extends CatalogLink {
+  /** The head the test sets. */
+  current: number;
+  calls: { prepared: number; collected: number[] };
+}
+
+function fakeCatalog(initial = 1): FakeCatalog {
+  const link: FakeCatalog = {
+    current: initial,
+    calls: { prepared: 0, collected: [] },
+    head: () => link.current,
+    prepare: () => {
+      link.calls.prepared += 1;
+    },
+    collect: (_db, oldest) => {
+      link.calls.collected.push(oldest);
+    },
+  };
+  return link;
+}
+
+function catalogStore(db: Database.Database, link: CatalogLink | undefined, keep = 50): AppearanceStore {
+  return createAppearanceStore(db, {
+    paths: appearancePaths,
+    copy: backgroundCopy,
+    newEpoch: () => `epoch-${(epochs += 1)}`,
+    keep,
+    ...(link === undefined ? {} : { catalog: link }),
+  });
+}
+
+const catalogRevs = (db: Database.Database) =>
+  (db.prepare("SELECT id, catalog_rev FROM appearance_revision ORDER BY id").all() as Array<{ id: number; catalog_rev: number | null }>).map(
+    (row) => [row.id, row.catalog_rev],
+  );
+
+describe("the catalog reference", () => {
+  it("records the catalog head in every revision, set at commit", () => {
+    const db = database();
+    migrate(db);
+    const link = fakeCatalog(3);
+    const s = catalogStore(db, link);
+    s.start();
+    expect(link.calls.prepared).toBe(1);
+    s.transact((tx) => tx.write({ expected: null, set: { "background.glass": 0.2 }, cause: "edit" }));
+    link.current = 4;
+    s.transact((tx) => {
+      tx.rebaseCatalog();
+      tx.write({ expected: null, set: { "background.glass": 0.3 }, cause: "edit" });
+    });
+    s.claim("theme:a");
+    expect(catalogRevs(db)).toEqual([
+      [1, 3],
+      [2, 3],
+      [3, 4],
+      [4, 4],
+    ]);
+    expect(s.read().catalogRev).toBe(4);
+  });
+
+  it("rebases with the same layers and touched paths: one seq, no activation change, no conflict", () => {
+    const db = database();
+    migrate(db);
+    const link = fakeCatalog();
+    const s = catalogStore(db, link);
+    s.start();
+    const claim = s.claim("theme:a");
+    s.publishPreset({ ...claim, activation: { identity: "theme:a" }, preset: { "background.fit": "contain" } });
+    s.transact((tx) => tx.write({ expected: null, set: { "background.glass": 0.4 }, cause: "edit" }));
+    const before = s.read();
+    link.current = 2;
+    const { value: rebased, changed } = s.transact((tx) => tx.rebaseCatalog());
+    expect({ rebased, changed }).toEqual({ rebased: true, changed: true });
+    const after = s.read();
+    expect(after).toMatchObject({
+      revision: before.revision + 1,
+      seq: before.seq + 1,
+      activationRev: before.activationRev,
+      catalogRev: 2,
+      layers: before.layers,
+      values: before.values,
+    });
+    // Nothing to do when the head already names the catalog head.
+    expect(s.transact((tx) => tx.rebaseCatalog())).toMatchObject({ value: false, changed: false });
+    // A checked write based before the rebase still commits: the rebase touched nothing.
+    const { value } = s.transact((tx) =>
+      tx.write({ expected: { epoch: before.epoch, revision: before.revision }, set: { "background.opacity": 0.5 }, cause: "edit" }),
+    );
+    expect(outcomeOf(value)).toEqual({ ok: true, changed: true });
+  });
+
+  it("rebases on start when the head names another catalog revision, a migrated NULL included", () => {
+    const db = database();
+    migrate(db);
+    // A build that predates the catalog: its revisions hold NULL.
+    const old = catalogStore(db, undefined);
+    old.start();
+    old.transact((tx) => tx.write({ expected: null, set: { "background.glass": 0.2 }, cause: "edit" }));
+    expect(old.read().catalogRev).toBeNull();
+    expect(catalogRevs(db)).toEqual([
+      [1, null],
+      [2, null],
+    ]);
+
+    const link = fakeCatalog(1);
+    const s = catalogStore(db, link);
+    s.start();
+    expect(catalogRevs(db)).toEqual([
+      [1, null],
+      [2, null],
+      [3, 1],
+    ]);
+    expect(s.read()).toMatchObject({ revision: 3, catalogRev: 1, layers: { base: { "background.glass": 0.2 } } });
+    expect(db.prepare("SELECT cause FROM appearance_revision WHERE id = 3").get()).toEqual({ cause: "catalog" });
+
+    // The same catalog on the next start: nothing commits.
+    const seq = s.read().seq;
+    catalogStore(db, link).start();
+    expect(s.read()).toMatchObject({ revision: 3, seq });
+    // A catalog that moved while the server was down (an engine change): one rebase.
+    link.current = 2;
+    catalogStore(db, link).start();
+    expect(s.read()).toMatchObject({ revision: 4, catalogRev: 2, seq: seq + 1 });
+  });
+
+  it("seeds a fresh install under the catalog head, with no rebase", () => {
+    const db = database();
+    migrate(db);
+    const s = catalogStore(db, fakeCatalog(1));
+    s.start();
+    expect(catalogRevs(db)).toEqual([[1, 1]]);
+    expect(s.read()).toMatchObject({ revision: 1, seq: 1, catalogRev: 1 });
+  });
+
+  it("collects catalog revisions below the oldest one a kept revision names, reading NULL as 1", () => {
+    const db = database();
+    migrate(db);
+    const old = catalogStore(db, undefined, 3);
+    old.start();
+    const link = fakeCatalog(5);
+    const s = catalogStore(db, link, 3);
+    s.start();
+    // Revisions 1 (NULL) and 2 (5) are kept, so catalog revision 1 must stay.
+    expect(link.calls.collected.at(-1)).toBe(1);
+    for (const glass of [0.1, 0.2, 0.3]) {
+      s.transact((tx) => tx.write({ expected: null, set: { "background.glass": glass }, cause: "edit" }));
+    }
+    // Only revisions 3–5 remain, all under catalog revision 5.
+    expect(catalogRevs(db).map(([id]) => id)).toEqual([3, 4, 5]);
+    expect(link.calls.collected.at(-1)).toBe(5);
   });
 });

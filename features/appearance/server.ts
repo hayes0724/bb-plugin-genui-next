@@ -4,9 +4,14 @@ import { z } from "zod";
 import type { ServerFeatureRegistration } from "../server";
 import type Database from "better-sqlite3";
 import { backgroundCopy } from "../background/legacy-copy";
+import { BUILTIN_PACKS, GENUI_ENGINE } from "../genui/engine";
+import { createCatalogTable } from "../genui/persist";
 import { appearanceSnapshotSchema } from "./model";
 import { appearancePaths } from "./paths";
 import { createAppearanceStore, type AppearanceStore } from "./store";
+
+/** The installed component catalog every appearance revision names. Its snapshots are cached per revision. */
+export const genuiCatalog = createCatalogTable({ env: GENUI_ENGINE, builtins: BUILTIN_PACKS });
 
 /**
  * The store over `bb`'s database. It holds no state of its own (every read and
@@ -15,7 +20,7 @@ import { createAppearanceStore, type AppearanceStore } from "./store";
  * transactions.
  */
 export function openAppearanceStore(bb: BbPluginApi, db: Database.Database = bb.storage.database()): AppearanceStore {
-  return createAppearanceStore(db, { paths: appearancePaths, copy: backgroundCopy });
+  return createAppearanceStore(db, { paths: appearancePaths, copy: backgroundCopy, catalog: genuiCatalog });
 }
 
 /**
@@ -46,6 +51,7 @@ export function registerAppearanceServer(bb: BbPluginApi): ServerFeatureRegistra
         seq: view.seq,
         revision: view.revision,
         activationRev: view.activationRev,
+        catalogRev: view.catalogRev!,
         activation: view.activation,
         layers: view.layers,
         values: view.values,

@@ -110,8 +110,8 @@ Every feature's SQLite statements live in one ordered list,
 registers. `bb.storage.migrate` records applied statements by index in one table
 per plugin, so features cannot keep lists of their own: two lists would both
 start at index 0. Append only; never edit, reorder, merge, or drop a statement.
-Today the background owns indexes 0–5 and the appearance store owns indexes
-6–7; the next free index is 8. The index map at the top of
+Today the background owns indexes 0–5, the appearance store owns indexes
+6–8 and genui owns indexes 9–9; the next free index is 10. The index map at the top of
 `features/migrations.ts` records the same, and a test keeps both in step with
 the list. A feature never calls `bb.storage.migrate` itself.
 

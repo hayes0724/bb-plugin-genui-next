@@ -9,6 +9,10 @@
 //   `seq`, bumped by every commit a client can see; `epoch`, rewritten on every
 //   start; `activation_rev`, the revision where the edits were last retired;
 //   and the preset claim state (`generation`, `claim`, `switch_pending`).
+// - Each revision also names the component catalog revision it was committed
+//   under (`catalog_rev`), set in one place, insertRevision, from the catalog
+//   head. A catalog change commits a rebase revision with the same layers, so
+//   a reader always resolves a revision against exactly one catalog.
 //
 // Every write runs in one BEGIN IMMEDIATE transaction that re-reads the head,
 // so writers on any connection are serialized. Resolution runs on read, never
@@ -67,6 +71,8 @@ export interface AppearanceView {
   seq: number;
   revision: number;
   activationRev: number;
+  /** The catalog revision this revision was committed under; null when the store has no catalog. */
+  catalogRev: number | null;
   activation: Activation | null;
   layers: { base: Layer; preset: Layer | null; edits: Layer };
   values: Record<string, unknown>;
@@ -107,6 +113,13 @@ export interface Tx {
   write(change: AppearanceChange): WriteOutcome;
   /** Marks an inventory change (a rename, an add or removal) that clients render. */
   bumpSeq(): void;
+  /**
+   * After a catalog change in the same transaction: commits a revision with
+   * the same layers, touched paths and activation under the new catalog head.
+   * It touches no path, so no checked write conflicts with it. False when the
+   * head already names the catalog head.
+   */
+  rebaseCatalog(): boolean;
 }
 
 export type PublishOutcome =
@@ -148,9 +161,23 @@ export interface AppearanceStore {
   ): PublishOutcome & { view?: P; changed: boolean };
 }
 
+/** The component catalog the revisions name; its tables belong to features/genui. */
+export interface CatalogLink {
+  /** The catalog head revision, read inside the caller's transaction. */
+  head(db: Database.Database): number;
+  /**
+   * Runs first in start()'s transaction: makes sure a catalog revision exists
+   * and that the head was recorded under the running engine.
+   */
+  prepare(db: Database.Database): void;
+  /** Deletes catalog revisions below `oldest`, never the head. */
+  collect(db: Database.Database, oldest: number): void;
+}
+
 export interface StoreOptions {
   paths: readonly PathSpec[];
   families?: readonly PathFamily[];
+  catalog?: CatalogLink;
   copy?: LegacyCopy;
   now?: () => number;
   newEpoch?: () => string;
@@ -171,6 +198,8 @@ interface HeadRow {
 
 interface Revision {
   id: number;
+  /** NULL on revisions from before the catalog existed. */
+  catalogRev: number | null;
   activation: Activation | null;
   base: Layer;
   preset: Layer | null;
@@ -194,7 +223,7 @@ function randomEpoch(): string {
 }
 
 export function createAppearanceStore(db: Database.Database, options: StoreOptions): AppearanceStore {
-  const { paths, copy } = options;
+  const { paths, copy, catalog } = options;
   const now = options.now ?? Date.now;
   const newEpoch = options.newEpoch ?? randomEpoch;
   const keep = options.keep ?? 50;
@@ -216,13 +245,22 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
 
   const loadRevision = (id: number): Revision => {
     const row = db
-      .prepare("SELECT id, activation, base, preset, edits, touched FROM appearance_revision WHERE id = ?")
+      .prepare("SELECT id, catalog_rev, activation, base, preset, edits, touched FROM appearance_revision WHERE id = ?")
       .get(id) as
-      | { id: number; activation: string | null; base: string; preset: string | null; edits: string; touched: string }
+      | {
+          id: number;
+          catalog_rev: number | null;
+          activation: string | null;
+          base: string;
+          preset: string | null;
+          edits: string;
+          touched: string;
+        }
       | undefined;
     if (row === undefined) throw new Error(`Appearance revision ${id} is missing.`);
     return {
       id: row.id,
+      catalogRev: row.catalog_rev,
       activation: parseJson<Activation | null>(row.activation, null),
       base: parseJson<Layer>(row.base, {}),
       preset: parseJson<Layer | null>(row.preset, null),
@@ -295,21 +333,25 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
       seq: head.seq,
       revision: revision.id,
       activationRev: head.activation_rev,
+      // A revision from before the catalog reads as catalog revision 1, the built-in catalog.
+      catalogRev: catalog === undefined ? null : (revision.catalogRev ?? 1),
       activation: revision.activation,
       layers: { base: revision.base, preset: revision.preset, edits: revision.edits },
       ...resolve(revision),
     };
   }
 
-  function insertRevision(id: number, parent: number | null, cause: string, revision: Omit<Revision, "id">): void {
+  /** The only place a revision is written; it names the catalog head, so no writer can forget it. */
+  function insertRevision(id: number, parent: number | null, cause: string, revision: Omit<Revision, "id" | "catalogRev">): void {
     db.prepare(
-      `INSERT INTO appearance_revision (id, parent_id, committed_at, cause, activation, base, preset, edits, touched)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO appearance_revision (id, parent_id, committed_at, cause, catalog_rev, activation, base, preset, edits, touched)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       parent,
       now(),
       cause,
+      catalog === undefined ? null : catalog.head(db),
       revision.activation === null ? null : JSON.stringify(revision.activation),
       JSON.stringify(revision.base),
       revision.preset === null ? null : JSON.stringify(revision.preset),
@@ -345,6 +387,24 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
     writeCopy();
     const head = requireHead();
     db.prepare("DELETE FROM appearance_revision WHERE id <= ?").run(head.revision_id - keep);
+    if (catalog !== undefined) {
+      // MIN skips NULL, and a NULL row still reads as catalog revision 1.
+      const { oldest } = db.prepare("SELECT min(coalesce(catalog_rev, 1)) AS oldest FROM appearance_revision").get() as {
+        oldest: number;
+      };
+      catalog.collect(db, oldest);
+    }
+  }
+
+  /** Commits the head's layers again under the catalog head; false when it already names it. */
+  function rebase(): boolean {
+    if (catalog === undefined) throw new Error("This appearance store has no catalog.");
+    const head = requireHead();
+    const revision = loadRevision(head.revision_id);
+    if (revision.catalogRev === catalog.head(db)) return false;
+    insertRevision(revision.id + 1, revision.id, "catalog", revision);
+    movePointer(revision.id, revision.id + 1);
+    return true;
   }
 
   function validate(set: Record<string, unknown>, inherit: readonly string[]): Array<{ path: string; message: string }> {
@@ -462,6 +522,11 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
           bumpSeq() {
             changed = true;
           },
+          rebaseCatalog() {
+            const rebased = rebase();
+            if (rebased) changed = true;
+            return rebased;
+          },
         };
         const value = body(tx);
         if (changed) finishCommit();
@@ -473,54 +538,63 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
 
   function start(): void {
     db.transaction(() => {
-      const head = loadHead();
-      if (head === undefined) {
-        const base: Layer = {};
-        const text = copy?.read(db) ?? null;
-        if (copy !== undefined && text !== null) {
-          // Personal settings are never seeded: their defaults stay defaults,
-          // so a theme's suggestions apply until the person chooses.
-          for (const [path, value] of Object.entries(copy.parse(text))) {
-            const spec = specFor(path);
-            if (spec !== undefined && spec.kind === "themed" && spec.schema.safeParse(value).success) base[path] = value;
-          }
-        }
-        const touched = Object.fromEntries(Object.keys(base).map((path) => [path, 1]));
-        insertRevision(1, null, "seed", { activation: null, base, preset: null, edits: {}, touched });
-        db.prepare(
-          `INSERT INTO appearance_head
-             (id, revision_id, seq, epoch, activation_rev, generation, claim, switch_pending, mirror)
-           VALUES (1, 1, 1, ?, 1, 0, NULL, 0, '')`,
-        ).run(newEpoch());
-        writeCopy();
-        return;
-      }
-      db.prepare("UPDATE appearance_head SET epoch = ? WHERE id = 1").run(newEpoch());
-      if (copy === undefined) return;
-      // Anything an older build wrote to the copy since this code last wrote
-      // it is imported once, as one blind write. An older build saves its full
-      // settings, its own defaults included, so a leaf whose default differs
-      // between the two builds comes back as an explicit value. That is
-      // accepted: nothing the person set is lost.
-      const current = copy.read(db);
-      if (current !== null && current !== head.mirror) {
-        const theirs = copy.parse(current);
-        const ours = head.mirror === "" ? {} : copy.parse(head.mirror);
-        const imported: Record<string, unknown> = {};
-        for (const [path, value] of Object.entries(theirs)) {
-          if (same(value, ours[path]) || specFor(path)?.kind !== "themed") continue;
-          if (validate({ [path]: value }, []).length === 0) imported[path] = value;
-        }
-        if (Object.keys(imported).length > 0) {
-          const outcome = write({ expected: null, set: imported, cause: "import" });
-          if (outcome.ok && outcome.changed) {
-            finishCommit();
-            return;
-          }
-        }
-      }
-      writeCopy();
+      catalog?.prepare(db);
+      startHead();
+      // The head names the catalog head from here on: a migrated revision
+      // (NULL) or one from before an engine change is rebased once.
+      if (catalog !== undefined && rebase()) finishCommit();
     }).immediate();
+  }
+
+  /** Seeds the head once, or writes a fresh epoch and imports the legacy copy. */
+  function startHead(): void {
+    const head = loadHead();
+    if (head === undefined) {
+      const base: Layer = {};
+      const text = copy?.read(db) ?? null;
+      if (copy !== undefined && text !== null) {
+        // Personal settings are never seeded: their defaults stay defaults,
+        // so a theme's suggestions apply until the person chooses.
+        for (const [path, value] of Object.entries(copy.parse(text))) {
+          const spec = specFor(path);
+          if (spec !== undefined && spec.kind === "themed" && spec.schema.safeParse(value).success) base[path] = value;
+        }
+      }
+      const touched = Object.fromEntries(Object.keys(base).map((path) => [path, 1]));
+      insertRevision(1, null, "seed", { activation: null, base, preset: null, edits: {}, touched });
+      db.prepare(
+        `INSERT INTO appearance_head
+           (id, revision_id, seq, epoch, activation_rev, generation, claim, switch_pending, mirror)
+         VALUES (1, 1, 1, ?, 1, 0, NULL, 0, '')`,
+      ).run(newEpoch());
+      writeCopy();
+      return;
+    }
+    db.prepare("UPDATE appearance_head SET epoch = ? WHERE id = 1").run(newEpoch());
+    if (copy === undefined) return;
+    // Anything an older build wrote to the copy since this code last wrote
+    // it is imported once, as one blind write. An older build saves its full
+    // settings, its own defaults included, so a leaf whose default differs
+    // between the two builds comes back as an explicit value. That is
+    // accepted: nothing the person set is lost.
+    const current = copy.read(db);
+    if (current !== null && current !== head.mirror) {
+      const theirs = copy.parse(current);
+      const ours = head.mirror === "" ? {} : copy.parse(head.mirror);
+      const imported: Record<string, unknown> = {};
+      for (const [path, value] of Object.entries(theirs)) {
+        if (same(value, ours[path]) || specFor(path)?.kind !== "themed") continue;
+        if (validate({ [path]: value }, []).length === 0) imported[path] = value;
+      }
+      if (Object.keys(imported).length > 0) {
+        const outcome = write({ expected: null, set: imported, cause: "import" });
+        if (outcome.ok && outcome.changed) {
+          finishCommit();
+          return;
+        }
+      }
+    }
+    writeCopy();
   }
 
   function claim(identity: string): { generation: number; expected: number } {
