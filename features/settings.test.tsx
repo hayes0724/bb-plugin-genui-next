@@ -146,9 +146,7 @@ for (const fixture of settingsFixtures) {
   for (const leaf of group.list as readonly Leaf[]) {
     const sample = (fixture.samples as Record<string, unknown>)[leaf.key];
 
-    // Each test loads the whole plugin, often twice, and renders the real
-    // editor; the first also imports the app. Leave room for a busy machine.
-    describe(`settings leaf ${leaf.path}`, { timeout: 20_000 }, () => {
+    describe(`settings leaf ${leaf.path}`, () => {
       it("starts at its default on a fresh install, over RPC and in the editor", async () => {
         const host = track(await loadSettingsHost());
         expect((group.defaults as Record<string, unknown>)[leaf.key]).toEqual(leaf.default);
