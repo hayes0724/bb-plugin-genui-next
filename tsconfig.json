@@ -19,7 +19,8 @@
       ]
     },
     "noEmit": true,
-    "skipLibCheck": false
+    "skipLibCheck": false,
+    "resolveJsonModule": true
   },
   "include": [
     "server.ts",
@@ -30,6 +31,7 @@
     "vitest.setup.ts",
     "features",
     "components",
-    "lib"
+    "lib",
+    "themes"
   ]
 }

@@ -1,0 +1,8 @@
+/* Fixture Dawn: a warm light palette, the same in both modes. */
+:root, .light, .dark {
+  --canvas: #faecd6;
+  --ink: #3b2a1a;
+  --primary: #b4532a;
+  --primary-foreground: #ffffff;
+  --sidebar: #f3dcc0;
+}

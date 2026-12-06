@@ -1,0 +1,8 @@
+{
+  "version": 2,
+  "themeId": "dusk-malformed",
+  "clip": { "name": "Fixture Dusk", "file": "./assets/dusk.png" },
+  "settings": {
+    "background": { "glass": "0.7" }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "name": "bb-plugin-theme-fixture-dawn",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "CC0-1.0",
+  "engines": {
+    "bb": ">=0.51",
+    "bbPluginSdk": ">=0.6.216"
+  },
+  "bb": {
+    "name": "Fixture Dawn [Test]",
+    "description": "A throwaway light theme for testing GenUI Next presets: a warm palette with a GenUI Next preset, and a plain variant without one.",
+    "branding": { "icon": "Sun" },
+    "server": "./server.ts",
+    "skills": [],
+    "themes": [
+      { "id": "dawn", "name": "Fixture Dawn", "description": "Warm light palette with a GenUI Next preset.", "css": "./themes/dawn.css" },
+      { "id": "dawn-plain", "name": "Fixture Dawn Plain", "description": "The same palette without a preset.", "css": "./themes/dawn-plain.css" }
+    ]
+  }
+}

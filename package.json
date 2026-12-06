@@ -5,7 +5,8 @@
   "scripts": {
     "test": "vitest run",
     "build": "tsc --noEmit && bb plugin build .",
-    "contract": "GNX_WRITE_CONTRACT=1 vitest run features/settings.test.tsx -t \"vendored contract\""
+    "contract": "GNX_WRITE_CONTRACT=1 vitest run features/settings.test.tsx -t \"vendored contract\"",
+    "fixture-assets": "GNX_WRITE_FIXTURES=1 vitest run themes/fixtures/assets.test.ts"
   },
   "engines": {
     "bb": ">=0.51",

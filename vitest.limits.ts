@@ -46,8 +46,8 @@ export const INTEGRATION_FILES: readonly string[] = [
   "features/background/editor.test.tsx",
   "features/background/editor-revision.test.tsx",
   "features/background/server.test.ts",
-  "features/contract/producer.test.ts",
   "features/contract/surface.test.ts",
+  "themes/fixtures/consumer.test.ts",
 ];
 
 /** Each project's effective limit; the setup file fails any test that runs with another. */

@@ -1,0 +1,8 @@
+/* Fixture Dusk: a violet dark palette, the same in both modes. */
+:root, .light, .dark {
+  --canvas: #141830;
+  --ink: #e4defa;
+  --primary: #a98ee8;
+  --primary-foreground: #141830;
+  --sidebar: #1c1f3c;
+}

@@ -2,9 +2,12 @@
 // how it reads it.
 //
 // - presetAnswerSchema: the outputSchema for bb.sdk.plugins.callRpc. It takes
-//   a version 1 envelope (ok, none or unavailable), an envelope of a newer
-//   version, or a legacy unwrapped version 1 preset, and keeps every unknown
-//   JSON field at every depth, so nothing is lost before readPresetAnswer.
+//   any JSON object (a version 1 envelope, a newer one, a legacy unwrapped
+//   version 1 preset, or a malformed answer) and keeps every field at every
+//   depth, so nothing is lost before readPresetAnswer, which names the fault.
+// - readPresetCall: makes the call and reads a failed one by its RPC error
+//   code (CALL_FAILURES): no preset method, a broken answer, a refused call,
+//   or an unreachable supplier.
 // - readPresetAnswer: one versioned result, ok, none or unavailable, and never
 //   throws. Known values are checked strictly: a mismatched theme id, a bad
 //   known type, or an unsupported envelope or preset major makes the whole
@@ -42,24 +45,13 @@ const REASON = /^[a-z][a-z0-9_]*$/;
 
 // ---- Transport -------------------------------------------------------------------
 
-const jsonObject = z.record(z.string(), z.json());
-const envelopeBase = { envelopeVersion: z.literal(ENVELOPE_VERSION), themeId: z.string() };
-
 /**
- * The outputSchema for `preset.get`. Shapes are checked only as far as telling
- * the variants apart; every field, known or not, passes through unchanged.
+ * The outputSchema for `preset.get`: any JSON object, every field kept. It
+ * refuses nothing an envelope could be, because a refusal here makes callRpc
+ * throw and loses the reason and path readPresetAnswer would give. The answer
+ * shapes are the contract's PresetEnvelope and a legacy version 1 preset.
  */
-export const presetAnswerSchema = z.union([
-  z.discriminatedUnion("status", [
-    z.looseObject({ ...envelopeBase, status: z.literal("ok"), preset: jsonObject }).catchall(z.json()),
-    z.looseObject({ ...envelopeBase, status: z.literal("none") }).catchall(z.json()),
-    z.looseObject({ ...envelopeBase, status: z.literal("unavailable"), reason: z.string() }).catchall(z.json()),
-  ]),
-  z
-    .looseObject({ envelopeVersion: z.number().int().refine((version) => version !== ENVELOPE_VERSION) })
-    .catchall(z.json()),
-  z.looseObject({ version: z.literal(LEGACY_VERSION), themeId: z.string() }).catchall(z.json()),
-]);
+export const presetAnswerSchema = z.record(z.string(), z.json());
 
 export type PresetAnswer = z.infer<typeof presetAnswerSchema>;
 
@@ -77,7 +69,13 @@ export type UnavailableReason =
   /** A known path holds a value its schema refuses. */
   | "invalid_preset"
   /** The theme answered unavailable itself; see supplierReason. */
-  | "supplier";
+  | "supplier"
+  /** The theme is loaded but has no preset.get (a CSS-only palette): the caller treats it as plain. Not retried. */
+  | "no_preset_method"
+  /** The supplier or the host refused the call itself (input, permission, origin). Not retried. */
+  | "call_refused"
+  /** The supplier is not loaded, is gone, failed or did not answer this time. Retried. */
+  | "supplier_unreachable";
 
 export type PresetReading =
   | {
@@ -104,6 +102,8 @@ export type PresetReading =
       path?: string;
       message: string;
       supplierReason?: string;
+      /** For a failed call, the RPC error code it was read from. */
+      callCode?: string;
     };
 
 type Unavailable = Extract<PresetReading, { status: "unavailable" }>;
@@ -150,6 +150,68 @@ export function readPresetAnswer(contract: PresetContract, requested: string, an
     if (error.supplierReason !== undefined) unavailable.supplierReason = error.supplierReason;
     return unavailable;
   }
+}
+
+/**
+ * How a failed call is read, by the RPC error code bb.sdk.plugins.callRpc
+ * rejects with (experimental_PluginRpcCallError.code). Only
+ * `supplier_unreachable` says nothing about the theme, so only it is retried;
+ * the rest fail the same way until the theme changes. A code not listed here
+ * (a newer one) and a failure without a code (an abort, a timeout) are
+ * `supplier_unreachable`.
+ */
+export const CALL_FAILURES: Readonly<Record<string, Exclude<UnavailableReason, "invalid_theme_id" | "supplier">>> = {
+  unknown_method: "no_preset_method",
+  invalid_output: "invalid_envelope",
+  invalid_response: "invalid_envelope",
+  non_json_result: "invalid_envelope",
+  invalid_input: "call_refused",
+  invalid_json: "call_refused",
+  invalid: "call_refused",
+  forbidden: "call_refused",
+  not_found: "call_refused",
+  conflict: "call_refused",
+  invalid_caller: "call_refused",
+  forbidden_origin: "call_refused",
+  unsupported_media_type: "call_refused",
+  plugin_not_found: "supplier_unreachable",
+  plugin_not_running: "supplier_unreachable",
+  transport_error: "supplier_unreachable",
+  handler_error: "supplier_unreachable",
+  unknown_error: "supplier_unreachable",
+};
+
+/** A failed call's reading. The error's shape is read, not its class, so this module needs no SDK runtime. */
+function readCallFailure(requested: string, error: unknown): Unavailable {
+  const message = error instanceof Error ? error.message : String(error);
+  const code = isRecord(error) && typeof error.code === "string" ? error.code : undefined;
+  if (code === undefined) return { status: "unavailable", themeId: requested, reason: "supplier_unreachable", message };
+  const reason = Object.hasOwn(CALL_FAILURES, code) ? CALL_FAILURES[code]! : "supplier_unreachable";
+  const reading: Unavailable = { status: "unavailable", themeId: requested, reason, message, callCode: code };
+  if (reason === "invalid_envelope" && isRecord(error) && Array.isArray(error.issues)) {
+    const path = (error.issues[0] as { path?: unknown } | undefined)?.path;
+    if (Array.isArray(path) && path.length > 0) reading.path = path.map(String).join(".");
+  }
+  return reading;
+}
+
+/**
+ * Calls `preset.get` through `call` (bb.sdk.plugins.callRpc with
+ * presetAnswerSchema) and reads the answer, or the failure (CALL_FAILURES).
+ */
+export async function readPresetCall(
+  contract: PresetContract,
+  requested: string,
+  call: () => Promise<unknown>,
+): Promise<PresetReading> {
+  if (!isLocalThemeId(requested)) return readPresetAnswer(contract, requested, undefined);
+  let answer: unknown;
+  try {
+    answer = await call();
+  } catch (error) {
+    return readCallFailure(requested, error);
+  }
+  return readPresetAnswer(contract, requested, answer);
 }
 
 function readAnswer(contract: PresetContract, requested: string, answer: unknown): PresetReading {
