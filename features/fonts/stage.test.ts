@@ -427,6 +427,25 @@ describe("stageFont: dedupe, the claim and the quota", () => {
     expectFontInvariant(t.db);
   });
 
+  it("trims memo rows after a fetched stage whose drops turn older holds into memos", async () => {
+    const t = setup({ deps: { quota: { bytes: 800, memoRows: 1 } } });
+    for (const [name, seed] of [["a", 1], ["b", 2], ["c", 3]] as const) writeFileSync(join(t.root, `assets/${name}.woff2`), woff2(700, seed));
+    await t.stage(t.store.claim("acme:theme").generation, file("./assets/a.woff2"));
+    // b drops a's hold: one memo, within memoRows.
+    await t.stage(t.store.claim("acme:theme").generation, file("./assets/b.woff2"));
+    expect(stageRows(t.db).map((row) => [row.content_hash, row.held])).toEqual([
+      [assetIdentity(woff2(700, 1)), 0],
+      [assetIdentity(woff2(700, 2)), 1],
+    ]);
+    // c drops b's hold: two memos, so the oldest (a) goes.
+    expect(await t.stage(t.store.claim("acme:theme").generation, file("./assets/c.woff2"))).toMatchObject({ ok: true, via: "fetched" });
+    expect(stageRows(t.db).map((row) => [row.content_hash, row.held])).toEqual([
+      [assetIdentity(woff2(700, 2)), 0],
+      [assetIdentity(woff2(700, 3)), 1],
+    ]);
+    expectFontInvariant(t.db);
+  });
+
   it("has its own quota", () => {
     expect(FONT_STAGE_QUOTA).toEqual({ bytes: 64 * 1024 * 1024, memoRows: 256 });
   });
