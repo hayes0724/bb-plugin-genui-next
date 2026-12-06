@@ -101,7 +101,8 @@ export const CHAT_CSS = `
 /* messageActions, from components/primitives/StreamingText.tsx (the reply's
    action row: small square buttons with a rounded hover fill): BB's buttons
    keep their size, icons and reveal on hover or focus, and gain a rounded
-   hover fill and a 2px focus ring in BB's focus colour. */
+   hover fill and a 2px focus ring in BB's focus colour. The row clips its
+   overflow with no clearance, so the ring is drawn inside the button. */
 :root[data-gnx-chat~="messageActions"] [data-gnx-chat-actions] > button {
   border-radius: calc(var(--radius) - 2px);
 }
@@ -112,7 +113,7 @@ export const CHAT_CSS = `
   outline-width: 2px;
   outline-style: solid;
   outline-color: var(--ring);
-  outline-offset: 1px;
+  outline-offset: -2px;
 }
 
 /* selectionPill, from components/primitives/SelectionActions.tsx (a full

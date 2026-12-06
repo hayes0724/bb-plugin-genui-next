@@ -119,6 +119,16 @@ describe("the chat stylesheet", () => {
     }
   });
 
+  it("with message actions on, fills a hovered action in BB's hover colour, and only an action", () => {
+    // jsdom cannot hover, so this reads the rule; the live check measures the
+    // fill on a hovered action in a browser.
+    const hovered = rules.filter((rule) => rule.body.includes("background-color: var(--state-hover)"));
+    expect(hovered).toHaveLength(1);
+    expect(hovered[0].within).toEqual([]);
+    expect(selectors(hovered[0])).toEqual([':root[data-gnx-chat~="messageActions"] [data-gnx-chat-actions] > button:hover']);
+    expect(hovered[0].body).toMatch(/(^|;)\s*background-color: var\(--state-hover\);/);
+  });
+
   it("does not use :has()", () => {
     expect(CHAT_CSS).not.toContain(":has(");
   });

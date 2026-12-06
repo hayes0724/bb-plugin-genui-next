@@ -132,9 +132,11 @@ describe("chat overlay", () => {
     }
   });
 
-  for (const [what, selector] of [
-    ["a message action", MESSAGE_ACTION],
-    ["a selection pill action", SELECTION_BUTTON],
+  // The action row clips its overflow with no clearance, so its ring is drawn
+  // inside the button; the pill has room for a ring outside.
+  for (const [what, selector, offset] of [
+    ["a message action", MESSAGE_ACTION, "-2px"],
+    ["a selection pill action", SELECTION_BUTTON, "1px"],
   ] as const) {
     it(`rings ${what} that has keyboard focus, and keeps it reachable`, async () => {
       const host = await load();
@@ -148,6 +150,7 @@ describe("chat overlay", () => {
       expect(effectiveStyle(button, "outline-style")).toBe("solid");
       expect(effectiveStyle(button, "outline-width")).toBe("2px");
       expect(effectiveStyle(button, "outline-color")).toBe("black");
+      expect(effectiveStyle(button, "outline-offset")).toBe(offset);
       for (const [property, hidden] of [["display", "none"], ["visibility", "hidden"], ["pointer-events", "none"]] as const) {
         expect(effectiveStyle(button, property), property).not.toBe(hidden);
       }
