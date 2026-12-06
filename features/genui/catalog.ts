@@ -188,7 +188,9 @@ const stateSchema = z.strictObject({
 /**
  * Rebuilds a snapshot from saved state, validating it in full against this
  * engine. Fails when the state no longer holds, for example after an engine
- * update dropped a renderer that an installed pack names.
+ * update dropped a renderer that an installed pack names. There is no earlier
+ * snapshot to keep, so a failed result carries the empty catalog; the caller
+ * decides how to recover.
  */
 export function restoreCatalog(input: unknown, env: CatalogEnvironment): CatalogResult {
   const fail = (issues: CatalogIssue[]): CatalogResult => ({ ok: false, snapshot: EMPTY, issues });
