@@ -4,7 +4,7 @@
 // feature off, or disposing, leaves no mark, style, observer or frame behind.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CHAT_BANNERS_ATTRIBUTE, CHAT_CODE_ATTRIBUTE, CHAT_ROOT_ATTRIBUTE, CHAT_STYLE_ATTRIBUTE, createChatMarkers, type ChatMarkers } from "./markers";
-import { DEFAULT_CHAT_SETTINGS, type ChatSettings } from "./model";
+import { CHAT_PARTS, DEFAULT_CHAT_SETTINGS, type ChatSettings } from "./model";
 
 /**
  * The same snippet three ways, as BB 0.51 renders each: a message body in a
@@ -220,12 +220,59 @@ describe("createChatMarkers", () => {
     expect(root()).toBe("mergedBanners");
   });
 
-  it("starts no observer while the feature is on with every part off", () => {
+  /** Every master × parts combination, from a page the controller has already restyled. */
+  const combinations = [true, false].flatMap((enabled) =>
+    Array.from({ length: 2 ** CHAT_PARTS.length }, (_, mask) => {
+      const parts = Object.fromEntries(CHAT_PARTS.map((part, index) => [part, (mask & (1 << index)) !== 0]));
+      return { enabled, ...parts } as ChatSettings;
+    }),
+  );
+  /** Every element carrying a chat attribute, the root included. */
+  const owned = () =>
+    [document.documentElement, ...document.querySelectorAll("*")].filter((element) =>
+      element.getAttributeNames().some((name) => name.startsWith("data-gnx-chat")),
+    ).length;
+
+  for (const combination of combinations) {
+    const on = combination.enabled ? CHAT_PARTS.filter((part) => combination[part]) : [];
+    const name = `${combination.enabled ? "on" : "off"}, ${on.length === 0 ? "nothing showing" : on.join(" ")}`;
+    it(`owns ${on.length === 0 ? "nothing" : "only what shows"} with the restyle ${name}`, () => {
+      const observe = vi.spyOn(MutationObserver.prototype, "observe");
+      const disconnect = vi.spyOn(MutationObserver.prototype, "disconnect");
+      markers = createChatMarkers();
+      markers.apply(settings());
+      markers.apply(combination);
+      const observers = observe.mock.calls.length - disconnect.mock.calls.length;
+      if (on.length === 0) {
+        expect(document.documentElement.hasAttribute(CHAT_ROOT_ATTRIBUTE)).toBe(false);
+        expect(owned()).toBe(0);
+        expect(style()).toBe(0);
+        expect(observers).toBe(0);
+      } else {
+        expect(root()).toBe(on.join(" "));
+        expect(style()).toBe(1);
+        expect(observers).toBe(1);
+      }
+    });
+  }
+
+  it("puts the root attribute, style and observer back when a part comes back on after every part was off", () => {
     const observe = vi.spyOn(MutationObserver.prototype, "observe");
+    const disconnect = vi.spyOn(MutationObserver.prototype, "disconnect");
     markers = createChatMarkers();
-    markers.apply(settings({ codeChips: false, mergedBanners: false }));
-    expect(observe).not.toHaveBeenCalled();
-    expect(root()).toBe("");
+    const none = Object.fromEntries(CHAT_PARTS.map((part) => [part, false]));
+    markers.apply(settings(none));
+    expect(document.documentElement.hasAttribute(CHAT_ROOT_ATTRIBUTE)).toBe(false);
+    for (const part of CHAT_PARTS) {
+      markers.apply(settings({ ...none, [part]: true }));
+      expect(root(), part).toBe(part);
+      expect(style(), part).toBe(1);
+      expect(observe.mock.calls.length - disconnect.mock.calls.length, part).toBe(1);
+      markers.apply(settings(none));
+      expect(owned(), part).toBe(0);
+      expect(style(), part).toBe(0);
+      expect(observe.mock.calls.length - disconnect.mock.calls.length, part).toBe(0);
+    }
   });
 
   it("ignores a snapshot that does not match the schema", () => {

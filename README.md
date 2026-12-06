@@ -517,10 +517,12 @@ How it works:
   from the descriptor. The settings live in the appearance store, so each
   change is one revision, published on `chat:changed` and `appearance:changed`
   after it commits.
-- **Gating.** While the feature is on, `<html>` carries `data-gnx-chat` with
-  the tokens of the parts that show (`data-gnx-chat="codeChips"`), and every
-  rule starts with `:root[data-gnx-chat~="<part>"]`. Turning the feature off
-  removes the attribute, the stylesheet, every marker and the observer.
+- **Gating.** While at least one part shows, `<html>` carries `data-gnx-chat`
+  with the tokens of the parts that show (`data-gnx-chat="codeChips"`), and
+  every rule starts with `:root[data-gnx-chat~="<part>"]`. When nothing shows,
+  because the feature is off or every part is, the attribute, the stylesheet,
+  every marker and the observer are removed; turning a part back on adds them
+  again.
 - **Markers.** A rule cannot tell inline code from a code block without
   `:has()`, so the controller marks inline code with `data-gnx-chat-code`,
   and only in message bodies: BB's markdown renderer also draws file previews

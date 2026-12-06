@@ -1,10 +1,11 @@
 // The framework-free DOM controller for the chat parts. No React and no SDK
 // imports, so it runs in jsdom tests.
 //
-// It owns three things in the page: the root attribute that gates every chat
-// rule (`data-gnx-chat`, holding the tokens of the parts that show), the chat
-// stylesheet, and the markers it sets on BB elements a rule cannot select by
-// itself. BB's markup is matched here and nowhere else, so a BB upgrade that
+// While a part shows, it owns three things in the page: the root attribute
+// that gates every chat rule (`data-gnx-chat`, holding the tokens of the parts
+// that show), the chat stylesheet, and the markers it sets on BB elements a
+// rule cannot select by itself. With nothing showing it owns none of them.
+// BB's markup is matched here and nowhere else, so a BB upgrade that
 // renames a hook is a change to one CHAT_MARKERS row.
 //
 // Hot-path rules: one MutationObserver, and only while a part that needs
@@ -147,11 +148,12 @@ export function createChatMarkers(): ChatMarkers {
       }
       return;
     }
-    if (!parsed.data.enabled) {
+    // Nothing showing, whether the feature is off or every part is: own nothing.
+    const parts = activeParts(parsed.data);
+    if (parts.length === 0) {
       clear();
       return;
     }
-    const parts = activeParts(parsed.data);
     document.documentElement.setAttribute(CHAT_ROOT_ATTRIBUTE, parts.join(" "));
     if (style === null) {
       style = document.createElement("style");

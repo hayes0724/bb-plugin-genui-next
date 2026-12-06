@@ -87,7 +87,9 @@ describe("chat overlay", () => {
     await cli(host, "set", "codeChips", "off");
     await mount.update();
     await until(() => markedCount() === 0, "the mark to go");
-    expect(document.documentElement.getAttribute(CHAT_ROOT_ATTRIBUTE)).toBe("");
+    // Every part off with the restyle on: nothing of the chat stays on the page.
+    expect(hasRoot()).toBe(false);
+    expect(styleCount()).toBe(0);
     expect(effectiveStyle(document.querySelector(INLINE_CODE)!, "box-shadow")).toBe("");
 
     await cli(host, "disable");
