@@ -17,6 +17,7 @@ import { basename, isAbsolute, join, relative, sep } from "node:path";
 import semver from "semver";
 import { sniffMedia, SNIFF_BYTES } from "../../features/background/media";
 import { MAX_MEDIA_BYTES } from "../../features/background/model";
+import { FONT_FORMATS, FONT_SNIFF_BYTES, MAX_FONT_FILE_BYTES, sniffFontFormat } from "../../features/fonts/format";
 import { imageType, imageWidth, svgProblem, typeOfExtension, type ImageType } from "./images";
 import { catalogSchema, derivePluginId, HOST_ICON_PATTERN, LIMITS, packageMarketplaceSchema, type Catalog, type Entry, type Source } from "./rules";
 
@@ -158,18 +159,8 @@ const MEDIA_MIME: Readonly<Record<string, string>> = {
   ".mp4": "video/mp4",
 };
 
-/**
- * Font files a theme may ship, by their first four bytes, and the size cap:
- * the font library's rules (WOFF2, WOFF, TTF, OTF; 8 MiB), restated until
- * that module is on main, then imported from it.
- */
-const FONT_SIGNATURES: Readonly<Record<string, ReadonlyArray<readonly number[]>>> = {
-  ".woff2": [[0x77, 0x4f, 0x46, 0x32]],
-  ".woff": [[0x77, 0x4f, 0x46, 0x46]],
-  ".ttf": [[0x00, 0x01, 0x00, 0x00], [0x74, 0x72, 0x75, 0x65]],
-  ".otf": [[0x4f, 0x54, 0x54, 0x4f]],
-};
-export const MAX_FONT_FILE_BYTES = 8 * 1024 * 1024;
+/** Font files a theme may ship: the font library's formats, by extension. */
+const FONT_EXTENSIONS: ReadonlySet<string> = new Set(FONT_FORMATS.map((format) => `.${format}`));
 
 /** Every path under `dir`, relative to it, without following links. */
 function walk(dir: string, prefix = ""): string[] {
@@ -305,10 +296,11 @@ function checkAssets(dir: string, where: string, theme: boolean, report: (code: 
       const sniffed = sniffMedia(bytes.subarray(0, SNIFF_BYTES));
       if (sniffed?.mime !== MEDIA_MIME[extension]) report("asset", `${where}/${name} holds ${sniffed?.mime ?? "unknown"} bytes, not ${MEDIA_MIME[extension]}`);
       else if (bytes.length > MAX_MEDIA_BYTES) report("asset", `${where}/${name} is ${bytes.length} bytes; the limit is ${MAX_MEDIA_BYTES}`);
-    } else if (FONT_SIGNATURES[extension] !== undefined) {
-      if (!FONT_SIGNATURES[extension]!.some((signature) => signature.every((byte, index) => bytes[index] === byte))) report("asset", `${where}/${name} does not hold ${extension.slice(1)} bytes`);
+    } else if (FONT_EXTENSIONS.has(extension)) {
+      const format = sniffFontFormat(bytes.subarray(0, FONT_SNIFF_BYTES));
+      if (format !== extension.slice(1)) report("asset", `${where}/${name} holds ${format ?? "unknown"} bytes, not ${extension.slice(1)}`);
       else if (bytes.length > MAX_FONT_FILE_BYTES) report("asset", `${where}/${name} is ${bytes.length} bytes; the limit is ${MAX_FONT_FILE_BYTES}`);
-    } else report("asset", `${where}/${name}: ${extension || "no extension"} is not a type themes ship (${[".svg", ...Object.keys(MEDIA_MIME), ...Object.keys(FONT_SIGNATURES)].join(", ")})`);
+    } else report("asset", `${where}/${name}: ${extension || "no extension"} is not a type themes ship (${[".svg", ...Object.keys(MEDIA_MIME), ...FONT_EXTENSIONS].join(", ")})`);
   }
   // Each preset's clip names a packaged asset.
   for (const rel of walk(join(dir, "presets")).filter((file) => file.endsWith(".json"))) {
