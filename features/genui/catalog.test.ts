@@ -9,7 +9,7 @@ import {
   type CatalogResult,
   type CatalogSnapshot,
 } from "./catalog";
-import { GENUI_LIMITS, type DescriptorInput, type PackInput } from "./schema";
+import { GENUI_LIMITS, descriptorSchema, type DescriptorInput, type PackInput, type RecipeNode } from "./schema";
 import { component, envFor, pack, threePackFixture } from "./test-fixtures";
 
 const install = (p: PackInput): CatalogChange => ({ op: "install", pack: p });
@@ -80,10 +80,24 @@ describe("installing the three-pack fixture", () => {
     expect(catalog.contracts.get("custom/status-card@1")!.implementations[0]!.kind).toBe("recipe");
   });
 
-  it("freezes the snapshot", () => {
+  it("freezes the snapshot, its lookups and their entries", () => {
     const catalog = installed();
+    expect(Object.isFrozen(catalog)).toBe(true);
     expect(Object.isFrozen(catalog.state)).toBe(true);
     expect(Object.isFrozen(catalog.state.packs[0]!.components[0]!.props)).toBe(true);
+    for (const lookup of [catalog.packs, catalog.contracts, catalog.aliases, catalog.ledger]) {
+      const loose = lookup as unknown as Record<string, unknown>;
+      expect([loose.set, loose.delete, loose.clear]).toEqual([undefined, undefined, undefined]);
+      expect(lookup instanceof Map).toBe(false);
+      expect(Object.isFrozen(lookup)).toBe(true);
+    }
+    const table = catalog.contracts.get("core/table@1")!;
+    expect(() => ((table as { alias: string }).alias = "Other")).toThrow(TypeError);
+    expect(() => (table.implementations as unknown[]).push({})).toThrow(TypeError);
+    expect(() => ((catalog.ledger.get("core/card@1") as { alias: string }).alias = "Other")).toThrow(TypeError);
+    expect(Object.isFrozen(table.signature.params[0])).toBe(true);
+    expect(catalog.aliases.get("Table")).toBe("core/table@1");
+    expect(catalog.contracts.size).toBe(100);
   });
 });
 
@@ -106,6 +120,19 @@ describe("revisions", () => {
     const catalog = ok(apply(emptyCatalog(), [install(v2)]));
     expect(refused(catalog, apply(catalog, [install({ ...v2, revision: 1 })]))).toEqual(["invalid-revision"]);
     expect(refused(catalog, apply(catalog, [install({ ...v2, version: "1.0.1" })]))).toEqual(["invalid-revision"]);
+  });
+
+  it("compares the final pack with the committed one, however the batch spells it", () => {
+    const v3 = pack("core", [component("core/a@1")], { revision: 3 });
+    const catalog = ok(apply(emptyCatalog(), [install(v3)]));
+    const older = { ...v3, revision: 2, version: "0.9.0" };
+    expect(refused(catalog, apply(catalog, [remove("core"), install(older)]))).toEqual(["invalid-revision"]);
+    expect(refused(catalog, apply(catalog, [install(older), remove("core"), install(older)]))).toEqual(["invalid-revision"]);
+    const same = apply(catalog, [remove("core"), install(v3)]);
+    expect(same.ok && same.changed).toBe(false);
+    expect(same.snapshot).toBe(catalog);
+    const newer = ok(apply(catalog, [remove("core"), install({ ...v3, revision: 4, version: "1.1.0" })]));
+    expect(newer.revision).toBe(2);
   });
 
   it("refuses removing a pack that is not installed", () => {
@@ -353,6 +380,80 @@ describe("recipes", () => {
   });
 });
 
+describe("expanded recipe bounds", () => {
+  const box = (children: RecipeNode[] = []): RecipeNode =>
+    children.length ? { use: "lib/box@1", props: { child: { nodes: children } } } : { use: "lib/box@1", props: {} };
+  const use = (id: string, props: RecipeNode["props"] = {}): RecipeNode => ({ use: id, props });
+  const boxContract = component("lib/box@1", {
+    props: [{ name: "child", type: { type: "slot", multiple: true, maxItems: 100 }, optional: true }],
+    examples: [{ title: "Empty", props: {} }],
+  });
+  const recipe = (id: string, template: RecipeNode, dependencies: string[], props: DescriptorInput["props"] = []) =>
+    component(id, {
+      props,
+      dependencies,
+      implementation: { kind: "recipe", implementationId: id.replace(/[/@]/g, "."), version: "1.0.0", template },
+      examples: [{ title: "Empty", props: {} }],
+    });
+  const lib = (...components: DescriptorInput[]) => pack("lib", [boxContract, ...components]);
+  const run = (p: PackInput) => apply(emptyCatalog(), [install(p)]);
+  // Nine nodes: a box holding eight boxes.
+  const nine = recipe("lib/nine@1", box(Array.from({ length: 8 }, () => box())), ["lib/box@1"]);
+  const outer = (children: RecipeNode[]) => recipe("lib/outer@1", box(children), ["lib/box@1", "lib/nine@1"]);
+  const nines = (k: number) => Array.from({ length: k }, () => use("lib/nine@1"));
+
+  it("counts every expanded node of nested recipes, repeated references included", () => {
+    expect(GENUI_LIMITS.maxRecipeNodes).toBe(64);
+    expect(run(lib(nine, outer(nines(7)))).ok).toBe(true); // 1 + 7 × 9 = 64
+    expect(codes(run(lib(nine, outer([...nines(7), box()]))))).toEqual(["invalid-recipe"]); // 65
+    const result = run(lib(nine, outer(nines(8)))); // 73, each template alone well under the bound
+    expect(codes(result)).toEqual(["invalid-recipe"]);
+    expect(!result.ok && result.issues[0]).toMatchObject({ contractId: "lib/outer@1" });
+    expect(!result.ok && result.issues[0]!.message).toContain("73");
+  });
+
+  it("measures expanded depth through nested recipes", () => {
+    const chain = (depth: number, leaf?: RecipeNode): RecipeNode =>
+      depth === 0 ? leaf! : depth === 1 && !leaf ? box() : box([chain(depth - 1, leaf)]);
+    const deep4 = recipe("lib/deep4@1", chain(4), ["lib/box@1"]);
+    const over = (boxes: number) => recipe("lib/over@1", chain(boxes, use("lib/deep4@1")), ["lib/box@1", "lib/deep4@1"]);
+    expect(run(lib(deep4, over(GENUI_LIMITS.maxRecipeDepth - 4))).ok).toBe(true);
+    expect(codes(run(lib(deep4, over(GENUI_LIMITS.maxRecipeDepth - 3))))).toEqual(["invalid-recipe"]);
+  });
+
+  it("counts a projected slot once per placement, and multiplies what fills it", () => {
+    const content = { name: "content", type: { type: "slot" as const, multiple: true, maxItems: 40 }, optional: true };
+    // Places its content twice: three boxes plus two placements.
+    const twice = recipe(
+      "lib/twice@1",
+      box([
+        { use: "lib/box@1", props: { child: { input: "content" } } },
+        { use: "lib/box@1", props: { child: { input: "content" } } },
+      ]),
+      ["lib/box@1"],
+      [content],
+    );
+    const fill = (n: number) =>
+      recipe("lib/fill@1", box([use("lib/twice@1", { content: { nodes: Array.from({ length: n }, () => box()) } })]), [
+        "lib/box@1",
+        "lib/twice@1",
+      ]);
+    expect(run(lib(twice, fill(30))).ok).toBe(true); // 1 + 3 + 2 × 30 = 64
+    expect(codes(run(lib(twice, fill(31))))).toEqual(["invalid-recipe"]); // 66
+
+    // A recipe passing its own slot on counts the inner placements as its own.
+    const relay = (copies: number) =>
+      recipe(
+        "lib/relay@1",
+        box(Array.from({ length: copies }, () => use("lib/twice@1", { content: { input: "content" } }))),
+        ["lib/box@1", "lib/twice@1"],
+        [content],
+      );
+    expect(run(lib(twice, relay(12))).ok).toBe(true); // 1 + 12 × 3 + 12 × 2 placements = 61
+    expect(codes(run(lib(twice, relay(13))))).toEqual(["invalid-recipe"]); // 66
+  });
+});
+
 describe("restoring from plain state", () => {
   it("round-trips through JSON with the same revision, contracts, bindings and ledger", () => {
     let catalog = installed();
@@ -363,6 +464,43 @@ describe("restoring from plain state", () => {
     expect(restored.contracts.get("core/table@1")!.implementations).toHaveLength(2);
     expect(restored.ledger.get("custom/status-card@1")!.installed).toBe(false);
     expect(restored.state).toEqual(catalog.state);
+  });
+
+  it("refuses ledger records that contradict their descriptors or each other", () => {
+    const a = pack("a", [component("a/x@1", { alias: "X" })]);
+    let catalog = ok(apply(emptyCatalog(), [install(a)]));
+    catalog = ok(apply(catalog, [remove("a")]));
+    const env = envFor([a]);
+    const saved = () => JSON.parse(JSON.stringify(catalog.state));
+
+    // The removed contract's alias edited on its own, freeing X for another contract.
+    const freed = saved();
+    freed.ledger[0].alias = "Z";
+    expect(codes(restoreCatalog(freed, env))).toEqual(["invalid-state"]);
+
+    const wrongPack = saved();
+    wrongPack.ledger[0].packId = "b";
+    expect(codes(restoreCatalog(wrongPack, env))).toEqual(["invalid-state"]);
+
+    const wrongId = saved();
+    wrongId.ledger[0].contractId = "a/y@1";
+    expect(codes(restoreCatalog(wrongId, env))).toEqual(["invalid-state"]);
+
+    const duplicateId = saved();
+    duplicateId.ledger.push(duplicateId.ledger[0]);
+    expect(codes(restoreCatalog(duplicateId, env))).toEqual(["invalid-state"]);
+
+    const duplicateAlias = saved();
+    const other = descriptorSchema.parse(component("a/y@1", { alias: "X" }));
+    duplicateAlias.ledger.push({ contractId: "a/y@1", alias: "X", packId: "a", descriptor: other });
+    expect(codes(restoreCatalog(duplicateAlias, env))).toEqual(["invalid-state"]);
+
+    // The untouched state restores, and X still cannot name another contract.
+    const restored = ok(restoreCatalog(saved(), env));
+    const b = pack("b", [component("b/x@1", { alias: "X" })]);
+    expect(codes(applyCatalogChanges(restored, [install(b)], { expectedRevision: restored.revision, env: envFor([b]) }))).toEqual([
+      "alias-rebound",
+    ]);
   });
 
   it("refuses state that no longer validates, for example after a renderer disappears", () => {

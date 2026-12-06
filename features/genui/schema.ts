@@ -42,9 +42,14 @@ export const GENUI_LIMITS = {
   maxExampleBytes: 4_096,
   /** Component nodes in one example, the example's own root included. */
   maxExampleNodes: 32,
-  /** Component nodes in one recipe template. */
+  /**
+   * Component nodes in a recipe once every recipe it uses is expanded: each
+   * repeated reference counts, content passed to a slot counts once per place
+   * the slot's recipe puts it, and each placement of the recipe's own slot
+   * input counts as one node. A single template is held to the same bound.
+   */
   maxRecipeNodes: 64,
-  /** Depth of a recipe template; the root node is depth 1. */
+  /** Depth of a recipe's full expansion, counted the same way; the root is 1. */
   maxRecipeDepth: 8,
   /** UTF-8 bytes of one literal value in a recipe template. */
   maxRecipeValueBytes: 1_024,

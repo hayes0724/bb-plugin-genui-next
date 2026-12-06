@@ -18,6 +18,7 @@ import {
   GENUI_LIMITS,
   compareVersions,
   descriptorSchema,
+  parseContractId,
   type Descriptor,
   type Pack,
   type Prop,
@@ -50,33 +51,37 @@ export interface CatalogState {
   ledger: LedgerRecord[];
 }
 
-export interface LedgerEntry extends LedgerRecord {
+export interface LedgerEntry extends Readonly<LedgerRecord> {
   /** Whether an installed pack currently declares the contract. */
-  installed: boolean;
+  readonly installed: boolean;
 }
 
 export interface ImplementationEntry {
-  contractId: string;
-  implementationId: string;
+  readonly contractId: string;
+  readonly implementationId: string;
   /** The pack that declares this implementation. */
-  packId: string;
-  kind: "native" | "recipe";
-  rendererKey?: string;
-  version: string;
+  readonly packId: string;
+  readonly kind: "native" | "recipe";
+  readonly rendererKey?: string;
+  readonly version: string;
   /** The descriptor's own implementation, as opposed to a binding. */
-  canonical: boolean;
+  readonly canonical: boolean;
 }
 
 export interface ContractEntry {
-  id: string;
-  alias: string;
-  packId: string;
-  descriptor: Descriptor;
-  signature: ContractSignature;
+  readonly id: string;
+  readonly alias: string;
+  readonly packId: string;
+  readonly descriptor: Descriptor;
+  readonly signature: ContractSignature;
   /** The canonical implementation first, then bindings in pack order. */
-  implementations: readonly ImplementationEntry[];
+  readonly implementations: readonly ImplementationEntry[];
 }
 
+/**
+ * An immutable snapshot. Its lookups are read-only at runtime (no `set`,
+ * `delete` or `clear`) and every entry in them is frozen.
+ */
 export interface CatalogSnapshot {
   readonly revision: number;
   readonly state: Readonly<CatalogState>;
@@ -87,6 +92,42 @@ export interface CatalogSnapshot {
   readonly aliases: ReadonlyMap<string, string>;
   readonly ledger: ReadonlyMap<string, LedgerEntry>;
 }
+
+/** A frozen map view with no way to change it. */
+class ReadonlyIndex<K, V> implements ReadonlyMap<K, V> {
+  readonly #map: Map<K, V>;
+
+  constructor(entries: Iterable<readonly [K, V]>) {
+    this.#map = new Map(entries);
+    Object.freeze(this);
+  }
+
+  get size(): number {
+    return this.#map.size;
+  }
+  get(key: K): V | undefined {
+    return this.#map.get(key);
+  }
+  has(key: K): boolean {
+    return this.#map.has(key);
+  }
+  keys(): MapIterator<K> {
+    return this.#map.keys();
+  }
+  values(): MapIterator<V> {
+    return this.#map.values();
+  }
+  entries(): MapIterator<[K, V]> {
+    return this.#map.entries();
+  }
+  forEach(callback: (value: V, key: K, map: ReadonlyMap<K, V>) => void, thisArg?: unknown): void {
+    this.#map.forEach((value, key) => callback.call(thisArg, value, key, this));
+  }
+  [Symbol.iterator](): MapIterator<[K, V]> {
+    return this.#map.entries();
+  }
+}
+Object.freeze(ReadonlyIndex.prototype);
 
 export type CatalogChange = { op: "install"; pack: unknown } | { op: "remove"; packId: string };
 
@@ -123,6 +164,7 @@ export function applyCatalogChanges(
 
   const draft = new Map(current.packs);
   const touched = new Set<string>();
+  const installedAt = new Map<string, string>();
   const issues: CatalogIssue[] = [];
   changes.forEach((change, k) => {
     const at = `changes[${k}]`;
@@ -142,23 +184,33 @@ export function applyCatalogChanges(
     const pack = result.pack;
     const engineIssue = checkEngine(pack, env, `${at}.pack.minEngineVersion`);
     if (engineIssue) return void issues.push(engineIssue);
-    const installed = draft.get(pack.id);
-    if (installed && deepEqual(installed, pack)) return;
-    if (installed && pack.revision <= installed.revision) {
-      issues.push({
-        code: "invalid-revision",
-        packId: pack.id,
-        path: `${at}.pack.revision`,
-        message:
-          pack.revision < installed.revision
-            ? `${pack.id} revision ${pack.revision} is older than installed revision ${installed.revision}`
-            : `${pack.id} changed without raising its revision from ${installed.revision}`,
-      });
-      return;
-    }
     draft.set(pack.id, pack);
     touched.add(pack.id);
+    installedAt.set(pack.id, `${at}.pack.revision`);
   });
+  if (issues.length) return fail(issues);
+
+  // Judge each pack by where the batch leaves it, however the batch spells it:
+  // a removal and reinstall is an update like any other.
+  for (const id of touched) {
+    const committed = current.packs.get(id);
+    const next = draft.get(id);
+    if (!committed || !next) continue;
+    if (deepEqual(committed, next)) {
+      draft.set(id, committed);
+      touched.delete(id);
+    } else if (next.revision <= committed.revision) {
+      issues.push({
+        code: "invalid-revision",
+        packId: id,
+        path: installedAt.get(id)!,
+        message:
+          next.revision < committed.revision
+            ? `${id} revision ${next.revision} is older than installed revision ${committed.revision}`
+            : `${id} changed without raising its revision from ${committed.revision}`,
+      });
+    }
+  }
   if (issues.length) return fail(issues);
 
   const packs = [...draft.values()].sort((a, b) => compare(a.id, b.id));
@@ -199,6 +251,42 @@ export function restoreCatalog(input: unknown, env: CatalogEnvironment): Catalog
     return fail(parsed.error.issues.map((i) => ({ code: "invalid-state", message: i.message, path: i.path.join(".") })));
   }
   const issues: CatalogIssue[] = [];
+  // Ledger records are the only memory of removed contracts, so check each
+  // one's identity against its own descriptor and against the others first.
+  const ledgerIds = new Set<string>();
+  const ledgerAliases = new Map<string, string>();
+  parsed.data.ledger.forEach((record, i) => {
+    const path = `ledger[${i}]`;
+    const { descriptor } = record;
+    if (
+      record.contractId !== descriptor.id ||
+      record.alias !== descriptor.alias ||
+      record.packId !== parseContractId(descriptor.id)?.packId
+    ) {
+      issues.push({
+        code: "invalid-state",
+        contractId: record.contractId,
+        path,
+        message: `Ledger record ${record.contractId} (${record.alias}, pack ${record.packId}) disagrees with its descriptor ${descriptor.id} (${descriptor.alias})`,
+      });
+    }
+    if (ledgerIds.has(record.contractId)) {
+      issues.push({ code: "invalid-state", contractId: record.contractId, path, message: `Ledger lists ${record.contractId} twice` });
+    }
+    ledgerIds.add(record.contractId);
+    const owner = ledgerAliases.get(record.alias);
+    if (owner !== undefined && owner !== record.contractId) {
+      issues.push({
+        code: "invalid-state",
+        contractId: record.contractId,
+        path,
+        message: `Ledger gives alias ${record.alias} to both ${owner} and ${record.contractId}`,
+      });
+    }
+    ledgerAliases.set(record.alias, record.contractId);
+  });
+  if (issues.length) return fail(issues);
+
   const packs: Pack[] = [];
   parsed.data.packs.forEach((raw, i) => {
     const result = validatePack(raw);
@@ -335,7 +423,10 @@ function validateCatalog(
     });
   }
 
-  issues.push(...findCycles(contracts));
+  const cycles = findCycles(contracts);
+  issues.push(...cycles);
+  // Expansion follows dependencies, so it is only defined without loops.
+  if (!cycles.length) issues.push(...checkExpandedRecipes(contracts));
 
   const lookup = (id: string) => contracts.get(id)?.descriptor;
   for (const [id, { descriptor, packId, path }] of contracts) {
@@ -385,6 +476,95 @@ function findCycles(contracts: ReadonlyMap<string, Located>): CatalogIssue[] {
   };
 
   for (const id of contracts.keys()) if (!state.has(id)) visit(id);
+  return issues;
+}
+
+/**
+ * What a recipe becomes once every recipe it uses is expanded, with its own
+ * slot inputs left empty.
+ */
+interface Expansion {
+  nodes: number;
+  depth: number;
+  /** Own slot input → how many times its content is placed. */
+  placements: Map<string, number>;
+  /** Own slot input → depth of the deepest node its content is placed under. */
+  placementDepth: Map<string, number>;
+}
+
+function addPlacement(into: Expansion, input: string, times: number, depth: number): void {
+  if (times === 0) return;
+  into.placements.set(input, (into.placements.get(input) ?? 0) + times);
+  into.placementDepth.set(input, Math.max(into.placementDepth.get(input) ?? 0, depth));
+}
+
+/**
+ * Bounds each recipe by its full expansion: nested recipes are expanded where
+ * they are used, a repeated reference counts each time, and content passed to
+ * a slot counts once for every place the slot's recipe puts it. A recipe's own
+ * slot input counts as one node per placement, standing in for what a caller
+ * will pass.
+ */
+function checkExpandedRecipes(contracts: ReadonlyMap<string, Located>): CatalogIssue[] {
+  const summaries = new Map<string, Expansion>();
+
+  const summarize = (descriptor: Descriptor): Expansion | null => {
+    if (descriptor.implementation.kind !== "recipe") return null;
+    const known = summaries.get(descriptor.id);
+    if (known) return known;
+    const slotInputs = new Set(descriptor.props.filter((p) => p.type.type === "slot").map((p) => p.name));
+    const summary = expand(descriptor.implementation.template, slotInputs);
+    summaries.set(descriptor.id, summary);
+    return summary;
+  };
+
+  const expand = (node: RecipeNode, slotInputs: ReadonlySet<string>): Expansion => {
+    const target = contracts.get(node.use)?.descriptor;
+    const inner = target ? summarize(target) : null;
+    const out: Expansion = {
+      nodes: inner?.nodes ?? 1,
+      depth: inner?.depth ?? 1,
+      placements: new Map(),
+      placementDepth: new Map(),
+    };
+    for (const [name, value] of Object.entries(node.props)) {
+      // Where content passed here lands, relative to this node, and how often.
+      const times = inner ? (inner.placements.get(name) ?? 0) : 1;
+      const at = inner ? (inner.placementDepth.get(name) ?? 0) : 1;
+      if (times === 0) continue;
+      if ("nodes" in value) {
+        for (const child of value.nodes) {
+          const e = expand(child, slotInputs);
+          out.nodes += times * e.nodes;
+          out.depth = Math.max(out.depth, at + e.depth);
+          for (const [input, count] of e.placements) addPlacement(out, input, times * count, at + e.placementDepth.get(input)!);
+        }
+      } else if ("input" in value && slotInputs.has(value.input)) {
+        addPlacement(out, value.input, times, at);
+      }
+    }
+    return out;
+  };
+
+  const issues: CatalogIssue[] = [];
+  for (const [id, { descriptor, packId, path }] of contracts) {
+    const summary = summarize(descriptor);
+    if (!summary) continue;
+    let nodes = summary.nodes;
+    let depth = summary.depth;
+    for (const [input, times] of summary.placements) {
+      nodes += times;
+      depth = Math.max(depth, summary.placementDepth.get(input)! + 1);
+    }
+    const add = (message: string) =>
+      issues.push({ code: "invalid-recipe", packId, contractId: id, path: `${path}.implementation.template`, message });
+    if (nodes > GENUI_LIMITS.maxRecipeNodes) {
+      add(`${id} expands to ${nodes} nodes; the limit is ${GENUI_LIMITS.maxRecipeNodes}`);
+    }
+    if (depth > GENUI_LIMITS.maxRecipeDepth) {
+      add(`${id} expands to ${depth} levels; the limit is ${GENUI_LIMITS.maxRecipeDepth}`);
+    }
+  }
   return issues;
 }
 
@@ -567,16 +747,17 @@ function buildSnapshot(
 
   const ledgerList = [...ledgerRecords.values()].sort((a, b) => compare(a.contractId, b.contractId));
   const state: CatalogState = deepFreeze({ revision, packs: [...packs], ledger: ledgerList });
-  const ledger = new Map(ledgerList.map((r) => [r.contractId, { ...r, installed: contracts.has(r.contractId) }]));
   for (const entry of contracts.values()) deepFreeze(entry);
 
   return Object.freeze({
     revision,
     state,
-    packs: new Map(state.packs.map((p) => [p.id, p])),
-    contracts,
-    aliases,
-    ledger,
+    packs: new ReadonlyIndex(state.packs.map((p) => [p.id, p] as const)),
+    contracts: new ReadonlyIndex(contracts),
+    aliases: new ReadonlyIndex(aliases),
+    ledger: new ReadonlyIndex(
+      ledgerList.map((r) => [r.contractId, Object.freeze({ ...r, installed: contracts.has(r.contractId) })] as const),
+    ),
   });
 }
 
