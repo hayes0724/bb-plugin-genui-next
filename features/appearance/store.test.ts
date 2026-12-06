@@ -1736,6 +1736,23 @@ describe("checking what a Reset to theme confirmation showed", () => {
     expect(s.checkReview({ ...reviewed, revision: -1 })).toMatchObject({ ok: false, code: "invalid" });
   });
 
+  it("A→B→A with B never published: the head is as reviewed, so it holds, and the reset clears exactly the reviewed edits", () => {
+    const { s, reviewed } = applied();
+    edit(s, { [X]: true });
+    const shown = { ...reviewed, revision: s.read().revision };
+    s.claim("theme:b");
+    s.claim("theme:a");
+    expect(s.read()).toMatchObject({ claim: "theme:a", switchPending: true, activationRev: reviewed.activationRev });
+    expect(s.checkReview(shown)).toEqual({ ok: true });
+    const claim = s.claim("theme:a");
+    s.publishPreset({ ...claim, activation: { identity: "theme:a", digest: D1 }, preset: { "background.glass": 0.4 }, reapply: true, keepEditsAfter: shown.revision });
+    const after = s.read();
+    expect(after.layers.edits).toEqual({});
+    expect(after.layers.base[X]).toBe(true);
+    expect(after.values["background.glass"]).toBe(0.4);
+    expect(after.switchPending).toBe(false);
+  });
+
   it("a reset against the reviewed revision keeps edits made after it, even ones before its claim", () => {
     const { s, reviewed } = applied();
     edit(s, { "background.opacity": 0.5 });

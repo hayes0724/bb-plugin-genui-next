@@ -1005,6 +1005,32 @@ describe("theme sync: requests and status", () => {
     expect(w.head().layers.edits).toEqual({ "background.opacity": 0.5 });
   });
 
+  it("two reviewed resets merged into one follow-up keep edits after the earlier reviewed revision", async () => {
+    const w = await appliedA();
+    w.edit({ "background.glass": 0.2 });
+    const held = w.bb.hold();
+    const first = w.sync.request("reapply");
+    await settle();
+    // While the first runs: one person reviews, an edit lands, another person reviews after it.
+    const earlier = w.head().revision;
+    w.edit({ "background.opacity": 0.5 });
+    const later = w.head().revision;
+    expect(later).toBeGreaterThan(earlier);
+    const joined = [
+      w.sync.request("reapply", 30_000, { keepEditsAfter: later }),
+      w.sync.request("reapply", 30_000, { keepEditsAfter: earlier }),
+    ];
+    await settle();
+    w.bb.gate = null;
+    held.release();
+    expect(await first).toMatchObject({ kind: "ran", outcome: { kind: "published" } });
+    // The first run kept the opacity edit (made after its claim); the follow-up claims after it,
+    // so only the earlier reviewed revision keeps it.
+    expect(w.head().layers.edits).toEqual({ "background.opacity": 0.5 });
+    for (const reply of joined) expect(await reply).toMatchObject({ kind: "ran", outcome: { kind: "published" } });
+    expect(w.head().layers.edits).toEqual({ "background.opacity": 0.5 });
+  });
+
   it("a request merged into the follow-up of a run answers skipped at once when the follow-up wake throws", async () => {
     const w = await appliedA();
     const held = w.bb.hold();
