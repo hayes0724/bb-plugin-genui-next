@@ -107,6 +107,162 @@
                       "default": true
                     }
                   }
+                },
+                "genui": {
+                  "type": "object",
+                  "title": "Generative UI",
+                  "additionalProperties": false,
+                  "properties": {
+                    "libraries": {
+                      "title": "Libraries",
+                      "description": "The complete list of component libraries (pack IDs) to turn on. A present list replaces the whole list below it; [] turns every library off. A person's own list outranks a theme's.",
+                      "type": "array",
+                      "maxItems": 256,
+                      "uniqueItems": true,
+                      "items": {
+                        "type": "string",
+                        "maxLength": 96,
+                        "pattern": "^[a-z][a-z0-9-]*(?:\\.[a-z][a-z0-9-]*)*$"
+                      },
+                      "default": []
+                    },
+                    "style": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "density": {
+                          "title": "Density",
+                          "type": "string",
+                          "enum": [
+                            "compact",
+                            "comfortable",
+                            "roomy"
+                          ],
+                          "default": "comfortable"
+                        },
+                        "radius": {
+                          "title": "Corner radius",
+                          "type": "string",
+                          "enum": [
+                            "inherit",
+                            "small",
+                            "medium"
+                          ],
+                          "default": "inherit"
+                        },
+                        "surface": {
+                          "title": "Surface",
+                          "type": "string",
+                          "enum": [
+                            "flat",
+                            "raised"
+                          ],
+                          "default": "flat"
+                        },
+                        "border": {
+                          "title": "Borders",
+                          "type": "string",
+                          "enum": [
+                            "none",
+                            "subtle",
+                            "strong"
+                          ],
+                          "default": "subtle"
+                        },
+                        "accent": {
+                          "title": "Accent",
+                          "type": "string",
+                          "enum": [
+                            "neutral",
+                            "primary"
+                          ],
+                          "default": "primary"
+                        }
+                      }
+                    },
+                    "components": {
+                      "title": "Components",
+                      "description": "Components to turn on or off, by contract ID (`<pack>/<name>@<major>`); an omitted one follows its library's default. A person's own choice outranks a theme's.",
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "maxLength": 96,
+                        "pattern": "^([a-z][a-z0-9-]*(?:\\.[a-z][a-z0-9-]*)*)\\/([a-z][a-z0-9-]*)@([1-9][0-9]{0,3})$"
+                      },
+                      "additionalProperties": {
+                        "type": "boolean"
+                      }
+                    },
+                    "bindings": {
+                      "title": "Implementations",
+                      "description": "The implementation that renders each component, by contract ID; an omitted one uses the canonical implementation. A person's own choice outranks a theme's.",
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "maxLength": 96,
+                        "pattern": "^([a-z][a-z0-9-]*(?:\\.[a-z][a-z0-9-]*)*)\\/([a-z][a-z0-9-]*)@([1-9][0-9]{0,3})$"
+                      },
+                      "additionalProperties": {
+                        "type": "string",
+                        "maxLength": 96,
+                        "pattern": "^[a-z][a-z0-9-]*(?:\\.[a-z0-9-]+)*$"
+                      }
+                    },
+                    "componentStyle": {
+                      "title": "Per-component style",
+                      "description": "Style settings for one component, by contract ID, over the shared genui.style settings. A component uses only the settings it supports.",
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "maxLength": 96,
+                        "pattern": "^([a-z][a-z0-9-]*(?:\\.[a-z][a-z0-9-]*)*)\\/([a-z][a-z0-9-]*)@([1-9][0-9]{0,3})$"
+                      },
+                      "additionalProperties": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "density": {
+                            "type": "string",
+                            "enum": [
+                              "compact",
+                              "comfortable",
+                              "roomy"
+                            ]
+                          },
+                          "radius": {
+                            "type": "string",
+                            "enum": [
+                              "inherit",
+                              "small",
+                              "medium"
+                            ]
+                          },
+                          "surface": {
+                            "type": "string",
+                            "enum": [
+                              "flat",
+                              "raised"
+                            ]
+                          },
+                          "border": {
+                            "type": "string",
+                            "enum": [
+                              "none",
+                              "subtle",
+                              "strong"
+                            ]
+                          },
+                          "accent": {
+                            "type": "string",
+                            "enum": [
+                              "neutral",
+                              "primary"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
                 }
               }
             },

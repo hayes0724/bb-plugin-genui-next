@@ -351,6 +351,420 @@
     }
   },
   {
+    "path": "genui.libraries",
+    "value": [
+      "core",
+      "core"
+    ],
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "genui": {
+          "libraries": [
+            "core",
+            "core"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "path": "genui.libraries",
+    "value": [
+      "Not A Pack"
+    ],
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "genui": {
+          "libraries": [
+            "Not A Pack"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "path": "genui.libraries",
+    "value": "core",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "genui": {
+          "libraries": "core"
+        }
+      }
+    }
+  },
+  {
+    "path": "genui.libraries",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "genui": {
+          "libraries": null
+        }
+      }
+    }
+  },
+  {
+    "path": "genui.style.density",
+    "value": "not-a-choice",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "genui": {
+          "style": {
+            "density": "not-a-choice"
+          }
+        }
+      }
+    }
+  },
+  {
+    "path": "genui.style.density",
+    "value": 0,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "genui": {
+          "style": {
+            "density": 0
+          }
+        }
+      }
+    }
+  },
+  {
+    "path": "genui.style.density",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "genui": {
+          "style": {
+            "density": null
+          }
+        }
+      }
+    }
+  },
+  {
+    "path": "genui.style.radius",
+    "value": "not-a-choice",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "genui": {
+          "style": {
+            "radius": "not-a-choice"
+          }
+        }
+      }
+    }
+  },
+  {
+    "path": "genui.style.radius",
+    "value": 0,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "genui": {
+          "style": {
+            "radius": 0
+          }
+        }
+      }
+    }
+  },
+  {
+    "path": "genui.style.radius",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "genui": {
+          "style": {
+            "radius": null
+          }
+        }
+      }
+    }
+  },
+  {
+    "path": "genui.style.surface",
+    "value": "not-a-choice",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "genui": {
+          "style": {
+            "surface": "not-a-choice"
+          }
+        }
+      }
+    }
+  },
+  {
+    "path": "genui.style.surface",
+    "value": 0,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "genui": {
+          "style": {
+            "surface": 0
+          }
+        }
+      }
+    }
+  },
+  {
+    "path": "genui.style.surface",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "genui": {
+          "style": {
+            "surface": null
+          }
+        }
+      }
+    }
+  },
+  {
+    "path": "genui.style.border",
+    "value": "not-a-choice",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "genui": {
+          "style": {
+            "border": "not-a-choice"
+          }
+        }
+      }
+    }
+  },
+  {
+    "path": "genui.style.border",
+    "value": 0,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "genui": {
+          "style": {
+            "border": 0
+          }
+        }
+      }
+    }
+  },
+  {
+    "path": "genui.style.border",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "genui": {
+          "style": {
+            "border": null
+          }
+        }
+      }
+    }
+  },
+  {
+    "path": "genui.style.accent",
+    "value": "not-a-choice",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "genui": {
+          "style": {
+            "accent": "not-a-choice"
+          }
+        }
+      }
+    }
+  },
+  {
+    "path": "genui.style.accent",
+    "value": 0,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "genui": {
+          "style": {
+            "accent": 0
+          }
+        }
+      }
+    }
+  },
+  {
+    "path": "genui.style.accent",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "genui": {
+          "style": {
+            "accent": null
+          }
+        }
+      }
+    }
+  },
+  {
+    "path": "genui.components.Not An Id",
+    "value": {
+      "Not An Id": true
+    },
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "genui": {
+          "components": {
+            "Not An Id": true
+          }
+        }
+      }
+    }
+  },
+  {
+    "path": "genui.components.core/card@1",
+    "value": {
+      "core/card@1": "yes"
+    },
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "genui": {
+          "components": {
+            "core/card@1": "yes"
+          }
+        }
+      }
+    }
+  },
+  {
+    "path": "genui.bindings.core/table@1",
+    "value": {
+      "core/table@1": "Not A Key"
+    },
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "genui": {
+          "bindings": {
+            "core/table@1": "Not A Key"
+          }
+        }
+      }
+    }
+  },
+  {
+    "path": "genui.bindings.core/table",
+    "value": {
+      "core/table": "core.table"
+    },
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "genui": {
+          "bindings": {
+            "core/table": "core.table"
+          }
+        }
+      }
+    }
+  },
+  {
+    "path": "genui.componentStyle.core/card@1",
+    "value": {
+      "core/card@1": {
+        "surface": "glossy"
+      }
+    },
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "genui": {
+          "componentStyle": {
+            "core/card@1": {
+              "surface": "glossy"
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "path": "genui.componentStyle.core/card@1",
+    "value": {
+      "core/card@1": {
+        "gap": "wide"
+      }
+    },
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "genui": {
+          "componentStyle": {
+            "core/card@1": {
+              "gap": "wide"
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "path": "genui.componentStyle.core/card@1",
+    "value": {
+      "core/card@1": "raised"
+    },
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "genui": {
+          "componentStyle": {
+            "core/card@1": "raised"
+          }
+        }
+      }
+    }
+  },
+  {
     "path": "clip",
     "value": {
       "name": "No source"

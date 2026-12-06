@@ -5,8 +5,7 @@
 // Server only (slot checks query SQLite).
 import { z } from "zod";
 import { MEDIA_ID_PATTERN } from "../background/model";
-import { genuiFamilies, genuiPaths } from "../genui/paths";
-import { settingsGroups } from "../settings";
+import { presetSections, settingsGroups } from "../settings";
 import type { PathFamily, PathSpec } from "./store";
 
 const leafPaths: PathSpec[] = settingsGroups.flatMap((group) =>
@@ -23,7 +22,11 @@ const backgroundMedia: PathSpec = {
   },
 };
 
-export const appearancePaths: readonly PathSpec[] = [...leafPaths, backgroundMedia, ...genuiPaths];
+export const appearancePaths: readonly PathSpec[] = [
+  ...leafPaths,
+  backgroundMedia,
+  ...presetSections.flatMap((section) => section.paths),
+];
 
-/** One path per ID under a prefix: generative UI's component choices, bindings and per-component style. */
-export const appearanceFamilies: readonly PathFamily[] = genuiFamilies;
+/** One path per ID under a prefix, from the preset sections: generative UI's component choices, bindings and per-component style. */
+export const appearanceFamilies: readonly PathFamily[] = presetSections.flatMap((section) => section.families);

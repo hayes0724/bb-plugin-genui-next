@@ -1,7 +1,9 @@
-// The one lookup from an appearance path to its rules: `specFor`. Every entry
-// point that reads, writes, validates or publishes a path goes through it, so
-// a fixed path and a family path (one setting per ID, such as
-// `genui.components.<id>`) are handled alike everywhere.
+// The one lookup from an appearance path to its rules: `specFor`, and to its
+// place in a preset's settings tree: `treeSegments`. Every entry point that
+// reads, writes, validates or publishes a path goes through them, so a fixed
+// path and a family path (one setting per ID, such as `genui.components.<id>`)
+// are handled alike everywhere: the store, the preset contract and the preset
+// reader.
 //
 // Shared by the server and the app bundle: type-only imports.
 import type Database from "better-sqlite3";
@@ -50,6 +52,12 @@ export interface PathFamily {
   value: (key: string) => z.ZodType;
   /** Defaults to `themed`. */
   kind?: PathKind;
+  /**
+   * How many levels the key spans in a preset's settings tree. 1 (the
+   * default) keeps the whole key as one level, dots included; 2 splits it at
+   * its last dot, as `<contract id>.<style leaf>` nests a leaf under its ID.
+   */
+  depth?: 1 | 2;
 }
 
 /** What `specFor` returns: the rules for one concrete path. */
@@ -65,11 +73,26 @@ export interface ResolvedPath {
   family?: { prefix: string; key: string };
 }
 
+/** A family key as tree levels: whole, or split at its last dot. Null when it has no dot to split at. */
+export function keySegments(key: string, depth: 1 | 2 = 1): string[] | null {
+  if (depth === 1) return [key];
+  const dot = key.lastIndexOf(".");
+  return dot <= 0 || dot === key.length - 1 ? null : [key.slice(0, dot), key.slice(dot + 1)];
+}
+
 export interface PathLookup {
   /** The rules for `path`, or undefined when no fixed path or family accepts it. */
   specFor(path: string): ResolvedPath | undefined;
+  /**
+   * Where `path` sits in a preset's settings tree. A fixed path splits at
+   * every dot; a family path is its prefix's segments then its key, kept
+   * whole (or split once at its last dot, for a depth 2 family). Undefined
+   * for a path `specFor` does not know.
+   */
+  treeSegments(path: string): string[] | undefined;
   /** The fixed paths, in registry order. */
   readonly fixed: readonly ResolvedPath[];
+  readonly families: readonly PathFamily[];
 }
 
 export function createPathLookup(paths: readonly PathSpec[], families: readonly PathFamily[] = []): PathLookup {
@@ -94,22 +117,27 @@ export function createPathLookup(paths: readonly PathSpec[], families: readonly 
       throw new Error(`Family prefix ${family.prefix} overlaps ${name}.`);
     }
   }
-  return {
-    fixed,
-    specFor(path) {
-      const known = byPath.get(path);
-      if (known !== undefined) return known;
-      const family = families.find((candidate) => path.startsWith(candidate.prefix));
-      if (family === undefined) return undefined;
-      const key = path.slice(family.prefix.length);
-      if (!family.key.safeParse(key).success) return undefined;
-      return {
-        path,
-        schema: family.value(key),
-        kind: family.kind ?? "themed",
-        hasDefault: false,
-        family: { prefix: family.prefix, key },
-      };
-    },
+  const specFor = (path: string): ResolvedPath | undefined => {
+    const known = byPath.get(path);
+    if (known !== undefined) return known;
+    const family = families.find((candidate) => path.startsWith(candidate.prefix));
+    if (family === undefined) return undefined;
+    const key = path.slice(family.prefix.length);
+    if (!family.key.safeParse(key).success || keySegments(key, family.depth) === null) return undefined;
+    return {
+      path,
+      schema: family.value(key),
+      kind: family.kind ?? "themed",
+      hasDefault: false,
+      family: { prefix: family.prefix, key },
+    };
   };
+  const treeSegments = (path: string): string[] | undefined => {
+    const spec = specFor(path);
+    if (spec === undefined) return undefined;
+    if (spec.family === undefined) return path.split(".");
+    const family = families.find((candidate) => candidate.prefix === spec.family!.prefix)!;
+    return [...family.prefix.slice(0, -1).split("."), ...keySegments(spec.family.key, family.depth)!];
+  };
+  return { fixed, families, specFor, treeSegments };
 }

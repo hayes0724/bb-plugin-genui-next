@@ -31,7 +31,7 @@ export function answerPresetGet(
   }
   const data = installed[themeId];
   if (data === null) return { ...base, status: "none" };
-  const result = presetValidator(contract.groups, contract.assets).safeParse(data);
+  const result = presetValidator(contract.groups, contract.assets, contract.sections).safeParse(data);
   if (!result.success) {
     const issue = result.error.issues[0]!;
     const path = issuePath(issue);

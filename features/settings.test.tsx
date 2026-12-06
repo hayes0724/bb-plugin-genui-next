@@ -34,7 +34,7 @@ import {
   writeLeafInEditor,
 } from "./contract/round-trip";
 import { describeReading, neutralize, readSurface, type SurfaceReading } from "./contract/surface";
-import { presetAssets, settingsGroups } from "./settings";
+import { presetAssets, presetSections, settingsGroups } from "./settings";
 import { settingsFixtures } from "./settings.fixtures";
 import { serverFeatures } from "./server";
 import { backgroundSettings } from "./background/model";
@@ -68,7 +68,7 @@ function committedContract(): Record<string, string> {
 }
 
 const samples = samplesByPath(settingsFixtures);
-const generated = () => contractFiles(settingsGroups, samples, presetAssets);
+const generated = () => contractFiles(settingsGroups, samples, presetAssets, presetSections);
 
 describe("the settings registry", () => {
   it("has exactly one round-trip fixture per registered group", () => {
@@ -143,7 +143,7 @@ describe("the vendored contract under contract/", () => {
       },
     });
     const groups = settingsGroups.map((group) => (group === backgroundSettings ? changed : group));
-    expect(staleContractFiles(contractFiles(groups, samples, presetAssets), committedContract())).toContain(
+    expect(staleContractFiles(contractFiles(groups, samples, presetAssets, presetSections), committedContract())).toContain(
       "contract/preset.schema.json",
     );
   });
@@ -152,7 +152,7 @@ describe("the vendored contract under contract/", () => {
     const files = committedContract();
     const fromJson = z.fromJSONSchema(JSON.parse(files["contract/preset.schema.json"]!));
     const envelopeFromJson = z.fromJSONSchema(JSON.parse(files["contract/preset-envelope.schema.json"]!));
-    const validator = presetValidator(settingsGroups, presetAssets);
+    const validator = presetValidator(settingsGroups, presetAssets, presetSections);
     const roundTrip = JSON.parse(files["contract/fixtures/round-trip.json"]!);
     expect(fromJson.safeParse(roundTrip).success).toBe(true);
     expect(validator.safeParse(roundTrip).success).toBe(true);

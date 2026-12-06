@@ -48,7 +48,7 @@ export function assetIdentity(bytes: Uint8Array): string {
 
 /** The preset's canonical digest. Throws when the preset is not valid or an asset identity is missing or extra. */
 export function presetDigest(contract: PresetContract, input: DigestInput): string {
-  const preset = presetValidator(contract.groups, contract.assets).parse(input.preset);
+  const preset = presetValidator(contract.groups, contract.assets, contract.sections).parse(input.preset);
   const named = contract.assets.flatMap((asset) =>
     Object.hasOwn(preset, asset.key) ? asset.references(preset[asset.key]).map((reference) => reference.id) : [],
   );

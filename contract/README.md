@@ -14,6 +14,14 @@ hand-written file.
 | `fixtures/round-trip.json` | A valid preset that sets every leaf to a non-default value and every asset declaration to an example. |
 | `fixtures/invalid.json` | One preset per value each leaf or asset declaration must refuse, with its path. |
 
+`settings.genui` holds generative UI: `libraries` (the complete list of
+component libraries to turn on), `components` and `bindings` (records keyed
+by the whole contract ID, such as `acme.reports/table@1`), the five `style`
+settings and `componentStyle` (per contract ID, an object of style settings).
+Libraries, components and bindings are suggestions: a person's own choice
+outranks them, and an ID that is not installed waits for a pack that brings
+it.
+
 A theme package vendors these files and checks its preset against
 `preset.schema.json` in its own CI. A validator built from the vendored schema
 must accept `fixtures/round-trip.json` and refuse every preset in

@@ -10,6 +10,32 @@
       "glass": 0.5,
       "fit": "contain",
       "pauseOnBlur": false
+    },
+    "genui": {
+      "libraries": [
+        "core",
+        "acme.reports"
+      ],
+      "style": {
+        "density": "compact",
+        "radius": "small",
+        "surface": "raised",
+        "border": "none",
+        "accent": "neutral"
+      },
+      "bindings": {
+        "core/table@1": "acme.reports.table"
+      },
+      "componentStyle": {
+        "acme.reports/test-summary@1": {
+          "density": "compact",
+          "surface": "raised"
+        }
+      },
+      "components": {
+        "acme.reports/test-summary@1": true,
+        "core/card@1": false
+      }
     }
   },
   "clip": {
