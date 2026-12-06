@@ -204,3 +204,38 @@ code that parses (the checker, for one) uses `createStreamingParser` too,
 and never sets that variable.** `telemetry.test.ts` checks both in Node. Its
 positive control, through `createParser`, proves the stubbed `fetch` would
 see a capture.
+
+## The fence scanner
+
+`fence-scan.ts` is the only way fence source reaches lang-core. lang-core
+preprocesses what it is given (it keeps only code-fence blocks, strips
+comments, accepts both quote styles and clamps bracket depth). It also
+expands a reference chain that ends in an undefined name once per path, so
+20 levels take seconds. So the scanner accepts a small grammar (written out
+at the top of the file), counts what it recognized, and writes it out again
+as normalized text: one `name = value` per line, strings as JSON with the
+characters lang-core looks for escaped. Only that text is parsed and
+rendered; anything outside the grammar refuses the fence, with a line and
+column.
+
+- **Accepted and dropped:** `\r\n` line ends, indentation, blank lines, and
+  `//` or `#` comments outside strings. None of them reach the text.
+- **Refused:** anything else outside the grammar, including backticks (so
+  any nested code fence), `$`, `@`, `?`, `.`, `/* */` and a lone `\r`. Also
+  refused: a closing bracket without its opener, a line break inside a
+  string, a name defined twice, `true`/`false`/`null` as a statement name,
+  `Query`/`Mutation`/`Run`/`Set`/`Reset`, and a reference cycle.
+- **Limits** (`FENCE_LIMITS`), on every statement with each reference
+  occurrence expanded and an undefined name counted as one leaf:
+  - 32 KiB of source;
+  - 400 components, nested 24 deep;
+  - 4000 values, nested 64 deep.
+- **Streaming:** an incomplete last statement is held back (`pending`), and
+  so is a last value that may still grow (`a = 12`). Completeness never
+  depends on a trailing newline. Once the fence is complete, an incomplete
+  statement refuses it.
+
+`fence-scan.test.ts` holds the table. `fence-scan.property.test.ts` runs
+2,000 seeded generated inputs. For each one it checks that lang-core's own
+`split(tokenize(text))` gives exactly the scanner's statements, and that
+lang-core's parse stays within the scanner's counts.
