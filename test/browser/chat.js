@@ -164,7 +164,7 @@ if (typeof TIMING === "undefined" || !TIMING) {
     };
     const panel = document.querySelector('[id="thread-detail-timeline-panel"]');
     const markers = {};
-    for (const name of ["code", "banners", "prompt", "approval", "user", "pending", "pending-below", "nested", "bundle", "unread-work", "streaming", "stop", "log"]) {
+    for (const name of ["code", "banners", "prompt", "approval", "user", "actions", "selection", "pending", "pending-below", "nested", "bundle", "unread-work", "streaming", "stop", "log"]) {
       markers[name] = count(`[data-gnx-chat-${name}]`);
     }
     const codeOutsideMessages = [...document.querySelectorAll("[data-gnx-chat-code]")].filter((element) => element.closest("[data-message-column]") === null).length;
@@ -197,6 +197,8 @@ if (typeof TIMING === "undefined" || !TIMING) {
         'section[data-testid="user-question-banner"]': count('section[data-testid="user-question-banner"]'),
         'section[data-testid="plan-review-banner"]': count('section[data-testid="plan-review-banner"]'),
         "[data-message-column] > .ml-auto > .items-end > .rounded-xl": count("[data-message-column] > .ml-auto > .items-end > .rounded-xl"),
+        '[data-message-column] button[aria-label="Message actions"]': count('[data-message-column] button[aria-label="Message actions"]'),
+        '[role="group"][aria-label="Selection actions"]': count('[role="group"][aria-label="Selection actions"]'),
       },
       teardown: {
         chatAttributes: [document.documentElement, ...document.querySelectorAll("*")].filter((element) =>
