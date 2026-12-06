@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "Generated from the GenUI Next settings registry by `npm run contract`. Do not edit.",
+  "title": "GenUI Next preset",
+  "description": "A theme's requested GenUI Next settings. Every leaf is optional; an omitted leaf inherits.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "themeId"
+  ],
+  "properties": {
+    "version": {
+      "const": 2
+    },
+    "themeId": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The theme's local id in its package manifest."
+    },
+    "settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "background": {
+          "type": "object",
+          "title": "Background",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "title": "Show the background",
+              "default": true
+            },
+            "scope": {
+              "type": "string",
+              "enum": [
+                "all",
+                "new-thread"
+              ],
+              "title": "Where it shows",
+              "default": "all"
+            },
+            "halfOnNewThread": {
+              "type": "boolean",
+              "title": "Half wallpaper on New thread",
+              "description": "Fade the background out at the middle of the New thread screen.",
+              "default": false
+            },
+            "opacity": {
+              "type": "number",
+              "minimum": 0.1,
+              "maximum": 1,
+              "title": "Opacity",
+              "default": 1
+            },
+            "glass": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1,
+              "title": "Glass",
+              "description": "0 keeps the reading column opaque. Higher lets the background show through, blurred.",
+              "default": 0
+            },
+            "fit": {
+              "type": "string",
+              "enum": [
+                "cover",
+                "contain"
+              ],
+              "title": "Fit",
+              "default": "cover"
+            },
+            "pauseOnBlur": {
+              "type": "boolean",
+              "title": "Pause when BB is not focused",
+              "description": "Videos always pause while BB is hidden.",
+              "default": true
+            }
+          }
+        }
+      }
+    }
+  }
+}

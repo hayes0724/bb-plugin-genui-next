@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "test": "vitest run",
-    "build": "tsc --noEmit && bb plugin build ."
+    "build": "tsc --noEmit && bb plugin build .",
+    "contract": "GNX_WRITE_CONTRACT=1 vitest run features/settings.test.tsx -t \"vendored contract\""
   },
   "engines": {
     "bb": ">=0.51",

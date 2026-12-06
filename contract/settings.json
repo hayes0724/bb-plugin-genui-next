@@ -1,0 +1,118 @@
+{
+  "version": 2,
+  "leaves": [
+    {
+      "path": "background.enabled",
+      "owner": "background",
+      "key": "enabled",
+      "kind": "boolean",
+      "label": "Show the background",
+      "scope": "app",
+      "surface": "backdrop layer",
+      "editor": "background",
+      "default": true,
+      "cli": "bb genui-next background set enabled <value>"
+    },
+    {
+      "path": "background.scope",
+      "owner": "background",
+      "key": "scope",
+      "kind": "choice",
+      "label": "Where it shows",
+      "scope": "app",
+      "surface": "eligible thread panels",
+      "editor": "background",
+      "default": "all",
+      "choices": [
+        {
+          "value": "all",
+          "label": "All screens"
+        },
+        {
+          "value": "new-thread",
+          "label": "New thread only"
+        }
+      ],
+      "cli": "bb genui-next background set scope <value>"
+    },
+    {
+      "path": "background.halfOnNewThread",
+      "owner": "background",
+      "key": "halfOnNewThread",
+      "kind": "boolean",
+      "label": "Half wallpaper on New thread",
+      "hint": "Fade the background out at the middle of the New thread screen.",
+      "scope": "app",
+      "surface": "half-height fade on New thread",
+      "editor": "background",
+      "default": false,
+      "cli": "bb genui-next background set halfOnNewThread <value>"
+    },
+    {
+      "path": "background.opacity",
+      "owner": "background",
+      "key": "opacity",
+      "kind": "number",
+      "label": "Opacity",
+      "scope": "app",
+      "surface": "media layer",
+      "editor": "background",
+      "default": 1,
+      "min": 0.1,
+      "max": 1,
+      "step": 0.05,
+      "cli": "bb genui-next background set opacity <value>"
+    },
+    {
+      "path": "background.glass",
+      "owner": "background",
+      "key": "glass",
+      "kind": "number",
+      "label": "Glass",
+      "hint": "0 keeps the reading column opaque. Higher lets the background show through, blurred.",
+      "scope": "app",
+      "surface": "reading column and footer surface",
+      "editor": "background",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "step": 0.05,
+      "cli": "bb genui-next background set glass <value>"
+    },
+    {
+      "path": "background.fit",
+      "owner": "background",
+      "key": "fit",
+      "kind": "choice",
+      "label": "Fit",
+      "scope": "app",
+      "surface": "media object fit",
+      "editor": "background",
+      "default": "cover",
+      "choices": [
+        {
+          "value": "cover",
+          "label": "Cover"
+        },
+        {
+          "value": "contain",
+          "label": "Contain"
+        }
+      ],
+      "cli": "bb genui-next background set fit <value>"
+    },
+    {
+      "path": "background.pauseOnBlur",
+      "owner": "background",
+      "key": "pauseOnBlur",
+      "kind": "boolean",
+      "label": "Pause when BB is not focused",
+      "hint": "Videos always pause while BB is hidden.",
+      "scope": "app",
+      "surface": "visible, unfocused video playback",
+      "editor": "background",
+      "default": true,
+      "cli": "bb genui-next background set pauseOnBlur <value>"
+    }
+  ]
+}
