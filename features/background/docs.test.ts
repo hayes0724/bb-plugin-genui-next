@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import plugin from "../../server";
 import { serverFeatures } from "../server";
-import { DEFAULT_SETTINGS, SETTING_KEYS } from "./model";
+import { leafValuesText } from "../contract/descriptor";
+import { backgroundSettings } from "./model";
 
 const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
 const skill = read("skills/genui-next/SKILL.md");
@@ -14,11 +15,13 @@ const FEATURES = serverFeatures.map((register) =>
 );
 
 describe("skills/genui-next/SKILL.md", () => {
-  it("documents every setting with its default", () => {
-    for (const key of SETTING_KEYS) {
-      const row = skill.split("\n").find((line) => line.startsWith(`| \`${key}\``));
-      expect(row, `a settings row for ${key}`).toBeDefined();
-      expect(row, `${key}'s default`).toContain(`\`${String(DEFAULT_SETTINGS[key])}\``);
+  it("documents every setting with its values and default, as the descriptors give them", () => {
+    for (const leaf of backgroundSettings.list) {
+      const row = skill.split("\n").find((line) => line.startsWith(`| \`${leaf.key}\``));
+      expect(row, `a settings row for ${leaf.key}`).toBeDefined();
+      expect(row, `${leaf.key}'s values and default`).toContain(
+        `| \`${leaf.key}\` | ${leafValuesText(leaf)} | \`${String(leaf.default)}\` |`,
+      );
     }
   });
 

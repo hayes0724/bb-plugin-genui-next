@@ -22,6 +22,7 @@ import { SNIFF_BYTES, serveMedia, sniffMedia } from "./media";
 import {
   BACKGROUND_CHANGED_CHANNEL,
   BackgroundError,
+  backgroundSettings,
   DEFAULT_SETTINGS,
   MAX_CHUNK_BYTES,
   MAX_LIBRARY_ENTRIES,
@@ -188,22 +189,11 @@ function describeEntry(entry: MediaInfo): string {
   return `${entry.name} (${entry.id}, ${entry.kind}, ${formatBytes(entry.size)})`;
 }
 
+/** A CLI argument as the value to validate; the leaf descriptor decides how. */
 function parseSettingValue(key: keyof Settings, raw: string): unknown {
-  const reference = DEFAULT_SETTINGS[key];
-  if (typeof reference === "boolean") {
-    const text = raw.trim().toLowerCase();
-    if (["true", "on", "yes", "1"].includes(text)) return true;
-    if (["false", "off", "no", "0"].includes(text)) return false;
-    throw new BackgroundError("invalid", `${key} must be true or false.`);
-  }
-  if (typeof reference === "number") {
-    const value = Number(raw);
-    if (raw.trim() === "" || !Number.isFinite(value)) {
-      throw new BackgroundError("invalid", `${key} must be a number.`);
-    }
-    return value;
-  }
-  return raw;
+  const parsed = backgroundSettings.parseText(key, raw);
+  if (!parsed.ok) throw new BackgroundError("invalid", parsed.message);
+  return parsed.value;
 }
 
 export function registerBackgroundServer(

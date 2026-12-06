@@ -9,8 +9,10 @@ import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
 import { Input } from "../../components/ui/input";
 import { cn } from "../../lib/utils";
+import type { Leaf, NumberLeafSpec } from "../contract/descriptor";
 import {
   BACKGROUND_CHANGED_CHANNEL,
+  backgroundSettings,
   DEFAULT_SETTINGS,
   MAX_CHUNK_BYTES,
   MAX_LIBRARY_ENTRIES,
@@ -297,6 +299,15 @@ function useSettingsDraft(
 
 // ---- Small controls --------------------------------------------------------
 
+// Labels, hints, choices and slider bounds come from the leaf descriptors in
+// model.ts, so the Theme view and the contract name each control the same way.
+const leaves = backgroundSettings.leaves;
+
+const leafText = (leaf: Leaf): { label: string; hint?: string } =>
+  leaf.hint === undefined ? { label: leaf.label } : { label: leaf.label, hint: leaf.hint };
+
+const leafRange = (leaf: Leaf<NumberLeafSpec>) => ({ min: leaf.min, max: leaf.max, step: leaf.step });
+
 function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-1.5 py-2">
@@ -375,6 +386,7 @@ function SliderField({
   value,
   min,
   max,
+  step,
   onChange,
 }: {
   label: string;
@@ -382,6 +394,7 @@ function SliderField({
   value: number;
   min: number;
   max: number;
+  step: number;
   onChange: (value: number) => void;
 }) {
   return (
@@ -392,7 +405,7 @@ function SliderField({
           aria-label={label}
           min={min}
           max={max}
-          step={0.05}
+          step={step}
           value={value}
           onChange={(event) => onChange(Number(event.target.value))}
           className="h-1.5 w-56 cursor-pointer accent-foreground"
@@ -689,7 +702,7 @@ export function BackgroundEditor() {
     <div className="flex flex-col gap-5">
       <div>
         <CheckField
-          label="Show the background"
+          label={leaves.enabled.label}
           checked={settings.enabled}
           onChange={(checked) => set("enabled", checked)}
         />
@@ -771,52 +784,41 @@ export function BackgroundEditor() {
       </section>
 
       <section aria-label="Controls" className="flex flex-col divide-y divide-border">
-        <Field label="Where it shows">
+        <Field label={leaves.scope.label}>
           <Segmented
-            label="Where it shows"
+            label={leaves.scope.label}
             value={settings.scope}
-            options={[
-              { value: "all", label: "All screens" },
-              { value: "new-thread", label: "New thread only" },
-            ]}
+            options={leaves.scope.choices}
             onChange={(scope) => set("scope", scope)}
           />
         </Field>
         <CheckField
-          label="Half wallpaper on New thread"
-          hint="Fade the background out at the middle of the New thread screen."
+          {...leafText(leaves.halfOnNewThread)}
           checked={settings.halfOnNewThread}
           onChange={(checked) => set("halfOnNewThread", checked)}
         />
         <SliderField
-          label="Opacity"
+          {...leafText(leaves.opacity)}
+          {...leafRange(leaves.opacity)}
           value={settings.opacity}
-          min={0.1}
-          max={1}
           onChange={(value) => set("opacity", value, SLIDER_DEBOUNCE_MS)}
         />
         <SliderField
-          label="Glass"
-          hint="0 keeps the reading column opaque. Higher lets the background show through, blurred."
+          {...leafText(leaves.glass)}
+          {...leafRange(leaves.glass)}
           value={settings.glass}
-          min={0}
-          max={1}
           onChange={(value) => set("glass", value, SLIDER_DEBOUNCE_MS)}
         />
-        <Field label="Fit">
+        <Field label={leaves.fit.label}>
           <Segmented
-            label="Fit"
+            label={leaves.fit.label}
             value={settings.fit}
-            options={[
-              { value: "cover", label: "Cover" },
-              { value: "contain", label: "Contain" },
-            ]}
+            options={leaves.fit.choices}
             onChange={(fit) => set("fit", fit)}
           />
         </Field>
         <CheckField
-          label="Pause when BB is not focused"
-          hint="Videos always pause while BB is hidden."
+          {...leafText(leaves.pauseOnBlur)}
           checked={settings.pauseOnBlur}
           onChange={(checked) => set("pauseOnBlur", checked)}
         />
