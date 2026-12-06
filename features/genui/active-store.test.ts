@@ -3,6 +3,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ActiveSetAnswer } from "./active-answer";
 import { createActiveStore } from "./active-store";
+import { buildFenceLibrary } from "./fence/library";
 
 const signature = { text: "CoreTextV1(value: string)", params: [{ position: 0, name: "value", type: { type: "string", maxLength: 10 }, optional: false }] };
 function answer(seq: number, overrides: Partial<ActiveSetAnswer> = {}): ActiveSetAnswer {
@@ -53,6 +54,15 @@ describe("the active set store", () => {
     store.admit(answer(1));
     store.admit(answer(2, { callable: [{ id: "core/text@1", alias: "CoreTextV1", signature, rendererKey: "core.text-alt" }] }));
     expect(build).toHaveBeenCalledTimes(2);
+  });
+
+  it("rebuilds the library when only an unavailable entry's reason changes, so its stand-in says the new reason", () => {
+    const store = createActiveStore(buildFenceLibrary);
+    const card = { id: "core/card@1", alias: "CoreCardV1", signature: { ...signature, text: "CoreCardV1(value: string)" } };
+    store.admit(answer(1, { unavailable: [{ ...card, reason: "component-off", message: "off" }] }));
+    expect(store.getState().library!.unavailable.get("CoreCardV1")).toBe("CoreCardV1 is turned off.");
+    store.admit(answer(2, { unavailable: [{ ...card, reason: "removed", message: "removed" }] }));
+    expect(store.getState().library!.unavailable.get("CoreCardV1")).toBe("CoreCardV1 is no longer installed.");
   });
 
   it("notifies no one for a snapshot whose keys are all unchanged", () => {

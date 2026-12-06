@@ -96,6 +96,7 @@ describe("the fence scanner refuses", () => {
     ["a statement continued on the next line at depth 0", lines("a =", "1"), { line: 1, column: 4 }, /a line break where a value should be/],
     ["a value after a value", "a = 1 2", { line: 1, column: 7 }, /"2" after the end of the statement/],
     ["a non-ASCII name", "café = 1", { line: 1, column: 4 }, /"é" is outside/],
+    ["a number with a leading zero", "a = 007", { line: 1, column: 5 }, /a number run together with other characters/],
   ])("%s", (_label, code, where, message) => {
     const diagnostic = refused(code);
     expect(diagnostic).toMatchObject(where);
@@ -103,7 +104,11 @@ describe("the fence scanner refuses", () => {
   });
 
   it("values nested 65 deep, as soon as the scanner reaches them", () => {
-    expect(refused(`a = ${"[".repeat(64)}1${"]".repeat(64)}`).message).toMatch(/nested more than 64 deep/);
+    // 64 brackets put the 1 (column 69) at depth 65: the parse-time guard
+    // refuses it there, before the count over the statement would.
+    const diagnostic = refused(`a = ${"[".repeat(64)}1${"]".repeat(64)}`);
+    expect(diagnostic).toMatchObject({ line: 1, column: 69 });
+    expect(diagnostic.message).toMatch(/nested more than 64 deep/);
   });
 
   it("values nested past 64 through a reference", () => {
