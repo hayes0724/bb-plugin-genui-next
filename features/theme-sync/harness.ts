@@ -1,7 +1,7 @@
 // Test-only: a scriptable BB for the theme sync service (theme area, catalog,
 // plugin list, preset.get, events), a fake clock, and a started store on real
 // SQLite. Each test drives it step by step.
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -232,6 +232,50 @@ export function cleanupWorlds(): void {
   cleanups.splice(0).forEach((cleanup) => cleanup());
 }
 
+/** The schema, migrated once per worker; each database starts as a copy of it. */
+let template: string | null = null;
+
+/**
+ * A migrated plugin database in a temp directory of its own; `dispose` (a
+ * cleanup list) removes it. Migrating takes most of a fresh file's time, so
+ * the schema is migrated once and copied.
+ */
+export function migratedFile(dispose: Array<() => void> = cleanups): string {
+  if (template === null) {
+    const dir = mkdtempSync(join(tmpdir(), "theme-sync-template-"));
+    process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
+    const file = join(dir, "plugin.db");
+    const db = new Database(file);
+    // Before any table: auto_vacuum takes effect only on a database created with it.
+    db.pragma("auto_vacuum = INCREMENTAL");
+    db.pragma("synchronous = OFF");
+    for (const statement of MIGRATIONS) db.exec(statement);
+    db.close();
+    template = file;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "theme-sync-"));
+  dispose.push(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "plugin.db");
+  copyFileSync(template, file);
+  return file;
+}
+
+/**
+ * Opens `file` as BB opens a plugin's database (incremental auto_vacuum, WAL,
+ * busy timeout 5000), but without fsync: the rows model process and service
+ * restarts (close and reopen), which fsync does not affect, and under a
+ * full-suite run each fsync waited on the disk long enough to hit the
+ * per-test limit.
+ */
+export function openDatabase(file: string): Database.Database {
+  const db = new Database(file);
+  db.pragma("auto_vacuum = INCREMENTAL");
+  db.pragma("journal_mode = WAL");
+  db.pragma("busy_timeout = 5000");
+  db.pragma("synchronous = OFF");
+  return db;
+}
+
 export function openStore(db: Database.Database, now: () => number): AppearanceStore {
   const store = createAppearanceStore(db, { paths: appearancePaths, families: appearanceFamilies, copy: backgroundCopy, now });
   store.start();
@@ -251,16 +295,8 @@ export interface WorldOptions {
 }
 
 export function world(options: WorldOptions = {}): World {
-  let file = options.file;
-  if (file === undefined) {
-    const dir = mkdtempSync(join(tmpdir(), "theme-sync-"));
-    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-    file = join(dir, "plugin.db");
-    const first = new Database(file);
-    for (const statement of MIGRATIONS) first.exec(statement);
-    first.close();
-  }
-  const db = new Database(file);
+  const file = options.file ?? migratedFile();
+  const db = openDatabase(file);
   cleanups.push(() => db.open && db.close());
   const clock = options.clock ?? new FakeClock();
   const bb = options.bb ?? new FakeBb();

@@ -2,8 +2,10 @@
 // 1–6, 10, 11, 17, 22–24 and 27–42. Each row is its steps written out on a
 // scriptable BB and a fake clock, over a real SQLite store. A numbered test
 // name is the row's number in the design.
+import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Tx } from "../appearance/store";
+import { MIGRATIONS } from "../migrations";
 import type { AssetStep } from "./assets";
 import { A, B, C, cleanupWorlds, FakeBb, FakeClock, noAssets, okAnswer, settle, world, type World } from "./harness";
 import { themeStatus } from "./status";
@@ -25,6 +27,28 @@ async function appliedA(options: Parameters<typeof world>[0] = {}): Promise<Worl
 }
 
 const fetches = (w: World) => w.bb.counts.preset;
+
+describe("the test database", () => {
+  // A row's time goes to the database, not to fsync: under a full-suite run
+  // each fsync waited on the disk long enough to hit the per-test limit. The
+  // rows model process and service restarts (close and reopen), which do not
+  // depend on fsync; only power loss would.
+  it("opens as BB opens a plugin's database (WAL, busy timeout, incremental auto_vacuum), without fsync, on the migrated schema", () => {
+    const w = world();
+    expect(w.db.pragma("journal_mode", { simple: true })).toBe("wal");
+    expect(w.db.pragma("busy_timeout", { simple: true })).toBe(5000);
+    expect(w.db.pragma("synchronous", { simple: true })).toBe(0);
+    // Incremental auto_vacuum (2) as BB sets it; it takes effect only on a database created with it.
+    expect(w.db.pragma("auto_vacuum", { simple: true })).toBe(2);
+    const fresh = new Database(":memory:");
+    for (const statement of MIGRATIONS) fresh.exec(statement);
+    const schema = (db: Database.Database) => db.prepare("select type, name, sql from sqlite_master order by name").all();
+    expect(schema(w.db)).toEqual(schema(fresh));
+    fresh.close();
+    // Each world has a file of its own.
+    expect(world().file).not.toBe(w.file);
+  });
+});
 
 describe("theme sync: observation and steady state", () => {
   it("1: startup with A applied and unchanged: the start signal, one run, a no-op, no further signal", async () => {
