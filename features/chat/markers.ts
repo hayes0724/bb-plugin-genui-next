@@ -8,16 +8,22 @@
 // BB's markup is matched here and nowhere else, so a BB upgrade that
 // renames a hook is a change to one CHAT_MARKERS row.
 //
-// Work rows (commands, reads, tools, a delegated agent's steps) carry
-// structural marks while any part shows: their kind, whether they are nested
-// under a delegated agent, and whether BB shows them running. Parts that style
-// work read these marks; nothing here draws anything.
+// Work rows (commands, reads, tools, a delegated agent's steps) carry marks
+// while a part that reads them shows (WORK_PARTS): their kind, whether they
+// are nested under a delegated agent, and whether BB shows them running.
+// Nothing here draws anything; with no such part showing there are no work
+// marks and no attribute is watched.
 //
 // Hot-path rules: one MutationObserver, and only while a part shows. Its
-// callback only queues: the added elements; the parent of a child change when
-// that parent is a kind marked by its children (a banner stack gaining its
-// first banner or losing its last); and the work row around a child or class
-// change inside it (a command starting or finishing). A message row is never
+// callback only queues, into two sets. The first holds the added elements,
+// and the parent of a child change when that parent is a kind marked by its
+// children (a banner stack gaining its first banner or losing its last); each
+// is scanned for every marker. The second holds work rows whose own marks may
+// have changed: a row whose id changed, the row around a child change, and the
+// row around a class change that adds or drops BB's shimmer. Only a row's own
+// marks are re-read, from its id and its header, never its subtree, so output
+// streaming into a command costs the same whatever its length. A class change
+// that is not the shimmer is dropped on a string test. A message row is never
 // queued for its own text. One animation frame checks everything queued since
 // the last one, so a burst or streaming text costs one pass per frame at most.
 // No :has().
@@ -43,9 +49,10 @@ export const CHAT_RUNNING_ATTRIBUTE = "data-gnx-chat-running";
 /** A timeline row; its id names the row's kind. */
 const TIMELINE_ROW = "[data-timeline-row-id]";
 const ROW_ID = "data-timeline-row-id";
-/** A row's own header (the body holding nested rows is its sibling), and BB's running shimmer in it. */
-const ROW_HEADER = ".group\\/timeline-row";
-const RUNNING = ".animate-shine";
+/** BB's running shimmer, on the verb in a running row's header. */
+const SHINE = "animate-shine";
+const RUNNING = `.${SHINE}`;
+const HAS_SHINE = /(^|\s)animate-shine(\s|$)/;
 /** BB 0.51's work kinds that render as rows. Approvals, questions, forms and workflows are cards. */
 const WORK_KINDS = new Set([
   "command",
@@ -61,6 +68,12 @@ const WORK_KINDS = new Set([
   "extension",
   "delegation",
 ]);
+/**
+ * The parts that read the work marks. The controller marks work rows, and
+ * watches class changes for the run state, only while one of these shows.
+ */
+export const WORK_PARTS: readonly ChatPart[] = [];
+
 /** The restyle's own animations; only these are put on one phase. */
 const SYNCED_ANIMATION_PREFIX = "gnx-chat-";
 
@@ -214,6 +227,16 @@ function unmark(marker: ChatMarker): void {
 
 const WORK_MARKS = [CHAT_WORK_ATTRIBUTE, CHAT_NESTED_ATTRIBUTE, CHAT_RUNNING_ATTRIBUTE];
 
+/**
+ * A row's own header, found by walking down, never by a subtree scan: BB 0.51
+ * renders a row as a box holding `.group/timeline-row` (the header button)
+ * and the body holding nested rows as its sibling.
+ */
+function rowHeader(row: Element): Element | null {
+  const header = row.firstElementChild?.firstElementChild ?? null;
+  return header?.classList.contains("group/timeline-row") ? header : null;
+}
+
 /** Sets a row's work marks from its id and header. Returns true when it has just started running. */
 function markWorkRow(row: Element): boolean {
   const id = row.getAttribute(ROW_ID) ?? "";
@@ -226,7 +249,7 @@ function markWorkRow(row: Element): boolean {
   const depth = nestingDepth(id);
   if (depth > 0) row.setAttribute(CHAT_NESTED_ATTRIBUTE, String(depth));
   else row.removeAttribute(CHAT_NESTED_ATTRIBUTE);
-  const running = row.querySelector(ROW_HEADER)?.querySelector(RUNNING) != null;
+  const running = rowHeader(row)?.querySelector(RUNNING) != null;
   const was = row.hasAttribute(CHAT_RUNNING_ATTRIBUTE);
   if (running && !was) row.setAttribute(CHAT_RUNNING_ATTRIBUTE, "");
   if (!running && was) row.removeAttribute(CHAT_RUNNING_ATTRIBUTE);
@@ -246,7 +269,13 @@ function workRowAround(node: Node): Element | null {
   return row !== null && workKind(row.getAttribute(ROW_ID) ?? "") !== null ? row : null;
 }
 
-export function createChatMarkers(): ChatMarkers {
+export interface ChatMarkersOptions {
+  /** The parts that read the work marks; WORK_PARTS unless a test stands one in. */
+  workParts?: readonly ChatPart[];
+}
+
+export function createChatMarkers(options: ChatMarkersOptions = {}): ChatMarkers {
+  const workParts = options.workParts ?? WORK_PARTS;
   let disposed = false;
   let warnedInvalid = false;
   /** The markers whose part shows. */
@@ -254,40 +283,61 @@ export function createChatMarkers(): ChatMarkers {
   let style: HTMLStyleElement | null = null;
   let observer: MutationObserver | null = null;
   let frame: number | null = null;
+  /** Whether a part that reads the work marks shows: work rows are marked and class changes watched. */
+  let watchingWork = false;
+  /** Subtrees to scan: added elements and parents marked by their children. */
   const queued = new Set<Element>();
+  /** Work rows whose own marks may have changed; their subtrees are not scanned. */
+  const workQueued = new Set<Element>();
 
   function flush(): void {
     frame = null;
     const scopes = [...queued].filter((element) => element.isConnected);
+    const rows = [...workQueued].filter((element) => element.isConnected);
     queued.clear();
+    workQueued.clear();
     for (const marker of live) for (const scope of scopes) markWithin(marker, scope);
+    if (!watchingWork) return;
     const started: Element[] = [];
     for (const scope of scopes) markWorkWithin(scope, started);
+    for (const row of rows) if (markWorkRow(row)) started.push(row);
     if (started.length > 0) syncLoaders(started);
+  }
+
+  function queueWork(record: MutationRecord): void {
+    const target = record.target as Element;
+    if (record.type === "attributes") {
+      if (record.attributeName === ROW_ID) {
+        workQueued.add(target);
+        return;
+      }
+      // A class change matters only when BB's shimmer comes or goes.
+      if (HAS_SHINE.test(record.oldValue ?? "") === target.classList.contains(SHINE)) return;
+    }
+    const row = workRowAround(target);
+    if (row !== null) workQueued.add(row);
   }
 
   function startObserver(): void {
     if (observer !== null) return;
     observer = new MutationObserver((records) => {
       for (const record of records) {
-        const target = record.target as Element;
-        // A work row's own id changed, or something inside a work row changed (a command starting or finishing).
-        const row = record.type === "attributes" && record.attributeName === ROW_ID ? target : workRowAround(target);
-        if (row !== null) queued.add(row);
+        if (watchingWork) queueWork(record);
         if (record.type !== "childList") continue;
         for (const node of record.addedNodes) if (isElement(node)) queued.add(node);
+        const target = record.target as Element;
         if (live.some((marker) => marker.withChild !== undefined && target.matches(marker.selector))) {
           queued.add(target);
         }
       }
-      if (queued.size > 0 && frame === null) frame = requestAnimationFrame(flush);
+      if ((queued.size > 0 || workQueued.size > 0) && frame === null) frame = requestAnimationFrame(flush);
     });
-    observer.observe(document.body ?? document.documentElement, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["class", ROW_ID],
-    });
+    observer.observe(
+      document.body ?? document.documentElement,
+      watchingWork
+        ? { childList: true, subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ["class", ROW_ID] }
+        : { childList: true, subtree: true },
+    );
   }
 
   function stopObserver(): void {
@@ -296,12 +346,18 @@ export function createChatMarkers(): ChatMarkers {
     if (frame !== null) cancelAnimationFrame(frame);
     frame = null;
     queued.clear();
+    workQueued.clear();
+  }
+
+  function unmarkWork(): void {
+    for (const attribute of WORK_MARKS) for (const element of document.querySelectorAll(`[${attribute}]`)) element.removeAttribute(attribute);
   }
 
   function clear(): void {
     stopObserver();
     for (const marker of CHAT_MARKERS) unmark(marker);
-    for (const attribute of WORK_MARKS) for (const element of document.querySelectorAll(`[${attribute}]`)) element.removeAttribute(attribute);
+    unmarkWork();
+    watchingWork = false;
     live = [];
     document.documentElement.removeAttribute(CHAT_ROOT_ATTRIBUTE);
     style?.remove();
@@ -333,11 +389,17 @@ export function createChatMarkers(): ChatMarkers {
     }
     const next = CHAT_MARKERS.filter((marker) => parts.includes(marker.part));
     const scope = document.body ?? document.documentElement;
+    // The observer's options follow the work marks, so it starts again when
+    // they come or go; anything it had queued is covered by a full pass.
+    const wantWork = parts.some((part) => workParts.includes(part));
+    const restart = wantWork !== watchingWork;
+    if (restart) stopObserver();
     for (const marker of live) if (!next.includes(marker)) unmark(marker);
-    for (const marker of next) if (!live.includes(marker)) markWithin(marker, scope);
+    for (const marker of next) if (restart || !live.includes(marker)) markWithin(marker, scope);
     live = next;
-    // Work marks are structural: they stay while any part shows.
-    if (observer === null) markWorkWithin(scope, []);
+    if (wantWork && restart) markWorkWithin(scope, []);
+    if (!wantWork && watchingWork) unmarkWork();
+    watchingWork = wantWork;
     startObserver();
   }
 

@@ -4,7 +4,9 @@
 // whose header shows BB's running shimmer as running. Mutations, class changes
 // included, are checked once per frame; a thread switch remounts the rows;
 // loaders the restyle animates share one phase unless motion is reduced; and
-// turning the restyle off leaves no mark, observer or frame behind.
+// turning the restyle off leaves no mark, observer or frame behind. Work marks
+// exist only while a part that reads them shows; a work row's own subtree is
+// never scanned again for output streaming into it.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CHAT_NESTED_ATTRIBUTE,
@@ -17,6 +19,8 @@ import {
 } from "./markers";
 import { DEFAULT_CHAT_SETTINGS, type ChatSettings } from "./model";
 
+/** The controller with a part that shows by default standing in for a part that reads work marks. */
+const WORK = { workParts: ["codeChips"] } as const;
 const settings = (patch: Partial<ChatSettings> = {}): ChatSettings => ({ ...DEFAULT_CHAT_SETTINGS, ...patch });
 const nextFrame = async () => {
   await Promise.resolve();
@@ -114,7 +118,7 @@ describe("workKind", () => {
 
 describe("work row markers", () => {
   it("marks each work row with its kind and a delegated agent's rows as nested, and no message or seed row", () => {
-    markers = createChatMarkers();
+    markers = createChatMarkers(WORK);
     markers.apply(settings());
     expect(work()).toEqual({
       [IDS.summary]: "summary",
@@ -133,7 +137,7 @@ describe("work row markers", () => {
     document.body.innerHTML = row(IDS.summary, "Running 1 command", {
       body: `<div data-detail-scroll-area="summary">${row(IDS.c1, "npm ci")}${row(`${T}:command:t1-c2`, "sleep 600", { running: true })}</div>`,
     });
-    markers = createChatMarkers();
+    markers = createChatMarkers(WORK);
     markers.apply(settings());
     // The summary's body holds the running row, but its own header shows no shimmer.
     expect(running()).toEqual([`${T}:command:t1-c2`]);
@@ -151,7 +155,7 @@ describe("work row markers", () => {
   });
 
   it("checks a burst of row mutations in one frame", async () => {
-    markers = createChatMarkers();
+    markers = createChatMarkers(WORK);
     markers.apply(settings());
     const frames = vi.spyOn(window, "requestAnimationFrame");
     const area = document.querySelector('[data-detail-scroll-area="summary"]')!;
@@ -166,7 +170,7 @@ describe("work row markers", () => {
   });
 
   it("marks the new thread's rows after a thread switch, and leaves none from the old one", async () => {
-    markers = createChatMarkers();
+    markers = createChatMarkers(WORK);
     markers.apply(settings());
     const before = Object.keys(work()).length;
     expect(before).toBe(7);
@@ -186,7 +190,7 @@ describe("work row markers", () => {
   });
 
   it("does not re-check a message row's subtree for streaming text", async () => {
-    markers = createChatMarkers();
+    markers = createChatMarkers(WORK);
     markers.apply(settings());
     const answer = [...document.querySelectorAll("[data-timeline-row-id]")].find((element) => element.getAttribute("data-timeline-row-id") === IDS.answer)!;
     const paragraph = answer.querySelector("p")!;
@@ -201,7 +205,7 @@ describe("work row markers", () => {
   it("removes every work mark, the observer and a pending frame when the restyle turns off or is disposed", async () => {
     const disconnect = vi.spyOn(MutationObserver.prototype, "disconnect");
     const cancel = vi.spyOn(window, "cancelAnimationFrame");
-    markers = createChatMarkers();
+    markers = createChatMarkers(WORK);
     markers.apply(settings());
     expect(anyWorkMark()).toBe(true);
     document.querySelector('[data-detail-scroll-area="summary"]')!.insertAdjacentHTML("beforeend", row(`${T}:command:late`, "Ran late"));
@@ -216,6 +220,124 @@ describe("work row markers", () => {
     expect(work()[`${T}:command:late`]).toBe("command");
     markers.dispose();
     expect(anyWorkMark()).toBe(false);
+  });
+});
+
+describe("work marks follow the parts that read them", () => {
+  it("marks nothing and watches no attribute while no part that reads work marks shows", async () => {
+    const observe = vi.spyOn(MutationObserver.prototype, "observe");
+    markers = createChatMarkers({ workParts: [] });
+    markers.apply(settings());
+    expect(anyWorkMark()).toBe(false);
+    expect(observe).toHaveBeenCalledTimes(1);
+    expect(observe.mock.calls[0]![1]).toEqual({ childList: true, subtree: true });
+    document.querySelector(`[data-timeline-row-id="${IDS.c1}"] .truncate`)!.classList.add("animate-shine");
+    document.querySelector('[data-detail-scroll-area="summary"]')!.insertAdjacentHTML("beforeend", row(`${T}:command:late`, "Ran late"));
+    await nextFrame();
+    expect(anyWorkMark()).toBe(false);
+  });
+
+  it("drops the marks and the attribute watch when the reading part turns off, and brings both back", async () => {
+    const observe = vi.spyOn(MutationObserver.prototype, "observe");
+    markers = createChatMarkers(WORK);
+    markers.apply(settings());
+    expect(anyWorkMark()).toBe(true);
+    expect(observe.mock.calls.at(-1)![1]).toMatchObject({ attributes: true });
+    markers.apply(settings({ codeChips: false }));
+    expect(anyWorkMark()).toBe(false);
+    expect(observe.mock.calls.at(-1)![1]).toEqual({ childList: true, subtree: true });
+    // Rows added while the marks are off are found when they come back.
+    document.querySelector('[data-detail-scroll-area="summary"]')!.insertAdjacentHTML("beforeend", row(`${T}:command:late`, "Ran late"));
+    await nextFrame();
+    expect(anyWorkMark()).toBe(false);
+    markers.apply(settings());
+    expect(work()[`${T}:command:late`]).toBe("command");
+    expect(observe.mock.calls.at(-1)![1]).toMatchObject({ attributes: true });
+  });
+});
+
+describe("work row cost", () => {
+  /** A running command whose output streams into its body, `lines` lines long already. */
+  function streaming(lines: number): { row: Element; output: Element; verb: Element } {
+    const output = Array.from({ length: lines }, (_, index) => `<div>line ${index}</div>`).join("");
+    document.body.innerHTML = row(IDS.c1, "sleep 600", { running: true, body: `<div class="font-mono">${output}</div>` });
+    const element = document.querySelector(`[data-timeline-row-id="${IDS.c1}"]`)!;
+    return { row: element, output: element.querySelector(".font-mono")!, verb: element.querySelector(".animate-shine")! };
+  }
+
+  /** Every element the controller's selector scans visit, by the scope each starts from. */
+  function countScans() {
+    const scopes: Element[] = [];
+    let visited = 0;
+    const original = Element.prototype.querySelectorAll;
+    const original1 = Element.prototype.querySelector;
+    vi.spyOn(Element.prototype, "querySelectorAll").mockImplementation(function (this: Element, selector: string) {
+      scopes.push(this);
+      visited += this.getElementsByTagName("*").length;
+      return original.call(this, selector);
+    } as typeof original);
+    vi.spyOn(Element.prototype, "querySelector").mockImplementation(function (this: Element, selector: string) {
+      scopes.push(this);
+      visited += this.getElementsByTagName("*").length;
+      return original1.call(this, selector);
+    } as typeof original1);
+    return { scopes, visited: () => visited };
+  }
+
+  /** Ten frames of a streaming command: a line of output and a shimmer toggle each. */
+  async function stream(target: { output: Element; verb: Element }): Promise<void> {
+    for (let frame = 0; frame < 10; frame += 1) {
+      target.output.insertAdjacentHTML("beforeend", `<div>more ${frame}</div>`);
+      target.verb.classList.toggle("animate-shine");
+      await nextFrame();
+    }
+  }
+
+  it("never scans a work row's subtree while its output streams or its shimmer toggles", async () => {
+    const target = streaming(200);
+    markers = createChatMarkers(WORK);
+    markers.apply(settings());
+    const scans = countScans();
+    await stream(target);
+    expect(scans.scopes.filter((scope) => scope === target.row || scope.contains(target.output))).toEqual([]);
+    // The run state still follows the shimmer: ten toggles end where it started.
+    expect(running()).toEqual([IDS.c1]);
+  });
+
+  it("costs the same per frame whatever the size of the row's output", async () => {
+    const visitedFor = async (lines: number) => {
+      const target = streaming(lines);
+      markers?.dispose();
+      markers = createChatMarkers(WORK);
+      markers.apply(settings());
+      const scans = countScans();
+      await stream(target);
+      vi.restoreAllMocks();
+      return scans.visited();
+    };
+    const small = await visitedFor(10);
+    const large = await visitedFor(5000);
+    expect(large).toBe(small);
+    // Ten frames, each scanning one added line and the header's few elements.
+    expect(large).toBeLessThanOrEqual(10 * 20);
+  });
+
+  it("does not wake for class changes outside the run state", async () => {
+    markers = createChatMarkers(WORK);
+    markers.apply(settings());
+    const sidebar = document.createElement("nav");
+    sidebar.innerHTML = Array.from({ length: 50 }, (_, index) => `<a href="#${index}" class="link">${index}</a>`).join("");
+    document.body.append(sidebar);
+    await nextFrame();
+    const frames = vi.spyOn(window, "requestAnimationFrame");
+    const closest = vi.spyOn(Element.prototype, "closest");
+    for (const link of sidebar.querySelectorAll("a")) link.classList.toggle("active");
+    // Inside a work row too: a class change that is not the shimmer.
+    document.querySelector(`[data-timeline-row-id="${IDS.c1}"] button`)!.classList.toggle("hover");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(frames).not.toHaveBeenCalled();
+    expect(closest).not.toHaveBeenCalled();
   });
 });
 
@@ -258,7 +380,7 @@ describe("syncLoaders", () => {
     const getAnimations = vi.fn(() => [ours]);
     Object.defineProperty(HTMLElement.prototype, "getAnimations", { configurable: true, value: getAnimations });
     try {
-      markers = createChatMarkers();
+      markers = createChatMarkers(WORK);
       markers.apply(settings());
       expect(getAnimations).not.toHaveBeenCalled();
       document.querySelector(`[data-timeline-row-id="${IDS.c1}"] .truncate`)!.classList.add("animate-shine");
