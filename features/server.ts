@@ -10,6 +10,7 @@ import type { BbPluginApi, PluginCliCommand } from "@get-bb/plugin-sdk";
 import { registerAppearanceServer } from "./appearance/server";
 import { registerBackgroundServer as registerBackground } from "./background/server";
 import { registerChatServer } from "./chat/server";
+import { registerFontsServer } from "./fonts/server";
 import type { MediaHasher } from "./background/hasher";
 import { registerThemeServer as registerTheme } from "./theme-sync/server";
 import { registerGenuiServer } from "./genui/server";
@@ -43,6 +44,8 @@ export const serverFeatures: readonly ServerFeature[] = [
     return registration;
   },
   registerChatServer,
+  // Fonts: the /fonts/file route. Theme sync stages and promotes fonts through fonts/stage.ts and fonts/promote.ts.
+  registerFontsServer,
   // Theme sync, under `theme`; after background, since it stages through the background's hasher.
   function registerThemeServer(bb, shared) {
     return registerTheme(bb, shared);
