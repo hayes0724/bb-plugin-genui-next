@@ -66,6 +66,33 @@ function ChatCheckField({
   );
 }
 
+/**
+ * The choice an arrow key moves to in a radio group of `count`, wrapping as
+ * native radios do, or null for a key the group does not use.
+ */
+function nextChoice(key: string, index: number, count: number): number | null {
+  switch (key) {
+    case "ArrowRight":
+    case "ArrowDown":
+      return (index + 1) % count;
+    case "ArrowLeft":
+    case "ArrowUp":
+      return (index - 1 + count) % count;
+    case "Home":
+      return 0;
+    case "End":
+      return count - 1;
+    default:
+      return null;
+  }
+}
+
+/**
+ * A choice part as a radio group with roving focus: the checked choice is the
+ * group's one tab stop, and the arrow keys move to a choice and select it.
+ * (Native radios would need BB's stylesheet to ship a peer focus utility for
+ * the drawn segment; it ships the focus ring on the button itself.)
+ */
 function ChatChoiceField({
   leaf,
   value,
@@ -89,15 +116,24 @@ function ChatChoiceField({
         aria-describedby={described === "" ? undefined : described}
         className="inline-flex w-fit rounded-md border border-border p-0.5"
       >
-        {leaf.choices.map((choice) => (
+        {leaf.choices.map((choice, index) => (
           <button
             key={choice.value}
             type="button"
             role="radio"
             aria-checked={choice.value === value}
+            tabIndex={choice.value === value ? 0 : -1}
             onClick={() => onChange(choice.value)}
+            onKeyDown={(event) => {
+              const next = nextChoice(event.key, index, leaf.choices.length);
+              if (next === null) return;
+              event.preventDefault();
+              onChange(leaf.choices[next]!.value);
+              (event.currentTarget.parentElement?.children[next] as HTMLElement | undefined)?.focus();
+            }}
             className={cn(
               "cursor-pointer rounded px-3 py-1 text-xs font-medium transition-colors",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
               choice.value === value ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground",
             )}
           >

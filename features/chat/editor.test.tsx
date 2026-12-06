@@ -140,4 +140,47 @@ describe("Chat settings section", () => {
     const note = within(document.querySelector(`[data-gnx-leaf="${leaf.path}"]`) as HTMLElement).getByText(NOTE);
     expect((group.getAttribute("aria-describedby") ?? "").split(/\s+/)).toContain(note.id);
   });
+
+  it("takes one tab stop on the checked choice, and arrow keys move, select and save", async () => {
+    const host = await load();
+    const { rpc, held } = holdSaves(host);
+    await renderEditor(rpc);
+    const leaf = chatSettings.leaves.toolChips;
+    const group = screen.getByRole("radiogroup", { name: leaf.label });
+    const radio = (name: string) => within(group).getByRole("radio", { name });
+    const stops = () => within(group).getAllByRole("radio").map((choice) => choice.tabIndex);
+    // Tab enters on the checked choice and leaves the group in one step: it is the group's only stop.
+    expect(stops()).toEqual([0, -1, -1]);
+    radio("Filled").focus();
+    await act(async () => fireEvent.keyDown(radio("Filled"), { key: "ArrowRight" }));
+    expect(document.activeElement).toBe(radio("Outlined"));
+    expect(radio("Outlined").getAttribute("aria-checked")).toBe("true");
+    expect(stops()).toEqual([-1, 0, -1]);
+    await act(async () => fireEvent.keyDown(radio("Outlined"), { key: "ArrowDown" }));
+    expect(document.activeElement).toBe(radio("Plain"));
+    // Past the last choice, it wraps to the first, as native radios do.
+    await act(async () => fireEvent.keyDown(radio("Plain"), { key: "ArrowRight" }));
+    expect(document.activeElement).toBe(radio("Filled"));
+    await act(async () => fireEvent.keyDown(radio("Filled"), { key: "ArrowLeft" }));
+    expect(document.activeElement).toBe(radio("Plain"));
+    await act(async () => fireEvent.keyDown(radio("Plain"), { key: "Home" }));
+    expect(document.activeElement).toBe(radio("Filled"));
+    await act(async () => fireEvent.keyDown(radio("Filled"), { key: "End" }));
+    expect(document.activeElement).toBe(radio("Plain"));
+    await act(async () => fireEvent.keyDown(radio("Plain"), { key: "ArrowUp" }));
+    expect(document.activeElement).toBe(radio("Outlined"));
+    // A key the group does not use is left alone.
+    await act(async () => fireEvent.keyDown(radio("Outlined"), { key: "a" }));
+    expect(document.activeElement).toBe(radio("Outlined"));
+    expect(held.map((save) => save.input)).toEqual(
+      ["outline", "plain", "surface", "plain", "surface", "plain", "outline"].map((toolChips) => ({ toolChips })),
+    );
+    for (const save of held.slice()) await save.release();
+    expect(((await host.harness.behavior.callRpc("chat.get", null)) as { settings: { toolChips: string } }).settings.toolChips).toBe("outline");
+    expect(stops()).toEqual([-1, 0, -1]);
+    // Each choice shows BB's focus ring when the keyboard reaches it (utilities BB's own stylesheet ships).
+    for (const choice of within(group).getAllByRole("radio")) {
+      expect(choice.className.split(/\s+/)).toEqual(expect.arrayContaining(["focus-visible:outline-none", "focus-visible:ring-2", "focus-visible:ring-ring"]));
+    }
+  });
 });
