@@ -6,6 +6,7 @@
 import { z } from "zod";
 import { isContentAddress, isFailureMarker, presetMediaSchema } from "../background/content";
 import { MEDIA_ID_PATTERN } from "../background/model";
+import { fontsPaths } from "../fonts/paths";
 import { presetSections, settingsGroups } from "../settings";
 import type { PathFamily, PathSpec } from "./store";
 
@@ -44,6 +45,7 @@ const backgroundMedia: PathSpec = {
 export const appearancePaths: readonly PathSpec[] = [
   ...leafPaths,
   backgroundMedia,
+  ...fontsPaths,
   ...presetSections.flatMap((section) => section.paths),
 ];
 
