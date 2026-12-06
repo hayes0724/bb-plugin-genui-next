@@ -10,6 +10,10 @@
       "glass": 0.5,
       "fit": "contain",
       "pauseOnBlur": false
+    },
+    "chat": {
+      "enabled": false,
+      "codeChips": false
     }
   }
 }

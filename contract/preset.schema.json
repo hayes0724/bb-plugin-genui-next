@@ -78,6 +78,25 @@
               "default": true
             }
           }
+        },
+        "chat": {
+          "type": "object",
+          "title": "Chat",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "title": "Restyle chat",
+              "description": "Turns every chat part below on or off at once.",
+              "default": true
+            },
+            "codeChips": {
+              "type": "boolean",
+              "title": "Code chips",
+              "description": "Inline code in messages gets a rounded chip with a hairline edge.",
+              "default": true
+            }
+          }
         }
       }
     }

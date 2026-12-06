@@ -1,0 +1,129 @@
+// @vitest-environment jsdom
+// The chat overlay over the whole plugin on a fake host: it follows CLI
+// changes through the realtime signal, turning the feature off leaves BB's
+// page as it was, unmounting leaves nothing behind, and neither a reduced-
+// motion page nor a page with the feature off has anything animating.
+import { cleanup } from "@testing-library/react";
+import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import plugin from "../../server";
+import { effectiveStyle } from "../contract/surface";
+import { CHAT_CODE_ATTRIBUTE, CHAT_ROOT_ATTRIBUTE, CHAT_STYLE_ATTRIBUTE } from "./markers";
+import { INLINE_CODE, renderChat } from "./settings.fixture";
+
+type Host = ReturnType<typeof createFakePluginHost>;
+const hosts: Host[] = [];
+const mounts: Array<{ dispose(): Promise<void> }> = [];
+afterEach(async () => {
+  await Promise.all(mounts.splice(0).map((mount) => mount.dispose()));
+  cleanup();
+  vi.restoreAllMocks();
+  await Promise.all(hosts.splice(0).map((host) => host.harness.lifecycle.dispose()));
+});
+
+async function load(): Promise<Host> {
+  const host = createFakePluginHost({ pluginId: "genui-next" });
+  hosts.push(host);
+  await plugin(host.bb);
+  return host;
+}
+
+async function cli(host: Host, ...argv: string[]): Promise<void> {
+  const result = await host.harness.behavior.runCli(["chat", ...argv]);
+  expect(result.exitCode, result.stdout).toBe(0);
+}
+
+/** Polls until `check` holds; the overlay re-reads over RPC after a signal. */
+async function until(check: () => boolean, what: string): Promise<void> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
+const markedCount = () => document.querySelectorAll(`[${CHAT_CODE_ATTRIBUTE}]`).length;
+const hasRoot = () => document.documentElement.hasAttribute(CHAT_ROOT_ATTRIBUTE);
+const styleCount = () => document.querySelectorAll(`style[${CHAT_STYLE_ATTRIBUTE}]`).length;
+
+/**
+ * Every element that animates or transitions. jsdom applies no @media rule,
+ * so on a jsdom page only ungated rules apply: what a reader who asked for
+ * reduced motion gets, since the stylesheet keeps all motion under
+ * `prefers-reduced-motion: no-preference` (./styles.test.ts).
+ */
+function moving(): string[] {
+  /** A positive time in a value: `150ms`, `0.2s`; jsdom does not expand the shorthands. */
+  const runs = (value: string) => [...value.matchAll(/(\d*\.?\d+)m?s\b/g)].some((match) => parseFloat(match[1]!) > 0);
+  return [document.documentElement, ...document.querySelectorAll("*")].flatMap((element) => {
+    const name = effectiveStyle(element, "animation-name");
+    const values = ["animation", "animation-duration", "transition", "transition-duration"].map((property) =>
+      effectiveStyle(element, property),
+    );
+    const animates = (name !== "" && name !== "none") || values.some(runs);
+    return animates ? [`${element.tagName.toLowerCase()} ${name} ${values.join(" | ")}`] : [];
+  });
+}
+
+describe("chat overlay", () => {
+  it("follows the CLI: a part off, the feature off and back on", async () => {
+    const host = await load();
+    const mount = await renderChat(host);
+    mounts.push(mount);
+    await until(() => markedCount() === 1, "the inline code mark");
+    expect(document.documentElement.getAttribute(CHAT_ROOT_ATTRIBUTE)).toBe("codeChips");
+    expect(effectiveStyle(document.querySelector(INLINE_CODE)!, "box-shadow")).toBe("0 0 0 1px gray");
+
+    await cli(host, "set", "codeChips", "off");
+    await mount.update();
+    await until(() => markedCount() === 0, "the mark to go");
+    expect(document.documentElement.getAttribute(CHAT_ROOT_ATTRIBUTE)).toBe("");
+    expect(effectiveStyle(document.querySelector(INLINE_CODE)!, "box-shadow")).toBe("");
+
+    await cli(host, "disable");
+    await mount.update();
+    await until(() => !hasRoot(), "the root attribute to go");
+    expect(styleCount()).toBe(0);
+
+    await cli(host, "reset");
+    await mount.update();
+    await until(() => markedCount() === 1, "the mark to come back");
+    expect(styleCount()).toBe(1);
+  });
+
+  it("leaves no mark, attribute, style, observer or frame when unmounted", async () => {
+    const disconnect = vi.spyOn(MutationObserver.prototype, "disconnect");
+    const host = await load();
+    const mount = await renderChat(host);
+    await until(() => markedCount() === 1, "the inline code mark");
+    await mount.dispose();
+    expect(markedCount()).toBe(0);
+    expect(hasRoot()).toBe(false);
+    expect(styleCount()).toBe(0);
+    expect(disconnect).toHaveBeenCalled();
+    const late = document.createElement("div");
+    late.innerHTML = "<div data-markdown-preview><p><code>late</code></p></div>";
+    document.body.append(late);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(markedCount()).toBe(0);
+    late.remove();
+  });
+
+  it("has nothing animating with reduced motion, every part on", async () => {
+    const host = await load();
+    const mount = await renderChat(host);
+    mounts.push(mount);
+    await until(() => markedCount() === 1, "the inline code mark");
+    expect(moving()).toEqual([]);
+  });
+
+  it("has nothing animating, and no chat style, with the feature off", async () => {
+    const host = await load();
+    await cli(host, "disable");
+    const mount = await renderChat(host);
+    mounts.push(mount);
+    expect(hasRoot()).toBe(false);
+    expect(styleCount()).toBe(0);
+    expect(moving()).toEqual([]);
+  });
+});

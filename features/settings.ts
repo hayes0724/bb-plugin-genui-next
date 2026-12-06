@@ -8,5 +8,6 @@
 // fixture in features/settings.fixtures.ts; then run `npm run contract`.
 import type { AnySettingsGroup } from "./contract/descriptor";
 import { backgroundSettings } from "./background/model";
+import { chatSettings } from "./chat/model";
 
-export const settingsGroups: readonly AnySettingsGroup[] = [backgroundSettings];
+export const settingsGroups: readonly AnySettingsGroup[] = [backgroundSettings, chatSettings];

@@ -349,5 +349,83 @@
         }
       }
     }
+  },
+  {
+    "path": "chat.enabled",
+    "value": "true",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "enabled": "true"
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.enabled",
+    "value": 1,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "enabled": 1
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.enabled",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "enabled": null
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.codeChips",
+    "value": "true",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "codeChips": "true"
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.codeChips",
+    "value": 1,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "codeChips": 1
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.codeChips",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "codeChips": null
+        }
+      }
+    }
   }
 ]
