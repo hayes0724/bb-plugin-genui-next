@@ -10,7 +10,7 @@
   },
   "bb": {
     "name": "GenUI Theme Template",
-    "description": "A starting point for GenUI Next themes: a calm teal palette with a background preset, and the same colours without one. Colours work on their own; the full look (background, fonts, chat) needs the GenUI Next plugin.",
+    "description": "A teal BB palette for light and dark mode. First install selects Sample. Colours work on their own. Install GenUI Next for the optional background, or choose Sample Plain for colours only.",
     "branding": { "icon": "Sun" },
     "server": "./server.ts",
     "app": "./app.tsx",

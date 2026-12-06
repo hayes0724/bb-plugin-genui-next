@@ -17,10 +17,22 @@ import { z } from "zod";
 import { firstInstallPalette } from "./install-hook";
 import { manifestThemeIds, withoutDefaults } from "./preset-server";
 
-/** The last sentence of every theme's bb.description, and a line of its README. */
-export const DISCLOSURE = "Colours work on their own; the full look (background, fonts, chat) needs the GenUI Next plugin.";
-/** In the README of a theme that selects itself on install. */
-export const FIRST_INSTALL_SENTENCE = "It selects itself on its first install only; after that, choose its palettes in Appearance.";
+/**
+ * In every theme's bb.description and README, with the theme's own sentence
+ * about GenUI Next (what its presets add, by name): colours never need it.
+ */
+export const COLOURS_SENTENCE = "Colours work on their own.";
+/** The sentence for a theme that never selects itself. */
+export const NO_FIRST_INSTALL_SENTENCE = "Installing it doesn't change your theme.";
+
+/** What the listing says about install: "First install selects <Palette name>." or that it changes nothing. */
+export function firstInstallSentence(manifest: unknown): string {
+  const palette = firstInstallPalette(manifest);
+  if (palette === null) return NO_FIRST_INSTALL_SENTENCE;
+  const themes = (manifest as { bb?: { themes?: Array<{ id?: unknown; name?: unknown }> } }).bb?.themes ?? [];
+  const name = themes.find((theme) => theme.id === palette)?.name;
+  return `First install selects ${typeof name === "string" ? name : palette}.`;
+}
 /** BB reads at most this much of a palette's CSS. */
 export const MAX_THEME_CSS = 256_000;
 /** Packages the BB host provides to plugin code: imported, never installed from the package. */
@@ -176,6 +188,7 @@ export interface AuthorCheckOptions {
 interface Manifest {
   name: string;
   version: string;
+  license?: unknown;
   description?: string;
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
@@ -278,6 +291,11 @@ export function authorChecks(options: AuthorCheckOptions): void {
     });
 
     if (standalone) {
+      it("names a licence and ships its text", () => {
+        expect(typeof manifest.license === "string" && manifest.license.trim() !== "" && manifest.license !== "UNLICENSED", "package.json license").toBe(true);
+        expect(readdirSync(packageDir).some((name) => /^LICENSE(\.md|\.txt)?$/.test(name)), "LICENSE, LICENSE.md or LICENSE.txt in the package").toBe(true);
+      });
+
       it("declares its runtime dependencies, and imports nothing at runtime that a Git install leaves out", () => {
         expect(Object.keys(manifest.dependencies ?? {})).toEqual(expect.arrayContaining(["zod", "@get-bb/plugin-sdk"]));
         const runtime = [manifest.bb.server, manifest.bb.app].filter((entry): entry is string => typeof entry === "string").map((entry) => inside(packageDir, entry));
@@ -298,10 +316,13 @@ export function authorChecks(options: AuthorCheckOptions): void {
       }
     });
 
-    it("discloses that colours work alone and the full look needs the engine", () => {
-      expect(manifest.bb.description?.endsWith(DISCLOSURE), "bb.description ends with the disclosure").toBe(true);
-      expect(readme).toContain(DISCLOSURE);
-      if (firstInstallPalette(manifest) !== null) expect(readme).toContain(FIRST_INSTALL_SENTENCE);
+    it("says in its listing and README what installing does, that colours work alone, and what GenUI Next adds", () => {
+      const install = firstInstallSentence(manifest);
+      for (const [where, text] of [["bb.description", manifest.bb.description ?? ""], ["README.md", readme]] as const) {
+        expect(text, `${where} says what installing does`).toContain(install);
+        expect(text, `${where} says colours work on their own`).toContain(COLOURS_SENTENCE);
+        expect(text, `${where} says what GenUI Next adds`).toMatch(/GenUI Next/);
+      }
     });
 
     it("every file a preset names is inside the package and listed with a licence", () => {

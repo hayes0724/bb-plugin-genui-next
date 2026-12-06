@@ -2,9 +2,8 @@
 
 A throwaway light theme for testing GenUI Next presets. Not for release.
 
-Colours work on their own; the full look (background, fonts, chat) needs the GenUI Next plugin.
-
-It selects itself on its first install only; after that, choose its palettes in Appearance.
+First install selects Fixture Dawn. Colours work on their own. Install GenUI
+Next for Fixture Dawn's background; Fixture Dawn Plain is colours only.
 
 | Palette | Preset |
 | --- | --- |

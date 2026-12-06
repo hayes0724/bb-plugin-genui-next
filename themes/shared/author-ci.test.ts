@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { assetNotices, cssProblems, GITATTRIBUTES, importAllowed, importSpecifiers, MAX_THEME_CSS, runtimeImportProblem, treeFiles, treeHash, vendorInto } from "./author-ci";
+import { assetNotices, cssProblems, firstInstallSentence, GITATTRIBUTES, importAllowed, importSpecifiers, MAX_THEME_CSS, runtimeImportProblem, treeFiles, treeHash, vendorInto } from "./author-ci";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const temps: string[] = [];
@@ -163,5 +163,19 @@ describe("the README's asset table", () => {
       "| assets/unquoted.png | Not a row | MIT | x |",
     ].join("\n");
     expect([...assetNotices(readme)]).toEqual([["assets/sample.png", "CC0-1.0"]]);
+  });
+});
+
+describe("the install sentence a listing must carry", () => {
+  const themes = [{ id: "sample", name: "Sample" }, { id: "plain" }];
+  it.each([
+    ["sample", "First install selects Sample."],
+    ["plain", "First install selects plain."],
+    [null, "Installing it doesn't change your theme."],
+    [undefined, "Installing it doesn't change your theme."],
+    // The manifest check fails an undeclared palette; the sentence just names it.
+    ["undeclared", "First install selects undeclared."],
+  ] as const)("firstInstall %s", (firstInstall, sentence) => {
+    expect(firstInstallSentence({ bb: { themes }, ...(firstInstall === undefined ? {} : { genuiNext: { firstInstall } }) })).toBe(sentence);
   });
 });

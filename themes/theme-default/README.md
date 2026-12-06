@@ -1,13 +1,12 @@
 # GenUI Theme Template
 
 A starting point for GenUI Next themes, and a theme you can install as is: a
-calm teal palette for light and dark mode, with a background preset, and the
-same colours without one.
+teal BB palette for light and dark mode.
 
-Colours work on their own; the full look (background, fonts, chat) needs the GenUI Next plugin.
-Get it at <https://github.com/hayes0724/genui-next>.
-
-It selects itself on its first install only; after that, choose its palettes in Appearance.
+First install selects Sample. Colours work on their own. Install GenUI Next
+(<https://github.com/hayes0724/genui-next>) for the optional background, or
+choose Sample Plain for colours only. Only the first install selects it;
+updating, reloading or reinstalling it never changes your theme.
 
 | Palette | Preset |
 | --- | --- |
@@ -16,20 +15,23 @@ It selects itself on its first install only; after that, choose its palettes in 
 
 ## If it isn't selected
 
-The first install selects `sample` unless something gets there first: you
-changed your theme or settings while it installed, it was turned off or
-removed during the install, or selecting it failed. Then your choice is kept.
-Its section under Settings → Plugins says what happened, and you can choose
-either palette in Settings → Appearance at any time. Updating, reloading or
-reinstalling it never changes your theme.
+The first install selects Sample unless something gets there first: the
+theme or its settings changed while it installed, it was turned off or
+removed during the install, or selecting it failed. Then the current
+selection is kept. Its section under Settings → Plugins says what happened,
+and you can choose either palette in Settings → Appearance at any time.
 
 ## Make your own theme from this one
 
 1. Copy this directory into a new repository.
-2. In `package.json`, rename the package (`bb-plugin-<your-id>`), set
-   `bb.name` and `bb.description` (keep the last sentence), list your
+2. In `package.json`, rename the package (`bb-plugin-<your-id>`), list your
    palettes in `bb.themes`, and set `genuiNext.firstInstall` to the palette
-   to select on first install, or `null` for none.
+   to select on first install, or `null` for none. Set `bb.name` and a
+   `bb.description` that says what installing does ("First install selects
+   <Palette>." or "Installing it doesn't change your theme."), says "Colours
+   work on their own.", and names what GenUI Next adds for your palettes.
+   Say the same near the top of this README. Set `license` and replace
+   `LICENSE` with your licence's text.
 3. Write one CSS file per palette under `themes/`, with a `:root, .light`
    block and a `.dark` block, using only BB's theme variables.
 4. Add a preset under `presets/<palette>.json` for each palette that has

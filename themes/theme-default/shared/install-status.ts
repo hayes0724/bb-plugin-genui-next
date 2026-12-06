@@ -4,13 +4,15 @@
 //
 // deriveInstall is the one mapping from those facts to what is shown. The
 // live selection decides whether the theme is in use; the receipt only
-// explains how that came about; the engine line depends on the engine's state
-// and on whether this package's palette is selected. Nothing it derives is
-// stored, so it can't go stale. It returns keys; the app holds the words.
+// explains how that came about; the engine line is about one palette (the
+// selected one, or the one offered) and says only what its preset supplies:
+// a palette without a usable preset supplies colours only, whatever the
+// engine's state. Nothing it derives is stored, so it can't go stale. It
+// returns keys; the app holds the words.
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { DEADLINE_MS, firstInstallPalette, RECEIPT_KEY } from "./install-hook";
-import { manifestThemeIds } from "./preset-server";
+import { answerPresetGet, manifestThemeIds, withoutDefaults, type PresetServerOptions } from "./preset-server";
 
 /** The engine's plugin id. */
 export const ENGINE_PLUGIN_ID = "genui-next";
@@ -66,35 +68,60 @@ export function receiptClass(receipt: unknown, now: number): ReceiptClass {
 
 // ---- The view ------------------------------------------------------------------------------
 
-export type HistoryKey =
-  | "not-selected-on-install"
-  | "never-selects"
-  | "installing"
-  | "interrupted"
-  | "selected-on-install"
-  | "replaced"
-  | "kept-your-choice"
-  | "too-slow"
-  | "unloaded"
-  | "other-install"
-  | "select-failed"
-  | "read-failed"
-  | "bad-manifest";
-export type EngineKey =
-  | "colours-only"
-  | "colours-only-if-selected"
-  | "engine-off"
-  | "engine-off-if-selected"
-  | "engine-down"
-  | "engine-down-if-selected"
-  | "engine-applies"
-  | "engine-will-apply";
+export const HISTORY_KEYS = [
+  "not-selected-on-install",
+  "never-selects",
+  "installing",
+  "interrupted",
+  "selected-on-install",
+  "replaced",
+  "kept-your-choice",
+  "too-slow",
+  "unloaded",
+  "other-install",
+  "select-failed",
+  "read-failed",
+  "bad-manifest",
+] as const;
+export type HistoryKey = (typeof HISTORY_KEYS)[number];
+export const ENGINE_KEYS = ["colours-only", "needs-engine", "engine-off", "engine-down", "engine-check", "engine-ready"] as const;
+export type EngineKey = (typeof ENGINE_KEYS)[number];
+
+/** What a preset supplies, as far as this template's contract can tell. */
+export type PresetFeature = "background" | "chat" | "genui";
+const FEATURE_OF: Record<string, PresetFeature> = { clip: "background", background: "background", chat: "chat", genui: "genui" };
+
+/**
+ * The features a valid preset sets, in contract order. Empty when it sets
+ * something this template doesn't know (a newer contract): the words then say
+ * "preset" instead of guessing.
+ */
+export function presetFeatures(preset: unknown): PresetFeature[] {
+  const value = (preset ?? {}) as { settings?: Record<string, unknown> } & Record<string, unknown>;
+  const keys = [...Object.keys(value).filter((key) => key !== "version" && key !== "themeId" && key !== "settings"), ...Object.keys(value.settings ?? {})];
+  if (keys.some((key) => !Object.hasOwn(FEATURE_OF, key))) return [];
+  return (["background", "chat", "genui"] as const).filter((feature) => keys.some((key) => FEATURE_OF[key] === feature));
+}
+
+/** Each palette whose preset.get answers ok, with what its preset supplies. */
+export function usablePresets(options: PresetServerOptions): Record<string, PresetFeature[]> {
+  const schema = z.fromJSONSchema(withoutDefaults(options.contract.preset) as never);
+  const ids = manifestThemeIds(options.manifest);
+  const installed = Object.fromEntries(ids.map((id) => [id, Object.hasOwn(options.presets, id) ? options.presets[id] : null]));
+  const out: Record<string, PresetFeature[]> = {};
+  for (const id of ids) {
+    const answer = answerPresetGet(schema, installed, id) as { status: string; preset?: unknown };
+    if (answer.status === "ok") out[id] = presetFeatures(answer.preset);
+  }
+  return out;
+}
 
 export interface InstallView {
   state: "in-use" | "pending" | "not-in-use";
   history: HistoryKey | null;
   action: { kind: "use-in-appearance"; palette: string } | null;
-  engine: { key: EngineKey; action: "get-engine" | "open-plugins" | null };
+  /** About one palette: the selected one when in use, else the one offered. */
+  engine: { key: EngineKey; action: "get-engine" | "open-plugins" | null; palette: string | null; features: PresetFeature[] };
   /** Pending only: when the hook's attempt is surely over. */
   refetchAt: number | null;
 }
@@ -110,6 +137,8 @@ export interface InstallFacts {
   palettes: readonly string[];
   /** The manifest's genuiNext.firstInstall. */
   firstInstall: string | null;
+  /** Palettes with a usable preset, and what each supplies (usablePresets). */
+  presets: Readonly<Record<string, readonly PresetFeature[]>>;
   engine: EngineView;
   now: number;
 }
@@ -140,11 +169,12 @@ const HISTORY_WHEN_FOREIGN: Record<Exclude<ReceiptClass, "none">, HistoryKey> = 
   "failed:undeclared-palette": "bad-manifest",
 };
 
+/** For a palette with a preset: the line by engine state, in use / not in use, and its action. */
 const ENGINE_LINE: Record<EngineView["state"], { inUse: EngineKey; notInUse: EngineKey; action: InstallView["engine"]["action"] }> = {
-  absent: { inUse: "colours-only", notInUse: "colours-only-if-selected", action: "get-engine" },
-  disabled: { inUse: "engine-off", notInUse: "engine-off-if-selected", action: "open-plugins" },
-  "not-running": { inUse: "engine-down", notInUse: "engine-down-if-selected", action: "open-plugins" },
-  running: { inUse: "engine-applies", notInUse: "engine-will-apply", action: null },
+  absent: { inUse: "needs-engine", notInUse: "needs-engine", action: "get-engine" },
+  disabled: { inUse: "engine-off", notInUse: "engine-off", action: "open-plugins" },
+  "not-running": { inUse: "engine-down", notInUse: "engine-down", action: "open-plugins" },
+  running: { inUse: "engine-check", notInUse: "engine-ready", action: null },
 };
 
 /** The one mapping from facts to what the theme shows. */
@@ -164,14 +194,21 @@ export function deriveInstall(facts: InstallFacts): InstallView {
   const targetLocal = target?.startsWith(`plugin:${facts.pluginId}:`) ? target.slice(`plugin:${facts.pluginId}:`.length) : null;
   const palette = declared(targetLocal) ?? declared(facts.firstInstall) ?? facts.palettes[0] ?? null;
   const action = state === "not-in-use" && palette !== null ? ({ kind: "use-in-appearance", palette } as const) : null;
-  // Rule 3: the engine line.
+  // Rule 3: the engine line, about the selected palette or the one offered.
+  const prefix = `plugin:${facts.pluginId}:`;
+  const about = inUse ? (facts.themeId.startsWith(prefix) ? facts.themeId.slice(prefix.length) : null) : palette;
+  const features = about !== null && Object.hasOwn(facts.presets, about) ? [...facts.presets[about]!] : null;
   const line = ENGINE_LINE[facts.engine.state];
+  const engine: InstallView["engine"] =
+    features === null
+      ? { key: "colours-only", action: null, palette: about, features: [] }
+      : { key: inUse ? line.inUse : line.notInUse, action: line.action, palette: about, features };
   const attemptedAt = Date.parse((facts.receipt as { attemptedAt?: string } | null)?.attemptedAt ?? "");
   return {
     state,
     history,
     action,
-    engine: { key: inUse ? line.inUse : line.notInUse, action: line.action },
+    engine,
     refetchAt: state === "pending" ? attemptedAt + DEADLINE_MS + PENDING_GRACE_MS : null,
   };
 }
@@ -181,9 +218,14 @@ export function deriveInstall(facts: InstallFacts): InstallView {
 const engineSchema = z.object({ state: z.enum(["absent", "disabled", "not-running", "running"]), status: z.string().optional(), version: z.string().optional() });
 const viewSchema = z.object({
   state: z.enum(["in-use", "pending", "not-in-use"]),
-  history: z.string().nullable(),
+  history: z.enum(HISTORY_KEYS).nullable(),
   action: z.object({ kind: z.literal("use-in-appearance"), palette: z.string() }).nullable(),
-  engine: z.object({ key: z.string(), action: z.enum(["get-engine", "open-plugins"]).nullable() }),
+  engine: z.object({
+    key: z.enum(ENGINE_KEYS),
+    action: z.enum(["get-engine", "open-plugins"]).nullable(),
+    palette: z.string().nullable(),
+    features: z.array(z.enum(["background", "chat", "genui"])),
+  }),
   refetchAt: z.number().nullable(),
 });
 const statusSchema = z.object({
@@ -215,8 +257,8 @@ export function manifestPalettes(manifest: unknown): Array<{ id: string; name: s
   return themes.filter((theme) => ids.has(theme.id as string)).map((theme) => ({ id: theme.id as string, name: typeof theme.name === "string" ? theme.name : (theme.id as string) }));
 }
 
-/** Registers the read-only install.status for the package. */
-export function registerInstallStatus(bb: BbPluginApi, options: { manifest: unknown }): void {
+/** Registers the read-only install.status for the package; `presets` comes from usablePresets. */
+export function registerInstallStatus(bb: BbPluginApi, options: { manifest: unknown; presets: Readonly<Record<string, readonly PresetFeature[]>> }): void {
   const firstInstall = firstInstallPalette(options.manifest);
   const palettes = manifestPalettes(options.manifest);
   bb.rpc.register(
@@ -226,7 +268,7 @@ export function registerInstallStatus(bb: BbPluginApi, options: { manifest: unkn
         const [stored, selection, list] = await Promise.all([bb.storage.kv.get(RECEIPT_KEY), bb.sdk.theme.get(), bb.sdk.plugins.list()]);
         const receipt = typeof stored === "object" && stored !== null && !Array.isArray(stored) ? (stored as Record<string, unknown>) : stored === undefined ? null : { value: stored };
         const engine = engineState((list.plugins as Array<{ id: string; enabled?: boolean; status?: string; version?: string }>).find((row) => row.id === ENGINE_PLUGIN_ID));
-        const facts: InstallFacts = { receipt: stored ?? null, themeId: selection.themeId, pluginId: bb.pluginId, palettes: palettes.map((p) => p.id), firstInstall, engine, now: Date.now() };
+        const facts: InstallFacts = { receipt: stored ?? null, themeId: selection.themeId, pluginId: bb.pluginId, palettes: palettes.map((p) => p.id), firstInstall, presets: options.presets, engine, now: Date.now() };
         return {
           firstInstall: { palette: firstInstall, target: firstInstall === null ? null : `plugin:${bb.pluginId}:${firstInstall}` },
           receipt,

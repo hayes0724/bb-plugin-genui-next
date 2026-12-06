@@ -2,9 +2,8 @@
 
 A throwaway dark theme for testing GenUI Next presets. Not for release.
 
-Colours work on their own; the full look (background, fonts, chat) needs the GenUI Next plugin.
-
-It never selects itself (`genuiNext.firstInstall` is `null`).
+Installing it doesn't change your theme. Colours work on their own. Install
+GenUI Next for Fixture Dusk's background. (`genuiNext.firstInstall` is `null`.)
 
 | Palette | Preset |
 | --- | --- |

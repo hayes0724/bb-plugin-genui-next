@@ -10,7 +10,7 @@
   },
   "bb": {
     "name": "Fixture Dusk [Test]",
-    "description": "A throwaway dark theme for testing GenUI Next presets: a violet palette with a GenUI Next preset, and a variant whose preset is malformed. Colours work on their own; the full look (background, fonts, chat) needs the GenUI Next plugin.",
+    "description": "A throwaway dark theme for testing GenUI Next presets: a violet palette with a GenUI Next preset, and a variant whose preset is malformed. Installing it doesn't change your theme. Colours work on their own. Install GenUI Next for Fixture Dusk's background.",
     "branding": { "icon": "Moon" },
     "server": "./server.ts",
     "skills": [],

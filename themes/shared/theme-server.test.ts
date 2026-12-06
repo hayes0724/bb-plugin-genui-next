@@ -70,13 +70,13 @@ describe("themeServer", () => {
     expect(sets).toHaveLength(1);
   });
 
-  it("selects with the engine absent, and install.status says colours only", async () => {
+  it("selects with the engine absent; with no preset, install.status says colours only and offers no engine", async () => {
     const { host } = load("dawn");
     await host.harness.lifecycle.install();
     const status = (await host.harness.behavior.callRpc("install.status", {})) as { engine: unknown; selection: unknown; view: unknown };
     expect(status.engine).toEqual({ state: "absent" });
     expect(status.selection).toEqual({ themeId: `plugin:${PKG}:dawn`, kind: "target" });
-    expect(status.view).toEqual({ state: "in-use", history: "selected-on-install", action: null, engine: { key: "colours-only", action: "get-engine" }, refetchAt: null });
+    expect(status.view).toEqual({ state: "in-use", history: "selected-on-install", action: null, engine: { key: "colours-only", action: null, palette: "dawn", features: [] }, refetchAt: null });
   });
 
   it("registers no hook without genuiNext.firstInstall", async () => {

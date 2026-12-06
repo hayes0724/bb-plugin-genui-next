@@ -5,13 +5,13 @@
 // when the hook selects the palette and the engine fetches its preset.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { registerFirstInstall } from "./install-hook";
-import { registerInstallStatus } from "./install-status";
+import { registerInstallStatus, usablePresets } from "./install-status";
 import { registerPresetServer, type PresetServerOptions } from "./preset-server";
 
 export function themeServer(options: PresetServerOptions): (bb: BbPluginApi) => void {
   return (bb) => {
     registerPresetServer(bb, options);
-    registerInstallStatus(bb, { manifest: options.manifest });
+    registerInstallStatus(bb, { manifest: options.manifest, presets: usablePresets(options) });
     registerFirstInstall(bb, { manifest: options.manifest });
   };
 }

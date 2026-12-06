@@ -10,7 +10,7 @@
   },
   "bb": {
     "name": "Fixture Dawn [Test]",
-    "description": "A throwaway light theme for testing GenUI Next presets: a warm palette with a GenUI Next preset, and a plain variant without one. Colours work on their own; the full look (background, fonts, chat) needs the GenUI Next plugin.",
+    "description": "A throwaway light theme for testing GenUI Next presets: a warm palette with a GenUI Next preset, and a plain variant without one. First install selects Fixture Dawn. Colours work on their own. Install GenUI Next for Fixture Dawn's background.",
     "branding": { "icon": "Sun" },
     "server": "./server.ts",
     "skills": [],

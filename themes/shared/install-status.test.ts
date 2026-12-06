@@ -9,7 +9,9 @@ import {
   deriveInstall,
   ENGINE_PLUGIN_ID,
   engineState,
+  installStatusContract,
   PENDING_GRACE_MS,
+  presetFeatures,
   receiptClass,
   registerInstallStatus,
   type EngineView,
@@ -20,6 +22,8 @@ import {
 const PKG = "theme-x";
 const NOW = Date.parse("2026-12-06T12:00:00.000Z");
 const PALETTES = ["dawn", "dusk"];
+/** dawn has a background preset; dusk supplies colours only. */
+const PRESETS = { dawn: ["background"] } as const;
 const full = (id: string) => `plugin:${PKG}:${id}`;
 
 function receipt(patch: Partial<Receipt>): Receipt {
@@ -84,13 +88,17 @@ const HISTORY: Record<string, [HistoryKey | null, HistoryKey | null, HistoryKey 
   "failed:read-error": [null, null, "read-failed"],
   "failed:undeclared-palette": [null, null, "bad-manifest"],
 };
-// Rule 3: the engine line, in use / not in use, and its action.
+// Rule 3: the engine line is about the selected palette (in use) or the one
+// offered (not in use). Without a preset: colours only, no action, whatever
+// the engine. With one: by engine state, in use / not in use, and its action.
 const ENGINE_LINES: Record<EngineView["state"], [string, string, "get-engine" | "open-plugins" | null]> = {
-  absent: ["colours-only", "colours-only-if-selected", "get-engine"],
-  disabled: ["engine-off", "engine-off-if-selected", "open-plugins"],
-  "not-running": ["engine-down", "engine-down-if-selected", "open-plugins"],
-  running: ["engine-applies", "engine-will-apply", null],
+  absent: ["needs-engine", "needs-engine", "get-engine"],
+  disabled: ["engine-off", "engine-off", "open-plugins"],
+  "not-running": ["engine-down", "engine-down", "open-plugins"],
+  running: ["engine-check", "engine-ready", null],
 };
+/** The palette the engine line is about, by selection: target is dawn, own is dusk, foreign offers dawn. */
+const ABOUT = { target: "dawn", own: "dusk", foreign: "dawn" } as const;
 
 interface Row {
   label: string;
@@ -131,6 +139,7 @@ describe("deriveInstall over every combination", () => {
       pluginId: PKG,
       palettes: PALETTES,
       firstInstall: row.firstInstall,
+      presets: PRESETS,
       engine: ENGINES[row.engine],
       now: NOW,
     });
@@ -142,31 +151,73 @@ describe("deriveInstall over every combination", () => {
     const historyRow = row.cls === "none" ? (row.firstInstall === null ? "none-first" : "none+first") : row.cls;
     const column = row.selection === "target" ? 0 : row.selection === "own" ? 1 : 2;
     expect(view.history).toBe(HISTORY[historyRow]![column]);
+    const about = ABOUT[row.selection];
     const [inUseKey, notInUseKey, engineAction] = ENGINE_LINES[row.engine];
-    expect(view.engine).toEqual({ key: inUse ? inUseKey : notInUseKey, action: engineAction });
-    expect(view.engine.key === "engine-applies").toBe(row.engine === "running" && inUse);
+    expect(view.engine).toEqual(
+      about === "dawn"
+        ? { key: inUse ? inUseKey : notInUseKey, action: engineAction, palette: "dawn", features: ["background"] }
+        : { key: "colours-only", action: null, palette: "dusk", features: [] },
+    );
+    // Engine advice and the install link appear only for a palette with a preset.
+    expect(view.engine.action !== null).toBe(about === "dawn" && row.engine !== "running");
     expect(view.refetchAt).toBe(pending ? Date.parse(row.value!.attemptedAt) + BOUNDARY : null);
   });
 
   it("reads the install palette from the receipt, not the manifest, once there is one (row 13: an update changed firstInstall)", () => {
     const value = receipt({ outcome: "selected", target: full("dawn") });
-    const base = { receipt: value, pluginId: PKG, palettes: PALETTES, firstInstall: "dusk", engine: ENGINES.running, now: NOW };
+    const base = { receipt: value, pluginId: PKG, palettes: PALETTES, firstInstall: "dusk", presets: PRESETS, engine: ENGINES.running, now: NOW };
     expect(deriveInstall({ ...base, themeId: full("dawn") })).toMatchObject({ state: "in-use", history: "selected-on-install" });
     expect(deriveInstall({ ...base, themeId: full("dusk") })).toMatchObject({ state: "in-use", history: null });
     expect(deriveInstall({ ...base, themeId: "nord" })).toMatchObject({ state: "not-in-use", history: "replaced", action: { palette: "dawn" } });
   });
 
   it("offers the first declared palette when neither receipt nor manifest names one that exists", () => {
-    const view = deriveInstall({ receipt: null, themeId: "nord", pluginId: PKG, palettes: PALETTES, firstInstall: null, engine: ENGINES.absent, now: NOW });
+    const view = deriveInstall({ receipt: null, themeId: "nord", pluginId: PKG, palettes: PALETTES, firstInstall: null, presets: PRESETS, engine: ENGINES.absent, now: NOW });
     expect(view.action).toEqual({ kind: "use-in-appearance", palette: "dawn" });
-    const gone = deriveInstall({ receipt: receipt({ target: full("noon"), outcome: "failed", reason: "undeclared-palette" }), themeId: "nord", pluginId: PKG, palettes: PALETTES, firstInstall: "dusk", engine: ENGINES.absent, now: NOW });
+    const gone = deriveInstall({ receipt: receipt({ target: full("noon"), outcome: "failed", reason: "undeclared-palette" }), themeId: "nord", pluginId: PKG, palettes: PALETTES, firstInstall: "dusk", presets: PRESETS, engine: ENGINES.absent, now: NOW });
     expect(gone.action).toEqual({ kind: "use-in-appearance", palette: "dusk" });
+    // The engine line follows the palette offered: dusk has no preset, so no install link.
+    expect(gone.engine).toEqual({ key: "colours-only", action: null, palette: "dusk", features: [] });
+  });
+
+  it("names what a preset supplies, or nothing when it sets something this template doesn't know", () => {
+    const rows: Array<[unknown, string[]]> = [
+      [{ version: 2, themeId: "a", clip: { name: "x", file: "./a.png" }, settings: { background: { enabled: true } } }, ["background"]],
+      [{ version: 2, themeId: "a", settings: { chat: {}, genui: {} } }, ["chat", "genui"]],
+      [{ version: 2, themeId: "a", settings: { genui: {}, background: {} } }, ["background", "genui"]],
+      [{ version: 2, themeId: "a", fonts: {}, settings: { background: {} } }, []],
+      [{ version: 2, themeId: "a", settings: { background: {}, motion: {} } }, []],
+      [{ version: 2, themeId: "a" }, []],
+    ];
+    for (const [preset, features] of rows) expect(presetFeatures(preset), JSON.stringify(preset)).toEqual(features);
   });
 
   it("treats a receipt it can't read (an older or foreign shape) as interrupted, never as selected", () => {
     for (const value of [{ outcome: "weird" }, { outcome: "attempted" }, "text", 3, { outcome: "abandoned", reason: "new-reason" }]) {
       expect(receiptClass(value, NOW)).toBe("interrupted");
     }
+  });
+});
+
+describe("the install.status output schema", () => {
+  it("accepts every view deriveInstall produces and refuses a key the section has no words for", () => {
+    const output = installStatusContract["install.status"].output;
+    const status = (view: unknown) => ({
+      firstInstall: { palette: "dawn", target: full("dawn") },
+      receipt: null,
+      selection: { themeId: "nord", kind: "foreign" },
+      engine: { state: "running" },
+      palettes: [{ id: "dawn", name: "Dawn" }],
+      view,
+    });
+    for (const row of rows) {
+      const view = deriveInstall({ receipt: row.value, themeId: SELECTIONS[row.selection], pluginId: PKG, palettes: PALETTES, firstInstall: row.firstInstall, presets: PRESETS, engine: ENGINES[row.engine], now: NOW });
+      expect(output.safeParse(status(view)).success, row.label).toBe(true);
+    }
+    const good = deriveInstall({ receipt: null, themeId: "nord", pluginId: PKG, palettes: PALETTES, firstInstall: "dawn", presets: PRESETS, engine: ENGINES.running, now: NOW });
+    expect(output.safeParse(status({ ...good, history: "new-history" })).success).toBe(false);
+    expect(output.safeParse(status({ ...good, engine: { ...good.engine, key: "engine-applies" } })).success).toBe(false);
+    expect(output.safeParse(status({ ...good, engine: { ...good.engine, features: ["fonts"] } })).success).toBe(false);
   });
 });
 
@@ -197,7 +248,7 @@ describe("install.status", () => {
       } as never,
     });
     hosts.push(host);
-    registerInstallStatus(host.bb, { manifest });
+    registerInstallStatus(host.bb, { manifest, presets: PRESETS });
     return host;
   }
 
@@ -212,15 +263,15 @@ describe("install.status", () => {
       selection: { themeId: full("dawn"), kind: "target" },
       engine: { state: "running" },
       palettes: [{ id: "dawn", name: "Dawn" }, { id: "dusk", name: "Dusk" }],
-      view: { state: "in-use", history: "selected-on-install", action: null, engine: { key: "engine-applies", action: null } },
+      view: { state: "in-use", history: "selected-on-install", action: null, engine: { key: "engine-check", action: null, palette: "dawn", features: ["background"] } },
     });
     expect(await host.bb.storage.kv.get(RECEIPT_KEY)).toMatchObject({ outcome: "selected" });
   });
 
-  it("with no engine and another palette selected: not in use, colours-only disclosure", async () => {
+  it("with no engine and another palette selected: not in use, offers dawn and the engine for its background", async () => {
     const host = load("nord", [{ id: "some-other-plugin", enabled: true, status: "running", version: "1.0.0" }]);
     const status = (await host.harness.behavior.callRpc("install.status", {})) as InstallStatus;
     expect(status.receipt).toBeNull();
-    expect(status.view).toMatchObject({ state: "not-in-use", history: "not-selected-on-install", action: { palette: "dawn" }, engine: { key: "colours-only-if-selected", action: "get-engine" } });
+    expect(status.view).toMatchObject({ state: "not-in-use", history: "not-selected-on-install", action: { palette: "dawn" }, engine: { key: "needs-engine", action: "get-engine", palette: "dawn", features: ["background"] } });
   });
 });
