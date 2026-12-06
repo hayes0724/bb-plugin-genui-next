@@ -75,6 +75,13 @@ export const scrollingBundle = (steps: string) =>
 const delegationBody = (steps: string) =>
   `<div data-detail-scroll="delegation" class="relative my-1 pl-3 pr-2"><div data-detail-scroll-area="delegation"><div><div class="flex flex-col gap-3"><div class="flex flex-col gap-2"><div data-timeline-row-list="nested" class="flex min-w-0 flex-col gap-2"><div data-timeline-items="" class="flex w-full min-w-0 flex-col">${steps}</div></div></div></div></div></div></div>`;
 
+/**
+ * BB's unread divider, as BB 0.51 renders it: its own window item just before
+ * the first unread row, a wide-tracked label in BB's unread colour and a rule.
+ */
+export const unreadDivider = (id: string) =>
+  `<div data-timeline-window-key="divider:${id}"><div role="separator" aria-label="New messages" data-testid="thread-unread-divider" class="flex items-center gap-3 text-timeline-accent"><span class="text-xs tracking-widest uppercase">New messages</span><div class="h-px flex-1 bg-current"></div></div></div>`;
+
 export const WORK_MARKUP = workStep(WORK_IDS.summary, "Ran 2 commands, explored 1 file, ran 1 subagent", null, {
   body: bundle(
     [

@@ -162,6 +162,30 @@
               "title": "Tool call row",
               "description": "How a step's command, file or name is drawn: on a filled chip, on an outlined chip, or as BB's plain text.",
               "default": "surface"
+            },
+            "loader": {
+              "type": "string",
+              "enum": [
+                "drive",
+                "dots",
+                "orbit",
+                "bb"
+              ],
+              "title": "Running step",
+              "description": "What a running step shows in place of its icon: square pixels sweeping, round dots sweeping, a pixel walking a ring, or BB's own icon. With reduced motion it holds still.",
+              "default": "drive"
+            },
+            "shimmer": {
+              "type": "boolean",
+              "title": "Shimmer",
+              "description": "A running step's verb carries a brighter band of light. With reduced motion it stays still.",
+              "default": true
+            },
+            "unreadMarker": {
+              "type": "boolean",
+              "title": "Unread marker",
+              "description": "When the first new item is a step, \"New\" follows its label in place of BB's divider line.",
+              "default": true
             }
           }
         },

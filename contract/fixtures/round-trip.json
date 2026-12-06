@@ -23,7 +23,10 @@
       "workRows": false,
       "treeLines": false,
       "monoLabels": false,
-      "toolChips": "plain"
+      "toolChips": "plain",
+      "loader": "bb",
+      "shimmer": false,
+      "unreadMarker": false
     },
     "genui": {
       "libraries": [

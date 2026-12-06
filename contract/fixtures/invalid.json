@@ -845,6 +845,149 @@
     }
   },
   {
+    "path": "chat.loader",
+    "value": "not-a-choice",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "loader": "not-a-choice"
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.loader",
+    "value": "DRIVE",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "loader": "DRIVE"
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.loader",
+    "value": "drive ",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "loader": "drive "
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.loader",
+    "value": 0,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "loader": 0
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.loader",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "loader": null
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.shimmer",
+    "value": "true",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "shimmer": "true"
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.shimmer",
+    "value": 1,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "shimmer": 1
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.shimmer",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "shimmer": null
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.unreadMarker",
+    "value": "true",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "unreadMarker": "true"
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.unreadMarker",
+    "value": 1,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "unreadMarker": 1
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.unreadMarker",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "unreadMarker": null
+        }
+      }
+    }
+  },
+  {
     "path": "genui.libraries",
     "value": [
       "core",

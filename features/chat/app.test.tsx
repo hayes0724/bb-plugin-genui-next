@@ -95,7 +95,7 @@ describe("chat overlay", () => {
     const mount = await renderChat(host);
     mounts.push(mount);
     await until(() => markedCount() === 1, "the inline code mark");
-    expect(document.documentElement.getAttribute(CHAT_ROOT_ATTRIBUTE)).toBe("promptBar mergedBanners approvalCard userBubbles codeChips messageActions selectionPill workRows treeLines monoLabels toolChips");
+    expect(document.documentElement.getAttribute(CHAT_ROOT_ATTRIBUTE)).toBe("promptBar mergedBanners approvalCard userBubbles codeChips messageActions selectionPill workRows treeLines monoLabels toolChips loader shimmer unreadMarker");
     expect(effectiveStyle(document.querySelector(INLINE_CODE)!, "box-shadow")).toBe("inset 0 0 0 1px gray");
     // The merged banners: one card, a hairline between banners, none on the first.
     expect(effectiveStyle(document.querySelector(BANNER_STACK)!, "gap")).toBe("0px");
@@ -112,7 +112,7 @@ describe("chat overlay", () => {
     await cli(host, "set", "codeChips", "off");
     await mount.update();
     await until(() => markedCount() === 0, "the mark to go");
-    expect(document.documentElement.getAttribute(CHAT_ROOT_ATTRIBUTE)).toBe("promptBar approvalCard userBubbles messageActions selectionPill workRows treeLines monoLabels toolChips");
+    expect(document.documentElement.getAttribute(CHAT_ROOT_ATTRIBUTE)).toBe("promptBar approvalCard userBubbles messageActions selectionPill workRows treeLines monoLabels toolChips loader shimmer unreadMarker");
     expect(effectiveStyle(document.querySelector(INLINE_CODE)!, "box-shadow")).toBe("");
 
     await cli(host, "disable");
@@ -237,9 +237,16 @@ describe("chat overlay", () => {
     expect(fades(), "with chips alone").toEqual(["1", "1", "1", "1"]);
 
     await cli(host, "set", "toolChips", "plain");
-    await cli(host, "set", "treeLines", "off");
+    for (const part of ["treeLines", "shimmer", "unreadMarker"]) await cli(host, "set", part, "off");
+    await cli(host, "set", "loader", "bb");
     await mount.update();
-    await until(() => document.querySelector("[data-gnx-chat-step], [data-gnx-chat-dim], [data-gnx-chat-label], [data-gnx-chat-tree], [data-gnx-chat-work]") === null, "the work marks to go");
+    await until(
+      () =>
+        document.querySelector(
+          "[data-gnx-chat-step], [data-gnx-chat-dim], [data-gnx-chat-label], [data-gnx-chat-tree], [data-gnx-chat-work], [data-gnx-chat-icon], [data-gnx-chat-shine], [data-gnx-chat-unread], [data-gnx-chat-unread-step]",
+        ) === null,
+      "the work marks to go",
+    );
     expect([read("background-color"), read("box-shadow"), read("font-family"), read("font-size")]).toEqual([NO_FILL, "", BB_FONT, BB_SIZE]);
     expect(fades()).toEqual(["0.4", "0.4", "0.7", "0.4"]);
     expect(effectiveStyle(document.querySelector(COMMAND_STEP)!, "min-height")).toBe("auto");

@@ -283,6 +283,63 @@
         }
       ],
       "cli": "bb genui-next chat set toolChips <value>"
+    },
+    {
+      "path": "chat.loader",
+      "owner": "chat",
+      "key": "loader",
+      "kind": "choice",
+      "label": "Running step",
+      "hint": "What a running step shows in place of its icon: square pixels sweeping, round dots sweeping, a pixel walking a ring, or BB's own icon. With reduced motion it holds still.",
+      "scope": "app",
+      "surface": "running step icon",
+      "editor": "chat",
+      "default": "drive",
+      "choices": [
+        {
+          "value": "drive",
+          "label": "Pixels"
+        },
+        {
+          "value": "dots",
+          "label": "Dots"
+        },
+        {
+          "value": "orbit",
+          "label": "Orbit"
+        },
+        {
+          "value": "bb",
+          "label": "BB's icon"
+        }
+      ],
+      "cli": "bb genui-next chat set loader <value>"
+    },
+    {
+      "path": "chat.shimmer",
+      "owner": "chat",
+      "key": "shimmer",
+      "kind": "boolean",
+      "label": "Shimmer",
+      "hint": "A running step's verb carries a brighter band of light. With reduced motion it stays still.",
+      "scope": "app",
+      "surface": "running step text",
+      "editor": "chat",
+      "default": true,
+      "cli": "bb genui-next chat set shimmer <value>"
+    },
+    {
+      "path": "chat.unreadMarker",
+      "owner": "chat",
+      "key": "unreadMarker",
+      "kind": "boolean",
+      "label": "Unread marker",
+      "hint": "When the first new item is a step, \"New\" follows its label in place of BB's divider line.",
+      "scope": "app",
+      "surface": "unread divider before a step",
+      "editor": "chat",
+      "default": true,
+      "cli": "bb genui-next chat set unreadMarker <value>"
     }
   ],
   "assets": [

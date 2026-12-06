@@ -4,7 +4,18 @@
 // and the port is credited with its licence.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { CHAT_DIM_ATTRIBUTE, CHAT_LABEL_ATTRIBUTE, CHAT_MARKERS, CHAT_ROOT_ATTRIBUTE, CHAT_STEP_ATTRIBUTE, CHAT_TREE_ATTRIBUTE } from "./markers";
+import {
+  CHAT_DIM_ATTRIBUTE,
+  CHAT_ICON_ATTRIBUTE,
+  CHAT_LABEL_ATTRIBUTE,
+  CHAT_MARKERS,
+  CHAT_ROOT_ATTRIBUTE,
+  CHAT_SHINE_ATTRIBUTE,
+  CHAT_STEP_ATTRIBUTE,
+  CHAT_TREE_ATTRIBUTE,
+  CHAT_UNREAD_ATTRIBUTE,
+  CHAT_UNREAD_STEP_ATTRIBUTE,
+} from "./markers";
 import { CHAT_PARTS } from "./model";
 import { CHAT_CSS } from "./styles";
 
@@ -34,6 +45,8 @@ export const BB_THEME_VARIABLES = [
   "--state-hover",
   "--border-seam",
   "--font-mono",
+  // BB's unread colour: its "New messages" divider is drawn in it.
+  "--timeline-accent",
 ];
 
 interface Rule {
@@ -70,8 +83,14 @@ export function parseRules(css: string): Rule[] {
   return rules;
 }
 
-const rules = parseRules(CHAT_CSS);
+const allRules = parseRules(CHAT_CSS);
+/** A keyframe's steps read as rules; they are not selectors. */
+const inKeyframes = (rule: Rule) => rule.within.some((prelude) => prelude.startsWith("@keyframes"));
+const rules = allRules.filter((rule) => !inKeyframes(rule));
+const keyframes = allRules.filter(inKeyframes);
 const selectors = (rule: Rule) => rule.selector.split(",").map((part) => part.trim());
+const ruleFor = (selector: string) => rules.filter((rule) => selectors(rule).includes(selector));
+const MOTION = "@media (prefers-reduced-motion: no-preference)";
 
 describe("the chat stylesheet", () => {
   it("has rules, each selector gated on the root attribute and a part's token", () => {
@@ -88,7 +107,18 @@ describe("the chat stylesheet", () => {
   it("styles every part, and every marker it sets", () => {
     for (const part of CHAT_PARTS) expect(CHAT_CSS, part).toContain(`[${CHAT_ROOT_ATTRIBUTE}~="${part}"]`);
     for (const marker of CHAT_MARKERS) expect(CHAT_CSS, marker.attribute).toContain(`[${marker.attribute}]`);
-    for (const attribute of [CHAT_STEP_ATTRIBUTE, CHAT_DIM_ATTRIBUTE, CHAT_LABEL_ATTRIBUTE, CHAT_TREE_ATTRIBUTE]) expect(CHAT_CSS, attribute).toContain(`[${attribute}`);
+    for (const attribute of [
+      CHAT_STEP_ATTRIBUTE,
+      CHAT_DIM_ATTRIBUTE,
+      CHAT_LABEL_ATTRIBUTE,
+      CHAT_TREE_ATTRIBUTE,
+      CHAT_ICON_ATTRIBUTE,
+      CHAT_SHINE_ATTRIBUTE,
+      CHAT_UNREAD_ATTRIBUTE,
+      CHAT_UNREAD_STEP_ATTRIBUTE,
+    ]) {
+      expect(CHAT_CSS, attribute).toContain(`[${attribute}`);
+    }
   });
 
   it("takes colours only from BB's theme variables", () => {
@@ -177,6 +207,62 @@ describe("the chat stylesheet", () => {
     const tree = rules.filter((rule) => rule.selector.includes('~="treeLines"'));
     expect(tree.flatMap(selectors)).toEqual([':root[data-gnx-chat~="treeLines"] [data-gnx-chat-tree]']);
     expect(tree[0]!.body).toMatch(/box-shadow: inset 1px 0 0 var\(--border-seam\);/);
+  });
+
+  it("names its keyframes and custom properties for the feature, and registers each property it animates", () => {
+    const names = [...CHAT_CSS.matchAll(/@keyframes ([\w-]+)/g)].map((match) => match[1]!);
+    expect(names.length).toBeGreaterThan(0);
+    for (const name of names) expect(name).toMatch(/^gnx-chat-/);
+    const registered = [...CHAT_CSS.matchAll(/@property (--[\w-]+) \{ syntax: "<number>"; inherits: false; initial-value: 0\.15; \}/g)].map((match) => match[1]!);
+    for (const step of keyframes) {
+      for (const [, property] of step.body.matchAll(/(--[\w-]+):/g)) expect(registered, property).toContain(property);
+    }
+    expect(registered).toHaveLength(12);
+  });
+
+  it("swaps a running step's icon for the loader, drawn in the icon's own colour, and moves it only without reduced motion", () => {
+    const loader = ':root[data-gnx-chat~="loader"]';
+    expect(ruleFor(`${loader} [data-gnx-chat-icon] > [data-icon]`)[0]?.body).toBe("display: none;");
+    const frame = ruleFor(`${loader} [data-gnx-chat-icon]::before`)[0]!;
+    expect(frame.within).toEqual([]);
+    // The still frame, outside the motion query: a lit diagonal.
+    expect(frame.body).toMatch(/--gnx-chat-px-a: 1;/);
+    expect(frame.body).toMatch(/width: 14px;\s*height: 14px;/);
+    for (const variant of ["drive", "dots", "orbit"]) {
+      const paint = ruleFor(`${loader}[data-gnx-chat-loader="${variant}"] [data-gnx-chat-icon]::before`);
+      const still = paint.find((rule) => rule.within.length === 0)!;
+      expect(still.body.match(/no-repeat/g), variant).toHaveLength(9);
+      expect(still.body).toContain("color-mix(in oklch, currentColor");
+      expect(still.body, variant).toMatch(variant === "dots" ? /^background:\s+radial-gradient/ : /^background:\s+linear-gradient/);
+      const moving = paint.filter((rule) => /animation/.test(rule.body));
+      expect(moving.map((rule) => rule.within), variant).toEqual([[MOTION]]);
+      expect(moving[0]!.body).toMatch(variant === "orbit" ? /gnx-chat-orb-7 950ms ease-in-out 770ms infinite/ : /gnx-chat-px-d 650ms ease-in-out 270ms infinite/);
+    }
+    // BB's icon is the part off: no rule for it.
+    expect(CHAT_CSS).not.toContain('loader="bb"');
+  });
+
+  it("bands a running step's verb only without reduced motion, clipped to its letters", () => {
+    const shine = rules.filter((rule) => rule.selector.includes('~="shimmer"'));
+    expect(shine.flatMap(selectors)).toEqual([':root[data-gnx-chat~="shimmer"] [data-gnx-chat-shine]']);
+    expect(shine[0]!.within).toEqual([MOTION]);
+    expect(shine[0]!.body).toMatch(/mask-image: none;/);
+    expect(shine[0]!.body).toMatch(/background-clip: text;/);
+    expect(shine[0]!.body).toMatch(/-webkit-text-fill-color: transparent;/);
+    expect(shine[0]!.body).toMatch(/linear-gradient\(90deg, var\(--muted-foreground\) 35%, var\(--foreground\) 50%, var\(--muted-foreground\) 65%\)/);
+    expect(shine[0]!.body).toMatch(/animation: gnx-chat-shimmer 1\.4s linear infinite;/);
+  });
+
+  it("folds BB's divider away and puts \"New\" after the step's label, in BB's unread colour and silent to a screen reader", () => {
+    const unread = ':root[data-gnx-chat~="unreadMarker"]';
+    expect(ruleFor(`${unread} [data-gnx-chat-unread]`)[0]?.body).toMatch(/height: 0;\s*margin-bottom: -8px;\s*overflow: hidden;/);
+    expect(ruleFor(`${unread} [data-gnx-chat-unread-step]`)[0]?.body).toMatch(/display: flex;/);
+    expect(ruleFor(`${unread} [data-gnx-chat-unread-step] > button`)[0]?.body).toMatch(/width: auto;\s*min-width: 0;/);
+    const label = ruleFor(`${unread} [data-gnx-chat-unread-step]::after`)[0]!;
+    expect(label.body).toMatch(/content: "New" \/ "";/);
+    expect(label.body).toMatch(/color: var\(--timeline-accent\);/);
+    // It never hides the divider from the accessibility tree.
+    expect(CHAT_CSS).not.toMatch(/\[data-gnx-chat-unread\][^{]*\{[^}]*(display: none|visibility: hidden)/);
   });
 
   it("does not use :has()", () => {

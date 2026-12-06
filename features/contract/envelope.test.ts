@@ -81,7 +81,7 @@ describe("unknown paths", () => {
             fonts: [{ family: "Georgia", system: true }],
             settings: {
               background: { glass: 0.25, sparkle: { level: 2 } },
-              chat: { loader: "bb", shimmer: false },
+              chat: { wallpaper: "stars", sparkles: false },
               genui: { style: { density: "compact" } },
             },
           }),
@@ -95,8 +95,8 @@ describe("unknown paths", () => {
       { path: "clip.loop" },
       { path: "fonts" },
       { path: "settings.background.sparkle.level" },
-      { path: "settings.chat.loader" },
-      { path: "settings.chat.shimmer" },
+      { path: "settings.chat.sparkles" },
+      { path: "settings.chat.wallpaper" },
     ]);
     expect(reading.preset).toEqual(
       v2({ settings: { background: { glass: 0.25 }, genui: { style: { density: "compact" } } }, clip: { name: "Sea", file: "./sea.png" } }),
@@ -104,9 +104,9 @@ describe("unknown paths", () => {
   });
 
   it("are reported the same way from a version 1 preset", () => {
-    const reading = expectOk(read(v1({ settings: { chat: { loader: "drive" }, background: { fit: "cover" } }, fonts: [] })));
+    const reading = expectOk(read(v1({ settings: { chat: { wallpaper: "stars" }, background: { fit: "cover" } }, fonts: [] })));
     expect(reading.values).toEqual({ "background.fit": "cover" });
-    expect(reading.unsupported).toEqual([{ path: "fonts" }, { path: "settings.chat.loader" }]);
+    expect(reading.unsupported).toEqual([{ path: "fonts" }, { path: "settings.chat.wallpaper" }]);
   });
 });
 

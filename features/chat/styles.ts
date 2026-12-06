@@ -3,6 +3,33 @@
 // only from BB's theme variables, and runs any motion only under
 // `prefers-reduced-motion: no-preference`; ./styles.test.ts checks all three.
 
+/**
+ * The running-step loaders, from Beautiful UI's pixel loaders: a 3x3 grid of
+ * 4px pixels 1px apart, each a background layer whose strength is an animated
+ * custom property. `cells` lists the nine pixels row by row, each a property
+ * name or a fixed strength.
+ */
+const PIXEL_STEPS = ["a", "b", "c", "d"].map((step) => `--gnx-chat-px-${step}`);
+const ORBIT_STEPS = [0, 1, 2, 3, 4, 5, 6, 7].map((step) => `--gnx-chat-orb-${step}`);
+const strength = (cell: string) => (cell.startsWith("--") ? `calc(var(${cell}) * 100%)` : cell);
+function pixels(cells: string[], round: boolean): string {
+  return cells
+    .map((cell, index) => {
+      const ink = `color-mix(in oklch, currentColor ${strength(cell)}, transparent)`;
+      const paint = round ? `radial-gradient(closest-side, ${ink} 90%, transparent)` : `linear-gradient(${ink} 0 0)`;
+      return `    ${paint} ${(index % 3) * 5}px ${Math.floor(index / 3) * 5}px / 4px 4px no-repeat`;
+    })
+    .join(",\n");
+}
+/** Drive and dots sweep a diagonal; orbit walks one lit pixel round the edge, the centre dim. */
+const [A, B, C, D] = PIXEL_STEPS as [string, string, string, string];
+const SWEEP = [B, C, D, A, B, C, B, C, D];
+const ORBIT = [0, 1, 2, 7, "7%", 3, 6, 5, 4].map((cell) => (typeof cell === "number" ? ORBIT_STEPS[cell]! : cell));
+const LOADER = ':root[data-gnx-chat~="loader"]';
+const pulse = (name: string) => `@keyframes gnx-chat-${name.slice("--gnx-chat-".length)} { 0%, 62%, 100% { ${name}: 0.15; } 18%, 42% { ${name}: 1; } }`;
+const animations = (steps: string[], period: number, gap: number) =>
+  steps.map((name, index) => `gnx-chat-${name.slice("--gnx-chat-".length)} ${period}ms ease-in-out ${index * gap}ms infinite`).join(",\n    ");
+
 export const CHAT_CSS = `
 /* GenUI Next chat parts. The look of each part is ported from Beautiful UI
    (MIT, github.com/slev12397/beautiful-ui, commit 44a274e) onto BB's theme
@@ -225,5 +252,103 @@ export const CHAT_CSS = `
 }
 :root[data-gnx-chat~="toolChips"][data-gnx-chat-tool-chips="surface"] [data-gnx-chat-label] {
   background-color: var(--muted);
+}
+
+/* loader, from Beautiful UI's pixel loaders (drive, dots and orbit): while a
+   step runs, a 14px grid of 4px pixels takes the place of its icon, in the
+   icon's own colour. Drive sweeps square pixels across a diagonal, dots does
+   the same with round ones, and orbit walks one pixel round a ring. The rules
+   outside the motion query hold a still frame, a lit diagonal, which is what
+   reduced motion shows. BB's icon is the part off. */
+${[...PIXEL_STEPS, ...ORBIT_STEPS].map((name) => `@property ${name} { syntax: "<number>"; inherits: false; initial-value: 0.15; }`).join("\n")}
+${[...PIXEL_STEPS, ...ORBIT_STEPS].map(pulse).join("\n")}
+${LOADER} [data-gnx-chat-icon] > [data-icon] {
+  display: none;
+}
+${LOADER} [data-gnx-chat-icon]::before {
+  ${A}: 1;
+  ${B}: 0.6;
+  ${C}: 0.35;
+  ${D}: 0.15;
+  ${ORBIT_STEPS[0]}: 1;
+  ${ORBIT_STEPS[1]}: 0.55;
+  ${ORBIT_STEPS[7]}: 0.35;
+  content: "";
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+}
+${LOADER}[data-gnx-chat-loader="drive"] [data-gnx-chat-icon]::before {
+  background:
+${pixels(SWEEP, false)};
+}
+${LOADER}[data-gnx-chat-loader="dots"] [data-gnx-chat-icon]::before {
+  background:
+${pixels(SWEEP, true)};
+}
+${LOADER}[data-gnx-chat-loader="orbit"] [data-gnx-chat-icon]::before {
+  background:
+${pixels(ORBIT, false)};
+}
+@media (prefers-reduced-motion: no-preference) {
+  ${LOADER}[data-gnx-chat-loader="drive"] [data-gnx-chat-icon]::before,
+  ${LOADER}[data-gnx-chat-loader="dots"] [data-gnx-chat-icon]::before {
+    animation:
+    ${animations(PIXEL_STEPS, 650, 90)};
+  }
+  ${LOADER}[data-gnx-chat-loader="orbit"] [data-gnx-chat-icon]::before {
+    animation:
+    ${animations(ORBIT_STEPS, 950, 110)};
+  }
+}
+
+/* shimmer, from Beautiful UI's shimmering label: a running step's verb
+   carries a band of light, brighter and quicker than BB's. BB shines the verb
+   with a mask over the whole box, so a background under that mask would paint
+   a pill: the mask goes and the band is clipped to the letters. With reduced
+   motion BB's own still verb stays. */
+@keyframes gnx-chat-shimmer { from { background-position: 150% 0; } to { background-position: -50% 0; } }
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-gnx-chat~="shimmer"] [data-gnx-chat-shine] {
+    -webkit-mask-image: none;
+    mask-image: none;
+    background-image: linear-gradient(90deg, var(--muted-foreground) 35%, var(--foreground) 50%, var(--muted-foreground) 65%);
+    background-size: 200% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    color: transparent;
+    animation: gnx-chat-shimmer 1.4s linear infinite;
+  }
+}
+
+/* unreadMarker, from Beautiful UI's unread row: when the first new item is a
+   step, "New" follows its label in BB's own unread colour and BB's divider
+   line above it folds away. The divider keeps its place in the accessibility
+   tree, so "New" is not read twice. The step's button gives up its full width
+   so "New" sits after the label, outside the button, where a long label that
+   truncates cannot clip it. A message keeps BB's divider. */
+:root[data-gnx-chat~="unreadMarker"] [data-gnx-chat-unread] {
+  height: 0;
+  margin-bottom: -8px;
+  overflow: hidden;
+}
+:root[data-gnx-chat~="unreadMarker"] [data-gnx-chat-unread-step] {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+:root[data-gnx-chat~="unreadMarker"] [data-gnx-chat-unread-step] > button {
+  width: auto;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+:root[data-gnx-chat~="unreadMarker"] [data-gnx-chat-unread-step]::after {
+  content: "New" / "";
+  flex: none;
+  color: var(--timeline-accent);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.25rem;
 }
 `;

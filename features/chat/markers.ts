@@ -64,11 +64,25 @@ export const CHAT_LABEL_ATTRIBUTE = "data-gnx-chat-label";
 /** On a summary row's list of steps. */
 export const CHAT_TREE_ATTRIBUTE = "data-gnx-chat-tree";
 
+/** On a running step's icon holder (the span with its icon and title): the loader replaces the icon. */
+export const CHAT_ICON_ATTRIBUTE = "data-gnx-chat-icon";
+/** On a running step's verb while BB shines it: the shimmer part's band. */
+export const CHAT_SHINE_ATTRIBUTE = "data-gnx-chat-shine";
+/** On BB's unread divider when the first unread row is a step whose header carries the label instead. */
+export const CHAT_UNREAD_ATTRIBUTE = "data-gnx-chat-unread";
+/** On the header of that first unread step: "New" follows its label. */
+export const CHAT_UNREAD_STEP_ATTRIBUTE = "data-gnx-chat-unread-step";
+
 /** The root attribute holding a choice part's value: `toolChips` → `data-gnx-chat-tool-chips`. */
 export function chatVariantAttribute(part: ChatPart): string {
   return `${CHAT_ROOT_ATTRIBUTE}-${part.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
 }
 const CHOICE_PARTS = CHAT_PARTS.filter((part) => chatSettings.leaves[part].kind === "choice");
+
+/** BB's unread divider: its own window item, keyed `divider:<id>`, just before the first unread row. */
+const UNREAD_DIVIDER = '[data-timeline-window-key^="divider:"]';
+const isUnreadDivider = (node: Node | null): boolean =>
+  node !== null && node.nodeType === 1 && ((node as Element).getAttribute("data-timeline-window-key") ?? "").startsWith("divider:");
 
 /** A timeline row; its id names the row's kind. */
 const TIMELINE_ROW = "[data-timeline-row-id]";
@@ -96,7 +110,7 @@ const WORK_KINDS = new Set([
  * The parts that read the work marks. The controller marks work rows, and
  * watches class changes for the run state, only while one of these shows.
  */
-export const WORK_PARTS: readonly ChatPart[] = ["workRows", "treeLines", "monoLabels", "toolChips"];
+export const WORK_PARTS: readonly ChatPart[] = ["workRows", "treeLines", "monoLabels", "toolChips", "loader", "shimmer", "unreadMarker"];
 
 /** The restyle's own animations; only these are put on one phase. */
 const SYNCED_ANIMATION_PREFIX = "gnx-chat-";
@@ -250,7 +264,16 @@ function unmark(marker: ChatMarker): void {
 }
 
 const ROW_MARKS = [CHAT_WORK_ATTRIBUTE, CHAT_NESTED_ATTRIBUTE, CHAT_RUNNING_ATTRIBUTE];
-const WORK_MARKS = [...ROW_MARKS, CHAT_STEP_ATTRIBUTE, CHAT_DIM_ATTRIBUTE, CHAT_LABEL_ATTRIBUTE, CHAT_TREE_ATTRIBUTE];
+const WORK_MARKS = [
+  ...ROW_MARKS,
+  CHAT_STEP_ATTRIBUTE,
+  CHAT_DIM_ATTRIBUTE,
+  CHAT_LABEL_ATTRIBUTE,
+  CHAT_TREE_ATTRIBUTE,
+  CHAT_ICON_ATTRIBUTE,
+  CHAT_SHINE_ATTRIBUTE,
+];
+const UNREAD_MARKS = [CHAT_UNREAD_ATTRIBUTE, CHAT_UNREAD_STEP_ATTRIBUTE];
 
 /**
  * BB 0.51's icons for a step whose detail is a literal: a raw command or tool
@@ -328,6 +351,7 @@ function markWorkRow(row: Element): boolean {
     dim?.removeAttribute(CHAT_DIM_ATTRIBUTE);
     label?.removeAttribute(CHAT_LABEL_ATTRIBUTE);
     list?.removeAttribute(CHAT_TREE_ATTRIBUTE);
+    markRunningParts(step, null);
     return false;
   }
   setMark(row, CHAT_WORK_ATTRIBUTE, kind);
@@ -347,11 +371,37 @@ function markWorkRow(row: Element): boolean {
     if (kind === "summary") setMark(list, CHAT_TREE_ATTRIBUTE, "");
     else list.removeAttribute(CHAT_TREE_ATTRIBUTE);
   }
-  const running = step?.querySelector(RUNNING) != null;
+  const shine = step?.querySelector(RUNNING) ?? null;
+  markRunningParts(step, shine);
+  const running = shine !== null;
   const was = row.hasAttribute(CHAT_RUNNING_ATTRIBUTE);
   if (running && !was) row.setAttribute(CHAT_RUNNING_ATTRIBUTE, "");
   if (!running && was) row.removeAttribute(CHAT_RUNNING_ATTRIBUTE);
   return running && !was;
+}
+
+/**
+ * A step's running parts, from its own header only: while BB shines its verb
+ * (`shine`), the verb carries the shimmer mark and the span holding the icon
+ * and title the loader mark. A verb re-rendered in place, or a step that
+ * finished, drops them.
+ */
+function markRunningParts(step: Element | null, shine: Element | null): void {
+  if (step === null) return;
+  const holder = step.firstElementChild?.firstElementChild ?? null;
+  if (holder !== null) {
+    if (shine !== null) setMark(holder, CHAT_ICON_ATTRIBUTE, "");
+    else holder.removeAttribute(CHAT_ICON_ATTRIBUTE);
+  }
+  for (const element of step.querySelectorAll(`[${CHAT_SHINE_ATTRIBUTE}]`)) if (element !== shine) element.removeAttribute(CHAT_SHINE_ATTRIBUTE);
+  if (shine !== null) setMark(shine, CHAT_SHINE_ATTRIBUTE, "");
+}
+
+/** Where "New" goes on a step: its header's row (the button's parent), or a file read's line. */
+function unreadHeader(row: Element): Element | null {
+  const { step } = rowParts(row);
+  if (step === null) return null;
+  return step.tagName === "BUTTON" ? step.parentElement : step;
 }
 
 /** Marks the work rows in `scope` (itself included); returns the rows that have just started running. */
@@ -387,6 +437,45 @@ export function createChatMarkers(options: ChatMarkersOptions = {}): ChatMarkers
   const queued = new Set<Element>();
   /** Work rows whose own marks may have changed; their subtrees are not scanned. */
   const workQueued = new Set<Element>();
+  /** Whether the unread marker shows; and whether a mutation touched an unread divider or the row after one. */
+  let unreadOn = false;
+  let unreadDirty = false;
+  /** The elements the unread marker has marked, so a re-check drops stale marks without a scan. */
+  const unreadMarked = new Set<Element>();
+
+  /**
+   * The unread marker: BB's divider is marked, and the header of the step
+   * right after it, when that row is a step (a message row keeps BB's divider).
+   * Run only when a mutation touched a divider or the row next to one, so it
+   * reads the few dividers in the page, not the timeline.
+   */
+  function markUnread(): void {
+    unreadDirty = false;
+    const wanted = new Set<Element>();
+    if (unreadOn) {
+      for (const divider of document.querySelectorAll(UNREAD_DIVIDER)) {
+        const next = divider.nextElementSibling;
+        const header = next !== null && workKind(next.getAttribute(ROW_ID) ?? "") !== null ? unreadHeader(next) : null;
+        if (header === null) continue;
+        wanted.add(divider);
+        wanted.add(header);
+        setMark(divider, CHAT_UNREAD_ATTRIBUTE, "");
+        setMark(header, CHAT_UNREAD_STEP_ATTRIBUTE, "");
+      }
+    }
+    for (const element of unreadMarked) {
+      if (wanted.has(element)) continue;
+      for (const attribute of UNREAD_MARKS) element.removeAttribute(attribute);
+      unreadMarked.delete(element);
+    }
+    for (const element of wanted) unreadMarked.add(element);
+  }
+
+  function unmarkUnread(): void {
+    for (const attribute of UNREAD_MARKS) for (const element of document.querySelectorAll(`[${attribute}]`)) element.removeAttribute(attribute);
+    unreadMarked.clear();
+    unreadDirty = false;
+  }
 
   function flush(): void {
     frame = null;
@@ -400,6 +489,14 @@ export function createChatMarkers(options: ChatMarkersOptions = {}): ChatMarkers
     for (const scope of scopes) markWorkWithin(scope, started);
     for (const row of rows) if (markWorkRow(row)) started.push(row);
     if (started.length > 0) syncLoaders(started);
+    if (unreadOn) {
+      // A divider inside an added subtree (a thread switch), or a step after a divider whose header changed.
+      if (!unreadDirty) unreadDirty = scopes.some((scope) => isUnreadDivider(scope) || scope.querySelector(UNREAD_DIVIDER) !== null);
+      if (!unreadDirty) unreadDirty = rows.some((row) => isUnreadDivider(row.previousElementSibling));
+      // A marked divider or header that left the page inside a larger removal (one or two elements).
+      if (!unreadDirty) unreadDirty = [...unreadMarked].some((element) => !element.isConnected);
+      if (unreadDirty) markUnread();
+    }
   }
 
   function queueWork(record: MutationRecord): void {
@@ -423,12 +520,19 @@ export function createChatMarkers(options: ChatMarkersOptions = {}): ChatMarkers
         if (watchingWork) queueWork(record);
         if (record.type !== "childList") continue;
         for (const node of record.addedNodes) if (isElement(node)) queued.add(node);
+        // The row after a divider came or went, or a divider did: O(1) per record.
+        if (unreadOn && !unreadDirty) {
+          unreadDirty =
+            isUnreadDivider(record.previousSibling) ||
+            [...record.addedNodes].some(isUnreadDivider) ||
+            [...record.removedNodes].some(isUnreadDivider);
+        }
         const target = record.target as Element;
         if (live.some((marker) => marker.withChild !== undefined && target.matches(marker.selector))) {
           queued.add(target);
         }
       }
-      if ((queued.size > 0 || workQueued.size > 0) && frame === null) frame = requestAnimationFrame(flush);
+      if ((queued.size > 0 || workQueued.size > 0 || unreadDirty) && frame === null) frame = requestAnimationFrame(flush);
     });
     observer.observe(
       document.body ?? document.documentElement,
@@ -455,6 +559,8 @@ export function createChatMarkers(options: ChatMarkersOptions = {}): ChatMarkers
     stopObserver();
     for (const marker of CHAT_MARKERS) unmark(marker);
     unmarkWork();
+    unmarkUnread();
+    unreadOn = false;
     watchingWork = false;
     live = [];
     document.documentElement.removeAttribute(CHAT_ROOT_ATTRIBUTE);
@@ -503,6 +609,14 @@ export function createChatMarkers(options: ChatMarkersOptions = {}): ChatMarkers
     if (wantWork && restart) markWorkWithin(scope, []);
     if (!wantWork && watchingWork) unmarkWork();
     watchingWork = wantWork;
+    const wantUnread = parts.includes("unreadMarker") && wantWork;
+    if (wantUnread && (restart || !unreadOn)) {
+      unreadOn = true;
+      markUnread();
+    } else if (!wantUnread && unreadOn) {
+      unreadOn = false;
+      unmarkUnread();
+    }
     startObserver();
   }
 

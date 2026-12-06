@@ -95,7 +95,7 @@ const MARKS = [
   CHAT_ACTIONS_ATTRIBUTE,
   CHAT_SELECTION_ATTRIBUTE,
 ];
-const ALL_PARTS = "promptBar mergedBanners approvalCard userBubbles codeChips messageActions selectionPill workRows treeLines monoLabels toolChips";
+const ALL_PARTS = "promptBar mergedBanners approvalCard userBubbles codeChips messageActions selectionPill workRows treeLines monoLabels toolChips loader shimmer unreadMarker";
 /** BB's selection pill, which Radix renders in a portal at the end of the body. */
 const SELECTION_PILL =
   '<div data-radix-popper-content-wrapper><div role="group" aria-label="Selection actions" data-touch-selection-passthrough class="rounded-md border bg-popover p-0.5 shadow-md"><div class="flex items-center"><button type="button">Add to chat</button></div></div></div>';
@@ -246,7 +246,7 @@ describe("createChatMarkers", () => {
     markers.apply(settings());
     markers.apply(settings({ codeChips: false }));
     expect(marked()).toEqual([]);
-    expect(root()).toBe("promptBar mergedBanners approvalCard userBubbles messageActions selectionPill workRows treeLines monoLabels toolChips");
+    expect(root()).toBe("promptBar mergedBanners approvalCard userBubbles messageActions selectionPill workRows treeLines monoLabels toolChips loader shimmer unreadMarker");
     addMessage("later");
     await nextFrame();
     expect(marked()).toEqual([]);
@@ -351,7 +351,7 @@ describe("createChatMarkers", () => {
    * and each alone. The work-row parts share the work marks, so one of them
    * against the subsets stands for the rest.
    */
-  const WORK_ROW_PARTS: ChatPart[] = ["workRows", "treeLines", "monoLabels", "toolChips"];
+  const WORK_ROW_PARTS: ChatPart[] = ["workRows", "treeLines", "monoLabels", "toolChips", "loader", "shimmer", "unreadMarker"];
   const MARKING_PARTS = CHAT_PARTS.filter((part) => !WORK_ROW_PARTS.includes(part));
   const pick = (enabled: boolean, on: readonly ChatPart[]) =>
     ({ enabled, ...Object.fromEntries(CHAT_PARTS.map((part) => [part, on.includes(part) ? DEFAULT_CHAT_SETTINGS[part] : CHAT_PART_OFF[part]])) }) as ChatSettings;

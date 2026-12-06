@@ -80,7 +80,7 @@ describe("presetDigest", () => {
       if (reading.status !== "ok") throw new Error(JSON.stringify(reading));
       return reading.preset;
     };
-    const legacy = read({ version: 1, themeId: "paper", clip: null, settings: { background: { glass: 0.5 }, chat: { loader: "bb" } } });
+    const legacy = read({ version: 1, themeId: "paper", clip: null, settings: { background: { glass: 0.5 }, chat: { wallpaper: "stars" } } });
     const current = read({ envelopeVersion: 1, themeId: "paper", status: "ok", preset: preset({ settings: { background: { glass: 0.5 } } }) });
     expect(presetDigest(contract, { supplier, preset: legacy, assets: {} })).toBe(presetDigest(contract, { supplier, preset: current, assets: {} }));
   });

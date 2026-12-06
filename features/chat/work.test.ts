@@ -6,11 +6,17 @@
 // loaders the restyle animates share one phase unless motion is reduced; and
 // turning the restyle off leaves no mark, observer or frame behind. Work marks
 // exist only while a part that reads them shows; a work row's own subtree is
-// never scanned again for output streaming into it.
+// never scanned again for output streaming into it. A running step's icon
+// holder and shining verb are marked for the loader and the shimmer, and BB's
+// unread divider and the step after it for the unread marker.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CHAT_DIM_ATTRIBUTE,
+  CHAT_ICON_ATTRIBUTE,
   CHAT_LABEL_ATTRIBUTE,
+  CHAT_SHINE_ATTRIBUTE,
+  CHAT_UNREAD_ATTRIBUTE,
+  CHAT_UNREAD_STEP_ATTRIBUTE,
   CHAT_NESTED_ATTRIBUTE,
   CHAT_ROOT_ATTRIBUTE,
   CHAT_STEP_ATTRIBUTE,
@@ -25,7 +31,7 @@ import {
   type ChatMarkers,
 } from "./markers";
 import { DEFAULT_CHAT_SETTINGS, type ChatSettings } from "./model";
-import { WORK_IDS, WORK_MARKUP, bundle, lineStep, workStep } from "./work.fixture";
+import { WORK_IDS, WORK_MARKUP, bundle, lineStep, readStep, unreadDivider, workStep } from "./work.fixture";
 
 /** The controller with a part that shows by default standing in for a part that reads work marks. */
 const WORK = { workParts: ["codeChips"] } as const;
@@ -89,7 +95,19 @@ const nested = () =>
 const running = () => [...document.querySelectorAll(`[${CHAT_RUNNING_ATTRIBUTE}]`)].map((element) => element.getAttribute("data-timeline-row-id"));
 const anyWorkMark = () =>
   document.querySelector(
-    [CHAT_WORK_ATTRIBUTE, CHAT_NESTED_ATTRIBUTE, CHAT_RUNNING_ATTRIBUTE, CHAT_STEP_ATTRIBUTE, CHAT_DIM_ATTRIBUTE, CHAT_LABEL_ATTRIBUTE, CHAT_TREE_ATTRIBUTE]
+    [
+      CHAT_WORK_ATTRIBUTE,
+      CHAT_NESTED_ATTRIBUTE,
+      CHAT_RUNNING_ATTRIBUTE,
+      CHAT_STEP_ATTRIBUTE,
+      CHAT_DIM_ATTRIBUTE,
+      CHAT_LABEL_ATTRIBUTE,
+      CHAT_TREE_ATTRIBUTE,
+      CHAT_ICON_ATTRIBUTE,
+      CHAT_SHINE_ATTRIBUTE,
+      CHAT_UNREAD_ATTRIBUTE,
+      CHAT_UNREAD_STEP_ATTRIBUTE,
+    ]
       .map((attribute) => `[${attribute}]`)
       .join(", "),
   ) !== null;
@@ -252,7 +270,7 @@ describe("step marks", () => {
   });
 
   it("are read by the work-row parts, which all show by default", () => {
-    expect(WORK_PARTS).toEqual(["workRows", "treeLines", "monoLabels", "toolChips"]);
+    expect(WORK_PARTS).toEqual(["workRows", "treeLines", "monoLabels", "toolChips", "loader", "shimmer", "unreadMarker"]);
     markers = createChatMarkers();
     markers.apply(settings());
     expect(anyWorkMark()).toBe(true);
@@ -433,15 +451,15 @@ describe("step marks", () => {
   it("are not set while every work-row part is off or plain, though other parts show", () => {
     const observe = vi.spyOn(MutationObserver.prototype, "observe");
     markers = createChatMarkers();
-    markers.apply(settings({ workRows: false, treeLines: false, monoLabels: false, toolChips: "plain" }));
+    markers.apply(settings({ workRows: false, treeLines: false, monoLabels: false, toolChips: "plain", loader: "bb", shimmer: false, unreadMarker: false }));
     expect(anyWorkMark()).toBe(false);
     expect(observe.mock.calls.at(-1)![1]).toEqual({ childList: true, subtree: true });
     expect(document.documentElement.getAttribute(CHAT_ROOT_ATTRIBUTE)).toBe("promptBar mergedBanners approvalCard userBubbles codeChips messageActions selectionPill");
     // Any one of them brings the marks back.
-    for (const patch of [{ workRows: true }, { treeLines: true }, { monoLabels: true }, { toolChips: "outline" as const }]) {
-      markers.apply(settings({ workRows: false, treeLines: false, monoLabels: false, toolChips: "plain", ...patch }));
+    for (const patch of [{ workRows: true }, { treeLines: true }, { monoLabels: true }, { toolChips: "outline" as const }, { loader: "orbit" as const }, { shimmer: true }, { unreadMarker: true }]) {
+      markers.apply(settings({ workRows: false, treeLines: false, monoLabels: false, toolChips: "plain", loader: "bb", shimmer: false, unreadMarker: false, ...patch }));
       expect(anyWorkMark(), JSON.stringify(patch)).toBe(true);
-      markers.apply(settings({ workRows: false, treeLines: false, monoLabels: false, toolChips: "plain" }));
+      markers.apply(settings({ workRows: false, treeLines: false, monoLabels: false, toolChips: "plain", loader: "bb", shimmer: false, unreadMarker: false }));
       expect(anyWorkMark(), JSON.stringify(patch)).toBe(false);
     }
   });
@@ -563,6 +581,236 @@ describe("work row cost", () => {
     await Promise.resolve();
     expect(frames).not.toHaveBeenCalled();
     expect(closest).not.toHaveBeenCalled();
+  });
+});
+
+describe("running step marks", () => {
+  /** The rows whose icon holder, and whose verb, carry the marks: [row id, the verb's text]. */
+  const runningParts = () => ({
+    icon: [...document.querySelectorAll(`[${CHAT_ICON_ATTRIBUTE}]`)].map((element) => element.closest("[data-timeline-row-id]")!.getAttribute("data-timeline-row-id")),
+    shine: [...document.querySelectorAll(`[${CHAT_SHINE_ATTRIBUTE}]`)].map((element) => [element.closest("[data-timeline-row-id]")!.getAttribute("data-timeline-row-id"), element.textContent]),
+  });
+  beforeEach(() => {
+    document.body.innerHTML = WORK_MARKUP;
+  });
+
+  it("mark the running step's icon holder and its shining verb, from its own header only", () => {
+    markers = createChatMarkers();
+    markers.apply(settings());
+    expect(runningParts()).toEqual({ icon: [WORK_IDS.c2], shine: [[WORK_IDS.c2, "Running"]] });
+    // The holder is the span around the icon and the title, so the loader takes the icon's place.
+    const holder = document.querySelector(`[${CHAT_ICON_ATTRIBUTE}]`)!;
+    expect(holder.querySelector(":scope > [data-icon]")?.getAttribute("data-icon")).toBe("Terminal");
+    expect(holder.querySelector(":scope > span[title]")).not.toBeNull();
+  });
+
+  it("follow a step as it finishes, as another starts, and as BB re-renders the verb in place", async () => {
+    markers = createChatMarkers();
+    markers.apply(settings());
+    const rowOf = (id: string) => document.querySelector(`[data-timeline-row-id="${id}"]`)!;
+    // The verb is re-rendered while still running: the new element carries the mark, and only it.
+    const verb = rowOf(WORK_IDS.c2).querySelector(".animate-shine")!;
+    verb.insertAdjacentHTML("afterend", '<span class="shrink-0 animate-shine">Running</span>');
+    verb.classList.remove("animate-shine");
+    await nextFrame();
+    expect(runningParts()).toEqual({ icon: [WORK_IDS.c2], shine: [[WORK_IDS.c2, "Running"]] });
+    expect(verb.hasAttribute(CHAT_SHINE_ATTRIBUTE)).toBe(false);
+    // It finishes: BB re-renders its title without the shine.
+    rowOf(WORK_IDS.c2).querySelector("span[title]")!.outerHTML = '<span title="Ran sleep 600"><span class="shrink-0">Ran</span><span class="truncate">sleep 600</span></span>';
+    await nextFrame();
+    expect(runningParts()).toEqual({ icon: [], shine: [] });
+    // Another starts: BB adds the shine to an existing verb.
+    rowOf(WORK_IDS.c1).querySelector("span[title] > span")!.classList.add("animate-shine");
+    await nextFrame();
+    expect(runningParts()).toEqual({ icon: [WORK_IDS.c1], shine: [[WORK_IDS.c1, "Ran"]] });
+  });
+
+  it("are set while any work-row part shows, and go with the last of them", () => {
+    markers = createChatMarkers();
+    const off = { workRows: false, treeLines: false, monoLabels: false, toolChips: "plain", loader: "bb", shimmer: false, unreadMarker: false } as const;
+    markers.apply(settings({ ...off, loader: "dots" }));
+    expect(runningParts().icon).toEqual([WORK_IDS.c2]);
+    markers.apply(settings(off));
+    expect(runningParts()).toEqual({ icon: [], shine: [] });
+  });
+});
+
+describe("unread marker", () => {
+  const DIVIDER = '[data-timeline-window-key^="divider:"]';
+  /** A timeline: BB's window items as siblings, the divider just before the first unread row. */
+  const timeline = (items: string) => `<div data-timeline-items="">${items}</div>`;
+  const C1 = workStep(WORK_IDS.c1, "Ran", "npm test", { icon: "Terminal" });
+  const C2 = workStep(WORK_IDS.c2, "Ran", "npm run lint", { icon: "Terminal" });
+  const ANSWER = message(IDS.answer, "All checks pass.");
+  /** What carries the marks: the divider's key, and the row and tag of the marked header. */
+  const unread = () => ({
+    divider: [...document.querySelectorAll(`[${CHAT_UNREAD_ATTRIBUTE}]`)].map((element) => element.getAttribute("data-timeline-window-key")),
+    header: [...document.querySelectorAll(`[${CHAT_UNREAD_STEP_ATTRIBUTE}]`)].map((element) => [
+      element.closest("[data-timeline-row-id]")!.getAttribute("data-timeline-row-id"),
+      element.matches(".group\\/timeline-row") ? "header row" : element.tagName.toLowerCase(),
+    ]),
+  });
+  const none = { divider: [], header: [] };
+  const on = (id: string = WORK_IDS.c1) => ({ divider: ["divider:d"], header: [[id, "header row"]] });
+
+  it("marks the divider and the header row of the step after it, so \"New\" can sit beside the button", () => {
+    document.body.innerHTML = timeline(`${ANSWER}${unreadDivider("d")}${C1}${C2}`);
+    markers = createChatMarkers();
+    markers.apply(settings());
+    expect(unread()).toEqual(on());
+    // The header row holds the button; the step's body is its sibling, outside it.
+    const header = document.querySelector(`[${CHAT_UNREAD_STEP_ATTRIBUTE}]`)!;
+    expect([...header.children].map((child) => child.tagName)).toEqual(["BUTTON"]);
+  });
+
+  it("marks a file read's line, which is its own header", () => {
+    document.body.innerHTML = timeline(`${unreadDivider("d")}${readStep(WORK_IDS.read, "README.md")}`);
+    markers = createChatMarkers();
+    markers.apply(settings());
+    expect(unread()).toEqual({ divider: ["divider:d"], header: [[WORK_IDS.read, "div"]] });
+  });
+
+  it("leaves BB's divider before a message, and a lone divider at the end", () => {
+    document.body.innerHTML = timeline(`${C1}${unreadDivider("d")}${ANSWER}`);
+    markers = createChatMarkers();
+    markers.apply(settings());
+    expect(unread()).toEqual(none);
+    document.body.innerHTML = timeline(`${C1}${unreadDivider("d")}`);
+    markers.apply(settings({ unreadMarker: false }));
+    markers.apply(settings());
+    expect(unread()).toEqual(none);
+  });
+
+  it("follows the divider and the row after it as BB moves, removes and re-renders them", async () => {
+    document.body.innerHTML = timeline(`${ANSWER}${unreadDivider("d")}${C1}${C2}`);
+    markers = createChatMarkers();
+    markers.apply(settings());
+    const list = document.querySelector("[data-timeline-items]")!;
+    const divider = () => document.querySelector(DIVIDER)!;
+    const rowOf = (id: string) => document.querySelector(`[data-timeline-row-id="${id}"]`)!;
+    // A message arrives between the divider and the step: BB's divider stays.
+    divider().insertAdjacentHTML("afterend", message(`${T}:assistant:late`, "One more thing."));
+    await nextFrame();
+    expect(unread()).toEqual(none);
+    // It goes again.
+    rowOf(`${T}:assistant:late`).remove();
+    await nextFrame();
+    expect(unread()).toEqual(on());
+    // The divider moves down a row: BB removes it and inserts it before the next.
+    const moved = divider();
+    moved.remove();
+    rowOf(WORK_IDS.c2).before(moved);
+    await nextFrame();
+    expect(unread()).toEqual(on(WORK_IDS.c2));
+    // The step's header is re-rendered: the new one is marked, the old is gone.
+    const box = rowOf(WORK_IDS.c2).firstElementChild!;
+    const old = box.firstElementChild!;
+    old.outerHTML = old.outerHTML.replace("npm run lint", "npm run lint --fix").replace(` ${CHAT_UNREAD_STEP_ATTRIBUTE}=""`, "");
+    await nextFrame();
+    expect(unread()).toEqual(on(WORK_IDS.c2));
+    expect(old.isConnected || old.hasAttribute(CHAT_UNREAD_STEP_ATTRIBUTE)).toBe(false);
+    // A reused row's id turns from a message into a step.
+    rowOf(WORK_IDS.c2).remove();
+    list.insertAdjacentHTML("beforeend", workStep(`${T}:assistant:reused`, "Ran", "ls", { icon: "Terminal" }));
+    await nextFrame();
+    expect(unread()).toEqual(none);
+    rowOf(`${T}:assistant:reused`).setAttribute("data-timeline-row-id", `${T}:command:reused`);
+    await nextFrame();
+    expect(unread()).toEqual(on(`${T}:command:reused`));
+    // BB drops the divider once the thread is read.
+    divider().remove();
+    await nextFrame();
+    expect(unread()).toEqual(none);
+  });
+
+  it("marks the new thread's divider after a thread switch, and lets go of the old one's", async () => {
+    document.body.innerHTML = timeline(`${unreadDivider("d")}${C1}`);
+    markers = createChatMarkers();
+    markers.apply(settings());
+    const old = document.querySelector(DIVIDER)!;
+    document.body.innerHTML = timeline(`${C1}${unreadDivider("e")}${C2}`);
+    await nextFrame();
+    expect(unread()).toEqual({ divider: ["divider:e"], header: [[WORK_IDS.c2, "header row"]] });
+    expect(old.isConnected).toBe(false);
+    // A switch to a thread with nothing unread leaves no mark.
+    document.body.innerHTML = timeline(`${C1}${C2}`);
+    await nextFrame();
+    expect(unread()).toEqual(none);
+  });
+
+  it("lets go of a divider and header that leave inside a larger removal, and marks them again if they come back", async () => {
+    document.body.innerHTML = `<section>${timeline(`${unreadDivider("d")}${C1}`)}</section>`;
+    markers = createChatMarkers();
+    markers.apply(settings());
+    const panel = document.querySelector("section")!;
+    const divider = document.querySelector(DIVIDER)!;
+    panel.remove();
+    // Any later frame notices: here, an unrelated element arrives.
+    document.body.insertAdjacentHTML("beforeend", "<p>elsewhere</p>");
+    await nextFrame();
+    expect(divider.hasAttribute(CHAT_UNREAD_ATTRIBUTE)).toBe(false);
+    expect(panel.querySelector(`[${CHAT_UNREAD_STEP_ATTRIBUTE}]`)).toBeNull();
+    document.body.append(panel);
+    await nextFrame();
+    expect(unread()).toEqual(on());
+  });
+
+  it("drops its marks when the part turns off or the restyle does, and marks again when it is back", () => {
+    document.body.innerHTML = timeline(`${unreadDivider("d")}${C1}`);
+    markers = createChatMarkers();
+    markers.apply(settings());
+    expect(unread()).toEqual(on());
+    markers.apply(settings({ unreadMarker: false }));
+    expect(unread()).toEqual(none);
+    // The other work marks stay.
+    expect(anyWorkMark()).toBe(true);
+    markers.apply(settings());
+    expect(unread()).toEqual(on());
+    markers.apply(settings({ enabled: false }));
+    expect(unread()).toEqual(none);
+    markers.apply(settings());
+    expect(unread()).toEqual(on());
+    markers.dispose();
+    expect(unread()).toEqual(none);
+  });
+
+  it("reads the page's dividers only on a frame that touched one or the row after one, and never uses :has()", async () => {
+    const output = Array.from({ length: 200 }, (_, index) => `<div>line ${index}</div>`).join("");
+    const running = workStep(WORK_IDS.c2, "Running", "sleep 600", { icon: "Terminal", running: true, body: `<div class="font-mono">${output}</div>` });
+    document.body.innerHTML = timeline(`${unreadDivider("d")}${C1}${running}`);
+    markers = createChatMarkers();
+    markers.apply(settings());
+    /** Every selector the controller asks for, and whether it asked the whole page. */
+    const asked: { selector: string; page: boolean }[] = [];
+    const record = (target: Element | Document, name: "querySelector" | "querySelectorAll" | "matches" | "closest") => {
+      const methods = target as unknown as Record<string, (selector: string) => unknown>;
+      const original = methods[name]!;
+      vi.spyOn(methods, name).mockImplementation(function (this: Element | Document, selector: string) {
+        asked.push({ selector, page: this instanceof Document });
+        return original.call(this, selector);
+      });
+    };
+    for (const name of ["querySelector", "querySelectorAll", "matches", "closest"] as const) record(Element.prototype, name);
+    for (const name of ["querySelector", "querySelectorAll"] as const) record(Document.prototype, name);
+    const pageReads = () => asked.filter(({ selector, page }) => page && selector === DIVIDER).length;
+    // Ten frames of output streaming into the running step, and its shine toggling.
+    const outputBox = document.querySelector(".font-mono")!;
+    const verb = document.querySelector(".animate-shine")!;
+    asked.length = 0;
+    for (let frame = 0; frame < 10; frame += 1) {
+      outputBox.insertAdjacentHTML("beforeend", `<div>more ${frame}</div>`);
+      verb.classList.toggle("animate-shine");
+      await nextFrame();
+    }
+    // Each frame asks only whether its added line holds a divider; the page's dividers are never read.
+    expect(pageReads()).toBe(0);
+    expect(asked.filter(({ selector, page }) => !page && selector === DIVIDER)).toHaveLength(10);
+    // The row after the divider changes: one read of the page's dividers.
+    document.querySelector(`[data-timeline-row-id="${WORK_IDS.c1}"] span[title] > span`)!.classList.add("animate-shine");
+    await nextFrame();
+    expect(pageReads()).toBe(1);
+    expect(asked.some(({ selector }) => selector.includes(":has("))).toBe(false);
+    expect(unread()).toEqual(on());
   });
 });
 

@@ -635,7 +635,7 @@ How it works:
   (`data-gnx-chat-tool-chips="outline"`) so its rules can tell the looks
   apart. A part shows nothing at its off value (`CHAT_PART_OFF` in
   `model.ts`): off for a switch, `plain` for `toolChips`, which is BB's own
-  text. When nothing shows,
+  text, and `bb` for `loader`, which is BB's own icon. When nothing shows,
   because the feature is off or every part is, the attribute, the stylesheet,
   every marker and the observer are removed; turning a part back on adds them
   again.
@@ -653,7 +653,7 @@ How it works:
   is never queued for its own text.
 - **Work rows.** While a part that reads them shows (`WORK_PARTS` in
   `features/chat/markers.ts`: `workRows`, `treeLines`, `monoLabels`,
-  `toolChips`), the controller also marks each work
+  `toolChips`, `loader`, `shimmer`, `unreadMarker`), the controller also marks each work
   row (a command, read, search, tool call, file change or delegated agent, and
   the summary row BB folds a run of them into) with its kind in
   `data-gnx-chat-work`, a delegated agent's rows with how many agents deep
@@ -666,8 +666,10 @@ How it works:
   summary's list of steps with `data-gnx-chat-tree`. Code or text is read
   from BB's icon for the step (`data-icon`), never from its words: BB picks
   the icon from what it parsed, so "Listed files in features" has a folder
-  and "Read styles.ts" a file. Each is found by walking a fixed path down from the
-  row, never by a scan of its body. Only then does the observer
+  and "Read styles.ts" a file. While a step runs, the span holding its icon
+  and title carries `data-gnx-chat-icon` (the loader takes the icon's place)
+  and its shining verb `data-gnx-chat-shine` (the shimmer's band). Each is
+  found by walking a fixed path down from the row, never by a scan of its body. Only then does the observer
   watch attributes: a row's id, and class changes, of which only the shimmer
   coming or going is acted on (a string test, before any DOM walk). With no
   such part showing there are no work marks and no attribute is watched. A
@@ -676,6 +678,16 @@ How it works:
   animates (named `gnx-chat-…`) are put on one phase when a row starts
   running, so they move together; BB's own animations are left alone, and
   under reduced motion nothing is touched.
+- **Unread marker.** When the row right after BB's unread divider is a step,
+  the divider gets `data-gnx-chat-unread` and the step's header
+  `data-gnx-chat-unread-step`; `unreadMarker` folds the divider away (it stays
+  in the accessibility tree) and prints "New" after the label. A message
+  after the divider keeps BB's divider. Without `:has()`, the pair is
+  re-checked only when a mutation touches a divider or the row next to one:
+  a node added or removed right after a divider, a divider added or removed,
+  an added subtree holding one (a thread switch), or a queued step whose
+  previous sibling is one. A check reads the page's few dividers, never the
+  timeline.
 - **Look.** Each part's rule is ported from Beautiful UI (MIT,
   github.com/slev12397/beautiful-ui, commit `44a274e`; notice in
   `features/chat/LICENSE-beautiful-ui`) onto BB's theme variables only: no
@@ -710,6 +722,8 @@ How it works:
 | In the header, `span > span > span[title]`, its second child | A step's detail after the verb, and before a running step's elapsed time: `data-gnx-chat-label`, `code` or `text` (`toolChips`, `monoLabels`). BB fades it to 70% more when it emphasises it. A summary has no detail: its title has one child, or while running "Running" and its count, which is not marked. Seen in a running BB. |
 | The box's second child, then three first children: `[data-timeline-row-list]`; inside a delegated agent, `[data-detail-scroll="summary"]` there, then its area's second child's first child | A summary's list of steps (`bundle`), which inside a delegated agent sits in a scroll box: `data-gnx-chat-tree` (`treeLines`). A delegated agent's list (`nested`) sits inside BB's own tree line (`[data-detail-scroll="delegation"]`, `before:` in `bg-border-seam`) and is left alone. Seen in a running BB. |
 | `.group/timeline-row` as a row's first grandchild, then `.animate-shine` in it | A row's own header (its body, holding nested rows, is a sibling), found by walking down rather than by a subtree scan, and BB's running shimmer on its verb ("Running"): `data-gnx-chat-running`. BB draws the shimmer with an animated mask image, not a CSS animation. Seen in a running BB. |
+| The header's `span > span`, while `.animate-shine` is in the header | A running step's icon holder (`data-gnx-chat-icon`, `loader`: BB's icon, the holder's `svg[data-icon]`, is hidden and a `::before` draws the pixels) and its shining verb (`data-gnx-chat-shine`, `shimmer`). BB's shine is an APNG mask with `-webkit-text-fill-color`; under reduced motion BB drops the mask, and so does the part's band. Seen in a running BB. |
+| `[data-timeline-window-key^="divider:"]`, holding `[role="separator"][data-testid="thread-unread-divider"]` | BB's "New messages" divider, its own window item just before the first unread row, in `text-timeline-accent`: `unreadMarker`. Seen in a running BB. |
 | `[data-message-column] [data-markdown-preview] code`, not inside `pre` | Inline code in a user or assistant message: `codeChips`. File previews and plan-review cards render the same markdown outside any message column. |
 | `[data-app-composer] > div.grid`, with `section[aria-label]` children | The banner stack: `mergedBanners`. Seen in a running BB with the child-threads and background-commands banners. Approval, question and plan-review cards render as a `section[aria-label]` in the same grid according to BB's client code, each with a bottom margin that the merged card removes; not yet seen live. |
 | `[data-app-composer] > div.grid > section[data-testid="approval-banner"]`, `"user-question-banner"`, `"plan-review-banner"` | Approval, question and plan-review cards: `approvalCard`. From BB's client code; not yet seen live. The same cards drawn inline inside a child-threads banner, and a plugin's request card, stay BB's. |

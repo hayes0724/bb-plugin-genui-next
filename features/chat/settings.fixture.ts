@@ -3,7 +3,7 @@ import { act, waitFor } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { defineSettingsFixture, realtimeBridge, type SettingsHost, type SurfaceMount } from "../contract/round-trip";
 import { activeParts, chatSettings, type ChatSnapshot } from "./model";
-import { WORK_IDS, WORK_MARKUP } from "./work.fixture";
+import { unreadDivider, WORK_IDS, WORK_MARKUP } from "./work.fixture";
 
 const call = (host: SettingsHost, method: string, input?: unknown) => host.harness.behavior.callRpc(`chat.${method}`, input);
 
@@ -106,6 +106,7 @@ export const BB_UTILITIES_CSS = `
   .px-2 { padding-left: 0.5rem; padding-right: 0.5rem; }
   .opacity-40 { opacity: 0.4; }
   .opacity-70 { opacity: 0.7; }
+  svg { display: block; }
 `;
 
 export const INLINE_CODE = "[data-message-column] [data-markdown-preview] p > code";
@@ -139,6 +140,10 @@ export const RUNNING_ELAPSED = `${header(WORK_IDS.c2)} span[title] > span:last-c
 export const SUMMARY_STEPS = `${row(WORK_IDS.summary)} > div > div.grid > div > div > [data-timeline-row-list="bundle"]`;
 /** A summary inside a delegated agent: its list sits in a scroll box. */
 export const AGENT_SUMMARY_STEPS = '[data-detail-scroll="summary"] [data-timeline-row-list="bundle"]';
+export const RUNNING_ICON = `${header(WORK_IDS.c2)} > span > span > [data-icon]`;
+export const DONE_ICON = `${header(WORK_IDS.c1)} > span > span > [data-icon]`;
+export const UNREAD_DIVIDER = '[data-timeline-window-key="divider:unread"]';
+export const UNREAD_HEADER = `${row(WORK_IDS.summary)} > div > div:first-child`;
 export const AGENT_STEPS = '[data-timeline-row-list="nested"]';
 
 /** The code chip's inset hairline, as the rule draws it with the theme above. */
@@ -166,6 +171,8 @@ const CHIP_RING = "inset 0 0 0 1px gray";
 const STEP_ROOM = "0.1875rem";
 const BB_STEP_ROOM = "0px";
 const TREE_LINE = "inset 1px 0 0 silver";
+/** BB's icon: Tailwind's preflight, which BB ships, makes every svg a block. */
+const BB_ICON_DISPLAY = "block";
 /** jsdom's reading of a property no rule sets. */
 const UNSET = "";
 /** BB's dimming of a finished step, and the lift the header parts give it. */
@@ -182,7 +189,7 @@ export async function renderChat(host: SettingsHost): Promise<SurfaceMount> {
   theme.textContent = `${THEME_CSS}\n${BB_UTILITIES_CSS}`;
   document.head.append(theme);
   const page = document.createElement("div");
-  page.innerHTML = `${MESSAGE_MARKUP}${WORK_MARKUP}`;
+  page.innerHTML = `${MESSAGE_MARKUP}${unreadDivider("unread")}${WORK_MARKUP}`;
   document.body.append(page);
 
   const app = await loadPluginApp(() => import("../../app"));
@@ -223,6 +230,9 @@ export const chatFixture = defineSettingsFixture({
     treeLines: false,
     monoLabels: false,
     toolChips: "plain",
+    loader: "bb",
+    shimmer: false,
+    unreadMarker: false,
   },
   read: async (host) => ((await call(host, "get")) as ChatSnapshot).settings,
   readCli: async (host) => {
@@ -251,6 +261,8 @@ export const chatFixture = defineSettingsFixture({
         { consumer: COMMAND_FADE, read: { css: "opacity" }, atDefault: LIFTED, atSample: BB_FADE },
         { consumer: READ_FADE, read: { css: "opacity" }, atDefault: LIFTED, atSample: BB_FADE },
         { consumer: COMMAND_LABEL, read: { css: "opacity" }, atDefault: LIFTED, atSample: BB_DETAIL_FADE },
+        { consumer: RUNNING_ICON, read: { css: "display" }, atDefault: "none", atSample: BB_ICON_DISPLAY },
+        { consumer: UNREAD_DIVIDER, read: { css: "overflow" }, atDefault: "hidden", atSample: UNSET },
       ],
       // prompt box
       promptBar: [
@@ -334,6 +346,29 @@ export const chatFixture = defineSettingsFixture({
         { consumer: RUNNING_ELAPSED, read: { css: "box-shadow" }, atDefault: UNSET, atSample: UNSET },
         { consumer: SUMMARY_STEPS, read: { css: "box-shadow" }, atDefault: TREE_LINE, atSample: TREE_LINE },
         { consumer: COMMAND_FADE, read: { css: "opacity" }, atDefault: LIFTED, atSample: LIFTED },
+      ],
+      // running step icon: the sample is BB's own icon. jsdom computes no
+      // pseudo-element, so the loader itself is read by ./styles.test.ts and
+      // the live check; here, BB's icon goes only on a running step.
+      loader: [
+        { consumer: RUNNING_ICON, read: { css: "display" }, atDefault: "none", atSample: BB_ICON_DISPLAY },
+        { consumer: DONE_ICON, read: { css: "display" }, atDefault: BB_ICON_DISPLAY, atSample: BB_ICON_DISPLAY },
+        { consumer: `${CHAT_ROOT}[data-gnx-chat-loader="drive"]`, read: { present: true }, atDefault: true, atSample: false },
+      ],
+      // running step text: the band runs only without reduced motion, which
+      // jsdom does not match, so this reads the part's token; ./styles.test.ts
+      // reads the rule and the live check the motion.
+      shimmer: [
+        { consumer: `${CHAT_ROOT}[data-gnx-chat~="shimmer"]`, read: { present: true }, atDefault: true, atSample: false },
+        { consumer: RUNNING_ICON, read: { css: "display" }, atDefault: "none", atSample: "none" },
+      ],
+      // unread divider before a step: jsdom computes its own size, margin
+      // and display when no rule sets them, so these read the fold's overflow
+      // and the header's gap; ./styles.test.ts reads the rest of the rules.
+      unreadMarker: [
+        { consumer: UNREAD_DIVIDER, read: { css: "overflow" }, atDefault: "hidden", atSample: UNSET },
+        { consumer: UNREAD_HEADER, read: { css: "gap" }, atDefault: "0.375rem", atSample: UNSET },
+        { consumer: RUNNING_ICON, read: { css: "display" }, atDefault: "none", atSample: "none" },
       ],
     },
   },
