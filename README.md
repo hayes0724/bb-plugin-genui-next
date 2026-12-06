@@ -166,7 +166,8 @@ start at index 0. Append only; never edit, reorder, merge, or drop a statement.
 Today the background owns indexes 0–5, the appearance store owns indexes
 6–8 and genui owns index 9, and the background also owns indexes 10–13
 (content hashes and staged theme imports) and indexes 14–17 (media bytes in
-content-addressed chunks); the next free index is 18. The index
+content-addressed chunks); fonts own indexes 18–21 (font files, faces and
+staged imports); the next free index is 22. The index
 map at the top of `features/migrations.ts` and each feature's section header in
 the list record the same, and a test keeps all three in step with the list. A
 feature never calls `bb.storage.migrate` itself.

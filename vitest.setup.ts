@@ -5,11 +5,15 @@
 import { beforeEach } from "vitest";
 import { assertContentInvariant } from "./features/background/content-invariant.fixture";
 import { setContentCheck } from "./features/background/content-store";
+import { assertFontInvariant } from "./features/fonts/fonts-invariant.fixture";
+import { setFontCheck } from "./features/fonts/store";
 import { ASYNC_UTIL_TIMEOUT_MS, limitError } from "./vitest.limits";
 
 // The background's content store checks its invariants after every change to
 // who holds media bytes, in every test (features/background/content-store.ts).
 setContentCheck(assertContentInvariant);
+// The font store does the same for who holds font files (features/fonts/store.ts).
+setFontCheck(assertFontInvariant);
 
 declare module "vitest" {
   interface TaskMeta {
