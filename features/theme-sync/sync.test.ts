@@ -908,6 +908,27 @@ describe("theme sync: requests and status", () => {
     expect(w.clock.pending).toBe(0);
   });
 
+  it("Retry on a failed activation after a restart, before any run, waits for the theme rather than finding nothing", async () => {
+    const w = await appliedA();
+    w.bb.answers.set("b", okAnswer("b", GLASS(7)));
+    w.bb.select("plugin:acme:b");
+    await settle();
+    expect(w.head().activation).toMatchObject({ identity: B, failure: { reason: "invalid_preset" } });
+    // The theme's plugin is down across the restart, so no run happens: only the head says B failed.
+    w.bb.setPlugin("acme", { status: "stopped" });
+    await w.restartService();
+    expect(w.sync.state()).toMatchObject({ phase: "waiting_supplier", last: null });
+    const reply = await w.sync.request("retry");
+    expect(reply).toEqual({ kind: "waiting_supplier" });
+    w.bb.answers.set("b", okAnswer("b", GLASS(0.7)));
+    w.bb.setPlugin("acme", {});
+    w.bb.emit("system:changed");
+    await settle();
+    expect(w.head().activation).toMatchObject({ identity: B });
+    expect(w.head().activation?.failure).toBeUndefined();
+    expect(w.head().values["background.glass"]).toBe(0.7);
+  });
+
   it("reapply under a plain palette has nothing to do", async () => {
     const w = world();
     await w.start();
@@ -921,6 +942,214 @@ describe("theme sync: requests and status", () => {
     await settle();
     const status = themeStatus(w.head(), w.sync.state(), { fold: null, supplier: null });
     expect([status.identity, status.themeId]).toEqual([B, "plugin:acme:b"]);
+  });
+});
+
+describe("theme sync: retry backoff (§7)", () => {
+  /** B fails retryably on every fetch; returns the delays between B's fetches, in seconds. */
+  async function delays(w: World, count: number): Promise<number[]> {
+    const times: number[] = [];
+    w.bb.onPreset = (localId) => {
+      if (localId === "b") times.push(w.clock.t);
+    };
+    for (let step = 0; step < 2_000 && times.length < count + 1; step += 1) await w.clock.advance(1_000);
+    w.bb.onPreset = null;
+    return times.slice(1).map((t, index) => (t - times[index]!) / 1_000);
+  }
+
+  it("a retryable failure is retried after 2, 4, 8, 16, 32, then every 60 s", async () => {
+    const w = await appliedA();
+    w.bb.answers.set("b", { error: "plugin_not_running" });
+    w.bb.select("plugin:acme:b");
+    await settle();
+    expect(w.sync.state().retry).toMatchObject({ attempt: 1, at: w.clock.t + 2_000 });
+    // From the first retry on: 4, 8, 16, 32, then 60 s each time.
+    expect(await delays(w, 7)).toEqual([4, 8, 16, 32, 60, 60, 60]);
+  });
+
+  it("after a success, the theme's update failing waits 2 s again", async () => {
+    const w = await appliedA();
+    w.bb.answers.set("b", { error: "plugin_not_running" });
+    w.bb.select("plugin:acme:b");
+    await settle();
+    await w.clock.advance(2_000 + 4_000 + 8_000);
+    expect(w.sync.state().retry?.attempt).toBe(4);
+    w.bb.answers.set("b", okAnswer("b", GLASS(0.7)));
+    await w.clock.advance(16_000);
+    expect(w.sync.state().retry).toBeNull();
+    expect(w.head().activation).toMatchObject({ identity: B });
+    w.bb.answers.set("b", { error: "plugin_not_running" });
+    w.bb.setPlugin("acme", { version: "1.0.1" });
+    w.bb.emit("system:changed");
+    await settle();
+    expect(w.sync.state().retry).toMatchObject({ attempt: 1, at: w.clock.t + 2_000 });
+  });
+
+  it("a new target and a manual request each reset the backoff", async () => {
+    const w = await appliedA();
+    w.bb.answers.set("b", { error: "plugin_not_running" });
+    w.bb.answers.set("c", { error: "plugin_not_running" });
+    w.bb.select("plugin:acme:b");
+    await settle();
+    await w.clock.advance(2_000 + 4_000);
+    expect(w.sync.state().retry).toMatchObject({ identity: B, attempt: 3 });
+    w.bb.select("plugin:other:c");
+    await settle();
+    expect(w.sync.state().retry).toMatchObject({ identity: C, attempt: 1, at: w.clock.t + 2_000 });
+    await w.clock.advance(2_000 + 4_000);
+    expect(w.sync.state().retry?.attempt).toBe(3);
+    await w.sync.request("retry");
+    expect(w.sync.state().retry).toMatchObject({ identity: C, attempt: 1, at: w.clock.t + 2_000 });
+  });
+});
+
+describe("theme sync: every path that changes the target or the edits, and the backoff (§7, R2)", () => {
+  /**
+   * One row per path. Each starts with B failing retryably, its next retry at
+   * attempt 3, then takes the path. A path that reaches a new target (another
+   * theme and back, a plain palette and back, a superseded switch, a supplier
+   * update or reload, a restart) or is a manual request starts B's count again:
+   * its next failure retries at attempt 1, 2 s later. A path that keeps the
+   * same target (an edit, the supplier stopping and running again unchanged)
+   * keeps the count: the retry at attempt 3 stays.
+   */
+  const ROWS: Array<{ path: string; take: (w: World) => Promise<void>; attempt: 1 | 3 }> = [
+    {
+      path: "another theme that fails without retry, then back (B→C→B)",
+      take: async (w) => {
+        w.bb.answers.set("c", okAnswer("c", GLASS(7)));
+        w.bb.select("plugin:other:c");
+        await settle();
+        expect(w.sync.state()).toMatchObject({ retry: null, lastError: { reason: "invalid_preset" } });
+        w.bb.select("plugin:acme:b");
+        await settle();
+      },
+      attempt: 1,
+    },
+    {
+      path: "another theme that fails retryably, then back",
+      take: async (w) => {
+        w.bb.answers.set("c", { error: "plugin_not_running" });
+        w.bb.select("plugin:other:c");
+        await settle();
+        w.bb.select("plugin:acme:b");
+        await settle();
+      },
+      attempt: 1,
+    },
+    {
+      path: "another theme that applies, then back",
+      take: async (w) => {
+        w.bb.answers.set("c", okAnswer("c", GLASS(0.3)));
+        w.bb.select("plugin:other:c");
+        await settle();
+        w.bb.select("plugin:acme:b");
+        await settle();
+      },
+      attempt: 1,
+    },
+    {
+      path: "a plain palette, then back",
+      take: async (w) => {
+        w.bb.select("default");
+        await settle();
+        w.bb.select("plugin:acme:b");
+        await settle();
+      },
+      attempt: 1,
+    },
+    {
+      path: "a pending switch superseded before its fetch answers, then back",
+      take: async (w) => {
+        const gate = w.bb.hold();
+        w.bb.answers.set("c", okAnswer("c", GLASS(0.3)));
+        w.bb.select("plugin:other:c");
+        await settle();
+        w.bb.select("plugin:acme:b");
+        await settle();
+        w.bb.gate = null;
+        gate.release();
+        await settle();
+      },
+      attempt: 1,
+    },
+    {
+      path: "a supplier update (same theme, new fingerprint)",
+      take: async (w) => {
+        w.bb.setPlugin("acme", { version: "1.0.1" });
+        w.bb.emit("system:changed");
+        await settle();
+      },
+      attempt: 1,
+    },
+    {
+      path: "a failed load, then a reload",
+      take: async (w) => {
+        w.bb.setPlugin("acme", { status: "failed" });
+        w.bb.emit("system:changed");
+        await settle();
+        expect(w.sync.state().phase).toBe("waiting_supplier");
+        w.bb.setPlugin("acme", { updatedAt: "2026-12-02T00:00:00.000Z" });
+        w.bb.emit("system:changed");
+        await settle();
+      },
+      attempt: 1,
+    },
+    {
+      path: "Retry",
+      take: async (w) => {
+        await w.sync.request("retry");
+      },
+      attempt: 1,
+    },
+    {
+      path: "Reset to theme (reapply)",
+      take: async (w) => {
+        await w.sync.request("reapply");
+      },
+      attempt: 1,
+    },
+    {
+      path: "a service restart",
+      take: async (w) => {
+        await w.restartService();
+      },
+      attempt: 1,
+    },
+    {
+      path: "an edit (same target)",
+      take: async (w) => {
+        w.edit({ "background.glass": 0.2 });
+        await settle();
+      },
+      attempt: 3,
+    },
+    {
+      path: "the supplier stops and runs again unchanged (same target)",
+      take: async (w) => {
+        w.bb.setPlugin("acme", { status: "stopped" });
+        w.bb.emit("system:changed");
+        await settle();
+        expect(w.sync.state().phase).toBe("waiting_supplier");
+        w.bb.setPlugin("acme", {});
+        w.bb.emit("system:changed");
+        await settle();
+      },
+      attempt: 3,
+    },
+  ];
+
+  it.each(ROWS)("$path", async ({ take, attempt }) => {
+    const w = await appliedA();
+    w.bb.answers.set("b", { error: "plugin_not_running" });
+    w.bb.select("plugin:acme:b");
+    await settle();
+    await w.clock.advance(2_000 + 4_000);
+    expect(w.sync.state().retry).toMatchObject({ identity: B, attempt: 3 });
+    await take(w);
+    const retry = w.sync.state().retry;
+    expect(retry, "B's next retry").toMatchObject({ identity: B, attempt });
+    if (attempt === 1) expect(retry?.at, "2 s after B's failure").toBe(w.clock.t + 2_000);
   });
 });
 

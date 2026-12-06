@@ -585,8 +585,10 @@ plugin never changes the palette selection itself.
   timed-out re-check of the selection counts as moved, so nothing commits for
   the old theme.
 - **Failures.** `supplier_unreachable` and `timeout` (the theme or its assets)
-  are retried after 2, 4, 8, 16, 32 and then every 60 s; other failures stay
-  until something changes or `theme retry`. `internal` is an error in GenUI
+  are retried after 2, 4, 8, 16, 32 and then every 60 s. The count starts
+  again for any other theme, a new build of the theme's plugin, a restart,
+  `theme retry` or `theme reapply`. Other failures stay until something
+  changes or `theme retry`. `internal` is an error in GenUI
   Next itself, not the theme's; it is retried only when nothing was
   committed. A failed activation keeps the previous preset only when the
   theme is the same one.
