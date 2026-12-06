@@ -4,7 +4,9 @@
 // never calls RPC, fetch or import(). Its states (design note §6.5):
 // loading, failed, generative UI off, nothing on, an issue, refused by the
 // pre-pass, waiting while streaming, and rendered. Everything it renders
-// sits inside its own boundary, so a throw never reaches the host's.
+// sits inside its own boundary, so a throw never reaches the host's. What
+// replaces BB's code block keeps its block gap (my-2), so adjacent fences do
+// not touch.
 import { Renderer, useRenderNode } from "@openuidev/react-lang";
 import type { ElementNode } from "@openuidev/lang-core";
 import type { ExperimentalCodeFenceRendererProps } from "@get-bb/plugin-sdk/app";
@@ -83,15 +85,15 @@ function FenceBody({ code, status, Original }: { code: string; status: FenceStat
   if (answer === null || library === null) return <WithSource notes={["Components are unavailable right now."]} Original={Original} />;
   if (!answer.enabled) return <Original />;
   if (answer.issues.length > 0) return <WithSource notes={answer.issues.map((issue) => issue.message)} Original={Original} />;
-  if (answer.callable.length === 0) return <WithSource notes={["No components are on."]} Original={Original} />;
+  if (answer.callable.length === 0) return <WithSource notes={["No components are enabled."]} Original={Original} />;
   if (decision === null || decision.kind === "refused") {
     return <WithSource notes={decision === null ? [] : decision.diagnostics.map(lineNote)} Original={Original} />;
   }
   if (decision.kind === "waiting") {
-    return <div data-gnx-fence="" data-gnx-fence-placeholder="" aria-busy="true" className="h-10 rounded-md bg-muted/40" />;
+    return <div data-gnx-fence="" data-gnx-fence-placeholder="" aria-busy="true" className="my-2 h-10 rounded-md bg-muted/40" />;
   }
   return (
-    <div data-gnx-fence="" data-gnx-fence-state="rendered">
+    <div data-gnx-fence="" data-gnx-fence-state="rendered" className="my-2">
       <FenceStatusContext.Provider value={status}>
         <Renderer
           response={decision.text}

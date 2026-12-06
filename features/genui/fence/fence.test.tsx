@@ -109,6 +109,15 @@ describe("an openui-lang fence", () => {
     expect(text(slot)).not.toContain("ended before");
   });
 
+  it("keeps BB's block gap (my-2, like its code block) on the rendered fence and its placeholder, so adjacent fences do not touch", async () => {
+    const host = await load();
+    host.admit(coreAnswer());
+    const slot = host.fence("root = CoreCa", "streaming");
+    expect(slot.container.querySelector("[data-gnx-fence-placeholder]")!.classList).toContain("my-2");
+    slot.update(CARD, "closed");
+    expect(slot.container.querySelector('[data-gnx-fence-state="rendered"]')!.classList).toContain("my-2");
+  });
+
   it("notes a reply that ended before the block closed", async () => {
     const host = await load();
     host.admit(coreAnswer());
@@ -266,11 +275,11 @@ describe("a fence's states before it can render", () => {
     expect(text(slot)).toBe(CARD);
   });
 
-  it("says no components are on for an empty active set", async () => {
+  it("says no components are enabled for an empty active set", async () => {
     const host = await load();
     host.admit(coreAnswer({ "genui.libraries": [] }));
     const slot = host.fence(CARD);
-    expect(text(slot)).toContain("No components are on");
+    expect(text(slot)).toContain("No components are enabled.");
     expect(original(slot)).not.toBeNull();
   });
 
