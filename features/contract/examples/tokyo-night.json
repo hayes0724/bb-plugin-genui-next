@@ -1,0 +1,8 @@
+{
+  "version": 2,
+  "themeId": "tokyo-night",
+  "clip": { "name": "Tokyo Night", "file": "./assets/tokyo-night.webp" },
+  "settings": {
+    "background": { "glass": 0.4 }
+  }
+}
