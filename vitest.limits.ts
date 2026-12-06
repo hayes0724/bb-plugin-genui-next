@@ -64,6 +64,7 @@ export const INTEGRATION_FILES: readonly string[] = [
   "features/theme-sync/signal-panels.test.tsx",
   "features/theme-sync/transitions.test.ts",
   "themes/fixtures/consumer.test.ts",
+  "themes/shared/install-status.test.ts",
   "scripts/supply-chain.test.ts",
 ];
 
