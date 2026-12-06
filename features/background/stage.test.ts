@@ -481,6 +481,31 @@ describe("stageClip: dedupe, the backfill gate and the memo", () => {
     expect(t.fetch).toHaveBeenCalledTimes(2);
   });
 
+  it("drops the backfill gate after two re-checks when a same-size row is never hashed, and stages the bytes in hand", async () => {
+    const bytes = mp4(2500);
+    // Other bytes of the same size, which the hasher never reaches.
+    const other = Buffer.from(bytes);
+    other[other.length - 1] ^= 0xff;
+    let waits = 0;
+    const hasher: Pick<MediaHasher, "hashesFor"> = {
+      hashesFor: async () => {
+        waits += 1;
+        // Without the rule the gate would ask forever; fail instead of hanging.
+        if (waits > 10) throw new Error("the backfill gate never gave way");
+      },
+    };
+    const t = setup({ routes: { [URL_A]: () => ok(bytes) }, deps: { hasher } });
+    const id = insertLibrary(t.db, other, null);
+    const outcome = await t.stage(t.store.claim("acme:theme").generation, url(URL_A));
+    // 1: gate; 2: gate (second re-check, so it is dropped); 3: staged.
+    expect(outcome).toMatchObject({ ok: true, content: assetIdentity(bytes), via: "fetched" });
+    expect(waits).toBe(3);
+    expect(t.fetch).toHaveBeenCalledTimes(1);
+    expect(stageRows(t.db)).toEqual([expect.objectContaining({ content_hash: assetIdentity(bytes), has_bytes: 1 })]);
+    // Staging never touches a library row.
+    expect(t.db.prepare("SELECT content_hash FROM background_media WHERE id = ?").pluck().get(id)).toBeNull();
+  });
+
   it("fails, never hangs, when the hasher has stopped", async () => {
     const t = setup({ routes: { [URL_A]: () => ok(mp4(2500)) } });
     insertLibrary(t.db, mp4(2500), null);
