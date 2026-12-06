@@ -1,0 +1,8 @@
+{
+  "version": 2,
+  "themeId": "sample",
+  "clip": { "name": "Sample", "file": "./assets/sample.png" },
+  "settings": {
+    "background": { "enabled": true, "scope": "all", "opacity": 0.8, "glass": 0.3, "fit": "cover" }
+  }
+}

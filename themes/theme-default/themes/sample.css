@@ -1,0 +1,19 @@
+/* Sample: a calm teal palette for light and dark. Plain BB tokens only, so it
+   works the same with or without GenUI Next. */
+:root,
+.light {
+  --canvas: #eef6f5;
+  --ink: #1d3337;
+  --primary: #2f7f86;
+  --primary-foreground: #ffffff;
+  --muted-foreground: color-mix(in oklch, var(--ink) 70%, var(--canvas));
+  --subtle-foreground: color-mix(in oklch, var(--ink) 58%, var(--canvas));
+  --readback-foreground: color-mix(in oklch, var(--ink) 64%, var(--canvas));
+}
+
+.dark {
+  --canvas: #12201f;
+  --ink: #dcefed;
+  --primary: #6cc0c4;
+  --primary-foreground: #0e1a1b;
+}

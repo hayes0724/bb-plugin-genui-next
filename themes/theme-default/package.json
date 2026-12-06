@@ -1,0 +1,33 @@
+{
+  "name": "bb-plugin-genui-theme-default",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "CC0-1.0",
+  "engines": {
+    "bb": ">=0.51",
+    "bbPluginSdk": ">=0.6.216"
+  },
+  "bb": {
+    "name": "GenUI Theme Template",
+    "description": "A teal BB palette for light and dark mode. First install selects Sample. Colours work on their own. Install GenUI Next for the optional background, or choose Sample Plain for colours only.",
+    "branding": { "icon": "Sun" },
+    "server": "./server.ts",
+    "app": "./app.tsx",
+    "skills": [],
+    "themes": [
+      { "id": "sample", "name": "Sample", "description": "Calm teal palette with a GenUI Next background preset.", "css": "./themes/sample.css" },
+      { "id": "sample-plain", "name": "Sample Plain", "description": "The same palette, colours only.", "css": "./themes/sample-plain.css" }
+    ]
+  },
+  "genuiNext": {
+    "firstInstall": "sample"
+  },
+  "dependencies": {
+    "@get-bb/plugin-sdk": "0.6.216",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "vitest": "^5.0.5"
+  }
+}

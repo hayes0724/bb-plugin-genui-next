@@ -1,0 +1,181 @@
+// The author checks' own rules, as tables: what shared/ may import, what a
+// runtime import may be, what palette CSS may contain, and how the vendored
+// copies are hashed and written.
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { assetNotices, cssProblems, firstInstallSentence, GITATTRIBUTES, importAllowed, importSpecifiers, MAX_THEME_CSS, runtimeImportProblem, treeFiles, treeHash, vendorInto } from "./author-ci";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const temps: string[] = [];
+const temp = () => {
+  const dir = mkdtempSync(join(tmpdir(), "gnx-author-ci-"));
+  temps.push(dir);
+  return dir;
+};
+const write = (dir: string, files: Record<string, string>) => {
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  }
+};
+afterEach(() => {
+  for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+describe("what shared/ may import", () => {
+  const rows: Array<[file: string, specifier: string, allowed: boolean]> = [
+    ["install-hook.ts", "./preset-server", true],
+    ["install-hook.ts", "../features/theme-sync/server", false],
+    ["install-hook.ts", "./nested/thing", false],
+    ["install-hook.ts", "../../contract/settings.json", false],
+    ["install-hook.ts", "node:crypto", true],
+    ["install-hook.ts", "zod", true],
+    ["install-hook.ts", "zod/mini", true],
+    ["theme-app.tsx", "react", true],
+    ["theme-app.tsx", "react/jsx-runtime", true],
+    ["theme-app.tsx", "react-dom", false],
+    ["theme-app.tsx", "react/jsx-dev-runtime", false],
+    ["theme-app.tsx", "@get-bb/plugin-sdk", true],
+    ["theme-app.tsx", "@get-bb/plugin-sdk/app", true],
+    ["theme-app.tsx", "@get-bb/plugin-sdkx", false],
+    ["theme-app.tsx", "@radix-ui/react-slot", false],
+    ["theme-app.tsx", "undici", false],
+    ["author-ci.ts", "vitest", true],
+    ["install-hook.ts", "vitest", false],
+    ["theme-app.tsx", "vitest", false],
+  ];
+  it.each(rows)("%s importing %s: %s", (file, specifier, allowed) => {
+    expect(importAllowed(file, specifier, ["zod", "@get-bb/plugin-sdk"])).toBe(allowed);
+  });
+
+  it("finds static, side-effect, type-only, re-exported and dynamic imports", () => {
+    const source = [
+      'import { a } from "./a";',
+      'import type { B } from "./b";',
+      'import "./c";',
+      'export { d } from "./d";',
+      'export type { E } from "./e";',
+      'const f = await import("./f");',
+      "import {\n  g,\n  h,\n} from \"./g\";",
+      '// "./not-an-import"',
+    ].join("\n");
+    expect(importSpecifiers(source).sort()).toEqual(["./a", "./b", "./c", "./d", "./e", "./f", "./g"]);
+  });
+
+  it("refuses an import planted into a copy of shared/", () => {
+    const copy = temp();
+    write(copy, Object.fromEntries(treeFiles(here, (path) => !/\.test\.tsx?$/.test(path)).map((path) => [path, readFileSync(join(here, path), "utf8")])));
+    write(copy, { "planted.ts": 'import { readTheme } from "../features/theme-sync/server";\nexport const x = readTheme;\n' });
+    const refused = treeFiles(copy).flatMap((file) => importSpecifiers(readFileSync(join(copy, file), "utf8")).filter((specifier) => !importAllowed(file, specifier, ["zod", "@get-bb/plugin-sdk"])).map((specifier) => `${file}: ${specifier}`));
+    expect(refused).toEqual(["planted.ts: ../features/theme-sync/server"]);
+  });
+});
+
+describe("what a runtime entry may import", () => {
+  const manifest = { dependencies: { zod: "^4", "@get-bb/plugin-sdk": "0.6.216" }, devDependencies: { vitest: "^4", "@radix-ui/react-slot": "^1" } };
+  const rows: Array<[specifier: string, problem: RegExp | null]> = [
+    ["./shared/theme-server", null],
+    ["node:fs", null],
+    ["zod", null],
+    ["@get-bb/plugin-sdk/app", null],
+    ["react", null],
+    ["react/jsx-runtime", null],
+    ["vitest", /devDependency/],
+    ["@radix-ui/react-slot", /devDependency/],
+    ["undici", /not a dependency/],
+  ];
+  it.each(rows)("%s", (specifier, problem) => {
+    const found = runtimeImportProblem(specifier, manifest);
+    if (problem === null) expect(found).toBeNull();
+    else expect(found).toMatch(problem);
+  });
+});
+
+describe("palette CSS", () => {
+  const both = ":root, .light { --background: #fff; }\n.dark { --background: #000; }\n";
+  const rows: Array<[name: string, css: string, problems: string[]]> = [
+    ["light and dark", both, []],
+    [".light alone covers light", ".light { --a: 1; } .dark { --a: 2; }", []],
+    ["no dark block", ":root { --a: 1; }", ["no .dark block"]],
+    ["no light block", ".dark { --a: 1; }", ["no :root or .light block"]],
+    [".dark inside a longer selector does not count", ":root { --a: 1; } .dark .x { --a: 2; }", ["no .dark block"]],
+    ["engine variable", `${both}.dark { --gnx-bg: red; }`, ["references the engine (gnx)"]],
+    ["engine attribute", `${both}[data-gnx-chat] .x { color: red; }`, ["references the engine (gnx)"]],
+    ["gnx in a comment is fine", `/* not for gnx */\n${both}`, []],
+    ["@import", `@import "other.css";\n${both}`, ["uses @import"]],
+    ["remote url", `${both}.dark { background: url(https://example.com/a.png); }`, ["loads a remote url()"]],
+    ["protocol-relative url", `${both}.dark { background: url("//example.com/a.png"); }`, ["loads a remote url()"]],
+    ["data url is fine", `${both}.dark { background: url(data:image/png;base64,AAAA); }`, []],
+    ["too long", `${both}/*${"x".repeat(MAX_THEME_CSS)}*/`, [`is ${both.length + MAX_THEME_CSS + 4} characters, over ${MAX_THEME_CSS}`]],
+  ];
+  it.each(rows)("%s", (_name, css, problems) => {
+    expect(cssProblems(css)).toEqual(problems);
+  });
+});
+
+describe("the tree hash", () => {
+  it("covers paths and bytes, sorts by byte order, and ignores what the filter drops", () => {
+    const a = temp();
+    write(a, { "b.ts": "b", "a/z.ts": "z", "A.ts": "upper" });
+    const b = temp();
+    write(b, { "A.ts": "upper", "a/z.ts": "z", "b.ts": "b", "b.test.ts": "test" });
+    expect(treeFiles(a)).toEqual(["A.ts", "a/z.ts", "b.ts"]);
+    expect(treeHash(a)).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(treeHash(b)).not.toBe(treeHash(a));
+    expect(treeHash(b, (path) => !path.endsWith(".test.ts"))).toBe(treeHash(a));
+    write(b, { "b.ts": "B" });
+    expect(treeHash(b, (path) => !path.endsWith(".test.ts"))).not.toBe(treeHash(a));
+  });
+
+  it("does not let a file's bytes pass for a path boundary", () => {
+    const a = temp();
+    write(a, { x: "1", y: "" });
+    const b = temp();
+    write(b, { x: "1\u00001\u0000y" });
+    expect(treeHash(a)).not.toBe(treeHash(b));
+  });
+
+  it("vendorInto copies contract/ and shared/ without tests and records both hashes", () => {
+    const engine = temp();
+    write(engine, { "contract/preset.schema.json": "{}", "contract/fixtures/invalid.json": "[]", "shared/a.ts": "export {};", "shared/a.test.ts": "test" });
+    const pkg = temp();
+    write(pkg, { "shared/stale.ts": "old" });
+    vendorInto(pkg, { contract: join(engine, "contract"), shared: join(engine, "shared") });
+    expect(treeFiles(join(pkg, "shared"))).toEqual(["a.ts"]);
+    expect(treeFiles(join(pkg, "contract"))).toEqual(["fixtures/invalid.json", "preset.schema.json"]);
+    expect(JSON.parse(readFileSync(join(pkg, "VENDORED.json"), "utf8"))).toEqual({
+      contract: treeHash(join(engine, "contract")),
+      shared: treeHash(join(engine, "shared"), (path) => !path.endsWith(".test.ts")),
+    });
+    expect(readFileSync(join(pkg, ".gitattributes"), "utf8")).toBe(`${GITATTRIBUTES.join("\n")}\n`);
+  });
+});
+
+describe("the README's asset table", () => {
+  it("maps each listed asset to its licence", () => {
+    const readme = [
+      "| File | What | Licence | Source |",
+      "| --- | --- | --- | --- |",
+      "| `assets/sample.png` | A generated gradient | CC0-1.0 | Generated by this repository |",
+      "| assets/unquoted.png | Not a row | MIT | x |",
+    ].join("\n");
+    expect([...assetNotices(readme)]).toEqual([["assets/sample.png", "CC0-1.0"]]);
+  });
+});
+
+describe("the install sentence a listing must carry", () => {
+  const themes = [{ id: "sample", name: "Sample" }, { id: "plain" }];
+  it.each([
+    ["sample", "First install selects Sample."],
+    ["plain", "First install selects plain."],
+    [null, "Installing it doesn't change your theme."],
+    [undefined, "Installing it doesn't change your theme."],
+    // The manifest check fails an undeclared palette; the sentence just names it.
+    ["undeclared", "First install selects undeclared."],
+  ] as const)("firstInstall %s", (firstInstall, sentence) => {
+    expect(firstInstallSentence({ bb: { themes }, ...(firstInstall === undefined ? {} : { genuiNext: { firstInstall } }) })).toBe(sentence);
+  });
+});

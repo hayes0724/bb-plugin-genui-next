@@ -2,6 +2,9 @@
 
 A throwaway dark theme for testing GenUI Next presets. Not for release.
 
+Installing it doesn't change your theme. Colours work on their own. Install
+GenUI Next for Fixture Dusk's background. (`genuiNext.firstInstall` is `null`.)
+
 | Palette | Preset |
 | --- | --- |
 | `dusk` | `presets/dusk.json`: the violet still on New thread only, half height, opacity 0.6, glass 0.7, contained |
