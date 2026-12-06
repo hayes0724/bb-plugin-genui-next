@@ -6,6 +6,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { countHandleReads } from "./handle-reads.fixture";
 import { openPackageFile, PackageFileError } from "./package-file";
 
 const dirs: string[] = [];
@@ -102,5 +103,19 @@ describe("openPackageFile", () => {
     truncateSync(join(t.root, "assets/a.bin"), 0);
     expect(await failure(file.read())).toBe("unavailable");
     await file.close();
+  });
+  it("performs no read through the file's handle until read() is called", async () => {
+    const t = setup();
+    writeFileSync(join(t.root, "assets/a.bin"), bytesOf(3000));
+    const reads = await countHandleReads(t.root);
+    try {
+      const file = await openPackageFile(t.root, "./assets/a.bin", { maxBytes: 4000 });
+      expect(reads.count, "reads at open").toBe(0);
+      await file.read();
+      expect(reads.count).toBeGreaterThan(0);
+      await file.close();
+    } finally {
+      reads.restore();
+    }
   });
 });

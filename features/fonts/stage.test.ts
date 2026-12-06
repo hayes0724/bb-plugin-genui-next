@@ -27,6 +27,7 @@ import { createAppearanceStore } from "../appearance/store";
 import { backgroundCopy } from "../background/legacy-copy";
 import { fetchStub, html, lookupStub, ok, redirect, type RouteHandler } from "../background/test-helpers";
 import { assetIdentity } from "../contract/digest";
+import { countHandleReads } from "../shared/handle-reads.fixture";
 import { MIGRATIONS } from "../migrations";
 import { expectFontInvariant } from "./fonts-invariant.fixture";
 import { MAX_FONT_FILE_BYTES } from "./format";
@@ -289,16 +290,22 @@ describe("stageFont: a packaged file", () => {
   });
 
   it("answers a second stage of an unchanged file from the memo, reading no bytes", async () => {
-    let reads = 0;
-    const t = setup({ deps: { beforeRead: () => void (reads += 1) } });
+    const t = setup();
     writeFileSync(join(t.root, "assets/a.woff2"), woff2(600));
-    expect(await t.stage(t.store.claim("acme:theme").generation, file("./assets/a.woff2"))).toMatchObject({ ok: true, via: "fetched" });
-    const g2 = t.store.claim("acme:theme").generation;
-    const second = await t.stage(g2, file("./assets/a.woff2"));
-    expect(second).toMatchObject({ ok: true, via: "stage" });
-    expect(reads).toBe(1);
-    // Re-tagged to the newer claim, so the quota keeps it.
-    expect(stageRows(t.db)).toEqual([expect.objectContaining({ held: 1, generation: g2 })]);
+    const reads = await countHandleReads(t.root);
+    try {
+      expect(await t.stage(t.store.claim("acme:theme").generation, file("./assets/a.woff2"))).toMatchObject({ ok: true, via: "fetched" });
+      const afterFirst = reads.count;
+      expect(afterFirst).toBeGreaterThan(0);
+      const g2 = t.store.claim("acme:theme").generation;
+      const second = await t.stage(g2, file("./assets/a.woff2"));
+      expect(second).toMatchObject({ ok: true, via: "stage" });
+      expect(reads.count - afterFirst, "the memo answered before any read").toBe(0);
+      // Re-tagged to the newer claim, so the quota keeps it.
+      expect(stageRows(t.db)).toEqual([expect.objectContaining({ held: 1, generation: g2 })]);
+    } finally {
+      reads.restore();
+    }
   });
 });
 
