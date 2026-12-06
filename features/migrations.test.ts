@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DESTRUCTIVE_MIGRATIONS, MIGRATIONS, TRIGGER_MIGRATIONS } from "./migrations";
 import Database from "better-sqlite3";
 import { MAX_CHUNK_BYTES, type Snapshot } from "./background/model";
+import type { AppearanceSnapshot } from "./appearance/model";
 import { openAppearanceStore } from "./appearance/server";
 import {
   BASELINE_MIGRATIONS,
@@ -82,6 +83,35 @@ describe("features/migrations.ts", () => {
       expect(allowance.reason.trim().length, `reason for ${index}`).toBeGreaterThan(0);
       expect(testSources, `preservation test for ${index}`).toContain(`it(${JSON.stringify(allowance.preservationTest)}`);
     }
+  });
+
+  it("records every appended index: the index map in migrations.ts and the README match the list", () => {
+    const source = readFileSync(new URL("./migrations.ts", import.meta.url), "utf8");
+    const map = source.slice(source.indexOf("// Index map:"), source.indexOf("import "));
+    const ranges = [...map.matchAll(/^\/\/\s+(\d+)(?:–(\d+))?\s+(\w+)/gm)].map((match) => ({
+      from: Number(match[1]),
+      to: Number(match[2] ?? match[1]),
+      feature: match[3]!,
+    }));
+    // Contiguous from 0, one feature per range, every statement in its owner's namespace.
+    let next = 0;
+    for (const { from, to, feature } of ranges) {
+      expect(from, `${feature} starts where the previous range ended`).toBe(next);
+      expect(featureDirs, feature).toContain(feature);
+      for (let index = from; index <= to; index += 1) {
+        expect(MIGRATIONS[index], `migration ${index} belongs to ${feature}`).toContain(`${feature}_`);
+      }
+      next = to + 1;
+    }
+    expect(next, "the map covers every migration").toBe(MIGRATIONS.length);
+    expect(map).toContain(`next free index: ${MIGRATIONS.length}`);
+
+    const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8").replace(/\s+/g, " ");
+    for (const { from, to, feature } of ranges) {
+      const recorded = new RegExp(`${feature}[^.]*indexes ${from}–${to}`).test(readme);
+      expect(recorded, `README records ${feature} at indexes ${from}–${to}`).toBe(true);
+    }
+    expect(readme.includes(`next free index is ${MIGRATIONS.length}`), `README: next free index is ${MIGRATIONS.length}`).toBe(true);
   });
 
   it("is the only place migrations run", () => {
@@ -612,6 +642,59 @@ describe("appearance head on start", () => {
     // The copy is rewritten from the resolution: the retired key is gone.
     expect(legacySettings(host)).toEqual(seed.settings);
     await expectSeedIntact(host);
+  });
+
+  it("upgrades the populated 0–5 database twice and reloads, keeping one durable base", async () => {
+    const db = (host: UpgradeHost) => host.bb.storage.database();
+    const count = (host: UpgradeHost, table: string) =>
+      (db(host).prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
+    const rowsOnce = (host: UpgradeHost, label: string) => {
+      expect(count(host, "appearance_head"), `${label}: one head`).toBe(1);
+      expect(revisions(host).filter((row) => row.cause === "seed"), `${label}: seeded once`).toHaveLength(1);
+      expect(count(host, "background_state"), `${label}: one state row`).toBe(1);
+      expect(count(host, "background_media"), `${label}: no duplicated media`).toBe(seed.media.length);
+      expect(appliedIds(host), `${label}: each migration recorded once`).toEqual(MIGRATIONS.map((_, index) => index));
+    };
+    /** Through the readers clients use: appearance.get and background.get answer from one revision. */
+    const read = async (host: UpgradeHost) => {
+      const view = (await host.harness.behavior.callRpc("appearance.get", null)) as AppearanceSnapshot;
+      const snapshot = (await host.harness.behavior.callRpc("background.get", null)) as Snapshot;
+      expect(snapshot.revision).toBe(view.revision);
+      expect(snapshot.seq).toBe(view.seq);
+      expect(snapshot.settings).toEqual(seed.settings);
+      expect(snapshot.activeId).toBe(seed.activeId);
+      expect(view.layers).toEqual({ base: seededBase, preset: null, edits: {} });
+      expect(view.values).toMatchObject(seededBase);
+      expect(view.sources).toMatchObject({ "background.opacity": "base", "background.media": "base" });
+      return view;
+    };
+
+    // First upgrade: the seed becomes revision 1.
+    const first = await upgraded(await seeded(), undefined, { verify: false });
+    const seededView = await read(first);
+    expect(seededView).toMatchObject({ revision: 1, seq: 1 });
+    rowsOnce(first, "first upgrade");
+    // Ordinary writes, the ranged read of the active clip, and the rows, twice.
+    await expectSeedIntact(first);
+    const written = await read(first);
+    rowsOnce(first, "after the write tour");
+
+    // Second upgrade over the same database: nothing seeds or imports again.
+    const second = await upgraded(first, undefined, { verify: false });
+    const again = await read(second);
+    expect(again.revision, "the revision survives").toBe(written.revision);
+    expect(again.seq, "nothing committed on start").toBe(written.seq);
+    expect(again.epoch, "a fresh epoch").not.toBe(written.epoch);
+    rowsOnce(second, "second upgrade");
+    await expectSeedIntact(second);
+
+    // A reload of the same build.
+    const before = await read(second);
+    const reloaded = await upgraded(second, undefined, { verify: false });
+    const after = await read(reloaded);
+    expect({ revision: after.revision, seq: after.seq }).toEqual({ revision: before.revision, seq: before.seq });
+    rowsOnce(reloaded, "reload");
+    await expectSeedIntact(reloaded);
   });
 
   it("writes a fresh epoch on every start and seeds once", async () => {

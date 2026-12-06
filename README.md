@@ -110,8 +110,10 @@ Every feature's SQLite statements live in one ordered list,
 registers. `bb.storage.migrate` records applied statements by index in one table
 per plugin, so features cannot keep lists of their own: two lists would both
 start at index 0. Append only; never edit, reorder, merge, or drop a statement.
-Today the background owns indexes 0–5 and the next free index is 6. A feature
-never calls `bb.storage.migrate` itself.
+Today the background owns indexes 0–5 and the appearance store owns indexes
+6–7; the next free index is 8. The index map at the top of
+`features/migrations.ts` records the same, and a test keeps both in step with
+the list. A feature never calls `bb.storage.migrate` itself.
 
 BB stores a hash of each statement's exact text and refuses to load the plugin
 when a recorded statement changes, so even a whitespace edit to an old
@@ -233,6 +235,13 @@ read sees all of it at one point and every write goes through one boundary.
   change is published after its commit on `background:changed` and
   `appearance:changed` with `{ seq, epoch }`. No-ops, conflicts and refusals
   publish nothing.
+- **The durable base.** The first start after the upgrade seeds revision 1's
+  base from what an existing install stored: each stored setting that still
+  passes its schema, and the active entry. A fresh install gets an empty base,
+  so every setting shows its default. Later starts never seed again;
+  `features/migrations.test.ts` upgrades the populated database twice and
+  reloads, checking the base, the selection, ranged reads and the revision
+  through `appearance.get` and `background.get`, with no duplicated rows.
 - **The legacy copy.** `background_state` is rewritten from the resolution on
   every commit, for older builds. New code reads it only at start: to seed the
   first revision, and to import once what an older build wrote there while
