@@ -32,6 +32,10 @@ export type CatalogIssueCode =
   | "invalid-revision"
   /** A change removes a pack that is not installed. */
   | "unknown-pack"
+  /** A change removes or replaces a pack the engine ships. */
+  | "builtin-pack"
+  /** A pack claims an alias a built-in pack ships. */
+  | "reserved-alias"
   /** The change was prepared against an older catalog revision. */
   | "stale-revision"
   /** Saved catalog state does not have the expected shape. */

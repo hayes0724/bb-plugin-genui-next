@@ -187,6 +187,25 @@ base holds when it commits. A catalog change re-applies packs fetched
 beforehand to the catalog head, records the revision and rebases the head; a
 manager import can carry its own preview.
 
+## Built-in packs
+
+`engine.ts` ships the `core` pack: `CoreCardV1` (`core/card@1`),
+`CoreStackV1` (`core/stack@1`) and `CoreTextV1` (`core/text@1`), with the
+native renderers `core.card`, `core.stack` and `core.text`. It is on by
+default, so `genui.libraries` defaults to `["core"]`. Someone whose base or
+theme already holds an explicit list gets it installed but off.
+
+- **Every start** (`persist.ts`, `prepare`) installs each built-in that is
+  missing or older than shipped, leaves an identical or newer one alone, and
+  writes a new catalog revision only if something changed. A built-in that
+  does not apply never fails the start: the head stays as it is, and
+  `builtinIssues(db)` holds the reasons.
+- **Catalog changes** (`applyCatalogChanges` with `builtins`) cannot remove a
+  built-in (`builtin-pack`) or install it other than exactly as shipped.
+  No other pack may claim an alias a built-in ships (`reserved-alias`);
+  other names that merely start with `Core` are fine. Turning a built-in
+  off is `genui.libraries`.
+
 ## The OpenUI language runtime
 
 Fences are parsed and rendered with `@openuidev/react-lang` and

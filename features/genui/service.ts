@@ -188,7 +188,7 @@ export function createGenuiService(db: Database.Database, store: AppearanceStore
   function applyCatalog(changes: readonly CatalogChange[], expected: CatalogPreview | undefined, commit: boolean): CatalogOutcome {
     return store.transact((tx) => {
       const head = catalog.snapshot(db, catalog.head(db));
-      const result = applyCatalogChanges(head, changes, { expectedRevision: head.revision, env: catalog.env });
+      const result = applyCatalogChanges(head, changes, { expectedRevision: head.revision, env: catalog.env, builtins: catalog.builtins });
       if (!result.ok) return { ok: false, code: "invalid", issues: result.issues } satisfies CatalogOutcome;
       const after = result.snapshot;
       const preview: CatalogPreview = {

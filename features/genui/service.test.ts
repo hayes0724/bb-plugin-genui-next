@@ -50,9 +50,15 @@ interface Opened {
   genui: GenuiService;
 }
 
-/** One server start over `db`: a fresh store, catalog table and service, as a restart builds them. */
-function start(db: Database.Database, builtins: readonly PackInput[] = fixture): Opened {
-  const table = createCatalogTable({ env, builtins });
+/**
+ * One server start over `db`: a fresh store, catalog table and service, as a
+ * restart builds them. The table's built-ins seed the catalog, but these
+ * fixtures stand in for installed packs, not shipped ones, so the service
+ * sees none reserved unless `reserved` is set.
+ */
+function start(db: Database.Database, builtins: readonly PackInput[] = fixture, reserved = false): Opened {
+  const seeded = createCatalogTable({ env, builtins });
+  const table = reserved ? seeded : { ...seeded, builtins: [] };
   const store = createAppearanceStore(db, {
     paths: appearancePaths,
     families: appearanceFamilies,
@@ -411,6 +417,21 @@ describe("catalog changes", () => {
     expect(genui.changeCatalog([{ op: "install", pack: other }, { op: "remove", packId: "extra" }], resent)).toMatchObject({
       ok: true,
       changed: true,
+    });
+  });
+
+  it("refuse to remove or replace a built-in pack", () => {
+    const db = database();
+    const { genui } = start(db, fixture, true);
+    expect(genui.changeCatalog([{ op: "remove", packId: "custom" }])).toMatchObject({
+      ok: false,
+      code: "invalid",
+      issues: [{ code: "builtin-pack", packId: "custom" }],
+    });
+    const core = fixture.find((p) => p.id === "core")!;
+    expect(genui.previewCatalog([{ op: "install", pack: { ...core, revision: 2 } }])).toMatchObject({
+      ok: false,
+      issues: [{ code: "builtin-pack", packId: "core" }],
     });
   });
 
