@@ -56,7 +56,7 @@ export const MIGRATIONS: readonly string[] = [
   )`,
   `CREATE TRIGGER background_upload_cleanup AFTER DELETE ON background_upload
    BEGIN DELETE FROM background_upload_chunk WHERE upload_id = OLD.id; END`,
-  // ---- appearance (6–7) ---------------------------------------------------
+  // ---- appearance (6–8) ---------------------------------------------------
   // Immutable revisions of every feature's appearance, and the one pointer to
   // the active revision. See features/appearance/store.ts.
   `CREATE TABLE appearance_revision (

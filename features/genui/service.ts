@@ -84,7 +84,25 @@ export interface GenuiService {
 }
 
 const sorted = (ids: Iterable<string>) => [...ids].sort();
-const samePreview = (a: object, b: object) => JSON.stringify(a) === JSON.stringify(b);
+const SELECTION_FIELDS = ["gained", "lost", "broken", "rebound"] as const satisfies ReadonlyArray<keyof SelectionPreview>;
+const CATALOG_FIELDS = ["added", "removed"] as const satisfies ReadonlyArray<keyof CatalogPreview>;
+
+/** The same IDs, whatever their order; a missing or malformed list never matches. */
+function sameIds(a: unknown, b: unknown): boolean {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  const left = sorted(a as string[]);
+  const right = sorted(b as string[]);
+  return left.every((id, index) => id === right[index]);
+}
+
+/**
+ * Whether two previews have the same effect, compared field by field: each
+ * named list holds the same IDs. The order of fields and of entries does not
+ * matter, and fields a preview does not name are ignored.
+ */
+function samePreview<F extends string>(fields: readonly F[], a: Record<F, unknown>, b: Record<F, unknown>): boolean {
+  return fields.every((field) => sameIds(a[field], b[field]));
+}
 
 /** Rolls a transaction back while handing its result out. */
 class Rollback<T> {
@@ -165,7 +183,7 @@ export function createGenuiService(db: Database.Database, store: AppearanceStore
   }
 
   const checkPreview = (expected: SelectionPreview) => (preview: SelectionPreview, revision: number) =>
-    samePreview(preview, expected) ? null : ({ ok: false, code: "conflict", reason: "preview", preview, revision } as const);
+    samePreview(SELECTION_FIELDS, preview, expected) ? null : ({ ok: false, code: "conflict", reason: "preview", preview, revision } as const);
 
   function applyCatalog(changes: readonly CatalogChange[], expected: CatalogPreview | undefined, commit: boolean): CatalogOutcome {
     return store.transact((tx) => {
@@ -177,7 +195,7 @@ export function createGenuiService(db: Database.Database, store: AppearanceStore
         added: sorted([...after.contracts.keys()].filter((id) => !head.contracts.has(id))),
         removed: sorted([...head.contracts.keys()].filter((id) => !after.contracts.has(id))),
       };
-      if (expected !== undefined && !samePreview(preview, expected)) {
+      if (expected !== undefined && !samePreview(CATALOG_FIELDS, preview, expected)) {
         return { ok: false, code: "conflict", reason: "preview", preview, revision: head.revision } satisfies CatalogOutcome;
       }
       if (!commit || !result.changed) return { ok: true, changed: false, revision: head.revision, preview } satisfies CatalogOutcome;

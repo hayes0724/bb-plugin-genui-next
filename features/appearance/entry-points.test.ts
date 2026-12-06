@@ -24,7 +24,7 @@ import { createCatalogTable } from "../genui/persist";
 import { createGenuiService } from "../genui/service";
 import { component, envFor, pack } from "../genui/test-fixtures";
 import { MIGRATIONS } from "../migrations";
-import { presetAssets, presetSections, settingsGroups } from "../settings";
+import { presetAssets, presetContract, presetSections, settingsGroups } from "../settings";
 import { appearanceFamilies, appearancePaths } from "./paths";
 import { createAppearanceStore, type AppearanceStore, type LegacyCopy } from "./store";
 
@@ -59,7 +59,7 @@ const basis = (store: AppearanceStore) => {
   return { epoch: view.epoch, revision: view.revision };
 };
 
-const contract = { groups: settingsGroups, assets: presetAssets, sections: presetSections };
+const contract = presetContract;
 const lookup = registryLookup(settingsGroups, presetSections);
 /** A preset suggesting the three family paths, as a theme author writes it. */
 const authored: Preset = {

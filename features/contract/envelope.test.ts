@@ -1,10 +1,10 @@
 import { experimental_PluginRpcCallError } from "@get-bb/plugin-sdk";
 import { describe, expect, it } from "vitest";
-import { presetAssets, settingsGroups } from "../settings";
+import { presetAssets, presetContract, settingsGroups } from "../settings";
 import { presetValidator } from "./contract";
 import { CALL_FAILURES, presetAnswerSchema, readPresetAnswer, readPresetCall, type PresetReading } from "./envelope";
 
-const contract = { groups: settingsGroups, assets: presetAssets };
+const contract = presetContract;
 const read = (answer: unknown, requested = "paper") => readPresetAnswer(contract, requested, answer);
 
 const ok = (preset: unknown, extra: Record<string, unknown> = {}) => ({
@@ -88,7 +88,8 @@ describe("unknown paths", () => {
         ),
       ),
     );
-    expect(reading.values).toEqual({ "background.glass": 0.25 });
+    // genui is a preset section, so its style leaf applies.
+    expect(reading.values).toEqual({ "background.glass": 0.25, "genui.style.density": "compact" });
     expect(reading.assets).toEqual({ clip: { name: "Sea", file: "./sea.png" } });
     expect(reading.unsupported).toEqual([
       { path: "clip.loop" },
@@ -96,9 +97,10 @@ describe("unknown paths", () => {
       { path: "settings.background.sparkle.level" },
       { path: "settings.chat.loader" },
       { path: "settings.chat.shimmer" },
-      { path: "settings.genui.style.density" },
     ]);
-    expect(reading.preset).toEqual(v2({ settings: { background: { glass: 0.25 } }, clip: { name: "Sea", file: "./sea.png" } }));
+    expect(reading.preset).toEqual(
+      v2({ settings: { background: { glass: 0.25 }, genui: { style: { density: "compact" } } }, clip: { name: "Sea", file: "./sea.png" } }),
+    );
   });
 
   it("are reported the same way from a version 1 preset", () => {

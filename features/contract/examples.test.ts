@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { presetAssets, settingsGroups } from "../settings";
+import { presetAssets, presetContract, settingsGroups } from "../settings";
 import { answerPresetGet as answerWith, ENVELOPE_VERSION as SERVED_VERSION, issuePath } from "../../themes/shared/preset-server";
 import { ENVELOPE_VERSION, isLocalThemeId, presetEnvelopeValidator, presetValidator } from "./contract";
 import { readPresetAnswer } from "./envelope";
@@ -16,7 +16,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(here, "..", "..");
 const readJson = (path: string) => JSON.parse(readFileSync(path, "utf8")) as unknown;
 
-const contract = { groups: settingsGroups, assets: presetAssets };
+const contract = presetContract;
 const authorSchema = z.fromJSONSchema(readJson(join(ROOT, "contract/preset.schema.json")) as never);
 const envelopeSchema = z.fromJSONSchema(readJson(join(ROOT, "contract/preset-envelope.schema.json")) as never);
 const validator = presetValidator(settingsGroups, presetAssets);

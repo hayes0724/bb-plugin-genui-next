@@ -226,6 +226,22 @@ describe("selection writes", () => {
     expect(genui.write({ expected: window1, set: swap, preview: previewOf(stale) })).toEqual({ ok: true, changed: true });
   });
 
+  it("compare a confirmed preview field by field: the order of its fields and entries does not matter", () => {
+    const db = database();
+    const { genui } = start(db);
+    confirm(genui, { set: tenOff });
+    const change = { set: { [componentPath(CARD)]: false, [componentPath(STATUS)]: false } };
+    const shown = previewOf(genui.preview({ ...change, expected: basis(genui) }));
+    expect(shown.lost).toEqual([CARD, STATUS]);
+    // As a client might send it back: fields in another order, entries reversed.
+    const resent = { rebound: [...shown.rebound], broken: [...shown.broken], lost: [...shown.lost].reverse(), gained: [...shown.gained] };
+    expect(genui.write({ ...change, expected: basis(genui), preview: resent })).toEqual({ ok: true, changed: true });
+    // A field that differs still conflicts.
+    const off = { set: { [componentPath("core/table@1")]: false } };
+    const stale = { gained: [], lost: [], broken: [], rebound: [] };
+    expect(genui.write({ ...off, expected: basis(genui), preview: stale })).toMatchObject({ ok: false, code: "conflict", reason: "preview" });
+  });
+
   it("do not conflict after an unrelated import", () => {
     const db = database();
     const { genui } = start(db);
@@ -384,6 +400,18 @@ describe("catalog changes", () => {
     expect(
       genui.changeCatalog([{ op: "install", pack: { ...other, revision: 2, components: [] } }], catalogPreviewOf(update)),
     ).toMatchObject({ ok: false, code: "conflict", reason: "preview", preview: { removed: [] } });
+  });
+
+  it("compare a confirmed catalog preview field by field", () => {
+    const db = database();
+    const { genui } = start(db, [...fixture, extra]);
+    const shown = catalogPreviewOf(genui.previewCatalog([{ op: "install", pack: other }, { op: "remove", packId: "extra" }]));
+    expect(shown).toEqual({ added: ["other/thing@1"], removed: ["extra/other@1", "extra/widget@1"] });
+    const resent = { removed: [...shown.removed].reverse(), added: [...shown.added] };
+    expect(genui.changeCatalog([{ op: "install", pack: other }, { op: "remove", packId: "extra" }], resent)).toMatchObject({
+      ok: true,
+      changed: true,
+    });
   });
 
   it("refuse a change the head does not accept, committing nothing", () => {
