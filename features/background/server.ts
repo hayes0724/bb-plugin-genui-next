@@ -1,7 +1,7 @@
 // Background feature, server side: storage, RPC, the /media route, and the
 // `bb genui-next background` CLI. Media bytes live in the plugin's own SQLite
 // database as BLOBs; kv is capped at 256 KB per value, so it cannot hold them.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   PluginCliError,
   cliCommand,
@@ -21,6 +21,8 @@ import {
   parseDownloadUrl,
   type LookupFn,
 } from "./download";
+import { assetIdentity } from "../contract/digest";
+import { recordHash, startMediaHasher, type MediaHasher, type MediaHasherOptions } from "./hasher";
 import { SNIFF_BYTES, serveMedia, sniffMedia } from "./media";
 import {
   BACKGROUND_CHANGED_CHANNEL,
@@ -106,6 +108,8 @@ export interface BackgroundDeps {
   downloadTimeoutMs?: number;
   /** The clock, for upload expiry. */
   now?: () => number;
+  /** The background hasher's pacing, for tests that catch it mid-row. */
+  hasher?: Pick<MediaHasherOptions, "pause" | "sliceBytes">;
 }
 
 interface MediaRow {
@@ -216,7 +220,7 @@ function parseSettingValue(key: keyof Settings, raw: string): unknown {
 export function registerBackgroundServer(
   bb: BbPluginApi,
   deps: BackgroundDeps = {},
-): ServerFeatureRegistration {
+): ServerFeatureRegistration & { hasher: MediaHasher } {
   // Tables come from features/migrations.ts, which server.ts runs first.
   const db = bb.storage.database();
 
@@ -442,6 +446,7 @@ export function registerBackgroundServer(
             : AbortSignal.any([lifecycle.signal, signal]),
       });
       const id = randomBytes(12).toString("hex");
+      const contentHash = assetIdentity(result.bytes);
       const explicitName = input.name?.trim().slice(0, MAX_NAME_LENGTH) ?? "";
       return change((tx) => {
         // Another add may have finished while this download ran.
@@ -452,8 +457,8 @@ export function registerBackgroundServer(
             : (nameFromUrl(result.finalUrl) ?? `Background ${libraryCount() + 1}`);
         db.prepare(
           `INSERT INTO background_media
-             (id, name, kind, mime, size, bytes, source, source_url, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'url', ?, ?)`,
+             (id, name, kind, mime, size, bytes, source, source_url, created_at, content_hash)
+           VALUES (?, ?, ?, ?, ?, ?, 'url', ?, ?, ?)`,
         ).run(
           id,
           name,
@@ -463,6 +468,7 @@ export function registerBackgroundServer(
           result.bytes,
           pasted.href,
           now(),
+          contentHash,
         );
         writeBlind(tx, { [MEDIA_PATH]: id }, "media");
       }).snapshot;
@@ -537,6 +543,10 @@ export function registerBackgroundServer(
       }
       const chunks = db.prepare("SELECT bytes FROM background_upload_chunk WHERE upload_id = ? ORDER BY chunk_index")
         .all(uploadId) as { bytes: Buffer }[];
+      // The content hash is taken over the chunks as they are joined: one pass.
+      const hash = createHash("sha256");
+      for (const chunk of chunks) hash.update(chunk.bytes);
+      const contentHash = `sha256:${hash.digest("hex")}`;
       const bytes = Buffer.concat(chunks.map((chunk) => chunk.bytes));
       const media = sniffMedia(bytes.subarray(0, SNIFF_BYTES));
       if (media === null) {
@@ -554,9 +564,9 @@ export function registerBackgroundServer(
           upload.name !== "" ? upload.name : `Background ${libraryCount() + 1}`;
         db.prepare(
           `INSERT INTO background_media
-             (id, name, kind, mime, size, bytes, source, source_url, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'upload', NULL, ?)`,
-        ).run(id, name, media.kind, media.mime, bytes.length, bytes, now());
+             (id, name, kind, mime, size, bytes, source, source_url, created_at, content_hash)
+           VALUES (?, ?, ?, ?, ?, ?, 'upload', NULL, ?, ?)`,
+        ).run(id, name, media.kind, media.mime, bytes.length, bytes, now(), contentHash);
         db.prepare("DELETE FROM background_upload WHERE id = ?").run(uploadId);
         writeBlind(tx, { [MEDIA_PATH]: id }, "media");
       }).snapshot;
@@ -600,6 +610,18 @@ export function registerBackgroundServer(
     });
   bb.http.route("GET", "/background/media", mediaRoute);
   bb.http.route("HEAD", "/background/media", mediaRoute);
+
+  // ---- Content hashes ------------------------------------------------------
+  // Rows from an earlier build, or an older build after a downgrade, have no
+  // hash yet; the hasher fills them after registration, through `change`.
+  const hasher: MediaHasher = startMediaHasher({
+    db,
+    signal: lifecycle.signal,
+    fill: (id, hash) => {
+      change((tx) => recordHash(db, store, tx, { id, hash, path: MEDIA_PATH }));
+    },
+    ...deps.hasher,
+  });
 
   // ---- CLI ----------------------------------------------------------------
 
@@ -845,5 +867,5 @@ export function registerBackgroundServer(
     }),
   };
 
-  return { commands };
+  return { commands, hasher };
 }

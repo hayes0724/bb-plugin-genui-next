@@ -16,7 +16,9 @@
 //        upload cleanup trigger)
 //   6–8  appearance (revisions, the head pointer, each revision's catalog revision)
 //   9    genui (catalog revisions)
-//   next free index: 10
+//   10–13 background (content hashes, origin, the content index, staged
+//        imports)
+//   next free index: 14
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 export const MIGRATIONS: readonly string[] = [
@@ -95,6 +97,28 @@ export const MIGRATIONS: readonly string[] = [
     committed_at INTEGER NOT NULL,
     engine TEXT NOT NULL,
     state TEXT NOT NULL
+  )`,
+
+  // ---- background (10–13) -------------------------------------------------
+  // Content addressing for theme imports; see features/background/stage.ts.
+  // The hash of every row this build inserts is written with it; older rows
+  // are hashed after start by features/background/hasher.ts.
+  `ALTER TABLE background_media ADD COLUMN content_hash TEXT`,
+  // NULL for the person's own media; a theme's activation identity otherwise.
+  `ALTER TABLE background_media ADD COLUMN origin TEXT`,
+  // Not UNIQUE: a library may already hold the same bytes twice.
+  `CREATE INDEX background_media_content ON background_media (content_hash)`,
+  // Bytes a theme import staged under a claim, and the source → content memo.
+  `CREATE TABLE background_stage (
+    source_key TEXT NOT NULL PRIMARY KEY,
+    asset TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    media_kind TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    bytes BLOB,
+    generation INTEGER NOT NULL,
+    staged_at INTEGER NOT NULL
   )`,
 ];
 

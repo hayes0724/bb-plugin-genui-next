@@ -13,6 +13,7 @@ const registerBackgroundServer: typeof registerFeature = (bb, deps) => {
   return registerFeature(bb, deps);
 };
 import { serveMedia } from "./media";
+import { assetIdentity } from "../contract/digest";
 import {
   DEFAULT_SETTINGS,
   MAX_CHUNK_BYTES,
@@ -78,14 +79,31 @@ function backgroundChanged(host: Host) {
 }
 
 describe("storage", () => {
-  it("applies the migrations and creates the media, state, upload, and chunk tables", async () => {
+  it("applies the migrations and creates the media, stage, state, upload, and chunk tables", async () => {
     const host = await load();
     const tables = host.bb.storage
       .database()
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'background_%' ORDER BY name")
       .all()
       .map((row) => (row as { name: string }).name);
-    expect(tables).toEqual(["background_media", "background_state", "background_upload", "background_upload_chunk"]);
+    expect(tables).toEqual([
+      "background_media",
+      "background_stage",
+      "background_state",
+      "background_upload",
+      "background_upload_chunk",
+    ]);
+  });
+
+  it("stores the content hash with an entry added from a URL, in the same insert", async () => {
+    const bytes = mp4(9000);
+    const host = await load({ [CLIP]: () => ok(bytes) });
+    const snapshot = await rpc(host, "addFromUrl", { url: CLIP });
+    const row = host.bb.storage
+      .database()
+      .prepare("SELECT content_hash, origin FROM background_media WHERE id = ?")
+      .get(snapshot.activeId) as { content_hash: string; origin: string | null };
+    expect(row).toEqual({ content_hash: assetIdentity(bytes), origin: null });
   });
 
   it("is idempotent across a reload", async () => {
@@ -891,6 +909,8 @@ describe("chunked upload", () => {
 
     const snapshot = await finish();
     expect(snapshot.library).toHaveLength(1);
+    // The hash is taken over the chunks and stored with the bytes.
+    expect(db.prepare("SELECT content_hash FROM background_media").pluck().get()).toBe(assetIdentity(bytes));
     expect(snapshot.library[0]).toMatchObject({
       name: "Night city",
       kind: "video",
