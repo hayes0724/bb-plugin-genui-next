@@ -787,6 +787,52 @@ sync registers it with the fonts settings and the staging, so a theme's `fonts`
 is never accepted and then ignored. Each face is to be declared in CSS under
 `fontAlias(content)`, with the declared family only as its label, so a theme's
 font cannot shadow a family the page already uses.
+## Catalog
+
+`docs/marketplace.json` is the public catalog: a BB marketplace (schema
+version 2) that lists this plugin and the themes made for it: so far the theme
+template (`themes/theme-default`, from this repository's `theme-default/`
+tags). Its icons live under `docs/icons/` and its screenshots under
+`docs/screenshots/<id>/`. Users add it with `bb marketplace add`; every entry
+installs from a release range on the public GitHub repository.
+
+`scripts/catalog/validate.ts` checks a catalog and each package it lists,
+and `npm test` runs it on the public one (`npm run catalog` runs only that):
+
+- BB's own rules for the document, its entries and their sources
+  (`scripts/catalog/rules.ts`), and ids that are unique and equal to the id
+  BB derives from each package's name;
+- in the public catalog, no URL or bare host off the exact public hosts (the
+  owner's GitHub, its Pages site, getbb.app itself; no subdomain, no port), no
+  email address and no local path anywhere, sources that track a release range
+  with the tag prefix the public crawler reads (the package directory's name
+  and `/`), an icon file beside the catalog, and no test fixture;
+- for each package: a semver version the range selects, `engines.bb` and
+  `engines.bbPluginSdk` ranges, an SPDX `license` (and in the public catalog a
+  `LICENSE` file in the package's own directory), `bb.name` and
+  `bb.description` equal to the entry's display name and description, each
+  palette's CSS and the first-install palette, `bbMarketplace` as BB reads it;
+- icons and screenshots whose bytes are the type their names say (SVG without
+  scripts, handlers or external loads), within BB's size and width limits;
+- packaged assets under `assets/`: media or fonts whose bytes match their
+  extension, within the engine's size limits, inside the package, each with a
+  licence row in the README's asset table, and every preset's clip among them.
+
+A source in another repository resolves only when that repository is checked
+out beside this one; until then its entry is reported as `unresolved`.
+
+The private staging catalog lists the fixture themes from a private
+repository at a branch or commit, for staging managed Git installs. It is
+generated outside this repository and never committed:
+
+```
+GNX_STAGING_OUT=<directory outside the repo> GNX_STAGING_GIT_URL=<https URL of the private repository> \
+  GNX_STAGING_REF=<branch or commit> npm run catalog:staging
+```
+
+It is validated in staging mode (any https host, refs and host icon names
+allowed) and written only when nothing is found; the public catalog's rules
+refuse it.
 
 ## Develop
 
@@ -797,6 +843,8 @@ npm run build                     # tsc --noEmit && bb plugin build .
 npm run build:scan                # build, then check dist/ for chunks, import() and telemetry markers (CI runs it too)
 npm run contract                  # regenerate contract/ after changing a settings descriptor
 npm run fixture-assets            # regenerate the fixture themes' asset bytes
+npm run catalog                   # validate the public catalog (docs/marketplace.json)
+npm run catalog:staging           # write the private staging catalog outside the repo (see Catalog)
 bb plugin install path:. --yes    # register this directory in place
 bb plugin reload genui-next       # after editing sources
 bb plugin dev                     # rebuild and reload on every save
@@ -910,6 +958,8 @@ features/contract/            leaf descriptors, the generated contract, the roun
 contract/                     generated: preset and envelope JSON Schemas, settings inventory, fixtures
 themes/shared/                the shared theme server that theme packages copy
 themes/fixtures/              test-only: two path-installable fixture theme packages
+docs/marketplace.json         the public catalog; docs/icons/ its icons
+scripts/catalog/              the catalog validator, BB's catalog rules, the staging catalog writer
 features/migrations.ts        the one shared, append-only SQLite migration list
 features/migrations-harness.ts  test-only: frozen 0–5, append-only rules, populated upgrade fixture
 vitest.config.ts, vitest.limits.ts, vitest.setup.ts  test projects and their time limits

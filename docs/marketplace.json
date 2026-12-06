@@ -1,0 +1,61 @@
+{
+  "$schema": "https://getbb.app/schemas/marketplace-v2.schema.json",
+  "schemaVersion": 2,
+  "name": "genui-next",
+  "displayName": "GenUI Next",
+  "description": "The GenUI Next plugin and the themes made for it.",
+  "plugins": [
+    {
+      "id": "genui-next",
+      "displayName": "GenUI Next",
+      "description": "UI customizations for BB: a muted looping video or still image behind the New thread screen and every thread, with more features to come.",
+      "icon": {
+        "url": "./icons/genui-next.svg"
+      },
+      "category": "themes-and-appearance",
+      "tags": [
+        "themes",
+        "appearance",
+        "background"
+      ],
+      "author": {
+        "name": "hayes0724",
+        "github": "hayes0724",
+        "url": "https://github.com/hayes0724"
+      },
+      "source": {
+        "git": {
+          "url": "https://github.com/hayes0724/bb-plugin-genui-next.git",
+          "range": "^0.1.0"
+        }
+      }
+    },
+    {
+      "id": "genui-theme-default",
+      "displayName": "GenUI Theme Template",
+      "description": "A teal BB palette for light and dark mode. First install selects Sample. Colours work on their own. Install GenUI Next for the optional background, or choose Sample Plain for colours only.",
+      "icon": {
+        "url": "./icons/genui-theme-default.svg"
+      },
+      "category": "themes-and-appearance",
+      "tags": [
+        "themes",
+        "appearance",
+        "palette"
+      ],
+      "author": {
+        "name": "hayes0724",
+        "github": "hayes0724",
+        "url": "https://github.com/hayes0724"
+      },
+      "source": {
+        "git": {
+          "url": "https://github.com/hayes0724/bb-plugin-genui-next.git",
+          "subdir": "themes/theme-default",
+          "range": "^0.1.0",
+          "tagPrefix": "theme-default/"
+        }
+      }
+    }
+  ]
+}
