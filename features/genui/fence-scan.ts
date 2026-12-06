@@ -89,6 +89,8 @@ export type FenceScan =
       statements: ScannedStatement[];
       /** Names referenced but defined by no statement, sorted. */
       undefinedNames: string[];
+      /** Component names the statements call, sorted. */
+      types: string[];
       /** True when an incomplete last statement was held back (streaming only). */
       pending: boolean;
     }
@@ -404,6 +406,8 @@ function parseProgram(tokens: Token[]): { statements: Statement[]; incomplete: b
 // Counting
 
 interface Local {
+  /** Component names called in the statement. */
+  types: Set<string>;
   values: number;
   elements: number;
   valueDepth: number;
@@ -413,7 +417,7 @@ interface Local {
 }
 
 function localCounts(root: Value): Local {
-  const local: Local = { values: 0, elements: 0, valueDepth: 0, elementDepth: 0, refs: [] };
+  const local: Local = { types: new Set(), values: 0, elements: 0, valueDepth: 0, elementDepth: 0, refs: [] };
   const stack: Array<{ value: Value; valueNesting: number; elementNesting: number }> = [{ value: root, valueNesting: 1, elementNesting: 0 }];
   while (stack.length > 0) {
     const { value, valueNesting, elementNesting } = stack.pop()!;
@@ -427,6 +431,7 @@ function localCounts(root: Value): Local {
       value.kind === "call" ? value.args : value.kind === "array" ? value.items : value.kind === "object" ? value.entries.map(([, v]) => v) : [];
     const inner = value.kind === "call" ? elementNesting + 1 : elementNesting;
     if (value.kind === "call") {
+      local.types.add(value.type);
       local.elements++;
       local.elementDepth = Math.max(local.elementDepth, inner);
     }
@@ -563,14 +568,18 @@ export function scanFence(code: string, { complete }: { complete: boolean }): Fe
     }
     const defined = new Set(statements.map((s) => s.name));
     const undefinedNames = new Set<string>();
+    const types = new Set<string>();
     for (const statement of statements) {
-      for (const ref of localCounts(statement.value).refs) if (!defined.has(ref.name)) undefinedNames.add(ref.name);
+      const local = localCounts(statement.value);
+      for (const ref of local.refs) if (!defined.has(ref.name)) undefinedNames.add(ref.name);
+      for (const type of local.types) types.add(type);
     }
     return {
       ok: true,
       text: statements.map((s) => `${s.name} = ${write(s.value)}`).join("\n"),
       statements: statements.map((s) => ({ name: s.name, line: s.line, counts: counts.get(s.name)! })),
       undefinedNames: [...undefinedNames].sort(),
+      types: [...types].sort(),
       pending,
     };
   } catch (error) {

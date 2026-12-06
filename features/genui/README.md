@@ -210,9 +210,11 @@ theme already holds an explicit list gets it installed but off.
 
 Fences are parsed and rendered with `@openuidev/react-lang` and
 `@openuidev/lang-core`, pinned and audited (top-level README, "Installing
-dependencies"). Application code imports exactly four values from them:
-`Renderer`, `createLibrary` and `defineComponent` from react-lang, and
-`createStreamingParser` from lang-core. `openui-imports.test.ts` fails on
+dependencies"). Application code imports exactly five values from them:
+`Renderer`, `useRenderNode`, `createLibrary` and `defineComponent` from
+react-lang, and `createStreamingParser` from lang-core. `useRenderNode`
+lets the fence render its tree without react-lang's default content
+wrapper, which writes inline styles. `openui-imports.test.ts` fails on
 any other value import, re-export, `import()` or `require`. Type-only
 imports are allowed.
 
@@ -282,3 +284,50 @@ once after each committed write, reset or catalog change, with the committed
 stamp. The server publishes `appearance:changed`. Previews, no-ops,
 refusals and conflicts publish nothing, and a throwing `publish` is logged,
 never turning a committed change into an error.
+
+## Rendering an openui-lang fence
+
+`app.tsx` registers two things. An invisible overlay, `genui-sync`, keeps
+the window's active set current: it uses `useSyncedRead` on
+`appearance:changed`, coalescing bursts, and feeds `active-store.ts`. A code
+fence renderer, `openui-fence`, handles the `openui-lang` language. A fence
+is a pure function of its code, its status and the store's snapshot. It
+never calls RPC, `fetch` or `import()`.
+
+- **The store** keeps three keys. The library key covers the callable and
+  stand-in projections, renderer keys included; the OpenUI library is
+  rebuilt only when it changes. The style key re-renders without a rebuild.
+  The status key covers `enabled` and `issues`. A snapshot with all three
+  unchanged notifies no fence.
+- **The library** (`fence/library.tsx`):
+  - a callable alias gets its real signature and its native view
+    (`fence/views.tsx`), inside a per-node boundary;
+  - an unavailable alias gets a stand-in with the same signature, saying
+    why it is not shown, with its siblings rendered around it.
+- **The pre-pass** (`fence/prepass.ts`) runs on every chunk:
+  1. the scanner;
+  2. unknown names refuse the whole fence;
+  3. the normalized text is parsed, the parse is walked against an
+     allowlist, and a second count checks the scanner;
+  4. once the fence is complete, a parse error, a missing root or an
+     unavailable root refuses it.
+
+  While streaming, errors that more text could fix are not shown.
+- **What a fence shows** (`fence/fence.tsx`):
+  - before the first answer: the source with "Components are loading";
+  - after a failed first read: the source with "Components are unavailable
+    right now";
+  - with generative UI off: the source only;
+  - with nothing on, or with an issue such as `too_large`: the source with
+    the reason;
+  - when refused: the diagnostics above the source;
+  - while streaming with nothing complete yet: a small placeholder;
+  - otherwise the rendered tree, plus "The reply ended before this block
+    closed" for an unclosed fence.
+
+  A fence-level boundary catches anything outside the nodes, so nothing
+  reaches the host's.
+- **The DOM:** views use only `div`, `section`, `header`, `h3`, `p`, `span`,
+  `ul` and `li`, with `class`, `role`, `aria-*` and `data-*` attributes. A
+  prop only ever becomes text. The tree is rendered through `useRenderNode`
+  rather than react-lang's default content, which writes inline styles.

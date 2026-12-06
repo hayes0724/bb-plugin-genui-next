@@ -53,6 +53,7 @@ export const INTEGRATION_FILES: readonly string[] = [
   "features/chat/server.test.ts",
   "features/genui/server.test.ts",
   "features/shared/synced-read.test.tsx",
+  "features/genui/fence/fence.test.tsx",
   "features/contract/surface.test.ts",
   "features/theme-sync/server.test.ts",
   "features/theme-sync/signal-panels.test.tsx",
