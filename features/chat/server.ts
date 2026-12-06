@@ -36,6 +36,10 @@ export const rpcContract = defineRpcContract({
 
 const KEYS = chatSettings.keys as readonly string[];
 const path = (key: string) => `${chatSettings.owner}.${key}`;
+/** Each choice part's values, for the CLI's help: `toolChips: surface, outline, plain`. */
+const CHOICES = chatSettings.list
+  .flatMap((leaf) => (leaf.kind === "choice" ? [`${leaf.key}: ${leaf.choices.map((choice) => choice.value).join(", ")}`] : []))
+  .join("; ");
 
 /** An expected refusal; `code` is the stable machine name, `message` is for people. */
 class ChatError extends Error {
@@ -152,11 +156,11 @@ export function registerChatServer(bb: BbPluginApi): ServerFeatureRegistration {
     }),
 
     "chat set": cliCommand({
-      summary: "Turn one chat part (or the whole feature, `enabled`) on or off",
-      description: `Parts: ${KEYS.join(", ")}. Values: on/off, true/false.`,
+      summary: "Turn one chat part (or the whole feature, `enabled`) on or off, or pick a part's look",
+      description: `Parts: ${KEYS.join(", ")}. Values: on/off, true/false; ${CHOICES}.`,
       positionals: [
         { name: "part", description: "Part name", required: true },
-        { name: "value", description: "on or off", required: true },
+        { name: "value", description: "on or off, or one of a choice part's values", required: true },
       ],
       options: { ...jsonOption },
       run: (input) =>

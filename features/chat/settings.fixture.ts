@@ -3,6 +3,7 @@ import { act, waitFor } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { defineSettingsFixture, realtimeBridge, type SettingsHost, type SurfaceMount } from "../contract/round-trip";
 import { activeParts, chatSettings, type ChatSnapshot } from "./model";
+import { WORK_IDS, WORK_MARKUP } from "./work.fixture";
 
 const call = (host: SettingsHost, method: string, input?: unknown) => host.harness.behavior.callRpc(`chat.${method}`, input);
 
@@ -84,6 +85,7 @@ export const THEME_CSS = `:root {
   --radius: 0.5rem; --muted: ivory; --border: gray; --card: white; --secondary: whitesmoke;
   --input: darkgray; --ring: black; --shadow-xs: 0 2px 0 0 silver; --shadow-lift: 0 4px 12px silver;
   --shadow-md: 0 2px 4px silver; --popover: white; --state-hover: whitesmoke;
+  --border-seam: silver; --font-mono: monospace; --muted-foreground: dimgray;
 }`;
 /** BB's utility classes on the markup above, so a part that is off reads as BB draws it. */
 export const BB_UTILITIES_CSS = `
@@ -100,6 +102,8 @@ export const BB_UTILITIES_CSS = `
   .rounded-md { border-radius: 0.375rem; }
   .rounded { border-radius: 0.25rem; }
   .shadow-md { box-shadow: 0 1px 3px silver; }
+  .px-0 { padding-left: 0px; padding-right: 0px; }
+  .px-2 { padding-left: 0.5rem; padding-right: 0.5rem; }
 `;
 
 export const INLINE_CODE = "[data-message-column] [data-markdown-preview] p > code";
@@ -115,6 +119,18 @@ export const USER_BUBBLE = '[data-timeline-row-id="row-3"] .rounded-xl';
 export const MESSAGE_ACTION = '[data-timeline-row-id="row-1"] button[aria-label="Copy message"]';
 export const SELECTION_PILL = '[role="group"][aria-label="Selection actions"]';
 export const SELECTION_BUTTON = `${SELECTION_PILL} button`;
+const row = (id: string) => `[data-timeline-row-id="${id}"]`;
+/** A step's own header, past any nested rows in its body. */
+const header = (id: string) => `${row(id)} > div > div:first-child > button`;
+export const COMMAND_STEP = header(WORK_IDS.c1);
+export const READ_STEP = `${row(WORK_IDS.read)} > div > div`;
+export const COMMAND_LABEL = `${header(WORK_IDS.c1)} span[title] > span + span`;
+export const AGENT_LABEL = `${header(WORK_IDS.task)} span[title] > span + span`;
+export const RUNNING_ELAPSED = `${header(WORK_IDS.c2)} span[title] > span:last-child`;
+export const SUMMARY_STEPS = `${row(WORK_IDS.summary)} > div > div.grid > div > div > [data-timeline-row-list="bundle"]`;
+/** A summary inside a delegated agent: its list sits in a scroll box. */
+export const AGENT_SUMMARY_STEPS = '[data-detail-scroll="summary"] [data-timeline-row-list="bundle"]';
+export const AGENT_STEPS = '[data-timeline-row-list="nested"]';
 
 /** The code chip's inset hairline, as the rule draws it with the theme above. */
 const RING = "inset 0 0 0 1px gray";
@@ -136,6 +152,11 @@ const PILL_SHADOW = "0 0 0 1px gray, 0 2px 4px silver";
 const BB_PILL_SHADOW = "0 1px 3px silver";
 /** A message action's hover corner. */
 const ACTION_CORNER = "calc(0.5rem - 2px)";
+/** A tool chip's inset hairline, a step's inner room and BB's (its `px-0`), and a summary's tree line. */
+const CHIP_RING = "inset 0 0 0 1px gray";
+const STEP_ROOM = "0.1875rem";
+const BB_STEP_ROOM = "0px";
+const TREE_LINE = "inset 1px 0 0 silver";
 /** jsdom's reading of a property no rule sets. */
 const UNSET = "";
 
@@ -148,7 +169,7 @@ export async function renderChat(host: SettingsHost): Promise<SurfaceMount> {
   theme.textContent = `${THEME_CSS}\n${BB_UTILITIES_CSS}`;
   document.head.append(theme);
   const page = document.createElement("div");
-  page.innerHTML = MESSAGE_MARKUP;
+  page.innerHTML = `${MESSAGE_MARKUP}${WORK_MARKUP}`;
   document.body.append(page);
 
   const app = await loadPluginApp(() => import("../../app"));
@@ -185,6 +206,10 @@ export const chatFixture = defineSettingsFixture({
     codeChips: false,
     messageActions: false,
     selectionPill: false,
+    workRows: false,
+    treeLines: false,
+    monoLabels: false,
+    toolChips: "plain",
   },
   read: async (host) => ((await call(host, "get")) as ChatSnapshot).settings,
   readCli: async (host) => {
@@ -207,6 +232,9 @@ export const chatFixture = defineSettingsFixture({
         { consumer: INLINE_CODE, read: { css: "box-shadow" }, atDefault: RING, atSample: UNSET },
         { consumer: MESSAGE_ACTION, read: { css: "border-radius" }, atDefault: ACTION_CORNER, atSample: UNSET },
         { consumer: SELECTION_PILL, read: { css: "box-shadow" }, atDefault: PILL_SHADOW, atSample: BB_PILL_SHADOW },
+        { consumer: COMMAND_STEP, read: { css: "padding-left" }, atDefault: STEP_ROOM, atSample: BB_STEP_ROOM },
+        { consumer: SUMMARY_STEPS, read: { css: "box-shadow" }, atDefault: TREE_LINE, atSample: UNSET },
+        { consumer: COMMAND_LABEL, read: { css: "box-shadow" }, atDefault: CHIP_RING, atSample: UNSET },
       ],
       // prompt box
       promptBar: [
@@ -254,6 +282,36 @@ export const chatFixture = defineSettingsFixture({
         { consumer: SELECTION_PILL, read: { css: "border-radius" }, atDefault: "9999px", atSample: "0.375rem" },
         { consumer: SELECTION_BUTTON, read: { css: "border-radius" }, atDefault: "9999px", atSample: "0.25rem" },
         { consumer: MESSAGE_ACTION, read: { css: "border-radius" }, atDefault: ACTION_CORNER, atSample: ACTION_CORNER },
+      ],
+      // work steps
+      workRows: [
+        { consumer: COMMAND_STEP, read: { css: "padding-left" }, atDefault: STEP_ROOM, atSample: BB_STEP_ROOM },
+        // A file read has no button, but its line is a step too.
+        { consumer: READ_STEP, read: { css: "padding-left" }, atDefault: STEP_ROOM, atSample: BB_STEP_ROOM },
+        { consumer: COMMAND_STEP, read: { css: "padding-right" }, atDefault: STEP_ROOM, atSample: BB_STEP_ROOM },
+        { consumer: COMMAND_LABEL, read: { css: "box-shadow" }, atDefault: CHIP_RING, atSample: CHIP_RING },
+      ],
+      // nested connectors
+      treeLines: [
+        { consumer: SUMMARY_STEPS, read: { css: "box-shadow" }, atDefault: TREE_LINE, atSample: UNSET },
+        { consumer: AGENT_SUMMARY_STEPS, read: { css: "box-shadow" }, atDefault: TREE_LINE, atSample: UNSET },
+        // A delegated agent's steps keep BB's own line, and get no second one.
+        { consumer: AGENT_STEPS, read: { css: "box-shadow" }, atDefault: UNSET, atSample: UNSET },
+        { consumer: COMMAND_STEP, read: { css: "padding-left" }, atDefault: STEP_ROOM, atSample: STEP_ROOM },
+      ],
+      // step labels: jsdom computes no inherited font, so this reads the
+      // part's token; ./app.test.tsx and the live check read the font itself.
+      monoLabels: [
+        { consumer: `${CHAT_ROOT}[data-gnx-chat~="monoLabels"]`, read: { present: true }, atDefault: true, atSample: false },
+        { consumer: COMMAND_LABEL, read: { css: "box-shadow" }, atDefault: CHIP_RING, atSample: CHIP_RING },
+      ],
+      // tool call row: the sample is plain, BB's own text
+      toolChips: [
+        { consumer: COMMAND_LABEL, read: { css: "box-shadow" }, atDefault: CHIP_RING, atSample: UNSET },
+        { consumer: AGENT_LABEL, read: { css: "box-shadow" }, atDefault: CHIP_RING, atSample: UNSET },
+        // Only the detail is a chip: never the verb or a running step's elapsed time.
+        { consumer: RUNNING_ELAPSED, read: { css: "box-shadow" }, atDefault: UNSET, atSample: UNSET },
+        { consumer: SUMMARY_STEPS, read: { css: "box-shadow" }, atDefault: TREE_LINE, atSample: TREE_LINE },
       ],
     },
   },

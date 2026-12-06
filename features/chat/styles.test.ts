@@ -4,7 +4,7 @@
 // and the port is credited with its licence.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { CHAT_MARKERS, CHAT_ROOT_ATTRIBUTE } from "./markers";
+import { CHAT_LABEL_ATTRIBUTE, CHAT_MARKERS, CHAT_ROOT_ATTRIBUTE, CHAT_STEP_ATTRIBUTE, CHAT_TREE_ATTRIBUTE } from "./markers";
 import { CHAT_PARTS } from "./model";
 import { CHAT_CSS } from "./styles";
 
@@ -32,6 +32,8 @@ export const BB_THEME_VARIABLES = [
   "--shadow-md",
   "--popover",
   "--state-hover",
+  "--border-seam",
+  "--font-mono",
 ];
 
 interface Rule {
@@ -86,6 +88,7 @@ describe("the chat stylesheet", () => {
   it("styles every part, and every marker it sets", () => {
     for (const part of CHAT_PARTS) expect(CHAT_CSS, part).toContain(`[${CHAT_ROOT_ATTRIBUTE}~="${part}"]`);
     for (const marker of CHAT_MARKERS) expect(CHAT_CSS, marker.attribute).toContain(`[${marker.attribute}]`);
+    for (const attribute of [CHAT_STEP_ATTRIBUTE, CHAT_LABEL_ATTRIBUTE, CHAT_TREE_ATTRIBUTE]) expect(CHAT_CSS, attribute).toContain(`[${attribute}`);
   });
 
   it("takes colours only from BB's theme variables", () => {
@@ -119,14 +122,51 @@ describe("the chat stylesheet", () => {
     }
   });
 
-  it("with message actions on, fills a hovered action in BB's hover colour, and only an action", () => {
-    // jsdom cannot hover, so this reads the rule; the live check measures the
-    // fill on a hovered action in a browser.
+  it("fills only a hovered message action and a hovered step button in BB's hover colour", () => {
+    // jsdom cannot hover, so this reads the rules; the live check measures the
+    // fill on a hovered action and step in a browser. A file read is not a
+    // button and gets no hover.
     const hovered = rules.filter((rule) => rule.body.includes("background-color: var(--state-hover)"));
-    expect(hovered).toHaveLength(1);
-    expect(hovered[0].within).toEqual([]);
-    expect(selectors(hovered[0])).toEqual([':root[data-gnx-chat~="messageActions"] [data-gnx-chat-actions] > button:hover']);
-    expect(hovered[0].body).toMatch(/(^|;)\s*background-color: var\(--state-hover\);/);
+    expect(hovered.map((rule) => rule.within)).toEqual([[], []]);
+    expect(hovered.flatMap(selectors)).toEqual([
+      ':root[data-gnx-chat~="messageActions"] [data-gnx-chat-actions] > button:hover',
+      ':root[data-gnx-chat~="workRows"] button[data-gnx-chat-step]:hover',
+    ]);
+  });
+
+  it("rings a focused step button inside its edge, where a nested list's scroll box would clip a ring outside", () => {
+    const rule = rules.find((candidate) => selectors(candidate).includes(':root[data-gnx-chat~="workRows"] button[data-gnx-chat-step]:focus-visible'));
+    expect(rule?.body).toMatch(/outline-color: var\(--ring\);/);
+    expect(rule?.body).toMatch(/outline-offset: -2px;/);
+  });
+
+  it("draws tool chips only for the surface and outline variants, with a fill only on surface", () => {
+    const chipRules = rules.filter((rule) => rule.selector.includes('~="toolChips"'));
+    for (const selector of chipRules.flatMap(selectors)) {
+      expect(selector).toMatch(/^:root\[data-gnx-chat~="toolChips"\]\[data-gnx-chat-tool-chips="(surface|outline)"\] \[data-gnx-chat-label\]$/);
+    }
+    expect(CHAT_CSS).not.toContain('"plain"');
+    const filled = chipRules.filter((rule) => /background-color/.test(rule.body));
+    expect(filled.flatMap(selectors)).toEqual([':root[data-gnx-chat~="toolChips"][data-gnx-chat-tool-chips="surface"] [data-gnx-chat-label]']);
+    expect(filled[0]!.body).toMatch(/background-color: var\(--muted\);/);
+    const ringed = chipRules.filter((rule) => rule.body.includes("box-shadow: inset 0 0 0 1px var(--border);"));
+    expect(ringed.flatMap(selectors).sort()).toEqual(
+      ["outline", "surface"].map((variant) => `:root[data-gnx-chat~="toolChips"][data-gnx-chat-tool-chips="${variant}"] [data-gnx-chat-label]`),
+    );
+  });
+
+  it("sets in the code font only the labels that hold code: commands, files, searches, tools and URLs", () => {
+    const mono = rules.filter((rule) => rule.body.includes("font-family: var(--font-mono)"));
+    expect(mono).toHaveLength(1);
+    expect(selectors(mono[0]!)).toEqual(
+      ["command", "file-read", "file-change", "search", "tool", "web-fetch"].map((kind) => `:root[data-gnx-chat~="monoLabels"] [data-gnx-chat-label="${kind}"]`),
+    );
+  });
+
+  it("draws the tree line in BB's own tree-line colour, on a summary's list only", () => {
+    const tree = rules.filter((rule) => rule.selector.includes('~="treeLines"'));
+    expect(tree.flatMap(selectors)).toEqual([':root[data-gnx-chat~="treeLines"] [data-gnx-chat-tree]']);
+    expect(tree[0]!.body).toMatch(/box-shadow: inset 1px 0 0 var\(--border-seam\);/);
   });
 
   it("does not use :has()", () => {

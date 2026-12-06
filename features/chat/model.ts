@@ -2,12 +2,13 @@
 // runtime imports.
 //
 // The chat settings are one switch for the whole feature (`enabled`) plus one
-// boolean per chat part. A part is declared only once it changes a surface
-// that exists in BB, so the registry never holds a chat setting that does
-// nothing. Adding a part is three edits, all keyed by the part's leaf key:
+// leaf per chat part: a boolean, or a choice of looks whose value the root
+// carries too (./markers.ts). A part is declared only once it changes a
+// surface that exists in BB, so the registry never holds a chat setting that
+// does nothing. Adding a part is three edits, all keyed by the part's leaf key:
 //
-// 1. a `booleanLeaf` below (its label, hint and surface feed the editor, the
-//    CLI, the contract and the docs);
+// 1. a leaf below (its label, hint and surface feed the editor, the CLI, the
+//    contract and the docs);
 // 2. a row in CHAT_MARKERS (./markers.ts), when the part needs BB elements
 //    marked, and its rule in CHAT_CSS (./styles.ts), gated on the part's token
 //    in the root attribute;
@@ -16,7 +17,7 @@
 // Storage, RPC, CLI, the editor and the contract pick the leaf up from here.
 import { z } from "zod";
 import { basisSchema, conflictSchema } from "../appearance/model";
-import { booleanLeaf, defineSettings, type SettingsValues } from "../contract/descriptor";
+import { booleanLeaf, choiceLeaf, defineSettings, type SettingsValues } from "../contract/descriptor";
 
 /** Realtime channel the server publishes after every committed chat change. */
 export const CHAT_CHANGED_CHANNEL = "chat:changed";
@@ -75,6 +76,35 @@ export const chatSettings = defineSettings({
       surface: "text selection menu",
       default: true,
     }),
+    workRows: booleanLeaf({
+      label: "Work steps",
+      hint: "Each command, file read or tool call sits on a taller row, with a soft rounded hover and a clear ring when focused.",
+      surface: "work steps",
+      default: true,
+    }),
+    treeLines: booleanLeaf({
+      label: "Nested connectors",
+      hint: "A line joins a group's steps to the group, as BB already draws for an agent's steps.",
+      surface: "nested connectors",
+      default: true,
+    }),
+    monoLabels: booleanLeaf({
+      label: "Step labels",
+      hint: "Commands, file names, searches, tool names and links in a step use your theme's code font.",
+      surface: "step labels",
+      default: true,
+    }),
+    toolChips: choiceLeaf({
+      label: "Tool call row",
+      hint: "How a step's command, file or name is drawn: on a filled chip, on an outlined chip, or as BB's plain text.",
+      surface: "tool call row",
+      choices: [
+        { value: "surface", label: "Filled" },
+        { value: "outline", label: "Outlined" },
+        { value: "plain", label: "Plain" },
+      ],
+      default: "surface",
+    }),
   },
 });
 
@@ -86,9 +116,27 @@ export const CHAT_PARTS = chatSettings.keys.filter((key): key is ChatPart => key
 
 export const DEFAULT_CHAT_SETTINGS: ChatSettings = chatSettings.defaults;
 
+/**
+ * Each part's value at which it shows nothing: off for a switch, and for a
+ * choice of looks the one that keeps BB's own (a plain tool call row).
+ */
+export const CHAT_PART_OFF: { readonly [K in ChatPart]: ChatSettings[K] } = {
+  promptBar: false,
+  mergedBanners: false,
+  approvalCard: false,
+  userBubbles: false,
+  codeChips: false,
+  messageActions: false,
+  selectionPill: false,
+  workRows: false,
+  treeLines: false,
+  monoLabels: false,
+  toolChips: "plain",
+};
+
 /** The parts that show: none while the feature is off. */
 export function activeParts(settings: ChatSettings): ChatPart[] {
-  return settings.enabled ? CHAT_PARTS.filter((part) => settings[part]) : [];
+  return settings.enabled ? CHAT_PARTS.filter((part) => settings[part] !== CHAT_PART_OFF[part]) : [];
 }
 
 /** Every chat RPC answers with the settings and where they sit in commit order. */

@@ -48,6 +48,10 @@ describe("chat server", () => {
       "chat.codeChips": true,
       "chat.messageActions": true,
       "chat.selectionPill": true,
+      "chat.workRows": true,
+      "chat.treeLines": true,
+      "chat.monoLabels": true,
+      "chat.toolChips": "surface",
     });
     expect({ revision: view.revision, seq: view.seq, epoch: view.epoch }).toEqual({
       revision: snapshot.revision,
@@ -77,13 +81,29 @@ describe("chat server", () => {
 
   it("prints the parts that show in status, and plain text without --json", async () => {
     const host = await load();
-    expect((await cliJson(host, "status")).parts).toEqual(["promptBar", "mergedBanners", "approvalCard", "userBubbles", "codeChips", "messageActions", "selectionPill"]);
+    const all = ["promptBar", "mergedBanners", "approvalCard", "userBubbles", "codeChips", "messageActions", "selectionPill", "workRows", "treeLines", "monoLabels", "toolChips"];
+    expect((await cliJson(host, "status")).parts).toEqual(all);
+    // A plain tool call row is BB's own: the part does not show.
+    await run(host, "set", "toolChips", "plain");
+    expect((await cliJson(host, "status")).parts).toEqual(all.filter((part) => part !== "toolChips"));
     await run(host, "disable");
     expect((await cliJson(host, "status")).parts).toEqual([]);
     const text = await run(host, "status");
     expect(text.exitCode).toBe(0);
     expect(text.stdout).toContain("Chat: disabled");
     expect(text.stdout).toContain("codeChips=true");
+    expect(text.stdout).toContain("toolChips=plain");
+  });
+
+  it("sets a choice part by its value, refuses any other, and lists the values in its help", async () => {
+    const host = await load();
+    expect((await cliJson(host, "set", "toolChips", "outline")).settings.toolChips).toBe("outline");
+    const bad = await run(host, "set", "toolChips", "on", "--json");
+    expect(bad.exitCode).not.toBe(0);
+    expect(JSON.parse(bad.stdout)).toMatchObject({ ok: false, error: { code: "invalid" } });
+    expect((await chat(host, "get")).settings.toolChips).toBe("outline");
+    const help = await run(host, "set", "--help");
+    expect(help.stdout).toContain("toolChips: surface, outline, plain");
   });
 
   it("refuses an unknown part and a bad value with their codes, and keeps the stored value", async () => {
@@ -102,18 +122,10 @@ describe("chat server", () => {
   it("survives a reload", async () => {
     let host = await load();
     await cliJson(host, "set", "codeChips", "false");
+    await cliJson(host, "set", "toolChips", "outline");
     host = await host.harness.lifecycle.reload(plugin);
     hosts.push(host);
-    expect((await chat(host, "get")).settings).toEqual({
-      enabled: true,
-      promptBar: true,
-      mergedBanners: true,
-      approvalCard: true,
-      userBubbles: true,
-      codeChips: false,
-      messageActions: true,
-      selectionPill: true,
-    });
+    expect((await chat(host, "get")).settings).toEqual({ ...DEFAULT_CHAT_SETTINGS, codeChips: false, toolChips: "outline" });
   });
 
   it("publishes { seq, epoch } on chat:changed and appearance:changed after the commit, and nothing for a no-op", async () => {

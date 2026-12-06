@@ -8,11 +8,16 @@
 // BB's markup is matched here and nowhere else, so a BB upgrade that
 // renames a hook is a change to one CHAT_MARKERS row.
 //
+// A choice part's value goes on the root too, as `data-gnx-chat-<part>`
+// (`data-gnx-chat-tool-chips="outline"`), so its rules can tell the looks
+// apart.
+//
 // Work rows (commands, reads, tools, a delegated agent's steps) carry marks
 // while a part that reads them shows (WORK_PARTS): their kind, whether they
-// are nested under a delegated agent, and whether BB shows them running.
-// Nothing here draws anything; with no such part showing there are no work
-// marks and no attribute is watched.
+// are nested under a delegated agent, and whether BB shows them running; a
+// row's header (its step), the detail in it (its label: the command, file or
+// name), and a summary's list of steps (its tree). With no such part showing
+// there are no work marks and no attribute is watched.
 //
 // Hot-path rules: one MutationObserver, and only while a part shows. Its
 // callback only queues, into two sets. The first holds the added elements,
@@ -27,7 +32,7 @@
 // queued for its own text. One animation frame checks everything queued since
 // the last one, so a burst or streaming text costs one pass per frame at most.
 // No :has().
-import { activeParts, chatSettings, type ChatPart, type ChatSettings } from "./model";
+import { CHAT_PARTS, activeParts, chatSettings, type ChatPart, type ChatSettings } from "./model";
 import { CHAT_CSS } from "./styles";
 
 export const CHAT_ROOT_ATTRIBUTE = "data-gnx-chat";
@@ -45,6 +50,18 @@ export const CHAT_WORK_ATTRIBUTE = "data-gnx-chat-work";
 export const CHAT_NESTED_ATTRIBUTE = "data-gnx-chat-nested";
 /** On a work row while its own header shows BB's running shimmer. */
 export const CHAT_RUNNING_ATTRIBUTE = "data-gnx-chat-running";
+/** On a work row's header (a button, or a file read's line): the row's kind. */
+export const CHAT_STEP_ATTRIBUTE = "data-gnx-chat-step";
+/** On the detail in a work row's header (the command, file or name): the row's kind. */
+export const CHAT_LABEL_ATTRIBUTE = "data-gnx-chat-label";
+/** On a summary row's list of steps. */
+export const CHAT_TREE_ATTRIBUTE = "data-gnx-chat-tree";
+
+/** The root attribute holding a choice part's value: `toolChips` → `data-gnx-chat-tool-chips`. */
+export function chatVariantAttribute(part: ChatPart): string {
+  return `${CHAT_ROOT_ATTRIBUTE}-${part.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
+}
+const CHOICE_PARTS = CHAT_PARTS.filter((part) => chatSettings.leaves[part].kind === "choice");
 
 /** A timeline row; its id names the row's kind. */
 const TIMELINE_ROW = "[data-timeline-row-id]";
@@ -72,7 +89,7 @@ const WORK_KINDS = new Set([
  * The parts that read the work marks. The controller marks work rows, and
  * watches class changes for the run state, only while one of these shows.
  */
-export const WORK_PARTS: readonly ChatPart[] = [];
+export const WORK_PARTS: readonly ChatPart[] = ["workRows", "treeLines", "monoLabels", "toolChips"];
 
 /** The restyle's own animations; only these are put on one phase. */
 const SYNCED_ANIMATION_PREFIX = "gnx-chat-";
@@ -225,31 +242,84 @@ function unmark(marker: ChatMarker): void {
   for (const element of document.querySelectorAll(`[${marker.attribute}]`)) element.removeAttribute(marker.attribute);
 }
 
-const WORK_MARKS = [CHAT_WORK_ATTRIBUTE, CHAT_NESTED_ATTRIBUTE, CHAT_RUNNING_ATTRIBUTE];
+const ROW_MARKS = [CHAT_WORK_ATTRIBUTE, CHAT_NESTED_ATTRIBUTE, CHAT_RUNNING_ATTRIBUTE];
+const WORK_MARKS = [...ROW_MARKS, CHAT_STEP_ATTRIBUTE, CHAT_LABEL_ATTRIBUTE, CHAT_TREE_ATTRIBUTE];
+
+interface RowParts {
+  /** The header: the button in `.group/timeline-row`, or a file read's line. */
+  step: Element | null;
+  /** The detail in the header's title, after the verb. */
+  label: Element | null;
+  /** The body's list of rows. */
+  list: Element | null;
+}
 
 /**
- * A row's own header, found by walking down, never by a subtree scan: BB 0.51
- * renders a row as a box holding `.group/timeline-row` (the header button)
- * and the body holding nested rows as its sibling.
+ * A row's own parts, found by walking down a fixed path, never by a subtree
+ * scan, so a row with a long body costs the same as a short one. BB 0.51
+ * renders a row as a box holding `.group/timeline-row` (the header button),
+ * then the body (a grid, then an overflow box, then a padded box holding the
+ * row list, or in a delegated agent a scroll box, its area and a box holding
+ * the list) as its sibling. A step with nothing to open (a file read, an
+ * agent's command) has a box holding only its line. The header
+ * holds a span, then a span holding the icon and the title; the title holds
+ * the verb, the detail and, while running, the elapsed time.
  */
-function rowHeader(row: Element): Element | null {
-  const header = row.firstElementChild?.firstElementChild ?? null;
-  return header?.classList.contains("group/timeline-row") ? header : null;
+function rowParts(row: Element): RowParts {
+  const box = row.firstElementChild;
+  const top = box?.firstElementChild ?? null;
+  let step: Element | null = null;
+  if (top?.classList.contains("group/timeline-row")) step = top.firstElementChild?.tagName === "BUTTON" ? top.firstElementChild : null;
+  else if (top?.tagName === "DIV" && top.firstElementChild?.tagName === "SPAN") step = top;
+  let title: Element | null = null;
+  for (const child of step?.firstElementChild?.firstElementChild?.children ?? []) {
+    if (child.hasAttribute("title")) title = child;
+  }
+  const label = title !== null && title.children.length >= 2 ? title.children[1]! : null;
+  // Stale label marks on the title's other children (a verb re-rendered in place).
+  for (const child of title?.children ?? []) if (child !== label) child.removeAttribute(CHAT_LABEL_ATTRIBUTE);
+  let inner = box?.children[1]?.firstElementChild?.firstElementChild?.firstElementChild ?? null;
+  // A summary inside a delegated agent holds its list in a scroll box: the area's second child.
+  if (inner?.getAttribute("data-detail-scroll") === "summary") inner = inner.firstElementChild?.children[1]?.firstElementChild ?? null;
+  const list = inner?.hasAttribute("data-timeline-row-list") ? inner : null;
+  return { step, label, list };
 }
+
+const setMark = (element: Element, attribute: string, value: string) => {
+  if (element.getAttribute(attribute) !== value) element.setAttribute(attribute, value);
+};
 
 /** Sets a row's work marks from its id and header. Returns true when it has just started running. */
 function markWorkRow(row: Element): boolean {
   const id = row.getAttribute(ROW_ID) ?? "";
   const kind = workKind(id);
   if (kind === null) {
-    for (const attribute of WORK_MARKS) row.removeAttribute(attribute);
+    // Only a row that was work has marks to drop; a message row is not walked.
+    if (!row.hasAttribute(CHAT_WORK_ATTRIBUTE)) return false;
+    for (const attribute of ROW_MARKS) row.removeAttribute(attribute);
+    const { step, label, list } = rowParts(row);
+    step?.removeAttribute(CHAT_STEP_ATTRIBUTE);
+    label?.removeAttribute(CHAT_LABEL_ATTRIBUTE);
+    list?.removeAttribute(CHAT_TREE_ATTRIBUTE);
     return false;
   }
-  if (row.getAttribute(CHAT_WORK_ATTRIBUTE) !== kind) row.setAttribute(CHAT_WORK_ATTRIBUTE, kind);
+  setMark(row, CHAT_WORK_ATTRIBUTE, kind);
   const depth = nestingDepth(id);
-  if (depth > 0) row.setAttribute(CHAT_NESTED_ATTRIBUTE, String(depth));
+  if (depth > 0) setMark(row, CHAT_NESTED_ATTRIBUTE, String(depth));
   else row.removeAttribute(CHAT_NESTED_ATTRIBUTE);
-  const running = rowHeader(row)?.querySelector(RUNNING) != null;
+  const { step, label, list } = rowParts(row);
+  if (step !== null) setMark(step, CHAT_STEP_ATTRIBUTE, kind);
+  // A running summary's title splits "Running" from its count; a count is not a detail.
+  if (label !== null) {
+    if (kind === "summary") label.removeAttribute(CHAT_LABEL_ATTRIBUTE);
+    else setMark(label, CHAT_LABEL_ATTRIBUTE, kind);
+  }
+  if (list !== null) {
+    // BB draws a delegated agent's tree line itself; a summary's list gets ours.
+    if (kind === "summary") setMark(list, CHAT_TREE_ATTRIBUTE, "");
+    else list.removeAttribute(CHAT_TREE_ATTRIBUTE);
+  }
+  const running = step?.querySelector(RUNNING) != null;
   const was = row.hasAttribute(CHAT_RUNNING_ATTRIBUTE);
   if (running && !was) row.setAttribute(CHAT_RUNNING_ATTRIBUTE, "");
   if (!running && was) row.removeAttribute(CHAT_RUNNING_ATTRIBUTE);
@@ -360,6 +430,7 @@ export function createChatMarkers(options: ChatMarkersOptions = {}): ChatMarkers
     watchingWork = false;
     live = [];
     document.documentElement.removeAttribute(CHAT_ROOT_ATTRIBUTE);
+    for (const part of CHOICE_PARTS) document.documentElement.removeAttribute(chatVariantAttribute(part));
     style?.remove();
     style = null;
   }
@@ -381,6 +452,10 @@ export function createChatMarkers(options: ChatMarkersOptions = {}): ChatMarkers
       return;
     }
     document.documentElement.setAttribute(CHAT_ROOT_ATTRIBUTE, parts.join(" "));
+    for (const part of CHOICE_PARTS) {
+      if (parts.includes(part)) document.documentElement.setAttribute(chatVariantAttribute(part), String(parsed.data[part]));
+      else document.documentElement.removeAttribute(chatVariantAttribute(part));
+    }
     if (style === null) {
       style = document.createElement("style");
       style.setAttribute(CHAT_STYLE_ATTRIBUTE, "");

@@ -9,7 +9,21 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import plugin from "../../server";
 import { effectiveStyle } from "../contract/surface";
 import { CHAT_CODE_ATTRIBUTE, CHAT_ROOT_ATTRIBUTE, CHAT_STYLE_ATTRIBUTE } from "./markers";
-import { APPROVAL_CARD, BANNER_STACK, INLINE_CODE, MESSAGE_ACTION, PROMPT_BOX, SECOND_BANNER, SELECTION_BUTTON, renderChat } from "./settings.fixture";
+import {
+  AGENT_LABEL,
+  APPROVAL_CARD,
+  BANNER_STACK,
+  COMMAND_LABEL,
+  COMMAND_STEP,
+  INLINE_CODE,
+  MESSAGE_ACTION,
+  PROMPT_BOX,
+  READ_STEP,
+  SECOND_BANNER,
+  SELECTION_BUTTON,
+  SUMMARY_STEPS,
+  renderChat,
+} from "./settings.fixture";
 
 type Host = ReturnType<typeof createFakePluginHost>;
 const hosts: Host[] = [];
@@ -42,6 +56,11 @@ async function until(check: () => boolean, what: string): Promise<void> {
   throw new Error(`timed out waiting for ${what}`);
 }
 
+/** jsdom's readings where no rule sets a fill, a font or its size: BB's look on the fixture. */
+const NO_FILL = "rgba(0, 0, 0, 0)";
+const BB_FONT = "depends on user agent";
+const BB_SIZE = "medium";
+
 const markedCount = () => document.querySelectorAll(`[${CHAT_CODE_ATTRIBUTE}]`).length;
 const hasRoot = () => document.documentElement.hasAttribute(CHAT_ROOT_ATTRIBUTE);
 const styleCount = () => document.querySelectorAll(`style[${CHAT_STYLE_ATTRIBUTE}]`).length;
@@ -71,7 +90,7 @@ describe("chat overlay", () => {
     const mount = await renderChat(host);
     mounts.push(mount);
     await until(() => markedCount() === 1, "the inline code mark");
-    expect(document.documentElement.getAttribute(CHAT_ROOT_ATTRIBUTE)).toBe("promptBar mergedBanners approvalCard userBubbles codeChips messageActions selectionPill");
+    expect(document.documentElement.getAttribute(CHAT_ROOT_ATTRIBUTE)).toBe("promptBar mergedBanners approvalCard userBubbles codeChips messageActions selectionPill workRows treeLines monoLabels toolChips");
     expect(effectiveStyle(document.querySelector(INLINE_CODE)!, "box-shadow")).toBe("inset 0 0 0 1px gray");
     // The merged banners: one card, a hairline between banners, none on the first.
     expect(effectiveStyle(document.querySelector(BANNER_STACK)!, "gap")).toBe("0px");
@@ -88,7 +107,7 @@ describe("chat overlay", () => {
     await cli(host, "set", "codeChips", "off");
     await mount.update();
     await until(() => markedCount() === 0, "the mark to go");
-    expect(document.documentElement.getAttribute(CHAT_ROOT_ATTRIBUTE)).toBe("promptBar approvalCard userBubbles messageActions selectionPill");
+    expect(document.documentElement.getAttribute(CHAT_ROOT_ATTRIBUTE)).toBe("promptBar approvalCard userBubbles messageActions selectionPill workRows treeLines monoLabels toolChips");
     expect(effectiveStyle(document.querySelector(INLINE_CODE)!, "box-shadow")).toBe("");
 
     await cli(host, "disable");
@@ -157,6 +176,46 @@ describe("chat overlay", () => {
     });
   }
 
+  it("draws each tool call row variant, keeps steps on one inset, and leaves BB's rows as they were with the work parts off", async () => {
+    const host = await load();
+    const mount = await renderChat(host);
+    mounts.push(mount);
+    await until(() => document.querySelector("[data-gnx-chat-label]") !== null, "the step marks");
+    const label = document.querySelector(COMMAND_LABEL)!;
+    const read = (property: string) => effectiveStyle(label, property);
+    expect([read("background-color"), read("box-shadow"), read("font-family"), read("font-size")]).toEqual(["ivory", "inset 0 0 0 1px gray", "monospace", "0.71875rem"]);
+    // Every step BB draws flush starts at the same inset, the file read's and a delegated agent's own included;
+    // a summary keeps BB's own room.
+    const steps = [...document.querySelectorAll("[data-gnx-chat-step]")];
+    expect(steps).toHaveLength(7);
+    expect(new Set(steps.filter((step) => step.getAttribute("data-gnx-chat-step") !== "summary").map((step) => effectiveStyle(step, "padding-left")))).toEqual(new Set(["0.1875rem"]));
+    expect(effectiveStyle(document.querySelector('[data-gnx-chat-step="summary"]')!, "padding-left")).toBe("0.5rem");
+    expect(effectiveStyle(document.querySelector(READ_STEP)!, "min-height")).toBe("1.75rem");
+    // A summary's steps hang off a line 6px in from the summary's text, as BB draws a delegated agent's, and sit 6px past it.
+    const tree = document.querySelector(SUMMARY_STEPS)!;
+    expect(["box-shadow", "margin-left", "padding-left"].map((property) => effectiveStyle(tree, property))).toEqual(["inset 1px 0 0 silver", "0.375rem", "0.375rem"]);
+
+    await cli(host, "set", "toolChips", "outline");
+    await mount.update();
+    await until(() => document.documentElement.getAttribute("data-gnx-chat-tool-chips") === "outline", "the outline variant");
+    expect([read("background-color"), read("box-shadow")]).toEqual([NO_FILL, "inset 0 0 0 1px gray"]);
+    expect(effectiveStyle(document.querySelector(AGENT_LABEL)!, "font-family")).toBe(BB_FONT);
+
+    await cli(host, "set", "toolChips", "plain");
+    await mount.update();
+    await until(() => !document.documentElement.hasAttribute("data-gnx-chat-tool-chips"), "the plain variant");
+    expect([read("background-color"), read("box-shadow"), read("font-family"), read("font-size")]).toEqual([NO_FILL, "", "monospace", "0.8125rem"]);
+
+    for (const part of ["workRows", "treeLines", "monoLabels"]) await cli(host, "set", part, "off");
+    await mount.update();
+    await until(() => document.querySelector("[data-gnx-chat-step], [data-gnx-chat-label], [data-gnx-chat-tree], [data-gnx-chat-work]") === null, "the work marks to go");
+    expect([read("background-color"), read("box-shadow"), read("font-family"), read("font-size")]).toEqual([NO_FILL, "", BB_FONT, BB_SIZE]);
+    expect(effectiveStyle(document.querySelector(COMMAND_STEP)!, "min-height")).toBe("auto");
+    expect(["box-shadow", "margin-left", "padding-left"].map((property) => effectiveStyle(tree, property))).toEqual(["", "0", "0"]);
+    // The other parts still show.
+    expect(effectiveStyle(document.querySelector(INLINE_CODE)!, "box-shadow")).toBe("inset 0 0 0 1px gray");
+  });
+
   it("leaves no mark, attribute, style, observer or frame when unmounted", async () => {
     const disconnect = vi.spyOn(MutationObserver.prototype, "disconnect");
     const host = await load();
@@ -165,6 +224,7 @@ describe("chat overlay", () => {
     await mount.dispose();
     expect(markedCount()).toBe(0);
     expect(hasRoot()).toBe(false);
+    expect(document.documentElement.hasAttribute("data-gnx-chat-tool-chips")).toBe(false);
     expect(styleCount()).toBe(0);
     expect(disconnect).toHaveBeenCalled();
     const late = document.createElement("div");

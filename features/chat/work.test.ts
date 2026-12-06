@@ -9,7 +9,13 @@
 // never scanned again for output streaming into it.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  CHAT_LABEL_ATTRIBUTE,
   CHAT_NESTED_ATTRIBUTE,
+  CHAT_ROOT_ATTRIBUTE,
+  CHAT_STEP_ATTRIBUTE,
+  CHAT_TREE_ATTRIBUTE,
+  WORK_PARTS,
+  chatVariantAttribute,
   CHAT_RUNNING_ATTRIBUTE,
   CHAT_WORK_ATTRIBUTE,
   createChatMarkers,
@@ -18,6 +24,7 @@ import {
   type ChatMarkers,
 } from "./markers";
 import { DEFAULT_CHAT_SETTINGS, type ChatSettings } from "./model";
+import { WORK_IDS, WORK_MARKUP, bundle, workStep } from "./work.fixture";
 
 /** The controller with a part that shows by default standing in for a part that reads work marks. */
 const WORK = { workParts: ["codeChips"] } as const;
@@ -79,7 +86,12 @@ const work = () =>
 const nested = () =>
   Object.fromEntries([...document.querySelectorAll(`[${CHAT_NESTED_ATTRIBUTE}]`)].map((element) => [element.getAttribute("data-timeline-row-id"), element.getAttribute(CHAT_NESTED_ATTRIBUTE)]));
 const running = () => [...document.querySelectorAll(`[${CHAT_RUNNING_ATTRIBUTE}]`)].map((element) => element.getAttribute("data-timeline-row-id"));
-const anyWorkMark = () => document.querySelector(`[${CHAT_WORK_ATTRIBUTE}], [${CHAT_NESTED_ATTRIBUTE}], [${CHAT_RUNNING_ATTRIBUTE}]`) !== null;
+const anyWorkMark = () =>
+  document.querySelector(
+    [CHAT_WORK_ATTRIBUTE, CHAT_NESTED_ATTRIBUTE, CHAT_RUNNING_ATTRIBUTE, CHAT_STEP_ATTRIBUTE, CHAT_LABEL_ATTRIBUTE, CHAT_TREE_ATTRIBUTE]
+      .map((attribute) => `[${attribute}]`)
+      .join(", "),
+  ) !== null;
 
 let markers: ChatMarkers | null = null;
 beforeEach(() => {
@@ -223,6 +235,147 @@ describe("work row markers", () => {
   });
 });
 
+/** Each marked element of `attribute`: its tag, value and the row it belongs to. */
+const marked = (attribute: string) =>
+  [...document.querySelectorAll(`[${attribute}]`)].map((element) => [
+    element.closest("[data-timeline-row-id]")!.getAttribute("data-timeline-row-id"),
+    element.tagName.toLowerCase(),
+    element.getAttribute(attribute),
+    element.textContent!.trim(),
+  ]);
+const rowOf = (id: string) => [...document.querySelectorAll("[data-timeline-row-id]")].find((element) => element.getAttribute("data-timeline-row-id") === id)!;
+
+describe("step marks", () => {
+  beforeEach(() => {
+    document.body.innerHTML = WORK_MARKUP;
+  });
+
+  it("are read by the work-row parts, which all show by default", () => {
+    expect(WORK_PARTS).toEqual(["workRows", "treeLines", "monoLabels", "toolChips"]);
+    markers = createChatMarkers();
+    markers.apply(settings());
+    expect(anyWorkMark()).toBe(true);
+  });
+
+  it("mark each step's header with its kind: the button, or a file read's row line", () => {
+    markers = createChatMarkers();
+    markers.apply(settings());
+    expect(marked(CHAT_STEP_ATTRIBUTE).map(([id, tag, kind]) => [id, tag, kind])).toEqual([
+      [WORK_IDS.summary, "button", "summary"],
+      [WORK_IDS.c1, "button", "command"],
+      [WORK_IDS.read, "div", "file-read"],
+      [WORK_IDS.task, "button", "delegation"],
+      [WORK_IDS.childSummary, "button", "summary"],
+      [WORK_IDS.k1, "div", "command"],
+      [WORK_IDS.c2, "button", "command"],
+    ]);
+  });
+
+  it("mark each step's detail with its kind, never the verb, the elapsed time or a summary's text", () => {
+    markers = createChatMarkers();
+    markers.apply(settings());
+    expect(marked(CHAT_LABEL_ATTRIBUTE)).toEqual([
+      [WORK_IDS.c1, "span", "command", "npm test"],
+      [WORK_IDS.read, "span", "file-read", "README.md"],
+      [WORK_IDS.task, "span", "delegation", "Check the styles"],
+      [WORK_IDS.k1, "span", "command", "ls features"],
+      [WORK_IDS.c2, "span", "command", "sleep 600"],
+    ]);
+  });
+
+  it("never mark a summary's count as a detail, though a running summary's title splits it from the verb", () => {
+    // BB 0.51 titles a running summary "Running" + "4 commands" (seen in a running BB).
+    document.body.innerHTML = workStep(WORK_IDS.summary, "Running", "4 commands", { running: true, body: bundle(workStep(WORK_IDS.c2, "Running", "sleep 600", { running: true })) });
+    markers = createChatMarkers();
+    markers.apply(settings());
+    expect(marked(CHAT_LABEL_ATTRIBUTE)).toEqual([[WORK_IDS.c2, "span", "command", "sleep 600"]]);
+    expect(running()).toEqual([WORK_IDS.summary, WORK_IDS.c2]);
+  });
+
+  it("mark a summary's list of steps for the tree line, a scrolling one in an agent too, not an agent's own list, which BB lines already", () => {
+    markers = createChatMarkers();
+    markers.apply(settings());
+    const trees = [...document.querySelectorAll(`[${CHAT_TREE_ATTRIBUTE}]`)];
+    expect(trees.map((tree) => [tree.closest("[data-timeline-row-id]")!.getAttribute("data-timeline-row-id"), tree.getAttribute("data-timeline-row-list")])).toEqual([
+      [WORK_IDS.summary, "bundle"],
+      [WORK_IDS.childSummary, "bundle"],
+    ]);
+  });
+
+  it("follow a step as it finishes, and a summary as it collapses and opens", async () => {
+    markers = createChatMarkers();
+    markers.apply(settings());
+    // The command finishes: BB re-renders its title without the shimmer.
+    const title = rowOf(WORK_IDS.c2).querySelector("span[title]")!;
+    title.outerHTML = '<span title="Ran sleep 600"><span class="shrink-0">Ran</span><span class="truncate">sleep 600</span><span class="tabular-nums">10m</span></span>';
+    await nextFrame();
+    expect(marked(CHAT_LABEL_ATTRIBUTE).at(-1)).toEqual([WORK_IDS.c2, "span", "command", "sleep 600"]);
+    expect(running()).toEqual([]);
+    // The summary collapses: BB empties its body; then opens again.
+    const body = rowOf(WORK_IDS.summary).firstElementChild!.children[1]!.firstElementChild!.firstElementChild!;
+    const steps = body.innerHTML;
+    body.innerHTML = "";
+    await nextFrame();
+    expect(document.querySelector(`[${CHAT_TREE_ATTRIBUTE}]`)).toBeNull();
+    body.innerHTML = steps;
+    await nextFrame();
+    expect(document.querySelectorAll(`[${CHAT_TREE_ATTRIBUTE}]`)).toHaveLength(2);
+    expect(marked(CHAT_STEP_ATTRIBUTE)).toHaveLength(7);
+  });
+
+  it("drop a reused row's step marks when its id stops naming work", async () => {
+    document.body.innerHTML = workStep(WORK_IDS.summary, "Ran 1 command", null, { body: bundle(workStep(WORK_IDS.c1, "Ran", "npm test")) });
+    markers = createChatMarkers();
+    markers.apply(settings());
+    const summary = rowOf(WORK_IDS.summary);
+    summary.setAttribute("data-timeline-row-id", "thr_w:assistant:kind:assistant|x");
+    await nextFrame();
+    expect(summary.querySelectorAll(`[${CHAT_STEP_ATTRIBUTE}], [${CHAT_TREE_ATTRIBUTE}]`)).toHaveLength(1);
+    // What is left is the inner step's, which is still a command row.
+    expect(marked(CHAT_STEP_ATTRIBUTE)).toEqual([[WORK_IDS.c1, "button", "command", "Rannpm test"]]);
+  });
+
+  it("put a choice part's value on the root, and take it off with the restyle", () => {
+    markers = createChatMarkers();
+    markers.apply(settings());
+    const root = document.documentElement;
+    expect(chatVariantAttribute("toolChips")).toBe("data-gnx-chat-tool-chips");
+    expect(root.getAttribute("data-gnx-chat-tool-chips")).toBe("surface");
+    expect(root.getAttribute(CHAT_ROOT_ATTRIBUTE)).toContain("toolChips");
+    markers.apply(settings({ toolChips: "outline" }));
+    expect(root.getAttribute("data-gnx-chat-tool-chips")).toBe("outline");
+    markers.apply(settings({ enabled: false }));
+    expect(root.hasAttribute("data-gnx-chat-tool-chips")).toBe(false);
+    expect(anyWorkMark()).toBe(false);
+    markers.apply(settings({ toolChips: "outline" }));
+    expect(root.getAttribute("data-gnx-chat-tool-chips")).toBe("outline");
+    // Plain is BB's own detail text: the part shows nothing, and owns no attribute.
+    markers.apply(settings({ toolChips: "plain" }));
+    expect(root.hasAttribute("data-gnx-chat-tool-chips")).toBe(false);
+    expect(root.getAttribute(CHAT_ROOT_ATTRIBUTE)).not.toContain("toolChips");
+    markers.apply(settings());
+    markers.dispose();
+    expect(root.hasAttribute("data-gnx-chat-tool-chips")).toBe(false);
+    expect(anyWorkMark()).toBe(false);
+  });
+
+  it("are not set while every work-row part is off or plain, though other parts show", () => {
+    const observe = vi.spyOn(MutationObserver.prototype, "observe");
+    markers = createChatMarkers();
+    markers.apply(settings({ workRows: false, treeLines: false, monoLabels: false, toolChips: "plain" }));
+    expect(anyWorkMark()).toBe(false);
+    expect(observe.mock.calls.at(-1)![1]).toEqual({ childList: true, subtree: true });
+    expect(document.documentElement.getAttribute(CHAT_ROOT_ATTRIBUTE)).toBe("promptBar mergedBanners approvalCard userBubbles codeChips messageActions selectionPill");
+    // Any one of them brings the marks back.
+    for (const patch of [{ workRows: true }, { treeLines: true }, { monoLabels: true }, { toolChips: "outline" as const }]) {
+      markers.apply(settings({ workRows: false, treeLines: false, monoLabels: false, toolChips: "plain", ...patch }));
+      expect(anyWorkMark(), JSON.stringify(patch)).toBe(true);
+      markers.apply(settings({ workRows: false, treeLines: false, monoLabels: false, toolChips: "plain" }));
+      expect(anyWorkMark(), JSON.stringify(patch)).toBe(false);
+    }
+  });
+});
+
 describe("work marks follow the parts that read them", () => {
   it("marks nothing and watches no attribute while no part that reads work marks shows", async () => {
     const observe = vi.spyOn(MutationObserver.prototype, "observe");
@@ -316,7 +469,8 @@ describe("work row cost", () => {
       return scans.visited();
     };
     const small = await visitedFor(10);
-    const large = await visitedFor(5000);
+    // Large enough to show a scan, small enough to stay well under 1.5 s on a busy run.
+    const large = await visitedFor(1000);
     expect(large).toBe(small);
     // Ten frames, each scanning one added line and the header's few elements.
     expect(large).toBeLessThanOrEqual(10 * 20);

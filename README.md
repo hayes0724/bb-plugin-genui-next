@@ -621,7 +621,8 @@ How it works:
 
 - **One schema.** A chat part exists only once it changes a BB element that
   exists, so the registry never holds a setting that does nothing. Adding a
-  part is a `booleanLeaf` in `model.ts`, a `CHAT_MARKERS` row in `markers.ts`
+  part is a leaf in `model.ts` (a `booleanLeaf`, or a `choiceLeaf` for a
+  choice of looks), a `CHAT_MARKERS` row in `markers.ts`
   when it needs BB elements marked, its rule in `styles.ts`, and its rows in
   the surface table. Storage, RPC, the CLI, the editor and the contract follow
   from the descriptor. The settings live in the appearance store, so each
@@ -629,7 +630,12 @@ How it works:
   after it commits.
 - **Gating.** While at least one part shows, `<html>` carries `data-gnx-chat`
   with the tokens of the parts that show (`data-gnx-chat="promptBar codeChips"`), and
-  every rule starts with `:root[data-gnx-chat~="<part>"]`. When nothing shows,
+  every rule starts with `:root[data-gnx-chat~="<part>"]`. A choice part's
+  value also goes on `<html>` as `data-gnx-chat-<part>`
+  (`data-gnx-chat-tool-chips="outline"`) so its rules can tell the looks
+  apart. A part shows nothing at its off value (`CHAT_PART_OFF` in
+  `model.ts`): off for a switch, `plain` for `toolChips`, which is BB's own
+  text. When nothing shows,
   because the feature is off or every part is, the attribute, the stylesheet,
   every marker and the observer are removed; turning a part back on adds them
   again.
@@ -646,12 +652,18 @@ How it works:
   streaming into a command costs the same whatever its length. A message row
   is never queued for its own text.
 - **Work rows.** While a part that reads them shows (`WORK_PARTS` in
-  `features/chat/markers.ts`; none yet), the controller also marks each work
+  `features/chat/markers.ts`: `workRows`, `treeLines`, `monoLabels`,
+  `toolChips`), the controller also marks each work
   row (a command, read, search, tool call, file change or delegated agent, and
   the summary row BB folds a run of them into) with its kind in
   `data-gnx-chat-work`, a delegated agent's rows with how many agents deep
   they are in `data-gnx-chat-nested`, and a row whose own header shows BB's
-  running shimmer with `data-gnx-chat-running`. Only then does the observer
+  running shimmer with `data-gnx-chat-running`. Inside the row it marks the
+  header with the kind in `data-gnx-chat-step`, the detail in the header's
+  title (the command, file or name, after the verb) with the kind in
+  `data-gnx-chat-label`, and a summary's list of steps with
+  `data-gnx-chat-tree`. Each is found by walking a fixed path down from the
+  row, never by a scan of its body. Only then does the observer
   watch attributes: a row's id, and class changes, of which only the shimmer
   coming or going is acted on (a string test, before any DOM walk). With no
   such part showing there are no work marks and no attribute is watched. A
@@ -688,6 +700,9 @@ How it works:
 | `[data-message-column] button[aria-label="Message actions"]`, marked on its parent | A message's action row (copy, edit, the overflow menu): `messageActions`. Every row ends with this button; the other actions are its siblings. Seen in a running BB. |
 | `[role="group"][aria-label="Selection actions"]` | The menu over selected text, in a portal at the end of the body: `selectionPill`. From BB's client code; it opens only on a pointer selection. BB uses the same menu over file previews, code and diff line selections and the terminal, and the pill applies there too on purpose, so the menu looks the same wherever it opens. |
 | `[data-timeline-row-id]`, kind read from the id | A timeline row. BB 0.51's ids are `<thread>:<kind>:<item>` (`command`, `file-read`, `delegation`, …), `<thread>:<turn>:work-summary:<first row id>` for a summary, and `<thread>:delegation:<item>:child:<row id>` for a delegated agent's rows. Seen in a running BB. |
+| A row's box, then `.group/timeline-row > button`, or for a step with nothing to open the box's first `div` | A step's header: `data-gnx-chat-step` (`workRows`). A file read's line, and a delegated agent's command with no output, are not buttons, so they get no hover or ring. Seen in a running BB. |
+| In the header, `span > span > span[title]`, its second child | A step's detail (the command, file or name) after the verb, and before a running step's elapsed time: `data-gnx-chat-label` (`toolChips`, `monoLabels`). A summary has no detail: its title has one child, or while running "Running" and its count, which is not marked. Seen in a running BB. |
+| The box's second child, then three first children: `[data-timeline-row-list]`; inside a delegated agent, `[data-detail-scroll="summary"]` there, then its area's second child's first child | A summary's list of steps (`bundle`), which inside a delegated agent sits in a scroll box: `data-gnx-chat-tree` (`treeLines`). A delegated agent's list (`nested`) sits inside BB's own tree line (`[data-detail-scroll="delegation"]`, `before:` in `bg-border-seam`) and is left alone. Seen in a running BB. |
 | `.group/timeline-row` as a row's first grandchild, then `.animate-shine` in it | A row's own header (its body, holding nested rows, is a sibling), found by walking down rather than by a subtree scan, and BB's running shimmer on its verb ("Running"): `data-gnx-chat-running`. BB draws the shimmer with an animated mask image, not a CSS animation. Seen in a running BB. |
 | `[data-message-column] [data-markdown-preview] code`, not inside `pre` | Inline code in a user or assistant message: `codeChips`. File previews and plan-review cards render the same markdown outside any message column. |
 | `[data-app-composer] > div.grid`, with `section[aria-label]` children | The banner stack: `mergedBanners`. Seen in a running BB with the child-threads and background-commands banners. Approval, question and plan-review cards render as a `section[aria-label]` in the same grid according to BB's client code, each with a bottom margin that the merged card removes; not yet seen live. |

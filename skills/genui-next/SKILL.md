@@ -110,22 +110,25 @@ expected, not an error.
 
 Small touches to the messages in a thread, drawn only with the theme's own
 colours. One switch turns the whole restyle on or off, and each part has its
-own switch. With the restyle off, BB's chat looks exactly as stock.
+own switch, or for the tool call row a choice of looks. With the restyle off,
+BB's chat looks exactly as stock.
 
 ### Commands
 
 | Command | Effect |
 | --- | --- |
 | `bb genui-next chat status` | The settings and the parts that show. |
-| `bb genui-next chat set <part> <on\|off>` | Turn one part on or off; `enabled` is the whole restyle. |
+| `bb genui-next chat set <part> <value>` | Turn one part on or off (`on`/`off`), or pick its look (`toolChips`: `surface`, `outline`, `plain`); `enabled` is the whole restyle. |
 | `bb genui-next chat enable` | Turn the restyle on. Each part keeps its own setting. |
 | `bb genui-next chat disable` | Turn it off. Each part's setting is kept. |
 | `bb genui-next chat reset` | Restore every chat setting to its default. |
 
-`set` takes `on`/`off`, `true`/`false`, `yes`/`no` or `1`/`0`. An unknown part
-fails with `unknown_key`, a value that is not a switch with `invalid`. With
+`set` takes `on`/`off`, `true`/`false`, `yes`/`no` or `1`/`0` for a switch, and
+one of the listed values for `toolChips`. An unknown part fails with
+`unknown_key`, a value the part does not take with `invalid`. With
 `--json`, `status` and every change print `{"settings":{…},"parts":[…]}`, where
-`parts` lists the parts that show (none while the restyle is off). With
+`parts` lists the parts that show (none while the restyle is off; `toolChips`
+at `plain` keeps BB's own text, so it is not listed). With
 nothing showing, the restyle leaves BB's page exactly as it is.
 
 ### Settings
@@ -140,6 +143,10 @@ nothing showing, the restyle leaves BB's page exactly as it is.
 | `codeChips` | boolean | `true` | Inline code in messages gets a hairline edge. The edge is drawn inside BB's own chip; code blocks, file previews and plan cards are unchanged. |
 | `messageActions` | boolean | `true` | The actions under a message get a soft rounded hover, and a clear ring when focused. They still appear on hover or focus, as in BB. |
 | `selectionPill` | boolean | `true` | The menu over selected text becomes a rounded pill. It holds the same actions, such as Add to chat. |
+| `workRows` | boolean | `true` | Each command, file read or tool call sits on a taller row, with a soft rounded hover and a clear ring when focused. Steps inside a group, and an agent's steps, line up at the same inset. |
+| `treeLines` | boolean | `true` | A line joins a group's steps to the group, as BB already draws for an agent's steps. The line is in BB's own tree-line colour. |
+| `monoLabels` | boolean | `true` | Commands, file names, searches, tool names and links in a step use your theme's code font. An agent's task and a web search stay in the text font. |
+| `toolChips` | `surface`, `outline`, `plain` | `surface` | How a step's command, file or name is drawn: on a filled chip, on an outlined chip, or as BB's plain text. Only that detail is a chip, never the verb or a running step's time. |
 
 More parts arrive as BB elements for them are confirmed; `status` lists the
 parts this build has.

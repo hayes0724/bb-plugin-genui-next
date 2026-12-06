@@ -118,4 +118,26 @@ describe("Chat settings section", () => {
     expect(described).toContain(note.id);
     expect(within(document.querySelector(`[data-gnx-leaf="${chatSettings.leaves.enabled.path}"]`) as HTMLElement).queryByText(NOTE)).toBeNull();
   });
+
+  it("shows a choice part as a radio group with the descriptor's choices, and saves the clicked one", async () => {
+    const host = await load();
+    const { rpc, held } = holdSaves(host);
+    await renderEditor(rpc);
+    const leaf = chatSettings.leaves.toolChips;
+    const group = screen.getByRole("radiogroup", { name: leaf.label });
+    const radios = within(group).getAllByRole("radio");
+    expect(radios.map((radio) => radio.textContent)).toEqual(leaf.choices.map((choice) => choice.label));
+    expect(radios.map((radio) => radio.getAttribute("aria-checked"))).toEqual(["true", "false", "false"]);
+    await act(async () => fireEvent.click(within(group).getByRole("radio", { name: "Outlined" })));
+    expect(within(group).getByRole("radio", { name: "Outlined" }).getAttribute("aria-checked"), "shown while the save is out").toBe("true");
+    expect(held.map((save) => save.input)).toEqual([{ toolChips: "outline" }]);
+    await held[0]!.release();
+    expect(((await host.harness.behavior.callRpc("chat.get", null)) as { settings: { toolChips: string } }).settings.toolChips).toBe("outline");
+    expect(within(group).getByRole("radio", { name: "Outlined" }).getAttribute("aria-checked")).toBe("true");
+    // With the restyle off, the group says it waits, as a checkbox does.
+    await act(async () => fireEvent.click(box(RESTYLE)));
+    await held[1]!.release();
+    const note = within(document.querySelector(`[data-gnx-leaf="${leaf.path}"]`) as HTMLElement).getByText(NOTE);
+    expect((group.getAttribute("aria-describedby") ?? "").split(/\s+/)).toContain(note.id);
+  });
 });

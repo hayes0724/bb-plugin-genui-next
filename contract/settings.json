@@ -217,6 +217,72 @@
       "editor": "chat",
       "default": true,
       "cli": "bb genui-next chat set selectionPill <value>"
+    },
+    {
+      "path": "chat.workRows",
+      "owner": "chat",
+      "key": "workRows",
+      "kind": "boolean",
+      "label": "Work steps",
+      "hint": "Each command, file read or tool call sits on a taller row, with a soft rounded hover and a clear ring when focused.",
+      "scope": "app",
+      "surface": "work steps",
+      "editor": "chat",
+      "default": true,
+      "cli": "bb genui-next chat set workRows <value>"
+    },
+    {
+      "path": "chat.treeLines",
+      "owner": "chat",
+      "key": "treeLines",
+      "kind": "boolean",
+      "label": "Nested connectors",
+      "hint": "A line joins a group's steps to the group, as BB already draws for an agent's steps.",
+      "scope": "app",
+      "surface": "nested connectors",
+      "editor": "chat",
+      "default": true,
+      "cli": "bb genui-next chat set treeLines <value>"
+    },
+    {
+      "path": "chat.monoLabels",
+      "owner": "chat",
+      "key": "monoLabels",
+      "kind": "boolean",
+      "label": "Step labels",
+      "hint": "Commands, file names, searches, tool names and links in a step use your theme's code font.",
+      "scope": "app",
+      "surface": "step labels",
+      "editor": "chat",
+      "default": true,
+      "cli": "bb genui-next chat set monoLabels <value>"
+    },
+    {
+      "path": "chat.toolChips",
+      "owner": "chat",
+      "key": "toolChips",
+      "kind": "choice",
+      "label": "Tool call row",
+      "hint": "How a step's command, file or name is drawn: on a filled chip, on an outlined chip, or as BB's plain text.",
+      "scope": "app",
+      "surface": "tool call row",
+      "editor": "chat",
+      "default": "surface",
+      "choices": [
+        {
+          "value": "surface",
+          "label": "Filled"
+        },
+        {
+          "value": "outline",
+          "label": "Outlined"
+        },
+        {
+          "value": "plain",
+          "label": "Plain"
+        }
+      ],
+      "cli": "bb genui-next chat set toolChips <value>"
     }
   ],
   "assets": [
