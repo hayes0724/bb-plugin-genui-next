@@ -7,15 +7,15 @@
 // nodes a mutation added (fast `#id` lookups) and does nothing at all while no
 // background is wanted, so typing and streaming cost it next to nothing.
 import {
-  snapshotSchema,
+  backgroundStateSchema,
   type MediaInfo,
   type Settings,
-  type Snapshot,
+  type BackgroundState,
 } from "./model";
 
 export interface Backdrop {
   /** Feeds a snapshot: reconciles the layers and applies the play policy. */
-  apply(snapshot: Snapshot): void;
+  apply(snapshot: BackgroundState): void;
   /** Removes every layer, marker, style, observer, and listener. */
   dispose(): void;
 }
@@ -364,9 +364,9 @@ export function createBackdrop(): Backdrop {
 
   // ---- API -------------------------------------------------------------------------
 
-  function apply(input: Snapshot): void {
+  function apply(input: BackgroundState): void {
     if (disposed) return;
-    const parsed = snapshotSchema.safeParse(input);
+    const parsed = backgroundStateSchema.safeParse(input);
     if (!parsed.success) {
       if (!warnedInvalid) {
         warnedInvalid = true;

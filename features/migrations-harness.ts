@@ -13,6 +13,7 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import Database from "better-sqlite3";
 import { expect } from "vitest";
 import plugin from "../server";
+import type { AppearanceSnapshot } from "./appearance/model";
 import { mp4, png } from "./background/test-helpers";
 import { DEFAULT_SETTINGS, MAX_CHUNK_BYTES, mediaUrl, type Settings, type Snapshot } from "./background/model";
 
@@ -819,9 +820,13 @@ export function expectSeedRows(host: UpgradeHost, { renamed = {}, activeId = BAS
  *   shipped cleanup trigger when finishUpload deletes the upload.
  * - background_media: INSERT (finishUpload), UPDATE of name (rename), DELETE
  *   (remove).
+ * - appearance_revision: INSERT (every call that changes the settings or
+ *   the selection: finishUpload, setActive, updateSettings).
+ * - appearance_head: UPDATE (every call that changes what a client renders,
+ *   rename and remove included).
  * - background_state: the existing row upserted with INSERT … ON CONFLICT DO
- *   UPDATE (finishUpload, setActive, updateSettings), and UPDATE of
- *   active_id (remove). It is never deleted.
+ *   UPDATE with each appearance_head update, as the copy older builds read.
+ *   It is never deleted.
  * beginUpload's sweep deletes only expired uploads, and the seeded one is
  * not, so it fires no row triggers.
  *
@@ -891,6 +896,14 @@ async function expectSeedServed(host: UpgradeHost): Promise<void> {
   expectSeedRows(host);
   const seed = BASELINE_SEED;
 
+
+  // The settings and the selection live in the appearance store; background_state
+  // is its copy, so check the store itself too.
+  const view = (await host.harness.behavior.callRpc("appearance.get", null)) as AppearanceSnapshot;
+  expect(view.values, "appearance.get").toMatchObject({
+    ...Object.fromEntries(Object.entries(seed.settings).map(([key, value]) => [`background.${key}`, value])),
+    "background.media": seed.activeId,
+  });
 
   const snapshot = (await host.harness.behavior.callRpc("background.get", null)) as Snapshot;
   expect(snapshot.settings).toEqual(seed.settings);

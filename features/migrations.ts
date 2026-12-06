@@ -14,7 +14,8 @@
 // Index map:
 //   0–5  background (media, state, upload, the upload reset, upload chunks, the
 //        upload cleanup trigger)
-//   next free index: 6
+//   6–7  appearance (revisions, the head pointer)
+//   next free index: 8
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 export const MIGRATIONS: readonly string[] = [
@@ -54,6 +55,31 @@ export const MIGRATIONS: readonly string[] = [
   )`,
   `CREATE TRIGGER background_upload_cleanup AFTER DELETE ON background_upload
    BEGIN DELETE FROM background_upload_chunk WHERE upload_id = OLD.id; END`,
+  // ---- appearance (6–7) ---------------------------------------------------
+  // Immutable revisions of every feature's appearance, and the one pointer to
+  // the active revision. See features/appearance/store.ts.
+  `CREATE TABLE appearance_revision (
+    id INTEGER PRIMARY KEY,
+    parent_id INTEGER,
+    committed_at INTEGER NOT NULL,
+    cause TEXT NOT NULL,
+    activation TEXT,
+    base TEXT NOT NULL,
+    preset TEXT,
+    edits TEXT NOT NULL,
+    touched TEXT NOT NULL
+  )`,
+  `CREATE TABLE appearance_head (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    revision_id INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    epoch TEXT NOT NULL,
+    activation_rev INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
+    claim TEXT,
+    switch_pending INTEGER NOT NULL,
+    mirror TEXT NOT NULL
+  )`,
 ];
 
 /** A reviewed reason to append a migration that drops a table or column or deletes rows. */

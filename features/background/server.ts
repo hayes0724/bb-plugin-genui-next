@@ -13,6 +13,9 @@ import {
 } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import type { ServerFeatureRegistration } from "../server";
+import { APPEARANCE_CHANGED_CHANNEL } from "../appearance/model";
+import { openAppearanceStore } from "../appearance/server";
+import type { AppearanceView, Tx, WriteOutcome } from "../appearance/store";
 import {
   downloadMedia,
   parseDownloadUrl,
@@ -35,13 +38,15 @@ import {
   mediaUrl,
   refusalCodeFor,
   settingsPatchSchema,
-  settingsSchema,
   snapshotSchema,
+  updateSettingsInputSchema,
+  updateSettingsReplySchema,
   type MediaInfo,
   type MediaKind,
   type Settings,
   type SettingsPatch,
   type Snapshot,
+  type UpdateSettingsReply,
 } from "./model";
 
 const emptyInput = z.null();
@@ -49,7 +54,7 @@ const idInput = z.strictObject({ id: z.string() });
 
 export const rpcContract = defineRpcContract({
   "background.get": { input: emptyInput, output: snapshotSchema },
-  "background.updateSettings": { input: settingsPatchSchema, output: snapshotSchema },
+  "background.updateSettings": { input: updateSettingsInputSchema, output: updateSettingsReplySchema },
   "background.setActive": {
     input: z.strictObject({ id: z.string().nullable() }),
     output: snapshotSchema,
@@ -161,6 +166,18 @@ async function asCliErrors(
   }
 }
 
+/** The selection's path in the appearance store. */
+const MEDIA_PATH = "background.media";
+
+/** A write the store refused as invalid, as the refusal people see. */
+function refusedWrite(outcome: Exclude<WriteOutcome, { ok: true }>): BackgroundError {
+  if (outcome.code === "invalid") {
+    const issue = outcome.issues[0];
+    return new BackgroundError("invalid", issue === undefined ? "Not accepted." : `${issue.path}: ${issue.message}`);
+  }
+  return new BackgroundError("conflict", "The appearance changed elsewhere; showing the current value.");
+}
+
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
 /** Decodes a chunk strictly: Buffer.from would silently skip bad characters. */
@@ -208,37 +225,10 @@ export function registerBackgroundServer(
   const now = deps.now ?? Date.now;
 
   // ---- State -------------------------------------------------------------
-
-  function readState(): { settings: Settings; activeId: string | null } {
-    const row = db
-      .prepare("SELECT settings, active_id FROM background_state WHERE id = 1")
-      .get() as { settings: string; active_id: string | null } | undefined;
-    if (row === undefined) {
-      return { settings: { ...DEFAULT_SETTINGS }, activeId: null };
-    }
-    let stored: unknown = {};
-    try {
-      stored = JSON.parse(row.settings);
-    } catch {
-      // A corrupt row falls back to the defaults.
-    }
-    const known = Object.fromEntries(
-      Object.entries(typeof stored === "object" && stored !== null ? stored : {})
-        .filter(([key]) => (SETTING_KEYS as string[]).includes(key)),
-    );
-    const parsed = settingsSchema.safeParse({ ...DEFAULT_SETTINGS, ...known });
-    return {
-      settings: parsed.success ? parsed.data : { ...DEFAULT_SETTINGS },
-      activeId: row.active_id,
-    };
-  }
-
-  function writeState(settings: Settings, activeId: string | null): void {
-    db.prepare(
-      `INSERT INTO background_state (id, settings, active_id) VALUES (1, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET settings = excluded.settings, active_id = excluded.active_id`,
-    ).run(JSON.stringify(settings), activeId);
-  }
+  // The settings and the selection live in the appearance store, one revision
+  // behind one pointer. The library is this feature's own table, read inside
+  // the store's transaction, so a snapshot never mixes two commits.
+  const store = openAppearanceStore(bb, db);
 
   function listLibrary(): MediaInfo[] {
     const rows = db
@@ -266,21 +256,48 @@ export function registerBackgroundServer(
     );
   }
 
-  function snapshot(): Snapshot {
-    const { settings, activeId } = readState();
-    const library = listLibrary();
+  function snapshotOf(view: AppearanceView): Snapshot {
+    const settings = Object.fromEntries(
+      SETTING_KEYS.map((key) => [key, view.values[`background.${key}`]]),
+    ) as Settings;
     return {
       settings,
-      activeId: library.some((entry) => entry.id === activeId) ? activeId : null,
-      library,
+      // Resolved: null for no selection, and for a selection since removed.
+      activeId: (view.values[MEDIA_PATH] as string | null | undefined) ?? null,
+      library: listLibrary(),
+      revision: view.revision,
+      seq: view.seq,
+      epoch: view.epoch,
     };
   }
 
-  /** Every mutation ends here: read the result, then tell every client. */
-  function commit(): Snapshot {
-    const result = snapshot();
-    bb.realtime.publish(BACKGROUND_CHANGED_CHANNEL, null);
-    return result;
+  function snapshot(): Snapshot {
+    return store.read(snapshotOf);
+  }
+
+  /**
+   * Every mutation runs here: one transaction, and, only if it committed a
+   * change, the signal on both channels after the commit. The payload says
+   * where the change sits in commit order, so a client can skip a re-read.
+   */
+  function change<T>(body: (tx: Tx) => T): { value: T; snapshot: Snapshot } {
+    const result = store.transact(body, snapshotOf);
+    if (result.changed) {
+      const signal = { seq: result.view.seq, epoch: result.view.epoch };
+      bb.realtime.publish(BACKGROUND_CHANGED_CHANNEL, signal);
+      bb.realtime.publish(APPEARANCE_CHANGED_CHANNEL, signal);
+    }
+    return { value: result.value, snapshot: result.view };
+  }
+
+  /** A blind write: it cannot conflict, and a refused value is the caller's error. */
+  function writeBlind(tx: Tx, set: Record<string, unknown>, cause: "edit" | "reset" | "media"): void {
+    const outcome = tx.write({ expected: null, set, cause });
+    if (!outcome.ok) throw refusedWrite(outcome);
+  }
+
+  function mediaExists(id: string): boolean {
+    return db.prepare("SELECT 1 AS found FROM background_media WHERE id = ?").get(id) !== undefined;
   }
 
   function libraryCount(): number {
@@ -336,56 +353,75 @@ export function registerBackgroundServer(
   const service = {
     get: snapshot,
 
-    updateSettings(patch: SettingsPatch): Snapshot {
-      const { settings, activeId } = readState();
-      const next = settingsSchema.parse({ ...settings, ...patch });
-      writeState(next, activeId);
-      return commit();
+    /**
+     * A settings change. With `expected` it is checked (the editor sends the
+     * revision its control was showing) and a conflict is a reply, carrying
+     * the current snapshot; without it the write is blind, as the CLI's.
+     */
+    updateSettings(patch: SettingsPatch, expected?: { epoch: string; revision: number }): UpdateSettingsReply {
+      const set = Object.fromEntries(
+        Object.entries(patch)
+          .filter(([, value]) => value !== undefined)
+          .map(([key, value]) => [`background.${key}`, value]),
+      );
+      const { value: outcome, snapshot: after } = change((tx) =>
+        tx.write({ expected: expected ?? null, set, cause: "edit" }),
+      );
+      if (outcome.ok) return after;
+      if (outcome.code === "invalid") throw refusedWrite(outcome);
+      return {
+        ...after,
+        conflict: { reason: outcome.reason, conflicts: outcome.conflicts },
+      };
     },
 
+    /** Selects an entry, or none. Blind: the last selection wins. */
     setActive(id: string | null): Snapshot {
-      if (id !== null) {
-        const found = db
-          .prepare("SELECT 1 AS found FROM background_media WHERE id = ?")
-          .get(id);
-        if (found === undefined) {
+      return change((tx) => {
+        if (id !== null && !mediaExists(id)) {
           throw new BackgroundError("not_found", "No background has that id.");
         }
-      }
-      const { settings } = readState();
-      writeState(settings, id);
-      return commit();
+        writeBlind(tx, { [MEDIA_PATH]: id }, "media");
+      }).snapshot;
     },
 
     rename(id: string, name: string): Snapshot {
-      const result = db
-        .prepare("UPDATE background_media SET name = ? WHERE id = ?")
-        .run(name, id);
-      if (result.changes === 0) {
-        throw new BackgroundError("not_found", "No background has that id.");
-      }
-      return commit();
+      return change((tx) => {
+        const result = db
+          .prepare("UPDATE background_media SET name = ? WHERE id = ?")
+          .run(name, id);
+        if (result.changes === 0) {
+          throw new BackgroundError("not_found", "No background has that id.");
+        }
+        tx.bumpSeq();
+      }).snapshot;
     },
 
+    /**
+     * Deletes an entry. Layers that name it keep the reference and resolve to
+     * no background, so nothing a theme or the person chose is rewritten.
+     */
     remove(id: string): Snapshot {
-      const removeRow = db.transaction(() => {
+      return change((tx) => {
         const result = db
           .prepare("DELETE FROM background_media WHERE id = ?")
           .run(id);
         if (result.changes === 0) {
           throw new BackgroundError("not_found", "No background has that id.");
         }
-        db.prepare(
-          "UPDATE background_state SET active_id = NULL WHERE active_id = ?",
-        ).run(id);
-      });
-      removeRow();
-      return commit();
+        tx.bumpSeq();
+      }).snapshot;
     },
 
+    /** Writes every setting's factory value; under a theme they become edits. The selection is kept. */
     reset(): Snapshot {
-      writeState({ ...DEFAULT_SETTINGS }, readState().activeId);
-      return commit();
+      return change((tx) =>
+        writeBlind(
+          tx,
+          Object.fromEntries(SETTING_KEYS.map((key) => [`background.${key}`, DEFAULT_SETTINGS[key]])),
+          "reset",
+        ),
+      ).snapshot;
     },
 
     async addFromUrl(
@@ -407,7 +443,7 @@ export function registerBackgroundServer(
       });
       const id = randomBytes(12).toString("hex");
       const explicitName = input.name?.trim().slice(0, MAX_NAME_LENGTH) ?? "";
-      const insert = db.transaction(() => {
+      return change((tx) => {
         // Another add may have finished while this download ran.
         assertRoom();
         const name =
@@ -428,10 +464,8 @@ export function registerBackgroundServer(
           pasted.href,
           now(),
         );
-        writeState(readState().settings, id);
-      });
-      insert();
-      return commit();
+        writeBlind(tx, { [MEDIA_PATH]: id }, "media");
+      }).snapshot;
     },
 
     // ---- Chunked upload -----------------------------------------------------
@@ -514,7 +548,7 @@ export function registerBackgroundServer(
         );
       }
       const id = randomBytes(12).toString("hex");
-      const move = db.transaction(() => {
+      return change((tx) => {
         assertRoom();
         const name =
           upload.name !== "" ? upload.name : `Background ${libraryCount() + 1}`;
@@ -524,10 +558,8 @@ export function registerBackgroundServer(
            VALUES (?, ?, ?, ?, ?, ?, 'upload', NULL, ?)`,
         ).run(id, name, media.kind, media.mime, bytes.length, bytes, now());
         db.prepare("DELETE FROM background_upload WHERE id = ?").run(uploadId);
-        writeState(readState().settings, id);
-      });
-      move();
-      return commit();
+        writeBlind(tx, { [MEDIA_PATH]: id }, "media");
+      }).snapshot;
     },
   };
 
@@ -535,7 +567,7 @@ export function registerBackgroundServer(
 
   bb.rpc.register(rpcContract, {
     "background.get": () => service.get(),
-    "background.updateSettings": (patch) => asRefusals(() => service.updateSettings(patch)),
+    "background.updateSettings": ({ expected, ...patch }) => asRefusals(() => service.updateSettings(patch, expected)),
     "background.setActive": ({ id }) => asRefusals(() => service.setActive(id)),
     "background.rename": ({ id, name }) => asRefusals(() => service.rename(id, name)),
     "background.remove": ({ id }) => asRefusals(() => service.remove(id)),

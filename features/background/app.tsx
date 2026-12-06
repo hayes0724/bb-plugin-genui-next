@@ -1,7 +1,8 @@
 // Background feature, app side. BackgroundSync renders nothing: it reads the
 // snapshot over RPC and hands it to the framework-free backdrop controller.
-// Reads go out on mount, on every signal, on reconnect and on focus, and can
-// answer in any order; only the answer to the newest read shown so far wins.
+// Reads go out on mount, on a signal for a commit not yet shown, on reconnect
+// and on focus, and can answer in any order; an answer is shown only if it
+// is newer in commit order than the one shown (see ./order.ts).
 import { useEffect, useRef } from "react";
 import {
   useRealtime,
@@ -21,6 +22,7 @@ export const FOCUS_REFETCH_MS = 2000;
 export function BackgroundSync(): null {
   const rpc = useRpc<typeof rpcContract>();
   const refetchRef = useRef<() => void>(() => {});
+  const isNewRef = useRef<(signal: unknown) => boolean>(() => true);
   const connection = useRealtimeConnectionState();
   const hasSnapshot = useRef(false);
   const pending = useRef(false);
@@ -48,7 +50,7 @@ export function BackgroundSync(): null {
         (snapshot) => {
           if (!live) return;
           settle();
-          if (!admit()) return;
+          if (!admit(snapshot)) return;
           retryOnFailure.current = false;
           backdrop.apply(snapshot);
           hasSnapshot.current = true;
@@ -67,17 +69,21 @@ export function BackgroundSync(): null {
       if (Date.now() - lastRequestAt >= FOCUS_REFETCH_MS) refetch();
     };
     refetchRef.current = refetch;
+    isNewRef.current = (signal) => order.isNew(signal);
     window.addEventListener("focus", onFocus);
     refetch();
     return () => {
       live = false;
       refetchRef.current = () => {};
+      isNewRef.current = () => false;
       window.removeEventListener("focus", onFocus);
       backdrop.dispose();
     };
   }, [rpc]);
 
-  useRealtime(BACKGROUND_CHANGED_CHANNEL, () => refetchRef.current());
+  useRealtime(BACKGROUND_CHANGED_CHANNEL, (signal) => {
+    if (isNewRef.current(signal)) refetchRef.current();
+  });
 
   // Plugin signals are not replayed, so a reconnect reads the state again. The
   // first connection uses the mount fetch, retrying it once if it fails.

@@ -136,7 +136,8 @@ describe("root server → signal → app slots", () => {
     await bb.deliver();
     await settle();
     expect(bb.delivered).toContain("background:changed");
-    expect(new Set(bb.delivered)).toEqual(new Set(["background:changed"]));
+    // Every commit is published on both channels; the background listens to its own.
+    expect(new Set(bb.delivered)).toEqual(new Set(["background:changed", "appearance:changed"]));
     expect(video()?.getAttribute("src")).toBe(uploaded.library[0]!.url);
 
     // A slider edit: saved, persisted, and shown by the overlay after the signal.

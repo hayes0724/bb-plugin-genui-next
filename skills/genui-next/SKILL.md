@@ -100,6 +100,11 @@ Set with `bb genui-next background set <key> <value>`. Booleans take
 A failed command changes nothing: not the settings, not the library, not the
 active entry.
 
+A command applies at once and wins over a value the user is still changing in
+the Background settings at the same moment: the control there switches to the
+new value and says "Changed elsewhere, showing the current value". That is
+expected, not an error.
+
 ## Procedure
 
 1. Run `bb genui-next background status` before you change anything.

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DESTRUCTIVE_MIGRATIONS, MIGRATIONS, TRIGGER_MIGRATIONS } from "./migrations";
 import Database from "better-sqlite3";
 import { MAX_CHUNK_BYTES, type Snapshot } from "./background/model";
+import { openAppearanceStore } from "./appearance/server";
 import {
   BASELINE_MIGRATIONS,
   BASELINE_SEED,
@@ -517,9 +518,11 @@ describe("populated upgrade harness", () => {
       [`CREATE TRIGGER background_upload_reset AFTER INSERT ON background_upload
         BEGIN DELETE FROM background_upload_chunk; END`, /chunk/],
       // Erases the saved settings when an entry's name actually changes.
+      // background_state is only a copy, rewritten from the active revision on
+      // every commit, so the loss has to hit the revision to stick.
       [`CREATE TRIGGER background_media_upsert AFTER UPDATE OF name ON background_media WHEN NEW.name <> OLD.name
-        BEGIN INSERT INTO background_state (id, settings) VALUES (1, '{}')
-          ON CONFLICT (id) DO UPDATE SET settings = excluded.settings; END`, /settings/],
+        BEGIN UPDATE appearance_revision SET base = json_remove(base, '$."background.opacity"')
+          WHERE id = (SELECT revision_id FROM appearance_head); END`, /settings/],
       // Zeroes every entry of the renamed entry's kind.
       [`CREATE TRIGGER background_media_by_kind AFTER UPDATE OF name ON background_media
         BEGIN UPDATE background_media SET bytes = zeroblob(0) WHERE kind = NEW.kind; END`, /bytes/],
@@ -576,5 +579,67 @@ describe("populated upgrade harness", () => {
   it("exposes the seed so later migrations can assert against it", () => {
     expect(BASELINE_SEED.media.map((entry) => entry.id)).toContain(BASELINE_SEED.activeId);
     expect(BASELINE_SEED.media.some((entry) => entry.bytes.length >= 2048)).toBe(true);
+  });
+});
+
+describe("appearance head on start", () => {
+  const seed = BASELINE_SEED;
+  const seededBase = {
+    ...Object.fromEntries(Object.entries(seed.settings).map(([key, value]) => [`background.${key}`, value])),
+    "background.media": seed.activeId,
+  };
+  const head = (host: UpgradeHost) =>
+    host.bb.storage.database().prepare("SELECT * FROM appearance_head").all() as Array<Record<string, unknown>>;
+  const revisions = (host: UpgradeHost) =>
+    host.bb.storage.database().prepare("SELECT id, cause, base FROM appearance_revision ORDER BY id").all() as Array<{
+      id: number;
+      cause: string;
+      base: string;
+    }>;
+  const legacySettings = (host: UpgradeHost) =>
+    JSON.parse(
+      (host.bb.storage.database().prepare("SELECT settings FROM background_state WHERE id = 1").get() as { settings: string })
+        .settings,
+    ) as Record<string, unknown>;
+
+  it("seeds revision 1 from background_state on the first start, before any feature reads it", async () => {
+    const host = await upgraded(await seeded(), undefined, { verify: false });
+    expect(head(host)).toHaveLength(1);
+    expect(revisions(host).map(({ id, cause }) => ({ id, cause }))).toEqual([{ id: 1, cause: "seed" }]);
+    const view = openAppearanceStore(host.bb).read();
+    expect(view).toMatchObject({ revision: 1, seq: 1, layers: { base: seededBase, edits: {} }, issues: [] });
+    expect(view.values).toMatchObject(seededBase);
+    // The copy is rewritten from the resolution: the retired key is gone.
+    expect(legacySettings(host)).toEqual(seed.settings);
+    await expectSeedIntact(host);
+  });
+
+  it("writes a fresh epoch on every start and seeds once", async () => {
+    const first = await upgraded(await seeded(), undefined, { verify: false });
+    const epoch = head(first)[0]!.epoch;
+    const second = await upgraded(first, undefined, { verify: false });
+    expect(head(second)).toHaveLength(1);
+    expect(head(second)[0]!.epoch).not.toBe(epoch);
+    expect(revisions(second)[0]).toMatchObject({ id: 1, cause: "seed" });
+    expect(JSON.parse(revisions(second)[0]!.base)).toEqual(seededBase);
+  });
+
+  it("imports once what an older build wrote to background_state while downgraded", async () => {
+    const host = await upgraded(await seeded(), undefined, { verify: false });
+    const before = openAppearanceStore(host.bb).read();
+    // An older build ignores the appearance tables and saves its full settings.
+    host.bb.storage
+      .database()
+      .prepare("UPDATE background_state SET settings = ?, active_id = ? WHERE id = 1")
+      .run(JSON.stringify({ ...seed.settings, opacity: 0.45 }), seed.media[1]!.id);
+
+    const back = await upgraded(host, undefined, { verify: false });
+    const view = openAppearanceStore(back.bb).read();
+    expect(view.revision).toBe(before.revision + 1);
+    expect(revisions(back).at(-1)!.cause).toBe("import");
+    expect(view.layers.base).toEqual({ ...seededBase, "background.opacity": 0.45, "background.media": seed.media[1]!.id });
+
+    const again = await upgraded(back, undefined, { verify: false });
+    expect(openAppearanceStore(again.bb).read().revision).toBe(view.revision);
   });
 });

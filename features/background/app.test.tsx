@@ -9,7 +9,8 @@ import { effectiveStyle } from "../contract/surface";
 const A = "a".repeat(24);
 const B = "b".repeat(24);
 
-function snapshot(id = A, opacity = 1): Snapshot {
+/** A snapshot the server read at `seq` (commit order) in `epoch`. */
+function snapshot(id = A, opacity = 1, seq = 1, epoch = "epoch-1"): Snapshot {
   return {
     settings: { ...DEFAULT_SETTINGS, opacity },
     activeId: id,
@@ -26,6 +27,9 @@ function snapshot(id = A, opacity = 1): Snapshot {
         url: `/api/v1/plugins/genui-next/http/background/media?id=${id}`,
       },
     ],
+    revision: seq,
+    seq,
+    epoch,
   };
 }
 
@@ -78,8 +82,8 @@ describe("BackgroundSync", () => {
     const get = vi.fn(() => current);
     const slot = await overlay({ get });
     await flush();
-    current = snapshot(B, 0.5);
-    await slot.behavior.emitRealtime("background:changed", null);
+    current = snapshot(B, 0.5, 2);
+    await slot.behavior.emitRealtime("background:changed", { seq: 2, epoch: "epoch-1" });
     await flush();
     expect(get).toHaveBeenCalledTimes(2);
     expect(panel.querySelector("video")?.getAttribute("src")).toContain(B);
@@ -215,11 +219,11 @@ describe("BackgroundSync", () => {
     const get = vi.fn((): Snapshot | Promise<Snapshot> => {
       if (get.mock.calls.length === 1) {
         // The mount read was answered by the server before the change, but arrives last.
-        const stale = snapshot(A);
+        const stale = snapshot(A, 1, 1);
         return new Promise<Snapshot>((resolve) => { releaseFirst = () => resolve(stale); });
       }
       if (fail) throw new Error("server restarting");
-      return snapshot(B, 0.5);
+      return snapshot(B, 0.5, 2);
     });
     const slot = await overlay({ get });
     await flush();
@@ -247,10 +251,11 @@ describe("BackgroundSync", () => {
     slot.lifecycle.unmount();
   });
 
-  it("applies reads in the order they were sent, whatever order they answer in", async () => {
+  it("applies answers in commit order, whatever order they were sent or answered in", async () => {
     const panel = addPanel("root-compose-main-panel");
     const releases: Array<() => void> = [];
-    const answers = [snapshot(A), snapshot(A), snapshot(B)];
+    // The second read was answered after a change the third read did not see.
+    const answers = [snapshot(A, 1, 1), snapshot(B, 0.5, 3), snapshot(A, 1, 2)];
     const get = vi.fn(() => {
       const answer = answers[get.mock.calls.length - 1]!;
       return new Promise<Snapshot>((resolve) => releases.push(() => resolve(answer)));
@@ -261,13 +266,61 @@ describe("BackgroundSync", () => {
     await slot.behavior.emitRealtime("background:changed", null);
     expect(releases).toHaveLength(3);
 
+    const src = () => panel.querySelector("video")?.getAttribute("src");
     await act(async () => releases[2]!());
     await flush();
-    expect(panel.querySelector("video")?.getAttribute("src")).toContain(B);
+    expect(src()).toContain(A);
     await act(async () => releases[1]!());
+    await flush();
+    expect(src()).toContain(B);
     await act(async () => releases[0]!());
     await flush();
-    expect(panel.querySelector("video")?.getAttribute("src")).toContain(B);
+    expect(src()).toContain(B);
+    slot.lifecycle.unmount();
+  });
+
+  it("skips the re-read for a signal whose commit is already shown", async () => {
+    addPanel("root-compose-main-panel");
+    let current = snapshot(A, 1, 4);
+    const get = vi.fn(() => current);
+    const slot = await overlay({ get });
+    await flush();
+    await slot.behavior.emitRealtime("background:changed", { seq: 4, epoch: "epoch-1" });
+    await slot.behavior.emitRealtime("background:changed", { seq: 3, epoch: "epoch-1" });
+    await flush();
+    expect(get).toHaveBeenCalledTimes(1);
+    current = snapshot(B, 1, 5);
+    await slot.behavior.emitRealtime("background:changed", { seq: 5, epoch: "epoch-1" });
+    await flush();
+    expect(get).toHaveBeenCalledTimes(2);
+    slot.lifecycle.unmount();
+  });
+
+  it("follows a restart onto a lower seq in a new epoch, and drops a straggler from before it", async () => {
+    const panel = addPanel("root-compose-main-panel");
+    const releases: Array<() => void> = [];
+    const answers = [snapshot(A, 1, 110, "before"), snapshot(A, 1, 111, "before"), snapshot(B, 0.5, 100, "after")];
+    const get = vi.fn(() => {
+      const answer = answers[get.mock.calls.length - 1]!;
+      return new Promise<Snapshot>((resolve) => releases.push(() => resolve(answer)));
+    });
+    const slot = await overlay({ get });
+    await flush();
+    await act(async () => releases[0]!());
+    await flush();
+    // A read sent before the restart, still out.
+    await slot.behavior.emitRealtime("background:changed", null);
+    await slot.behavior.setRealtimeConnectionState("reconnecting");
+    await slot.behavior.setRealtimeConnectionState("connected");
+    await flush();
+    expect(releases).toHaveLength(3);
+    const src = () => panel.querySelector("video")?.getAttribute("src");
+    await act(async () => releases[2]!());
+    await flush();
+    expect(src()).toContain(B);
+    await act(async () => releases[1]!());
+    await flush();
+    expect(src()).toContain(B);
     slot.lifecycle.unmount();
   });
 

@@ -1,5 +1,6 @@
 // Shared by the server and the app bundle: no Node or SDK runtime imports.
 import { z } from "zod";
+import { basisSchema, conflictSchema } from "../appearance/model";
 import { booleanLeaf, choiceLeaf, defineSettings, numberLeaf, type SettingsValues } from "../contract/descriptor";
 
 export const MAX_MEDIA_BYTES = 64 * 1024 * 1024;
@@ -128,13 +129,36 @@ export const mediaInfoSchema = z.object({
 });
 export type MediaInfo = z.infer<typeof mediaInfoSchema>;
 
-/** Returned by every RPC. Media bytes never travel over RPC. */
-export const snapshotSchema = z.object({
+/** What the backdrop renders: the resolved settings, the selection and the library. */
+export const backgroundStateSchema = z.object({
   settings: settingsSchema,
+  /** The resolved selection: null when none is chosen or the chosen entry was removed. */
   activeId: z.string().nullable(),
   library: z.array(mediaInfoSchema),
 });
+export type BackgroundState = z.infer<typeof backgroundStateSchema>;
+
+/**
+ * Returned by every RPC: the state plus where it sits in commit order (see
+ * features/appearance/model.ts). Media bytes never travel over RPC.
+ */
+export const snapshotSchema = backgroundStateSchema.extend({
+  revision: z.number().int(),
+  seq: z.number().int(),
+  epoch: z.string(),
+});
 export type Snapshot = z.infer<typeof snapshotSchema>;
+
+/**
+ * `background.updateSettings`: a patch, checked against `expected` when the
+ * caller sends one (the editor does); without it the write is blind.
+ */
+export const updateSettingsInputSchema = settingsPatchSchema.extend({ expected: basisSchema.optional() });
+export type UpdateSettingsInput = z.infer<typeof updateSettingsInputSchema>;
+
+/** The snapshot after the write, or the current one with the conflict that refused it. */
+export const updateSettingsReplySchema = snapshotSchema.extend({ conflict: conflictSchema.optional() });
+export type UpdateSettingsReply = z.infer<typeof updateSettingsReplySchema>;
 
 export function mediaUrl(pluginId: string, id: string): string {
   return `/api/v1/plugins/${pluginId}/http/background/media?id=${id}`;

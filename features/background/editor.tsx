@@ -1,7 +1,12 @@
 // The Background settings section: library, add by URL, and the controls.
-// Every change saves immediately over RPC; the server publishes
-// `background:changed`, which refreshes this editor and the overlay. Reads and
-// changes can answer in any order; `order.ts` decides which answer is shown.
+// Every change saves immediately over RPC and answers with the snapshot it
+// committed; the server also publishes `background:changed`, which refreshes
+// other windows and the overlay. Reads and changes can answer in any order;
+// `order.ts` shows them in commit order.
+//
+// Settings saves are checked: each carries the revision its control was
+// showing when the person started editing it, so a save never overwrites a
+// change made elsewhere since. See useSettingsDraft.
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
@@ -25,12 +30,17 @@ import {
   type Settings,
   type SettingsPatch,
   type Snapshot,
+  type UpdateSettingsReply,
 } from "./model";
+import type { BasisInput } from "../appearance/model";
 import { createSnapshotOrder, type Ticket } from "./order";
 import type { rpcContract } from "./server";
 
 /** Sliders save this long after the last change. */
 export const SLIDER_DEBOUNCE_MS = 150;
+
+/** Shown by a control whose save was refused because the setting changed elsewhere. */
+export const CONFLICT_NOTE = "Changed elsewhere, showing the current value";
 
 function messageOf(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
@@ -214,48 +224,158 @@ function DropZone({
 
 // ---- Settings draft --------------------------------------------------------
 
+/** One edit run of one setting: from its first change until its newest save settles. */
+interface LeafRun {
+  /** What the next save is based on: the shown revision at the start, then each reply's. */
+  basis: BasisInput;
+  inFlight: boolean;
+  /** The newest value, waiting for the save in flight to answer. */
+  waiting?: { value: unknown };
+  /** A save whose request failed: it may still have committed. */
+  lost?: { value: unknown };
+  /** Whether this run already re-sent once after its own lost save. */
+  resent: boolean;
+}
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
 /**
- * Settings as the person edits them. A field being edited or saved shows its
- * draft, so a snapshot that arrives mid-save cannot snap a slider back; once
- * the last save for the field settles the draft is dropped and the next
- * snapshot wins.
+ * Settings as the person edits them, saved as checked writes.
+ *
+ * - A run starts at a setting's first change while it has no draft. The run
+ *   records the revision the control is showing as its basis. While the draft
+ *   exists the control shows it, not newer snapshots, so the basis never moves
+ *   under it.
+ * - One save per setting is in flight. A newer value waits and is sent when
+ *   the reply arrives, based on that reply's revision, so a drag never
+ *   conflicts with its own saves while another window's change to the setting
+ *   always does.
+ * - A save whose request failed may still have committed. The next save goes
+ *   out with the failed save's basis; if it conflicts with exactly the failed
+ *   value, that write was this editor's own, and the newer value is re-sent
+ *   once on the conflict's revision.
+ * - Any other conflict drops the draft, shows the conflict's snapshot (in
+ *   commit order) and the note by the control.
+ * - The run ends, and the draft is dropped, when the newest save settles.
  */
 function useSettingsDraft(
   snapshot: Snapshot | null,
-  save: (patch: SettingsPatch) => Promise<void>,
+  save: (patch: SettingsPatch, expected: BasisInput) => Promise<UpdateSettingsReply>,
+  report: (cause: unknown) => void,
 ) {
   const [draft, setDraft] = useState<SettingsPatch>({});
-  // The newest edit's number per field: only its save may drop the draft.
-  const sequence = useRef<Record<string, number>>({});
+  const [notes, setNotes] = useState<Partial<Record<keyof Settings, true>>>({});
+  const shown = useRef(snapshot);
+  shown.current = snapshot;
+  const runs = useRef(new Map<keyof Settings, LeafRun>());
   const timers = useRef(new Map<keyof Settings, ReturnType<typeof setTimeout>>());
   const queued = useRef<SettingsPatch>({});
   const saveRef = useRef(save);
   saveRef.current = save;
+  const reportRef = useRef(report);
+  reportRef.current = report;
 
-  const send = useCallback(async (key: keyof Settings, value: unknown, mine: number) => {
-    try {
-      await saveRef.current({ [key]: value } as SettingsPatch);
-    } finally {
-      if (sequence.current[key] === mine) {
-        setDraft((current) => {
-          const { [key]: _dropped, ...rest } = current;
-          return rest;
-        });
-      }
-    }
+  /** Ends `run` unless a newer value is still waiting for its debounce. */
+  const end = useCallback((key: keyof Settings, run: LeafRun) => {
+    if (runs.current.get(key) !== run || timers.current.has(key)) return;
+    runs.current.delete(key);
+    setDraft((current) => {
+      const { [key]: _dropped, ...rest } = current;
+      return rest;
+    });
   }, []);
+
+  const send = useCallback(
+    async (key: keyof Settings, run: LeafRun, value: unknown): Promise<void> => {
+      run.inFlight = true;
+      let reply: UpdateSettingsReply;
+      try {
+        reply = await saveRef.current({ [key]: value } as SettingsPatch, run.basis);
+      } catch (cause) {
+        if (runs.current.get(key) !== run) return;
+        run.inFlight = false;
+        reportRef.current(cause);
+        // It may have committed: the next save keeps this one's basis.
+        run.lost = { value };
+        const next = run.waiting;
+        run.waiting = undefined;
+        if (next !== undefined) return send(key, run, next.value);
+        end(key, run);
+        return;
+      }
+      if (runs.current.get(key) !== run) return;
+      run.inFlight = false;
+      const replied = { epoch: reply.epoch, revision: reply.revision };
+      if (reply.conflict === undefined) {
+        reportRef.current(null);
+        run.basis = replied;
+        run.lost = undefined;
+        const next = run.waiting;
+        run.waiting = undefined;
+        if (next !== undefined) return send(key, run, next.value);
+        end(key, run);
+        return;
+      }
+      const lost = run.lost;
+      const own =
+        lost !== undefined &&
+        !run.resent &&
+        reply.conflict.reason === "leaf" &&
+        // every() holds for an empty list, which would prove nothing.
+        reply.conflict.conflicts.length > 0 &&
+        reply.conflict.conflicts.every(
+          (conflict) => conflict.path === `background.${key}` && same(conflict.current, lost.value),
+        );
+      if (own) {
+        run.resent = true;
+        run.lost = undefined;
+        run.basis = replied;
+        const next = run.waiting?.value ?? value;
+        run.waiting = undefined;
+        return send(key, run, next);
+      }
+      // Changed elsewhere: the reply's snapshot (already shown if newest) wins.
+      const pending = timers.current.get(key);
+      if (pending !== undefined) clearTimeout(pending);
+      timers.current.delete(key);
+      delete queued.current[key];
+      end(key, run);
+      setNotes((current) => ({ ...current, [key]: true }));
+    },
+    [end],
+  );
+
+  /** Sends `value` now, or after the save in flight answers. */
+  const dispatch = useCallback(
+    (key: keyof Settings, value: unknown) => {
+      const run = runs.current.get(key);
+      if (run === undefined) return;
+      if (run.inFlight) run.waiting = { value };
+      else void send(key, run, value);
+    },
+    [send],
+  );
 
   const set = useCallback(
     <K extends keyof Settings>(key: K, value: Settings[K], delayMs = 0) => {
-      const mine = (sequence.current[key] ?? 0) + 1;
-      sequence.current[key] = mine;
+      if (!runs.current.has(key)) {
+        const current = shown.current;
+        // The controls are not rendered before the first snapshot.
+        if (current === null) return;
+        runs.current.set(key, { basis: { epoch: current.epoch, revision: current.revision }, inFlight: false, resent: false });
+      }
+      setNotes((current) => {
+        if (!(key in current)) return current;
+        const { [key]: _cleared, ...rest } = current;
+        return rest;
+      });
       setDraft((current) => ({ ...current, [key]: value }));
       const waiting = timers.current.get(key);
       if (waiting !== undefined) clearTimeout(waiting);
       if (delayMs === 0) {
         timers.current.delete(key);
         delete queued.current[key];
-        void send(key, value, mine);
+        dispatch(key, value);
         return;
       }
       (queued.current as Record<string, unknown>)[key] = value;
@@ -264,20 +384,21 @@ function useSettingsDraft(
         setTimeout(() => {
           timers.current.delete(key);
           delete queued.current[key];
-          void send(key, value, mine);
+          dispatch(key, value);
         }, delayMs),
       );
     },
-    [send],
+    [dispatch],
   );
 
-  /** Drops every draft and pending save, for a reset. */
+  /** Drops every draft, run and pending save, for a reset. */
   const discard = useCallback(() => {
     for (const timer of timers.current.values()) clearTimeout(timer);
     timers.current.clear();
     queued.current = {};
-    for (const key of Object.keys(sequence.current)) sequence.current[key] += 1;
+    runs.current.clear();
     setDraft({});
+    setNotes({});
   }, []);
 
   // Leaving the page must not lose a slider value still waiting to be sent.
@@ -287,14 +408,13 @@ function useSettingsDraft(
     return () => {
       for (const timer of pending.values()) clearTimeout(timer);
       pending.clear();
-      if (Object.keys(waiting.current).length > 0) {
-        void saveRef.current(waiting.current).catch(() => {});
-      }
+      for (const [key, value] of Object.entries(waiting.current)) dispatch(key as keyof Settings, value);
+      waiting.current = {};
     };
-  }, []);
+  }, [dispatch]);
 
   const settings: Settings = { ...(snapshot?.settings ?? DEFAULT_SETTINGS), ...draft };
-  return { settings, set, discard };
+  return { settings, set, discard, notes };
 }
 
 // ---- Small controls --------------------------------------------------------
@@ -319,11 +439,21 @@ const leafProps = (leaf: Leaf): LeafProps =>
 
 const leafRange = (leaf: Leaf<NumberLeafSpec>) => ({ min: leaf.min, max: leaf.max, step: leaf.step });
 
-function Field({ path, label, hint, children }: LeafProps & { children: ReactNode }) {
+/** The note by a control whose save lost to a change made elsewhere. */
+function ConflictNote({ shown }: { shown: boolean | undefined }) {
+  return shown === true ? (
+    <p role="status" className="text-xs text-muted-foreground">
+      {CONFLICT_NOTE}
+    </p>
+  ) : null;
+}
+
+function Field({ path, label, hint, note, children }: LeafProps & { note?: boolean | undefined; children: ReactNode }) {
   return (
     <div data-gnx-leaf={path} className="flex flex-col gap-1.5 py-2">
       <div className="text-sm font-medium text-foreground">{label}</div>
       {children}
+      <ConflictNote shown={note} />
       {hint === undefined ? null : (
         <p data-gnx-leaf-hint="" className="text-xs text-muted-foreground">
           {hint}
@@ -337,9 +467,11 @@ function CheckField({
   path,
   label,
   hint,
+  note,
   checked,
   onChange,
 }: LeafProps & {
+  note?: boolean | undefined;
   checked: boolean;
   onChange: (checked: boolean) => void;
 }) {
@@ -359,6 +491,7 @@ function CheckField({
             {hint}
           </span>
         )}
+        <ConflictNote shown={note} />
       </label>
     </div>
   );
@@ -402,12 +535,14 @@ function SliderField({
   path,
   label,
   hint,
+  note,
   value,
   min,
   max,
   step,
   onChange,
 }: LeafProps & {
+  note?: boolean | undefined;
   value: number;
   min: number;
   max: number;
@@ -415,7 +550,7 @@ function SliderField({
   onChange: (value: number) => void;
 }) {
   return (
-    <Field path={path} label={label} {...(hint === undefined ? {} : { hint })}>
+    <Field path={path} label={label} note={note} {...(hint === undefined ? {} : { hint })}>
       <div className="flex items-center gap-3">
         <input
           type="range"
@@ -590,7 +725,7 @@ export function BackgroundEditor() {
     const { admit, current } = order.send();
     return rpc.call("background.get").then(
       (next) => {
-        if (!admit()) return;
+        if (!admit(next)) return;
         setSnapshot(next);
         setLoadError(null);
       },
@@ -602,7 +737,9 @@ export function BackgroundEditor() {
   useEffect(() => {
     void refetch();
   }, [refetch]);
-  useRealtime(BACKGROUND_CHANGED_CHANNEL, () => void refetch());
+  useRealtime(BACKGROUND_CHANGED_CHANNEL, (signal) => {
+    if (order.isNew(signal)) void refetch();
+  });
 
   // Plugin signals are not replayed, so coming back to "connected" reads the
   // state again. The mount read covers a page that opens already connected.
@@ -615,30 +752,22 @@ export function BackgroundEditor() {
   }, [connection, refetch]);
 
   /**
-   * Sends one change that answers with a fresh snapshot. The reply is shown
-   * unless something sent after the change was shown first; either way a read
-   * follows, so the editor ends on the server's state even if the change's
-   * signal is missed. Settles after that read, so a slider keeps its draft
-   * until then.
+   * Sends one change that answers with the snapshot it committed, shown if
+   * it is the newest in commit order. No read follows: the reply says where
+   * it sits, and a later commit's signal says it is newer.
    */
-  const change = async (run: () => Promise<Snapshot>) => {
+  const change = async <T extends Snapshot>(run: () => Promise<T>): Promise<T> => {
     const { admit } = order.send();
-    try {
-      const next = await run();
-      if (admit()) setSnapshot(next);
-    } finally {
-      await refetch();
-    }
+    const next = await run();
+    if (admit(next)) setSnapshot(next);
+    return next;
   };
 
-  const { settings, set, discard } = useSettingsDraft(snapshot, async (patch) => {
-    try {
-      await change(() => rpc.call("background.updateSettings", patch));
-      setActionError(null);
-    } catch (cause) {
-      setActionError(messageOf(cause));
-    }
-  });
+  const { settings, set, discard, notes } = useSettingsDraft(
+    snapshot,
+    (patch, expected) => change(() => rpc.call("background.updateSettings", { ...patch, expected })),
+    (cause) => setActionError(cause === null ? null : messageOf(cause)),
+  );
 
   /** Runs one mutation that answers with a fresh snapshot. */
   const act = async (run: () => Promise<Snapshot>) => {
@@ -677,21 +806,16 @@ export function BackgroundEditor() {
     setUploadError(null);
     setUpload({ name: nameOf(file) || file.name, sent: 0, total: file.size });
     try {
-      // The upload takes its place when the file is finished, and is read
-      // back afterwards like any other change.
+      // The upload takes its place when the file is finished, like any other change.
       const finishing: { ticket?: Ticket } = {};
-      try {
-        const next = await uploadFile(file, rpc, {
-          signal: controller.signal,
-          onProgress: (sent) => setUpload((current) => (current === null ? current : { ...current, sent })),
-          onFinishing: () => {
-            finishing.ticket = order.send();
-          },
-        });
-        if (finishing.ticket?.admit() === true) setSnapshot(next);
-      } finally {
-        if (finishing.ticket !== undefined) void refetch();
-      }
+      const next = await uploadFile(file, rpc, {
+        signal: controller.signal,
+        onProgress: (sent) => setUpload((current) => (current === null ? current : { ...current, sent })),
+        onFinishing: () => {
+          finishing.ticket = order.send();
+        },
+      });
+      if (finishing.ticket?.admit(next) === true) setSnapshot(next);
     } catch (cause) {
       if (!(cause instanceof UploadCancelled)) setUploadError(messageOf(cause));
     } finally {
@@ -721,6 +845,7 @@ export function BackgroundEditor() {
         <CheckField
           {...leafProps(leaves.enabled)}
           checked={settings.enabled}
+          note={notes.enabled}
           onChange={(checked) => set("enabled", checked)}
         />
         <p role="status" className="pl-7 text-xs text-muted-foreground">
@@ -801,7 +926,7 @@ export function BackgroundEditor() {
       </section>
 
       <section aria-label="Controls" className="flex flex-col divide-y divide-border">
-        <Field {...leafProps(leaves.scope)}>
+        <Field {...leafProps(leaves.scope)} note={notes.scope}>
           <Segmented
             label={leaves.scope.label}
             value={settings.scope}
@@ -812,21 +937,24 @@ export function BackgroundEditor() {
         <CheckField
           {...leafProps(leaves.halfOnNewThread)}
           checked={settings.halfOnNewThread}
+          note={notes.halfOnNewThread}
           onChange={(checked) => set("halfOnNewThread", checked)}
         />
         <SliderField
           {...leafProps(leaves.opacity)}
           {...leafRange(leaves.opacity)}
           value={settings.opacity}
+          note={notes.opacity}
           onChange={(value) => set("opacity", value, SLIDER_DEBOUNCE_MS)}
         />
         <SliderField
           {...leafProps(leaves.glass)}
           {...leafRange(leaves.glass)}
           value={settings.glass}
+          note={notes.glass}
           onChange={(value) => set("glass", value, SLIDER_DEBOUNCE_MS)}
         />
-        <Field {...leafProps(leaves.fit)}>
+        <Field {...leafProps(leaves.fit)} note={notes.fit}>
           <Segmented
             label={leaves.fit.label}
             value={settings.fit}
@@ -837,6 +965,7 @@ export function BackgroundEditor() {
         <CheckField
           {...leafProps(leaves.pauseOnBlur)}
           checked={settings.pauseOnBlur}
+          note={notes.pauseOnBlur}
           onChange={(checked) => set("pauseOnBlur", checked)}
         />
       </section>

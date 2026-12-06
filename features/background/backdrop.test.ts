@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BACKDROP_CSS, createBackdrop, type Backdrop } from "./backdrop";
-import { DEFAULT_SETTINGS, type Settings, type Snapshot } from "./model";
+import { DEFAULT_SETTINGS, type BackgroundState, type Settings } from "./model";
 import { effectiveStyle } from "../contract/surface";
 
 const ROOT = "root-compose-main-panel";
@@ -25,7 +25,7 @@ function entry(kind: "video" | "image", id = A) {
 
 function snapshot(
   options: { settings?: Partial<Settings>; kind?: "video" | "image"; id?: string; active?: boolean } = {},
-): Snapshot {
+): BackgroundState {
   const media = entry(options.kind ?? "video", options.id ?? A);
   return {
     settings: { ...DEFAULT_SETTINGS, ...options.settings },
@@ -324,7 +324,7 @@ describe("layers", () => {
     const panel = addPanel(ROOT);
     const controller = start();
     controller.apply(snapshot());
-    const bad = { settings: { ...DEFAULT_SETTINGS, opacity: 9 }, activeId: A, library: [] } as Snapshot;
+    const bad = { settings: { ...DEFAULT_SETTINGS, opacity: 9 }, activeId: A, library: [] } as BackgroundState;
     controller.apply(bad);
     controller.apply(bad);
     expect(layerOf(panel)).not.toBeNull();

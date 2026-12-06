@@ -3,11 +3,13 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import plugin from "../../server";
 import { serverFeatures } from "../server";
 import { runMigrations } from "../migrations";
+import { ensureAppearanceHead } from "../appearance/server";
 import { registerBackgroundServer as registerFeature, nameFromUrl } from "./server";
 
-/** Registers the feature directly, after the shared migrations the root entry would run. */
+/** Registers the feature directly, after the migrations and the appearance head the root entry starts. */
 const registerBackgroundServer: typeof registerFeature = (bb, deps) => {
   runMigrations(bb);
+  ensureAppearanceHead(bb);
   return registerFeature(bb, deps);
 };
 import { serveMedia } from "./media";
@@ -104,19 +106,30 @@ describe("rpc get", () => {
       settings: DEFAULT_SETTINGS,
       activeId: null,
       library: [],
+      revision: 1,
+      seq: 1,
+      epoch: expect.any(String),
     });
     expect(backgroundChanged(host)).toBe(0);
   });
 
-  it("falls back to defaults for a corrupt settings row and drops unknown keys", async () => {
-    const host = await load();
-    const db = host.bb.storage.database();
-    db.prepare("INSERT INTO background_state (id, settings, active_id) VALUES (1, ?, NULL)").run("{not json");
-    expect((await rpc(host, "get")).settings).toEqual(DEFAULT_SETTINGS);
-    db.prepare("UPDATE background_state SET settings = ? WHERE id = 1").run(
-      JSON.stringify({ opacity: 0.4, retired: true }),
-    );
-    expect((await rpc(host, "get")).settings).toEqual({ ...DEFAULT_SETTINGS, opacity: 0.4 });
+  it("starts from defaults over a corrupt settings row and drops unknown keys", async () => {
+    // background_state is read only at start: as the seed, or as what an older
+    // build wrote since. Write it before the first start, as an older build would.
+    for (const [stored, expected] of [
+      ["{not json", DEFAULT_SETTINGS],
+      [JSON.stringify({ opacity: 0.4, retired: true }), { ...DEFAULT_SETTINGS, opacity: 0.4 }],
+    ] as const) {
+      const host = createFakePluginHost({ pluginId: "genui-next" });
+      hosts.push(host);
+      runMigrations(host.bb);
+      host.bb.storage
+        .database()
+        .prepare("INSERT INTO background_state (id, settings, active_id) VALUES (1, ?, NULL)")
+        .run(stored);
+      await plugin(host.bb);
+      expect((await rpc(host, "get")).settings, stored).toEqual(expected);
+    }
   });
 });
 

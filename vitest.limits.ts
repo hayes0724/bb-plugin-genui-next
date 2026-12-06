@@ -33,9 +33,11 @@ export const INTEGRATION_FILES: readonly string[] = [
   "features/migrations.test.ts",
   "features/settings.test.tsx",
   "features/test-limits.test.ts",
+  "features/appearance/server.test.ts",
   "features/background/app.test.tsx",
   "features/background/docs.test.ts",
   "features/background/editor.test.tsx",
+  "features/background/editor-revision.test.tsx",
   "features/background/server.test.ts",
 ];
 
