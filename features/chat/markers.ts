@@ -8,11 +8,19 @@
 // BB's markup is matched here and nowhere else, so a BB upgrade that
 // renames a hook is a change to one CHAT_MARKERS row.
 //
-// Hot-path rules: one MutationObserver, and only while a part that needs
-// markers shows. Its callback only queues the added elements, and the parent
-// of a child change when that parent is a kind marked by its children (a
-// banner stack gaining its first banner or losing its last); one animation frame checks everything queued since the
-// last one, so streaming text costs one pass per frame at most. No :has().
+// Work rows (commands, reads, tools, a delegated agent's steps) carry
+// structural marks while any part shows: their kind, whether they are nested
+// under a delegated agent, and whether BB shows them running. Parts that style
+// work read these marks; nothing here draws anything.
+//
+// Hot-path rules: one MutationObserver, and only while a part shows. Its
+// callback only queues: the added elements; the parent of a child change when
+// that parent is a kind marked by its children (a banner stack gaining its
+// first banner or losing its last); and the work row around a child or class
+// change inside it (a command starting or finishing). A message row is never
+// queued for its own text. One animation frame checks everything queued since
+// the last one, so a burst or streaming text costs one pass per frame at most.
+// No :has().
 import { activeParts, chatSettings, type ChatPart, type ChatSettings } from "./model";
 import { CHAT_CSS } from "./styles";
 
@@ -25,6 +33,72 @@ export const CHAT_APPROVAL_ATTRIBUTE = "data-gnx-chat-approval";
 export const CHAT_USER_ATTRIBUTE = "data-gnx-chat-user";
 export const CHAT_ACTIONS_ATTRIBUTE = "data-gnx-chat-actions";
 export const CHAT_SELECTION_ATTRIBUTE = "data-gnx-chat-selection";
+/** On a work row: its kind (`summary`, `command`, `file-read`, `delegation`, …). */
+export const CHAT_WORK_ATTRIBUTE = "data-gnx-chat-work";
+/** On a work row under a delegated agent: how many agents deep it is. */
+export const CHAT_NESTED_ATTRIBUTE = "data-gnx-chat-nested";
+/** On a work row while its own header shows BB's running shimmer. */
+export const CHAT_RUNNING_ATTRIBUTE = "data-gnx-chat-running";
+
+/** A timeline row; its id names the row's kind. */
+const TIMELINE_ROW = "[data-timeline-row-id]";
+const ROW_ID = "data-timeline-row-id";
+/** A row's own header (the body holding nested rows is its sibling), and BB's running shimmer in it. */
+const ROW_HEADER = ".group\\/timeline-row";
+const RUNNING = ".animate-shine";
+/** BB 0.51's work kinds that render as rows. Approvals, questions, forms and workflows are cards. */
+const WORK_KINDS = new Set([
+  "command",
+  "tool",
+  "file-read",
+  "file-change",
+  "search",
+  "web-search",
+  "web-fetch",
+  "image-view",
+  "image-generation",
+  "plan-steps",
+  "extension",
+  "delegation",
+]);
+/** The restyle's own animations; only these are put on one phase. */
+const SYNCED_ANIMATION_PREFIX = "gnx-chat-";
+
+/**
+ * The work kind a timeline row id names, or null for anything else. BB 0.51's
+ * ids: `<thread>:<kind>:<item>`; a summary of a run of rows is
+ * `<thread>:<turn>:work-summary:<first row id>`; a delegated agent's rows are
+ * `<thread>:delegation:<item>:child:<row id>`, the child read as a row id.
+ */
+export function workKind(rowId: string): string | null {
+  // A summary's own kind comes first; the row id after it may be a delegated child's.
+  if (rowId.split(":")[2] === "work-summary") return "summary";
+  const child = rowId.lastIndexOf(":child:");
+  const own = child === -1 ? rowId : rowId.slice(child + ":child:".length);
+  const segments = own.split(":");
+  if (segments[2] === "work-summary") return "summary";
+  const kind = segments[1] ?? "";
+  return WORK_KINDS.has(kind) ? kind : null;
+}
+
+/** How many delegated agents deep a row id is. */
+const nestingDepth = (rowId: string) => rowId.split(":child:").length - 1;
+
+/**
+ * Puts the restyle's own running animations (named `gnx-chat-…`) on one phase,
+ * so loaders that start at different times move together. BB's animations are
+ * left alone. Nothing to do when motion is reduced: the restyle runs none.
+ */
+export function syncLoaders(elements: Iterable<Element>): void {
+  if (globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+  for (const element of elements) {
+    if (typeof element.getAnimations !== "function") continue;
+    for (const animation of element.getAnimations({ subtree: true })) {
+      const name = (animation as Animation & { animationName?: string }).animationName;
+      if (name?.startsWith(SYNCED_ANIMATION_PREFIX) && animation.startTime !== 0) animation.startTime = 0;
+    }
+  }
+}
 
 /** The banner stack: BB's grid above the prompt box. */
 const BANNER_STACK = "[data-app-composer] > div.grid";
@@ -138,6 +212,40 @@ function unmark(marker: ChatMarker): void {
   for (const element of document.querySelectorAll(`[${marker.attribute}]`)) element.removeAttribute(marker.attribute);
 }
 
+const WORK_MARKS = [CHAT_WORK_ATTRIBUTE, CHAT_NESTED_ATTRIBUTE, CHAT_RUNNING_ATTRIBUTE];
+
+/** Sets a row's work marks from its id and header. Returns true when it has just started running. */
+function markWorkRow(row: Element): boolean {
+  const id = row.getAttribute(ROW_ID) ?? "";
+  const kind = workKind(id);
+  if (kind === null) {
+    for (const attribute of WORK_MARKS) row.removeAttribute(attribute);
+    return false;
+  }
+  if (row.getAttribute(CHAT_WORK_ATTRIBUTE) !== kind) row.setAttribute(CHAT_WORK_ATTRIBUTE, kind);
+  const depth = nestingDepth(id);
+  if (depth > 0) row.setAttribute(CHAT_NESTED_ATTRIBUTE, String(depth));
+  else row.removeAttribute(CHAT_NESTED_ATTRIBUTE);
+  const running = row.querySelector(ROW_HEADER)?.querySelector(RUNNING) != null;
+  const was = row.hasAttribute(CHAT_RUNNING_ATTRIBUTE);
+  if (running && !was) row.setAttribute(CHAT_RUNNING_ATTRIBUTE, "");
+  if (!running && was) row.removeAttribute(CHAT_RUNNING_ATTRIBUTE);
+  return running && !was;
+}
+
+/** Marks the work rows in `scope` (itself included); returns the rows that have just started running. */
+function markWorkWithin(scope: Element, started: Element[]): void {
+  if (scope.matches(TIMELINE_ROW) && markWorkRow(scope)) started.push(scope);
+  for (const row of scope.querySelectorAll(TIMELINE_ROW)) if (markWorkRow(row)) started.push(row);
+}
+
+/** The work row a mutation inside it belongs to, if any. */
+function workRowAround(node: Node): Element | null {
+  const element = isElement(node) ? node : node.parentElement;
+  const row = element?.closest(TIMELINE_ROW) ?? null;
+  return row !== null && workKind(row.getAttribute(ROW_ID) ?? "") !== null ? row : null;
+}
+
 export function createChatMarkers(): ChatMarkers {
   let disposed = false;
   let warnedInvalid = false;
@@ -153,21 +261,33 @@ export function createChatMarkers(): ChatMarkers {
     const scopes = [...queued].filter((element) => element.isConnected);
     queued.clear();
     for (const marker of live) for (const scope of scopes) markWithin(marker, scope);
+    const started: Element[] = [];
+    for (const scope of scopes) markWorkWithin(scope, started);
+    if (started.length > 0) syncLoaders(started);
   }
 
   function startObserver(): void {
     if (observer !== null) return;
     observer = new MutationObserver((records) => {
       for (const record of records) {
-        for (const node of record.addedNodes) if (isElement(node)) queued.add(node);
         const target = record.target as Element;
+        // A work row's own id changed, or something inside a work row changed (a command starting or finishing).
+        const row = record.type === "attributes" && record.attributeName === ROW_ID ? target : workRowAround(target);
+        if (row !== null) queued.add(row);
+        if (record.type !== "childList") continue;
+        for (const node of record.addedNodes) if (isElement(node)) queued.add(node);
         if (live.some((marker) => marker.withChild !== undefined && target.matches(marker.selector))) {
           queued.add(target);
         }
       }
       if (queued.size > 0 && frame === null) frame = requestAnimationFrame(flush);
     });
-    observer.observe(document.body ?? document.documentElement, { childList: true, subtree: true });
+    observer.observe(document.body ?? document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["class", ROW_ID],
+    });
   }
 
   function stopObserver(): void {
@@ -181,6 +301,7 @@ export function createChatMarkers(): ChatMarkers {
   function clear(): void {
     stopObserver();
     for (const marker of CHAT_MARKERS) unmark(marker);
+    for (const attribute of WORK_MARKS) for (const element of document.querySelectorAll(`[${attribute}]`)) element.removeAttribute(attribute);
     live = [];
     document.documentElement.removeAttribute(CHAT_ROOT_ATTRIBUTE);
     style?.remove();
@@ -211,11 +332,13 @@ export function createChatMarkers(): ChatMarkers {
       document.head.append(style);
     }
     const next = CHAT_MARKERS.filter((marker) => parts.includes(marker.part));
+    const scope = document.body ?? document.documentElement;
     for (const marker of live) if (!next.includes(marker)) unmark(marker);
-    for (const marker of next) if (!live.includes(marker)) markWithin(marker, document.body ?? document.documentElement);
+    for (const marker of next) if (!live.includes(marker)) markWithin(marker, scope);
     live = next;
-    if (live.length > 0) startObserver();
-    else stopObserver();
+    // Work marks are structural: they stay while any part shows.
+    if (observer === null) markWorkWithin(scope, []);
+    startObserver();
   }
 
   function dispose(): void {
