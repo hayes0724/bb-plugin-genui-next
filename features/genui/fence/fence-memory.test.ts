@@ -1,0 +1,568 @@
+// @vitest-environment node
+//
+// The fence memory: per-fence records in localStorage, bounded, with one
+// shared flush, a census of our keys at every flush, an idle sweep of expired
+// state, and refusal that never reaches rendering. The stub storage keeps a
+// snapshot after every mutation, so "a kill at any point" is checked by
+// looking at every snapshot.
+import { beforeEach, describe, expect, it } from "vitest";
+import { FENCE_MEMORY, createFenceMemory, fenceCode, type FenceMemoryDeps } from "./fence-memory";
+
+const P = FENCE_MEMORY.prefix;
+const DAY = 24 * 60 * 60 * 1000;
+
+class StubStorage implements Storage {
+  map = new Map<string, string>();
+  /** The map after every mutation. */
+  history: Array<Map<string, string>> = [];
+  sets = 0;
+  blocked = false;
+  /** When set, a setItem that would take our units past it throws a quota error. */
+  quotaUnits: number | null = null;
+  /** When set, every setItem throws a quota error. */
+  full = false;
+  private guard() {
+    if (this.blocked) throw new DOMException("blocked", "SecurityError");
+  }
+  get length() {
+    this.guard();
+    return this.map.size;
+  }
+  key(i: number) {
+    this.guard();
+    return [...this.map.keys()][i] ?? null;
+  }
+  getItem(key: string) {
+    this.guard();
+    return this.map.get(key) ?? null;
+  }
+  setItem(key: string, value: string) {
+    this.guard();
+    this.sets++;
+    if (this.full) throw new DOMException("full", "QuotaExceededError");
+    if (this.quotaUnits !== null) {
+      const next = new Map(this.map).set(key, value);
+      if (units(next) > this.quotaUnits) throw new DOMException("full", "QuotaExceededError");
+    }
+    this.map.set(key, value);
+    this.history.push(new Map(this.map));
+  }
+  removeItem(key: string) {
+    this.guard();
+    this.map.delete(key);
+    this.history.push(new Map(this.map));
+  }
+  clear() {
+    this.map.clear();
+  }
+}
+
+/** Our keys' key + value length, in UTF-16 code units. */
+function units(map: Map<string, string>) {
+  let total = 0;
+  for (const [k, v] of map) if (k.startsWith(P)) total += k.length + v.length;
+  return total;
+}
+const count = (map: Map<string, string>) => [...map.keys()].filter((k) => k.startsWith(P)).length;
+function withinBudget(map: Map<string, string>) {
+  return count(map) <= FENCE_MEMORY.maxRecords && units(map) <= FENCE_MEMORY.maxUnits;
+}
+
+interface Harness {
+  storage: StubStorage;
+  clock: { t: number };
+  deps: FenceMemoryDeps;
+  timers: Array<{ fn: () => void; ms: number; live: boolean }>;
+  idles: Array<(deadline: { timeRemaining(): number }) => void>;
+  hide: Array<() => void>;
+  warnings: string[];
+  runTimers(): void;
+  runIdle(sliceMs?: number): void;
+}
+
+function harness(storage = new StubStorage(), clock = { t: 1_000 * DAY }): Harness {
+  const timers: Harness["timers"] = [];
+  const idles: Harness["idles"] = [];
+  const hide: Array<() => void> = [];
+  const warnings: string[] = [];
+  const deps: FenceMemoryDeps = {
+    storage: () => storage,
+    now: () => clock.t,
+    setTimer: (fn, ms) => {
+      const timer = { fn, ms, live: true };
+      timers.push(timer);
+      return timer;
+    },
+    clearTimer: (timer) => {
+      (timer as { live: boolean }).live = false;
+    },
+    idle: (fn) => idles.push(fn),
+    onHide: (fn) => {
+      hide.push(fn);
+      return () => hide.splice(hide.indexOf(fn), 1);
+    },
+    warn: (message) => warnings.push(message),
+  };
+  return {
+    storage,
+    clock,
+    deps,
+    timers,
+    idles,
+    hide,
+    warnings,
+    runTimers() {
+      for (const timer of timers.splice(0)) if (timer.live) timer.fn();
+    },
+    runIdle(sliceMs = 1_000) {
+      while (idles.length > 0) idles.shift()!({ timeRemaining: () => sliceMs });
+    },
+  };
+}
+
+const CODE = fenceCode('root = CoreTextV1("a")');
+const OTHER = fenceCode('root = CoreTextV1("b")');
+const key = (i: number) => `m${i}#openui-lang#0`;
+
+let h: Harness;
+beforeEach(() => {
+  h = harness();
+});
+
+describe("records", () => {
+  it("keeps a settled height per width and reads it back in a new session", () => {
+    const memory = createFenceMemory(h.deps);
+    expect(memory.read(key(1))).toBeNull();
+    memory.settle(key(1), CODE, 640, 74);
+    memory.flush();
+    expect([...h.storage.map.keys()]).toEqual([`${P}${key(1)}`]);
+    const next = createFenceMemory(harness(h.storage, h.clock).deps);
+    expect(next.heightFor(key(1), CODE, 640)).toBe(74);
+    expect(next.heightFor(key(1), CODE, 641)).toBeNull();
+    expect(next.heightFor(key(1), OTHER, 640)).toBeNull();
+  });
+
+  it("keeps at most 4 widths, newest kept, and rounds and clamps widths and heights", () => {
+    const memory = createFenceMemory(h.deps);
+    for (const width of [300, 400, 500, 600, 700]) memory.settle(key(1), CODE, width, 10);
+    expect(memory.heightFor(key(1), CODE, 300)).toBeNull();
+    expect(memory.heightFor(key(1), CODE, 700)).toBe(10);
+    memory.settle(key(1), CODE, 400, 20); // refreshing an old width makes it newest
+    memory.settle(key(1), CODE, 800, 30);
+    expect(memory.heightFor(key(1), CODE, 400)).toBe(20);
+    expect(memory.heightFor(key(1), CODE, 500)).toBeNull();
+    memory.settle(key(2), CODE, 640.4, 73.6);
+    expect(memory.heightFor(key(2), CODE, 640)).toBe(74);
+    memory.settle(key(3), CODE, 50_000, 99_999);
+    expect(memory.heightFor(key(3), CODE, 10_000)).toBe(20_000);
+    memory.settle(key(4), CODE, 640, 0);
+    expect(memory.heightFor(key(4), CODE, 640)).toBe(1);
+  });
+
+  it("replaces a record whose code differs, dropping its heights and state", () => {
+    const memory = createFenceMemory(h.deps);
+    memory.settle(key(1), CODE, 640, 74);
+    expect(memory.setState(key(1), CODE, "root", "core/x@1", 5, true)).toBe("kept");
+    memory.settle(key(1), OTHER, 500, 40);
+    expect(memory.heightFor(key(1), OTHER, 640)).toBeNull();
+    expect(memory.heightFor(key(1), OTHER, 500)).toBe(40);
+    expect(memory.getState(key(1), "root", "core/x@1")).toBeUndefined();
+  });
+
+  it("hashes normalized text with its length and a 53-bit hash", () => {
+    expect(fenceCode("abc")).toMatch(/^3:[0-9a-z]+$/);
+    expect(fenceCode("abc")).toBe(fenceCode("abc"));
+    expect(fenceCode("abc")).not.toBe(fenceCode("abd"));
+  });
+});
+
+describe("state", () => {
+  it("applies state only under the same contract, and keeps it for the original", () => {
+    const memory = createFenceMemory(h.deps);
+    memory.setState(key(1), CODE, "root", "core/slider@1", 3, true);
+    expect(memory.getState(key(1), "root", "core/slider@1")).toBe(3);
+    expect(memory.getState(key(1), "root", "core/slider@2")).toBeUndefined();
+    expect(memory.getState(key(1), "root", "core/slider@1")).toBe(3);
+  });
+
+  it("refuses a value that is not JSON by round trip", () => {
+    const memory = createFenceMemory(h.deps);
+    for (const value of [() => 1, undefined, 1n, { a: undefined }, Number.NaN, [1, () => 2]]) {
+      expect(memory.setState(key(1), CODE, "root", "c@1", value, true)).toBe("refused");
+    }
+    expect(memory.setState(key(1), CODE, "root", "c@1", { a: [1, "x", null, true] }, true)).toBe("kept");
+  });
+
+  it("refuses the write that takes a record's state over 4 KiB: stored state kept, value in memory, warned once", () => {
+    const memory = createFenceMemory(h.deps);
+    memory.setState(key(1), CODE, "a", "c@1", "x".repeat(1_000), true);
+    memory.flush();
+    const stored = h.storage.map.get(`${P}${key(1)}`);
+    const big = "y".repeat(1_100);
+    expect(memory.setState(key(1), CODE, "b", "c@1", big, true)).toBe("memory");
+    expect(memory.setState(key(1), CODE, "b", "c@1", big + "z", true)).toBe("memory");
+    expect(memory.getState(key(1), "b", "c@1")).toBe(big + "z");
+    expect(memory.getState(key(1), "a", "c@1")).toBe("x".repeat(1_000));
+    memory.flush();
+    expect(h.storage.map.get(`${P}${key(1)}`)).toBe(stored);
+    expect(h.warnings).toHaveLength(1);
+  });
+
+  it("never writes a persist: false value to storage", () => {
+    const memory = createFenceMemory(h.deps);
+    memory.settle(key(1), CODE, 640, 74);
+    expect(memory.setState(key(1), CODE, "note", "c@1", "typed text", false)).toBe("memory");
+    memory.flush();
+    expect(h.storage.map.get(`${P}${key(1)}`)).not.toContain("typed text");
+    expect(memory.getState(key(1), "note", "c@1")).toBe("typed text");
+  });
+
+  it("expires state 30 days after its last use on read, keeping the heights", () => {
+    const memory = createFenceMemory(h.deps);
+    memory.settle(key(1), CODE, 640, 74);
+    memory.setState(key(1), CODE, "root", "c@1", 7, true);
+    memory.flush();
+    h.clock.t += 31 * DAY;
+    const next = createFenceMemory(harness(h.storage, h.clock).deps);
+    expect(next.getState(key(1), "root", "c@1")).toBeUndefined();
+    expect(next.heightFor(key(1), CODE, 640)).toBe(74);
+  });
+});
+
+describe("the flush", () => {
+  it("schedules one shared timer for many writes, and writes each key once", () => {
+    const memory = createFenceMemory(h.deps);
+    for (let i = 0; i < 10; i++) memory.settle(key(i), CODE, 640, 74);
+    expect(h.timers.filter((t) => t.live)).toHaveLength(1);
+    expect(h.timers[0]!.ms).toBe(FENCE_MEMORY.flushMs);
+    h.runTimers();
+    expect(h.storage.sets).toBe(10);
+    expect(count(h.storage.map)).toBe(10);
+  });
+
+  it("shows a pending write to a remount, flushes on hide, and writes the newest value", () => {
+    const memory = createFenceMemory(h.deps);
+    const detach = memory.attach();
+    memory.settle(key(1), CODE, 640, 70);
+    memory.settle(key(1), CODE, 640, 74);
+    expect(memory.heightFor(key(1), CODE, 640)).toBe(74);
+    expect(h.storage.sets).toBe(0);
+    for (const fn of h.hide) fn();
+    expect(JSON.parse(h.storage.map.get(`${P}${key(1)}`)!).heights).toEqual([[640, 74]]);
+    h.runTimers(); // the cancelled or now-empty timer writes nothing more
+    expect(h.storage.sets).toBe(1);
+    detach();
+    expect(h.hide).toHaveLength(0);
+  });
+
+  it("saves last use on hide, with nothing else pending, and only for records used since they were stored", () => {
+    const first = createFenceMemory(h.deps);
+    first.settle(key(1), CODE, 640, 74);
+    first.settle(key(2), CODE, 640, 74);
+    first.flush();
+    const stored = JSON.parse(h.storage.map.get(`${P}${key(1)}`)!).at;
+    h.clock.t += 10 * 60 * 1000; // within the lazy hour: a read alone writes nothing
+    const next = harness(h.storage, h.clock);
+    const session = createFenceMemory(next.deps);
+    session.attach();
+    session.read(key(1)); // key(2) is not used this session
+    const sets = h.storage.sets;
+    const hide = [...next.hide];
+    for (const fn of hide) fn();
+    expect(h.storage.sets).toBe(sets + 1);
+    expect(JSON.parse(h.storage.map.get(`${P}${key(1)}`)!).at).toBe(h.clock.t);
+    expect(JSON.parse(h.storage.map.get(`${P}${key(1)}`)!).at).not.toBe(stored);
+    for (const fn of hide) fn();
+    expect(h.storage.sets).toBe(sets + 1);
+  });
+
+  it("listens for hide only while a fence is attached", () => {
+    const memory = createFenceMemory(h.deps);
+    expect(h.hide).toHaveLength(0);
+    const a = memory.attach();
+    const b = memory.attach();
+    expect(h.hide).toHaveLength(1);
+    a();
+    expect(h.hide).toHaveLength(1);
+    b();
+    expect(h.hide).toHaveLength(0);
+  });
+
+  it("updates last use lazily: 100 reads write nothing, an hour-old use is written once", () => {
+    const memory = createFenceMemory(h.deps);
+    memory.settle(key(1), CODE, 640, 74);
+    memory.flush();
+    const sets = h.storage.sets;
+    const next = createFenceMemory(harness(h.storage, h.clock).deps);
+    for (let i = 0; i < 100; i++) next.read(key(1));
+    next.flush();
+    expect(h.storage.sets).toBe(sets);
+    h.clock.t += 61 * 60 * 1000;
+    const later = createFenceMemory(harness(h.storage, h.clock).deps);
+    later.read(key(1));
+    later.read(key(1));
+    later.flush();
+    expect(h.storage.sets).toBe(sets + 1);
+  });
+
+  it("evicts least recent first to 90 % of 300 records", () => {
+    const memory = createFenceMemory(h.deps);
+    for (let i = 0; i < FENCE_MEMORY.maxRecords; i++) {
+      h.clock.t += 1;
+      memory.settle(key(i), CODE, 640, 74);
+    }
+    memory.flush();
+    expect(count(h.storage.map)).toBe(300);
+    h.clock.t += 1;
+    memory.settle(key(300), CODE, 640, 74);
+    memory.flush();
+    expect(count(h.storage.map)).toBeLessThanOrEqual(270);
+    expect(h.storage.map.has(`${P}${key(0)}`)).toBe(false);
+    expect(h.storage.map.has(`${P}${key(300)}`)).toBe(true);
+    expect(h.storage.map.has(`${P}${key(299)}`)).toBe(true);
+    expect(memory.read(key(0))).toBeNull();
+  });
+
+  it("evicts to 90 % of the byte budget, counted as key plus value in UTF-16 units", () => {
+    const memory = createFenceMemory(h.deps);
+    let i = 0;
+    while (units(h.storage.map) < FENCE_MEMORY.maxUnits - 2_000) {
+      h.clock.t += 1;
+      memory.setState(key(i++), CODE, "a", "c@1", "x".repeat(1_900), true);
+      memory.flush();
+    }
+    h.clock.t += 1;
+    memory.setState(key(i), CODE, "a", "c@1", "x".repeat(1_900), true);
+    memory.setState(key(i + 1), CODE, "a", "c@1", "x".repeat(1_900), true);
+    memory.flush();
+    expect(units(h.storage.map)).toBeLessThanOrEqual(FENCE_MEMORY.maxUnits * 0.9);
+    expect(h.storage.history.every(withinBudget)).toBe(true);
+  });
+
+  it("drops expired state from a record eviction parses and keeps", () => {
+    const memory = createFenceMemory(h.deps);
+    for (let i = 1; i < FENCE_MEMORY.maxRecords; i++) {
+      h.clock.t += 1;
+      memory.settle(key(i), CODE, 640, 74);
+    }
+    h.clock.t += 1;
+    memory.setState(key(5), CODE, "s", "c@1", 1, true); // the most recent use
+    memory.flush();
+    h.clock.t += 31 * DAY;
+    const next = createFenceMemory(harness(h.storage, h.clock).deps);
+    next.settle(key(1_000), CODE, 640, 74);
+    next.settle(key(1_001), CODE, 640, 74);
+    next.flush(); // 301 records: eviction parses every record
+    const kept = JSON.parse(h.storage.map.get(`${P}${key(5)}`)!);
+    expect(kept.state).toEqual({});
+    expect(kept.heights).toEqual([[640, 74]]);
+    expect(h.storage.map.has(`${P}${key(1)}`)).toBe(false);
+  });
+
+  it("skips a dirty key that eviction removed: no resurrection, no undefined", () => {
+    const memory = createFenceMemory(h.deps);
+    h.clock.t -= 10 * DAY;
+    memory.settle(key(9999), CODE, 640, 74); // dirty, and the least recent
+    h.clock.t += 10 * DAY;
+    for (let i = 0; i < FENCE_MEMORY.maxRecords; i++) memory.settle(key(i), CODE, 640, 74);
+    memory.flush();
+    expect(h.storage.map.has(`${P}${key(9999)}`)).toBe(false);
+    for (const value of h.storage.map.values()) expect(value).not.toBe("undefined");
+    expect(count(h.storage.map)).toBeLessThanOrEqual(FENCE_MEMORY.maxRecords);
+  });
+
+  it("stays within the budget with two windows interleaving flushes from their own census", () => {
+    const storage = new StubStorage();
+    const clock = { t: 1_000 * DAY };
+    const a = createFenceMemory(harness(storage, clock).deps);
+    const b = createFenceMemory(harness(storage, clock).deps);
+    // Both start from about half the budget.
+    for (let i = 0; i < 25; i++) a.setState(`seed${i}#openui-lang#0`, CODE, "s", "c@1", "x".repeat(1_900), true);
+    a.flush();
+    b.read("seed0#openui-lang#0");
+    for (let round = 0; round < 25; round++) {
+      clock.t += 1;
+      a.setState(`a${round}#openui-lang#0`, CODE, "s", "c@1", "x".repeat(1_900), true);
+      b.setState(`b${round}#openui-lang#0`, CODE, "s", "c@1", "x".repeat(1_900), true);
+      if (round % 2 === 0) {
+        a.flush();
+        b.flush();
+      } else {
+        b.flush();
+        a.flush();
+      }
+    }
+    expect(storage.history.every(withinBudget)).toBe(true);
+    expect(count(storage.map)).toBeGreaterThan(0);
+  });
+
+  it("survives a kill after every write: each snapshot is within budget and every record parses as old or new", () => {
+    const memory = createFenceMemory(h.deps);
+    for (let i = 0; i < 40; i++) memory.setState(key(i), CODE, "s", "c@1", "x".repeat(1_500), true);
+    memory.flush();
+    const before = new Map(h.storage.map);
+    h.storage.history = [];
+    // Growing writes come first and shrinking ones last, so only counting
+    // growth (not the net change) keeps every prefix of the flush in budget.
+    for (let i = 40; i < 60; i++) memory.setState(key(i), CODE, "s", "c@1", "w".repeat(1_900), true);
+    for (let i = 0; i < 40; i += 2) memory.setState(key(i), CODE, "s", "c@1", "y".repeat(1_900), true);
+    for (let i = 1; i < 40; i += 2) memory.setState(key(i), CODE, "s", "c@1", "z", true);
+    memory.flush();
+    const after = new Map(h.storage.map);
+    for (const snapshot of h.storage.history) {
+      expect(withinBudget(snapshot)).toBe(true);
+      for (const [k, v] of snapshot) {
+        expect(() => JSON.parse(v)).not.toThrow();
+        expect([before.get(k), after.get(k)]).toContain(v);
+      }
+    }
+  });
+
+  it("handles a storage-full error partway through a flush: keeps what was written, evicts to half, retries once, then runs on memory", () => {
+    const memory = createFenceMemory(h.deps);
+    for (let i = 0; i < 20; i++) {
+      h.clock.t += 1;
+      memory.setState(key(i), CODE, "s", "c@1", "x".repeat(1_900), true);
+    }
+    memory.flush();
+    h.storage.quotaUnits = 60_000; // the origin is fuller than our budget allows for
+    for (let i = 20; i < 50; i++) {
+      h.clock.t += 1;
+      memory.setState(key(i), CODE, "s", "c@1", "x".repeat(1_900), true);
+    }
+    memory.flush();
+    expect(memory.mode).toBe("storage");
+    expect(h.storage.map.has(`${P}${key(49)}`)).toBe(true);
+    expect(h.storage.map.has(`${P}${key(0)}`)).toBe(false);
+    expect(units(h.storage.map)).toBeLessThanOrEqual(FENCE_MEMORY.maxUnits / 2);
+    expect(h.storage.history.every(withinBudget)).toBe(true);
+    h.storage.full = true;
+    memory.settle(key(99), CODE, 640, 74);
+    memory.flush();
+    expect(memory.mode).toBe("memory");
+    expect(memory.heightFor(key(99), CODE, 640)).toBe(74);
+  });
+});
+
+describe("refusal", () => {
+  it("runs on memory alone when storage is blocked, and never throws", () => {
+    h.storage.blocked = true;
+    const memory = createFenceMemory(h.deps);
+    expect(memory.read(key(1))).toBeNull();
+    memory.settle(key(1), CODE, 640, 74);
+    expect(() => memory.flush()).not.toThrow();
+    expect(memory.mode).toBe("memory");
+    expect(memory.heightFor(key(1), CODE, 640)).toBe(74);
+  });
+
+  it("runs on memory alone when there is no storage", () => {
+    const memory = createFenceMemory({ ...h.deps, storage: () => null });
+    memory.settle(key(1), CODE, 640, 74);
+    memory.flush();
+    expect(memory.mode).toBe("memory");
+    expect(memory.heightFor(key(1), CODE, 640)).toBe(74);
+  });
+
+  it("deletes corrupt, foreign-version and wrong-shape records when it reads them", () => {
+    h.storage.map.set(`${P}${key(1)}`, "{not json");
+    h.storage.map.set(`${P}${key(2)}`, JSON.stringify({ v: 2, at: 1, code: CODE, heights: [], state: {} }));
+    h.storage.map.set(`${P}${key(3)}`, JSON.stringify({ v: 1, at: 1, code: CODE, heights: [[1, "x"]], state: {} }));
+    h.storage.map.set("bb.other", "kept");
+    const memory = createFenceMemory(h.deps);
+    for (const i of [1, 2, 3]) expect(memory.read(key(i))).toBeNull();
+    expect([...h.storage.map.keys()]).toEqual(["bb.other"]);
+  });
+});
+
+describe("the session sweep", () => {
+  function seedOld() {
+    const memory = createFenceMemory(h.deps);
+    memory.settle(key(1), CODE, 640, 74);
+    memory.setState(key(1), CODE, "s", "c@1", 7, true);
+    memory.settle(key(2), CODE, 640, 80);
+    memory.setState(key(2), CODE, "s", "c@1", 8, true);
+    memory.flush();
+    h.clock.t += 31 * DAY;
+  }
+
+  it("drops state unread for 31 days at the next session's sweep, keeping its heights, once per session", () => {
+    seedOld();
+    const next = harness(h.storage, h.clock);
+    const memory = createFenceMemory(next.deps);
+    memory.read(key(50)); // the first fence mount schedules the sweep
+    expect(next.idles).toHaveLength(1);
+    next.runIdle();
+    const stored = JSON.parse(h.storage.map.get(`${P}${key(1)}`)!);
+    expect(stored.state).toEqual({});
+    expect(stored.heights).toEqual([[640, 74]]);
+    memory.read(key(51));
+    expect(next.idles).toHaveLength(0);
+  });
+
+  it("expires a cached key through the cache and the flush", () => {
+    seedOld();
+    const next = harness(h.storage, h.clock);
+    const memory = createFenceMemory(next.deps);
+    memory.heightFor(key(1), CODE, 640); // cached, no expiry write yet
+    const sets = h.storage.sets;
+    next.runIdle();
+    expect(memory.getState(key(1), "s", "c@1")).toBeUndefined();
+    expect(h.storage.sets).toBe(sets + 1); // key(2), not in the cache, rewritten in place
+    memory.flush();
+    expect(JSON.parse(h.storage.map.get(`${P}${key(1)}`)!).state).toEqual({});
+  });
+
+  it("works one record per slice and does not skip a key after removing a corrupt one", () => {
+    seedOld();
+    const keys = [...h.storage.map.keys()];
+    const corrupt = new Map([[`${P}corrupt#openui-lang#0`, "{"]]);
+    h.storage.map = new Map([...corrupt, ...h.storage.map]);
+    const next = harness(h.storage, h.clock);
+    const memory = createFenceMemory(next.deps);
+    memory.read(key(50));
+    next.runIdle(0); // a slice with no time still handles one record
+    expect([...h.storage.map.keys()]).toEqual(keys);
+    for (const k of keys) expect(JSON.parse(h.storage.map.get(k)!).state).toEqual({});
+  });
+
+  it("does not run in memory-only mode", () => {
+    seedOld();
+    h.storage.blocked = true;
+    const next = harness(h.storage, h.clock);
+    const memory = createFenceMemory(next.deps);
+    memory.read(key(50));
+    next.runIdle();
+    h.storage.blocked = false;
+    expect(JSON.parse(h.storage.map.get(`${P}${key(1)}`)!).state).not.toEqual({});
+  });
+});
+
+describe("clearAll", () => {
+  it("clears storage in memory-only mode too", () => {
+    h.storage.map.set("bb.other", "kept");
+    h.storage.map.set(`${P}${key(1)}`, "{}");
+    h.storage.blocked = true;
+    const memory = createFenceMemory(h.deps);
+    memory.read(key(2));
+    expect(memory.mode).toBe("memory");
+    h.storage.blocked = false;
+    memory.clearAll();
+    expect([...h.storage.map.keys()]).toEqual(["bb.other"]);
+    h.storage.blocked = true;
+    expect(() => memory.clearAll()).not.toThrow();
+  });
+
+  it("removes every key of ours and nothing else, and empties pending writes", () => {
+    h.storage.map.set("bb.other", "kept");
+    const memory = createFenceMemory(h.deps);
+    memory.settle(key(1), CODE, 640, 74);
+    memory.flush();
+    memory.settle(key(2), CODE, 640, 74); // pending
+    memory.clearAll();
+    memory.flush();
+    h.runTimers();
+    expect([...h.storage.map.keys()]).toEqual(["bb.other"]);
+    expect(memory.read(key(1))).toBeNull();
+    expect(memory.heightFor(key(2), CODE, 640)).toBeNull();
+  });
+});

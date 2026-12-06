@@ -331,3 +331,22 @@ never calls RPC, `fetch` or `import()`.
   `ul` and `li`, with `class`, `role`, `aria-*` and `data-*` attributes. A
   prop only ever becomes text. The tree is rendered through `useRenderNode`
   rather than react-lang's default content, which writes inline styles.
+- **Replay** (`fence/fence-memory.ts`, `fence/fence-state.tsx`): each fence
+  is keyed by message id, language and ordinal, and remembers in
+  `localStorage` (bounded, least recently used first) the normalized
+  program's hash, its settled height per width and its components' local
+  state.
+  - One frame element, `data-gnx-fence-frame`, wraps every state and is the
+    only element measured.
+  - A rendered, complete fence's height is kept once it has been still for
+    250 ms and two frames.
+  - On a later load at the same width with the same program, the frame holds
+    that height, empty and `aria-busy`, with a visually hidden "Components
+    are loading.", until the card or the source shows. A known fallback ends
+    it at once. After 3 s, the source shows with the visible note. The
+    placeholder's `height` is the only inline style a fence writes.
+  - A view keeps state with `useFenceState(initial, { persist })`, applied
+    only under the same contract (`id@major`) and kept while another major
+    or a stand-in shows. A value persists only when the view says the
+    contract allows it; otherwise it lasts for the session. Nothing is kept
+    while the fence streams.

@@ -1,0 +1,359 @@
+// @vitest-environment jsdom
+// The fence-replay probe against a stub page: the DOM is jsdom, each
+// navigation plays a scripted timeline, and requests, page errors and wheel
+// events are scripted. It checks the probe's own logic (what counts as held,
+// released, settled or remounted, and which requests count), not BB,
+// Chromium or the fence itself.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const BASE = "http://127.0.0.1:41000";
+const DAEMON = "http://127.0.0.1:41001";
+const PREFIX = "gnx.fence.v1:";
+
+type Failure = { check: string };
+type Result = { pass: boolean; failures: Failure[]; [key: string]: unknown };
+
+/** Compiles the probe like the runner does, with its waits shortened 50 times. */
+function loadProbe(): (browser: unknown, base: string, params: unknown) => Promise<string> {
+  let source = readFileSync(join(__dirname, "fence-replay.js"), "utf8");
+  const sleep = "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));";
+  if (!source.includes(sleep)) throw new Error("the probe's sleep helper changed; update this test");
+  source = source.replace(sleep, "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms / 50));");
+  const at = source.lastIndexOf("\nJSON.stringify(");
+  const body = `${source.slice(0, at)}\nreturn JSON.stringify(${source.slice(at + "\nJSON.stringify(".length)}`;
+  return new Function("browser", "BASE", "PARAMS", `return (async () => {${body}\n})();`) as never;
+}
+
+// ---- Frames as the fence draws them, sized for the stubbed layout. ----------
+interface Box {
+  w?: number;
+  h: number;
+}
+const sized = ({ w = 700, h }: Box) => `data-test-w="${w}" data-test-h="${h}"`;
+const reserved = (box: Box, busy = true) =>
+  `<div data-gnx-fence-frame="" ${busy ? 'aria-busy="true"' : ""} ${sized(box)}><div data-gnx-fence-reserved="" class="my-2"><span class="sr-only">Components are loading.</span></div></div>`;
+const rendered = (box: Box, ended = false) =>
+  `<div data-gnx-fence-frame="" ${sized(box)}><div data-gnx-fence="" data-gnx-fence-state="rendered"><p>card</p>${
+    ended ? '<ul data-gnx-fence-notes=""><li>The reply ended before this block closed.</li></ul>' : ""
+  }</div></div>`;
+const source = (box: Box, notes: string[], busy = false) =>
+  `<div data-gnx-fence-frame="" ${busy ? 'aria-busy="true"' : ""} ${sized(box)}><div data-gnx-fence="" data-gnx-fence-state="source"><ul data-gnx-fence-notes="">${notes
+    .map((note) => `<li>${note}</li>`)
+    .join("")}</ul><pre>code</pre></div></div>`;
+const thread = (...frames: string[]) => `<div class="thread-scrollbar">${frames.join("")}</div>`;
+const record = (key: string, heights: Array<[number, number]>) => localStorage.setItem(PREFIX + key, JSON.stringify({ v: 1, at: 1, code: "1:a", heights, state: {} }));
+
+// ---- The stub browser. ------------------------------------------------------
+interface Page {
+  show(html: string): void;
+  after(ms: number, fn: () => void): void;
+  request(url: string): void;
+  error(message: string): void;
+}
+interface Script {
+  /** What a navigation shows, over time. */
+  goto(page: Page): void;
+  /** A wheel event: deltaY < 0 scrolls up. */
+  wheel?(page: Page, deltaY: number): void;
+}
+
+function stubBrowser(script: Script) {
+  const listeners = { request: new Set<(arg: unknown) => void>(), pageerror: new Set<(arg: unknown) => void>() };
+  const beforeLoad = new Map<string, string>();
+  let next = 0;
+  const timers: ReturnType<typeof setTimeout>[] = [];
+  const control: Page = {
+    show: (html) => void (document.body.innerHTML = html),
+    after: (ms, fn) => void timers.push(setTimeout(fn, ms)),
+    request: (url) => listeners.request.forEach((listener) => listener({ url: () => url, resourceType: () => "fetch" })),
+    error: (message) => listeners.pageerror.forEach((listener) => listener(new Error(message))),
+  };
+  const page = {
+    on: (event: keyof typeof listeners, listener: (arg: unknown) => void) => listeners[event]?.add(listener),
+    off: (event: keyof typeof listeners, listener: (arg: unknown) => void) => listeners[event]?.delete(listener),
+    goto: async () => {
+      timers.splice(0).forEach(clearTimeout);
+      document.body.innerHTML = "";
+      for (const source of beforeLoad.values()) (0, eval)(source);
+      script.goto(control);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    },
+    evaluate: async (fn: string | ((...args: unknown[]) => unknown), ...args: unknown[]) => (typeof fn === "string" ? (0, eval)(fn) : fn(...args)),
+    evaluateOnNewDocument: async (source: string) => {
+      const identifier = String(++next);
+      beforeLoad.set(identifier, source);
+      return { identifier };
+    },
+    removeScriptToEvaluateOnNewDocument: async (identifier: string) => void beforeLoad.delete(identifier),
+    mouse: {
+      move: async () => {},
+      wheel: async ({ deltaY }: { deltaY: number }) => script.wheel?.(control, deltaY),
+    },
+  };
+  return { browser: { getPage: async () => page }, listeners, beforeLoad, stop: () => timers.splice(0).forEach(clearTimeout) };
+}
+
+const PARAMS = { path: "/projects/p/threads/t", timeoutMs: 400, quietMs: 10_000, holdMs: 400, reserveMs: 300 };
+let stops: Array<() => void> = [];
+async function run(step: string, script: Script) {
+  const stub = stubBrowser(script);
+  stops.push(stub.stop);
+  const result = JSON.parse(await loadProbe()(stub.browser, BASE, { ...PARAMS, step })) as Result;
+  return { result, stub };
+}
+const checks = (result: Result) => result.failures.map((f) => f.check);
+
+const storage = {} as Record<"getItem" | "setItem" | "removeItem", (...args: never[]) => unknown>;
+beforeEach(() => {
+  localStorage.clear();
+  for (const name of ["getItem", "setItem", "removeItem"] as const) storage[name] = Storage.prototype[name];
+  vi.stubGlobal("fetch", async () => new Response("{}"));
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    const width = Number(this.getAttribute("data-test-w") ?? 0);
+    const height = Number(this.getAttribute("data-test-h") ?? 0);
+    return { x: 0, y: 0, top: 0, left: 0, right: width, bottom: height, width, height, toJSON: () => ({}) } as DOMRect;
+  });
+});
+afterEach(() => {
+  stops.splice(0).forEach((stop) => stop());
+  for (const name of ["getItem", "setItem", "removeItem"] as const) Object.assign(Storage.prototype, { [name]: storage[name] });
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  localStorage.clear();
+  document.body.innerHTML = "";
+});
+
+describe("fence-replay probe: settle", () => {
+  it("passes when both fences render, the unclosed one keeps its note, and both heights are stored", async () => {
+    const { result, stub } = await run("settle", {
+      goto: (page) => {
+        page.show(thread(rendered({ h: 120 }), rendered({ h: 90 }, true)));
+        page.after(20, () => (record("m1#openui-lang#0", [[700, 120]]), record("m2#openui-lang#0", [[700, 90]])));
+      },
+    });
+    expect(checks(result)).toEqual([]);
+    expect(stub.listeners.request.size + stub.listeners.pageerror.size).toBe(0);
+  });
+
+  it("fails when a fence's height is not stored at its width", async () => {
+    const { result } = await run("settle", {
+      goto: (page) => {
+        page.show(thread(rendered({ h: 120 }), rendered({ h: 90 }, true)));
+        record("m1#openui-lang#0", [[700, 120]]);
+        record("m2#openui-lang#0", [[640, 90]]);
+      },
+    });
+    expect(checks(result)).toEqual(["fence 2's height is stored at its width"]);
+  });
+
+  it("fails when the unclosed fence lost its note", async () => {
+    const { result } = await run("settle", {
+      goto: (page) => {
+        page.show(thread(rendered({ h: 120 }), rendered({ h: 90 })));
+        record("m1#openui-lang#0", [[700, 120]]);
+        record("m2#openui-lang#0", [[700, 90]]);
+      },
+    });
+    expect(checks(result)).toEqual(["the unclosed fence keeps its note"]);
+  });
+});
+
+/** A settled end thread on screen, as the settle step leaves it. */
+function settledPage() {
+  document.body.innerHTML = thread(rendered({ h: 120 }), rendered({ h: 90 }, true));
+  record("m1#openui-lang#0", [[700, 120]]);
+}
+
+describe("fence-replay probe: reload", () => {
+  it("passes when the frame is held at the settled height until the card shows, with only the daemon's poll after", async () => {
+    settledPage();
+    const { result, stub } = await run("reload", {
+      goto: (page) => {
+        page.show(thread(reserved({ h: 120 })));
+        page.after(150, () => page.show(thread(rendered({ h: 120 }))));
+        page.after(250, () => page.request(`${DAEMON}/status`));
+        page.after(260, () => page.request(`${BASE}/assets/Lazy-abc.js`));
+        page.after(265, () => page.request(`${BASE}/api/v1/plugin-app-assets/0123456789abcdef/chunks/lazy-ABC.js`));
+      },
+    });
+    expect(checks(result)).toEqual([]);
+    expect(result.requestsAfterCard).toEqual({ outside: [], assets: ["/api/v1/plugin-app-assets/0123456789abcdef/chunks/lazy-ABC.js"], server: ["/assets/Lazy-abc.js"] });
+    expect(stub.beforeLoad.size).toBe(0);
+    expect((result.samples as Array<{ state: string }>).map((s) => s.state)).toEqual(["reserved", "rendered"]);
+  });
+
+  it("fails when the frame shows another height before the card", async () => {
+    settledPage();
+    const { result } = await run("reload", {
+      goto: (page) => {
+        page.show(thread(reserved({ h: 120 })));
+        page.after(100, () => page.show(thread(source({ h: 89 }, ["Components are loading."]))));
+        page.after(200, () => page.show(thread(rendered({ h: 120 }))));
+      },
+    });
+    expect(checks(result)).toEqual(["the frame's height never differs from the settled height until the card shows"]);
+  });
+
+  it("fails when the frame is not reserved from its first frame", async () => {
+    settledPage();
+    const { result } = await run("reload", {
+      goto: (page) => {
+        page.show(thread(source({ h: 120 }, ["Components are loading."])));
+        page.after(150, () => page.show(thread(rendered({ h: 120 }))));
+      },
+    });
+    expect(checks(result)).toEqual(["the frame is reserved from its first sampled frame, busy, with the hidden note"]);
+  });
+
+  it("fails on a request after the card shows", async () => {
+    settledPage();
+    const { result } = await run("reload", {
+      goto: (page) => {
+        page.show(thread(reserved({ h: 120 })));
+        page.after(150, () => page.show(thread(rendered({ h: 120 }))));
+        page.after(250, () => page.request(`${BASE}/api/v1/plugins/genui-next/rpc/genui.activeSet`));
+      },
+    });
+    expect(checks(result)).toEqual(["no request to the plugin's RPC or another origin after the card shows"]);
+  });
+
+  it("fails before reloading when the card was never settled", async () => {
+    document.body.innerHTML = thread(rendered({ h: 120 }));
+    const { result } = await run("reload", { goto: () => {} });
+    expect(checks(result)).toEqual(["the card is rendered and settled before the reload"]);
+  });
+});
+
+describe("fence-replay probe: delayed", () => {
+  /** The page reads the active set through fetch, as BB's plugin RPC does. */
+  const read = () => void fetch(`${BASE}/api/v1/plugins/genui-next/rpc/genui.activeSet`);
+
+  it("passes when the reserved frame gives way to the source at the limit, then to the card; the read returns holdMs after the mount", async () => {
+    settledPage();
+    let returned: number | null = null;
+    const { result } = await run("delayed", {
+      goto: (page) => {
+        page.after(100, () => {
+          void fetch(`${BASE}/api/v1/plugins/genui-next/rpc/genui.activeSet`).then(() => (returned = performance.now()));
+          page.show(thread(reserved({ h: 120 })));
+        });
+        page.after(400, () => page.show(thread(source({ h: 89 }, ["Components are loading."]))));
+        page.after(600, () => page.show(thread(rendered({ h: 120 }))));
+      },
+    });
+    expect(checks(result)).toEqual([]);
+    expect(result.heldReads).toBe(1);
+    const mounted = (window as unknown as { __gnxMountedAt: number }).__gnxMountedAt;
+    expect(returned).not.toBeNull();
+    expect(returned! - mounted).toBeGreaterThanOrEqual(PARAMS.holdMs);
+  });
+
+  it("fails when the source is still busy", async () => {
+    settledPage();
+    const { result } = await run("delayed", {
+      goto: (page) => {
+        read();
+        page.show(thread(reserved({ h: 120 })));
+        page.after(300, () => page.show(thread(source({ h: 89 }, ["Components are loading."], true))));
+        page.after(450, () => page.show(thread(rendered({ h: 120 }))));
+      },
+    });
+    expect(checks(result)).toEqual(["only the reserved frame is busy or carries the hidden note", "the source shows with the visible loading note"]);
+  });
+
+  it("fails when the read was not held, or the source came at the wrong time", async () => {
+    settledPage();
+    const { result } = await run("delayed", {
+      goto: (page) => {
+        page.show(thread(reserved({ h: 120 })));
+        page.after(100, () => page.show(thread(source({ h: 89 }, ["Components are loading."]))));
+        page.after(450, () => page.show(thread(rendered({ h: 120 }))));
+      },
+    });
+    expect(checks(result)).toEqual(["the active-set read was held back", "the source shows 300 ms after the frame mounts"]);
+  });
+});
+
+describe("fence-replay probe: refused", () => {
+  /** The fence store's first read, refused by the probe's page script. */
+  const census = () => {
+    try {
+      localStorage.getItem(`${PREFIX}m1#openui-lang#0`);
+    } catch {
+      // the store falls back to memory
+    }
+  };
+
+  it("passes when both fences render with storage refused, and BB's own keys still work", async () => {
+    const { result } = await run("refused", {
+      goto: (page) => {
+        census();
+        localStorage.setItem("bb.other", "1");
+        page.show(thread(rendered({ h: 120 }), rendered({ h: 90 }, true)));
+      },
+    });
+    expect(checks(result)).toEqual([]);
+    expect(result.refusedCalls).toBe(1);
+    expect(localStorage.getItem("bb.other")).toBe("1");
+  });
+
+  it("fails on a page error, or a frame left busy", async () => {
+    const { result } = await run("refused", {
+      goto: (page) => {
+        census();
+        page.show(thread(rendered({ h: 120 }), rendered({ h: 90 }, true).replace("data-gnx-fence-frame=\"\"", 'data-gnx-fence-frame="" aria-busy="true"')));
+        page.after(10, () => page.error("QuotaExceededError"));
+      },
+    });
+    expect(checks(result)).toEqual(["nothing stays busy", "no page error"]);
+  });
+});
+
+describe("fence-replay probe: scroll", () => {
+  /** A thread whose first fence leaves the window on a wheel down and comes back on a wheel up. */
+  function scroller({ reuse = false, height = 120, during = [] as string[] } = {}): Script {
+    let node: Element | null = null;
+    return {
+      goto: (page) => {
+        page.show(thread(rendered({ h: 120 })));
+        node = document.querySelector("[data-gnx-fence-frame]");
+        record("t1#openui-lang#0", [[700, 120]]);
+      },
+      wheel: (page, deltaY) => {
+        const root = document.querySelector(".thread-scrollbar")!;
+        if (deltaY > 0) {
+          root.innerHTML = "";
+          during.forEach((url) => page.request(url));
+        } else if (root.childElementCount === 0) {
+          if (reuse && node !== null) {
+            node.setAttribute("data-test-h", String(height));
+            root.append(node);
+          } else root.innerHTML = rendered({ h: height });
+        }
+      },
+    };
+  }
+
+  it("passes when the fence comes back as a new node at its height, with only BB's own requests meanwhile", async () => {
+    const { result } = await run("scroll", scroller({ during: [`${BASE}/api/v1/threads/t/timeline?before=9`, `${DAEMON}/status`] }));
+    expect(checks(result)).toEqual([]);
+    expect(result.requestsWhileScrolling).toEqual({ plugin: [], assets: 0, server: 1 });
+  });
+
+  it("fails when the same node comes back", async () => {
+    const { result } = await run("scroll", scroller({ reuse: true }));
+    expect(checks(result)).toEqual(["it comes back as a new node"]);
+  });
+
+  it("fails when it comes back at another height", async () => {
+    const { result } = await run("scroll", scroller({ height: 89 }));
+    expect(checks(result)).toEqual(["it keeps its height"]);
+  });
+
+  it("fails on a request to the plugin while scrolling", async () => {
+    const { result } = await run("scroll", scroller({ during: [`${BASE}/api/v1/plugins/genui-next/rpc/genui.activeSet`] }));
+    expect(checks(result)).toEqual(["no request to the plugin's RPC or another origin while scrolling"]);
+  });
+});

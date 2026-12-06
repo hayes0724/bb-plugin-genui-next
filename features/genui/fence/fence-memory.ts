@@ -1,0 +1,556 @@
+// What a fence remembers past its own mount: the settled height per width,
+// and component state, per fence key (`${message.id}#${language}#${index}`,
+// the key the SDK documents for this). App side.
+//
+// - One record per fence in localStorage, under `gnx.fence.v1:<key>`. Each
+//   carries its own last use; there is no shared index.
+// - An in-memory cache is the source of truth in a session. Reads are
+//   synchronous, so a mount sees its record before its first paint. Writes
+//   go to the cache and a dirty set; one shared timer, a page hide or a hidden
+//   tab flushes them.
+// - The budget: at most 300 of our keys and 98,304 UTF-16 code units (192 KiB)
+//   of key plus value. Every flush starts with a census of our keys (lengths
+//   only), so two windows cannot both pass it. Evictions come before writes,
+//   and the check counts only growth, so any prefix of a flush's writes, and so
+//   a kill at any point, stays within the budget.
+// - State expires 30 days after its last use: on read, when its record is
+//   rewritten, when eviction parses it, and in one idle sweep per session.
+//   State a contract does not let persist stays in memory.
+// - Any refusal (no storage, blocked, quota after one eviction and retry)
+//   leaves the store on its cache for the session. Nothing here throws into
+//   rendering, and nothing makes a request.
+
+export const FENCE_MEMORY = {
+  prefix: "gnx.fence.v1:",
+  maxRecords: 300,
+  /** 192 KiB at 2 bytes per UTF-16 code unit. */
+  maxUnits: 98_304,
+  /** 4 KiB of serialized state per record. */
+  stateMaxUnits: 2_048,
+  maxWidths: 4,
+  stateTtlMs: 30 * 24 * 60 * 60 * 1000,
+  /** A stored last use older than this is written with the next flush. */
+  atStaleMs: 60 * 60 * 1000,
+  flushMs: 250,
+  evictTarget: 0.9,
+  quotaTarget: 0.5,
+  sweepFallbackMs: 2_000,
+  width: [1, 10_000] as const,
+  height: [1, 20_000] as const,
+} as const;
+
+export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+
+interface StateEntry {
+  contract: string;
+  value: Json;
+  at: number;
+}
+
+export interface FenceRecord {
+  v: 1;
+  at: number;
+  code: string;
+  /** [width, height] pairs, oldest first. */
+  heights: Array<[number, number]>;
+  state: Record<string, StateEntry>;
+}
+
+export interface FenceMemoryDeps {
+  storage(): Storage | null;
+  now(): number;
+  setTimer(fn: () => void, ms: number): unknown;
+  clearTimer(timer: unknown): void;
+  idle(fn: (deadline: { timeRemaining(): number }) => void): void;
+  /** Calls `fn` on page hide and on the tab turning hidden; returns the unsubscribe. */
+  onHide(fn: () => void): () => void;
+  warn(message: string): void;
+}
+
+export interface FenceMemory {
+  /** The record for `key`, or null. Marks the first fence mount (census, sweep). */
+  read(key: string): Readonly<FenceRecord> | null;
+  /** The settled height for this code at this width, or null. */
+  heightFor(key: string, code: string, width: number): number | null;
+  settle(key: string, code: string, width: number, height: number): void;
+  getState(key: string, componentId: string, contract: string): unknown;
+  /** "kept" (persisted), "memory" (this session only) or "refused" (not JSON). */
+  setState(key: string, code: string, componentId: string, contract: string, value: unknown, persist: boolean): "kept" | "memory" | "refused";
+  flush(): void;
+  clearAll(): void;
+  /** Listens for page hide while at least one fence is attached; returns the detach. */
+  attach(): () => void;
+  readonly mode: "storage" | "memory";
+}
+
+/** A 53-bit string hash (cyrb53), public domain. */
+function hash53(text: string): number {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507);
+  h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507);
+  h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+}
+
+/** The `code` of a record: the normalized text's length and hash. */
+export const fenceCode = (normalized: string): string => `${normalized.length}:${hash53(normalized).toString(36)}`;
+
+/** Whether `a` and `b` are the same JSON value, structurally. */
+function jsonEqual(a: unknown, b: unknown): boolean {
+  if (typeof a === "number") return typeof b === "number" && Number.isFinite(a) && a === b;
+  if (a === null || typeof a === "string" || typeof a === "boolean") return a === b;
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((item, i) => jsonEqual(item, b[i]));
+  if (typeof a === "object" && Object.getPrototypeOf(a) === Object.prototype) {
+    if (typeof b !== "object" || b === null || Array.isArray(b)) return false;
+    const keys = Object.keys(a as object);
+    const other = Object.keys(b as object);
+    return keys.length === other.length && keys.every((k) => Object.hasOwn(b as object, k) && jsonEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
+  }
+  return false;
+}
+
+/** `value` as JSON if it survives a round trip unchanged, else undefined. */
+function asJson(value: unknown): Json | undefined {
+  try {
+    const text = JSON.stringify(value);
+    if (text === undefined) return undefined;
+    const parsed = JSON.parse(text) as Json;
+    return jsonEqual(value, parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const clamp = (value: number, [min, max]: readonly [number, number]) => Math.min(max, Math.max(min, Math.round(value)));
+const isInt = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value);
+
+/** The record in `text`, or null for anything that is not one of ours at this version. */
+function parseRecord(text: string): FenceRecord | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (typeof raw !== "object" || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  if (r.v !== 1 || typeof r.at !== "number" || typeof r.code !== "string") return null;
+  if (!Array.isArray(r.heights) || r.heights.length > FENCE_MEMORY.maxWidths) return null;
+  if (!r.heights.every((pair) => Array.isArray(pair) && pair.length === 2 && isInt(pair[0]) && isInt(pair[1]))) return null;
+  if (typeof r.state !== "object" || r.state === null || Array.isArray(r.state)) return null;
+  for (const entry of Object.values(r.state as object)) {
+    const e = entry as Record<string, unknown>;
+    if (typeof e !== "object" || e === null || typeof e.contract !== "string" || typeof e.at !== "number" || !("value" in e)) return null;
+  }
+  return raw as FenceRecord;
+}
+
+interface CacheEntry {
+  record: FenceRecord | null;
+  /** The last use as stored, or null when not in storage. */
+  storedAt: number | null;
+}
+
+class Refused extends Error {}
+
+export function createFenceMemory(deps: FenceMemoryDeps): FenceMemory {
+  const P = FENCE_MEMORY.prefix;
+  let mode: "storage" | "memory" = "storage";
+  let mounted = false;
+  let timer: unknown = null;
+  let attached = 0;
+  let unlisten: (() => void) | null = null;
+  const cache = new Map<string, CacheEntry>();
+  const dirty = new Set<string>();
+  /** Session-only state: refused over the cap, or not allowed to persist. */
+  const volatile = new Map<string, Map<string, { contract: string; value: Json }>>();
+  const warned = new Set<string>();
+
+  const toMemory = () => {
+    mode = "memory";
+    dirty.clear();
+  };
+
+  /** The storage, or throws Refused (and switches to memory). */
+  const store = (): Storage => {
+    if (mode === "memory") throw new Refused();
+    let storage: Storage | null = null;
+    try {
+      storage = deps.storage();
+    } catch {
+      storage = null;
+    }
+    if (storage === null) {
+      toMemory();
+      throw new Refused();
+    }
+    return storage;
+  };
+
+  /** Our key names, collected before anything is removed. */
+  const ourKeys = (storage: Storage): string[] => {
+    const names: string[] = [];
+    const n = storage.length;
+    for (let i = 0; i < n; i++) {
+      const name = storage.key(i);
+      if (name !== null && name.startsWith(P)) names.push(name);
+    }
+    return names;
+  };
+
+  /** Each of our keys' size in code units (key + value). */
+  const census = (storage: Storage): Map<string, number> => {
+    const sizes = new Map<string, number>();
+    for (const name of ourKeys(storage)) {
+      const value = storage.getItem(name);
+      if (value !== null) sizes.set(name, name.length + value.length);
+    }
+    return sizes;
+  };
+
+  /** Drops state entries past their time. True when something was dropped. */
+  const expire = (record: FenceRecord, now = deps.now()): boolean => {
+    let dropped = false;
+    for (const [id, entry] of Object.entries(record.state)) {
+      if (now - entry.at > FENCE_MEMORY.stateTtlMs) {
+        delete record.state[id];
+        dropped = true;
+      }
+    }
+    return dropped;
+  };
+
+  const markDirty = (key: string) => {
+    dirty.add(key);
+    if (timer === null) timer = deps.setTimer(flush, FENCE_MEMORY.flushMs);
+  };
+
+  const guarded = <T,>(fn: () => T, fallback: T): T => {
+    try {
+      return fn();
+    } catch (error) {
+      if (!(error instanceof Refused)) toMemory();
+      return fallback;
+    }
+  };
+
+  /** The first fence mount: one census (does storage answer?) and the sweep. */
+  const firstMount = () => {
+    if (mounted) return;
+    mounted = true;
+    const ok = guarded(() => {
+      census(store());
+      return true;
+    }, false);
+    if (ok) deps.idle(sweepStep(guarded(() => ourKeys(store()), [] as string[])));
+  };
+
+  const load = (key: string): CacheEntry => {
+    const cached = cache.get(key);
+    if (cached !== undefined) return cached;
+    const entry: CacheEntry = { record: null, storedAt: null };
+    guarded(() => {
+      const storage = store();
+      const text = storage.getItem(P + key);
+      if (text === null) return;
+      const record = parseRecord(text);
+      if (record === null) storage.removeItem(P + key);
+      else Object.assign(entry, { record, storedAt: record.at });
+    }, undefined);
+    cache.set(key, entry);
+    return entry;
+  };
+
+  const read = (key: string): FenceRecord | null => {
+    firstMount();
+    const entry = load(key);
+    const record = entry.record;
+    if (record === null) return null;
+    const now = deps.now();
+    if (expire(record, now)) markDirty(key);
+    record.at = now;
+    if (entry.storedAt !== null && now - entry.storedAt > FENCE_MEMORY.atStaleMs) markDirty(key);
+    return record;
+  };
+
+  /** The record for `key` under `code`, created (and session state dropped) when absent or stale. */
+  const recordFor = (key: string, code: string): FenceRecord => {
+    const current = read(key);
+    if (current !== null && current.code === code) return current;
+    const record: FenceRecord = { v: 1, at: deps.now(), code, heights: [], state: {} };
+    load(key).record = record;
+    volatile.delete(key);
+    return record;
+  };
+
+  // ---- Flush ------------------------------------------------------------------------
+  /**
+   * Whether our keys plus the pending writes fit in `units` and `count`.
+   * Growth counts only records that grow, and a new record as one more key,
+   * so every prefix of the writes fits when they all do.
+   */
+  function fits(sizes: Map<string, number>, pending: Map<string, string>, units: number, count: number) {
+    let used = 0;
+    for (const size of sizes.values()) used += size;
+    let growth = 0;
+    let added = 0;
+    for (const [key, value] of pending) {
+      const old = sizes.get(P + key) ?? 0;
+      growth += Math.max(0, P.length + key.length + value.length - old);
+      if (old === 0) added++;
+    }
+    return used + growth <= units && sizes.size + added <= count;
+  }
+
+  /** Least recent first: our stored keys (parsed) and the dirty records, by last use. */
+  function evict(storage: Storage, sizes: Map<string, number>, pending: Map<string, string>, targetUnits: number, targetCount: number) {
+    const now = deps.now();
+    const lastUse = new Map<string, number>();
+    for (const name of [...sizes.keys()]) {
+      const key = name.slice(P.length);
+      const text = storage.getItem(name);
+      const record = text === null ? null : parseRecord(text);
+      if (record === null) {
+        storage.removeItem(name);
+        sizes.delete(name);
+        continue;
+      }
+      const cached = cache.get(key)?.record;
+      lastUse.set(key, Math.max(record.at, cached?.at ?? 0));
+      if (!pending.has(key) && expire(record, now)) {
+        // Kept or not, its expired state goes; if it stays it is rewritten smaller.
+        const cachedRecord = cache.get(key)?.record;
+        if (cachedRecord) expire(cachedRecord, now);
+        pending.set(key, JSON.stringify(cachedRecord ?? record));
+      }
+    }
+    for (const key of pending.keys()) if (!lastUse.has(key)) lastUse.set(key, cache.get(key)?.record?.at ?? 0);
+    const order = [...lastUse.entries()].sort((a, b) => a[1] - b[1]).map(([key]) => key);
+    for (const key of order) {
+      if (fits(sizes, pending, targetUnits, targetCount)) break;
+      if (sizes.has(P + key)) {
+        storage.removeItem(P + key);
+        sizes.delete(P + key);
+      }
+      pending.delete(key);
+      cache.delete(key);
+      volatile.delete(key);
+    }
+  }
+
+  function flush() {
+    if (timer !== null) {
+      deps.clearTimer(timer);
+      timer = null;
+    }
+    if (dirty.size === 0) return;
+    if (mode === "memory") {
+      dirty.clear();
+      return;
+    }
+    const keys = [...dirty];
+    dirty.clear();
+    guarded(() => {
+      const storage = store();
+      const sizes = census(storage);
+      const now = deps.now();
+      const pending = new Map<string, string>();
+      for (const key of keys) {
+        const record = cache.get(key)?.record;
+        if (!record) continue; // evicted or cleared meanwhile: never written back
+        expire(record, now);
+        pending.set(key, JSON.stringify(record));
+      }
+      if (!fits(sizes, pending, FENCE_MEMORY.maxUnits, FENCE_MEMORY.maxRecords)) {
+        evict(storage, sizes, pending, FENCE_MEMORY.maxUnits * FENCE_MEMORY.evictTarget, FENCE_MEMORY.maxRecords * FENCE_MEMORY.evictTarget);
+      }
+      const write = (retried: boolean) => {
+        for (const [key, value] of [...pending]) {
+          try {
+            storage.setItem(P + key, value);
+          } catch (error) {
+            if (retried || error instanceof Refused) throw error;
+            const fresh = census(storage);
+            sizes.clear();
+            for (const [name, size] of fresh) sizes.set(name, size);
+            evict(storage, sizes, pending, FENCE_MEMORY.maxUnits * FENCE_MEMORY.quotaTarget, FENCE_MEMORY.maxRecords * FENCE_MEMORY.quotaTarget);
+            write(true);
+            return;
+          }
+          sizes.set(P + key, P.length + key.length + value.length);
+          pending.delete(key);
+          const entry = cache.get(key);
+          if (entry?.record) entry.storedAt = entry.record.at;
+        }
+      };
+      write(false);
+    }, undefined);
+  }
+
+  /** Page hide: every record used since it was stored is written with its last use, then the flush. */
+  function flushOnHide() {
+    for (const [key, entry] of cache) if (entry.record !== null && entry.record.at !== entry.storedAt) dirty.add(key);
+    flush();
+  }
+
+  // ---- Sweep --------------------------------------------------------------------------
+  function sweepStep(names: string[]) {
+    const step = (deadline: { timeRemaining(): number }) => {
+      if (mode === "memory") return;
+      const ok = guarded(() => {
+        const storage = store();
+        do {
+          const name = names.shift();
+          if (name === undefined) break;
+          const key = name.slice(P.length);
+          const cached = cache.get(key);
+          if (cached !== undefined) {
+            if (cached.record && expire(cached.record)) markDirty(key);
+            continue;
+          }
+          const text = storage.getItem(name);
+          if (text === null) continue;
+          const record = parseRecord(text);
+          if (record === null) storage.removeItem(name);
+          else if (expire(record)) storage.setItem(name, JSON.stringify(record));
+        } while (names.length > 0 && deadline.timeRemaining() > 1);
+        return true;
+      }, false);
+      if (ok && names.length > 0) deps.idle(step);
+    };
+    return step;
+  }
+
+  return {
+    read,
+    heightFor(key, code, width) {
+      const record = read(key);
+      if (record === null || record.code !== code) return null;
+      const w = clamp(width, FENCE_MEMORY.width);
+      return record.heights.find(([pw]) => pw === w)?.[1] ?? null;
+    },
+    settle(key, code, width, height) {
+      const record = recordFor(key, code);
+      const w = clamp(width, FENCE_MEMORY.width);
+      const h = clamp(height, FENCE_MEMORY.height);
+      record.heights = [...record.heights.filter(([pw]) => pw !== w), [w, h] as [number, number]].slice(-FENCE_MEMORY.maxWidths);
+      record.at = deps.now();
+      markDirty(key);
+    },
+    getState(key, componentId, contract) {
+      const session = volatile.get(key)?.get(componentId);
+      if (session !== undefined && session.contract === contract) return session.value;
+      const entry = read(key)?.state[componentId];
+      if (entry === undefined || entry.contract !== contract) return undefined;
+      entry.at = deps.now();
+      return entry.value;
+    },
+    setState(key, code, componentId, contract, value, persist) {
+      const json = asJson(value);
+      if (json === undefined) return "refused";
+      const record = recordFor(key, code);
+      const keepInSession = () => {
+        let entries = volatile.get(key);
+        if (entries === undefined) volatile.set(key, (entries = new Map()));
+        entries.set(componentId, { contract, value: json });
+        return "memory" as const;
+      };
+      if (!persist) {
+        if (componentId in record.state) {
+          delete record.state[componentId];
+          markDirty(key);
+        }
+        return keepInSession();
+      }
+      const next = { ...record.state, [componentId]: { contract, value: json, at: deps.now() } };
+      if (JSON.stringify(next).length > FENCE_MEMORY.stateMaxUnits) {
+        if (!warned.has(key)) {
+          warned.add(key);
+          deps.warn(`A card's remembered state is over 4 KiB; the new value is kept for this session only (${key}).`);
+        }
+        return keepInSession();
+      }
+      record.state = next;
+      record.at = deps.now();
+      volatile.get(key)?.delete(componentId);
+      markDirty(key);
+      return "kept";
+    },
+    flush,
+    clearAll() {
+      if (timer !== null) {
+        deps.clearTimer(timer);
+        timer = null;
+      }
+      dirty.clear();
+      cache.clear();
+      volatile.clear();
+      // Straight to storage, whatever the mode: memory-only mode may have come from a passing refusal.
+      try {
+        const storage = deps.storage();
+        if (storage !== null) for (const name of ourKeys(storage)) storage.removeItem(name);
+      } catch {
+        // storage refused: nothing of ours can be read back either
+      }
+    },
+    attach() {
+      attached++;
+      if (attached === 1) unlisten = deps.onHide(flushOnHide);
+      let done = false;
+      return () => {
+        if (done) return;
+        done = true;
+        attached--;
+        if (attached === 0 && unlisten !== null) {
+          unlisten();
+          unlisten = null;
+        }
+      };
+    },
+    get mode() {
+      return mode;
+    },
+  };
+}
+
+function browserDeps(): FenceMemoryDeps {
+  return {
+    storage: () => {
+      try {
+        return typeof window === "undefined" ? null : window.localStorage;
+      } catch {
+        return null;
+      }
+    },
+    now: () => Date.now(),
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
+    idle: (fn) => {
+      if (typeof requestIdleCallback === "function") requestIdleCallback(fn);
+      else setTimeout(() => fn({ timeRemaining: () => 8 }), FENCE_MEMORY.sweepFallbackMs);
+    },
+    onHide: (fn) => {
+      if (typeof window === "undefined") return () => {};
+      const onVisibility = () => {
+        if (document.visibilityState === "hidden") fn();
+      };
+      window.addEventListener("pagehide", fn);
+      document.addEventListener("visibilitychange", onVisibility);
+      return () => {
+        window.removeEventListener("pagehide", fn);
+        document.removeEventListener("visibilitychange", onVisibility);
+      };
+    },
+    warn: (message) => console.warn(message),
+  };
+}
+
+/** The window's fence memory. */
+export const fenceMemory: FenceMemory = createFenceMemory(browserDeps());

@@ -8,11 +8,16 @@
 //   call still parses and maps, and its view says why it is not shown. Its
 //   siblings render around it.
 // - Anything else is unknown; the pre-pass refuses it before rendering.
-import { createLibrary, defineComponent, type Library } from "@openuidev/react-lang";
+//
+// Each rendered node also says who it is for local state (fence-state.tsx):
+// lang-core's id for the call, which react-lang exposes only through
+// bindSource, and its contract.
+import { createLibrary, defineComponent, type BindSource, type Library } from "@openuidev/react-lang";
 import type { LibraryJSONSchema } from "@openuidev/lang-core";
 import { Component, createContext, type ReactNode } from "react";
 import { z } from "zod";
 import type { ActiveSetAnswer, AnswerSignature, UnavailableReason } from "../active-answer";
+import { NodePlaceContext } from "./fence-state";
 import { FENCE_VIEWS, StandIn, type ViewProps } from "./views";
 
 export type FenceStatus = "streaming" | "closed" | "unclosed";
@@ -124,6 +129,15 @@ class NodeBoundary extends Component<NodeBoundaryProps, { failed: boolean; reset
   }
 }
 
+/**
+ * The node's statement name, or lang-core's `name.n` for a call inside one:
+ * the root of react-lang's source binding.
+ */
+function componentIdOf(bindSource: BindSource | undefined): string | null {
+  const id = bindSource?.()?.["data-openui-source"];
+  return typeof id === "string" && id !== "" ? id : null;
+}
+
 export function buildFenceLibrary(answer: ActiveSetAnswer, libraryKey: string): FenceLibrary {
   const components = [];
   const callable = new Set<string>();
@@ -135,11 +149,17 @@ export function buildFenceLibrary(answer: ActiveSetAnswer, libraryKey: string): 
       continue;
     }
     callable.add(entry.alias);
-    const Node = ({ props, renderNode }: ViewProps) => (
-      <NodeBoundary alias={entry.alias} resetKey={`${libraryKey}|${digest(props)}`}>
-        <View props={props} renderNode={renderNode} />
-      </NodeBoundary>
-    );
+    const contract = entry.id;
+    const Node = ({ props, renderNode, bindSource }: ViewProps & { bindSource?: BindSource }) => {
+      const componentId = componentIdOf(bindSource);
+      return (
+        <NodeBoundary alias={entry.alias} resetKey={`${libraryKey}|${digest(props)}`}>
+          <NodePlaceContext.Provider value={componentId === null ? null : { componentId, contract }}>
+            <View props={props} renderNode={renderNode} />
+          </NodePlaceContext.Provider>
+        </NodeBoundary>
+      );
+    };
     components.push(defineComponent({ name: entry.alias, props: propsOf(entry.signature), description: entry.signature.text, component: Node }));
   }
   for (const entry of answer.unavailable) {
