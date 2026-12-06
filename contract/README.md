@@ -8,15 +8,23 @@ hand-written file.
 
 | File | What it is |
 | --- | --- |
-| `preset.schema.json` | JSON Schema (draft 2020-12) for a version 2 preset: `version`, `themeId` and the sparse `settings` object, with every leaf's type, bounds or choices, title and default. Strict: unknown keys fail. |
-| `settings.json` | The inventory: every leaf with its path, owner, kind, label, scope, consuming surface, owning editor, default, bounds or choices, and the CLI command that sets it. |
-| `fixtures/round-trip.json` | A valid preset that sets every leaf to a non-default value. |
-| `fixtures/invalid.json` | One preset per value each leaf must refuse, with the leaf's path. |
+| `preset.schema.json` | JSON Schema (draft 2020-12) for a version 2 preset: `version`, `themeId` (the theme's local id in its package manifest), the sparse `settings` object with every leaf's type, bounds or choices, title and default, and the top-level asset declarations. Strict: unknown keys fail. |
+| `preset-envelope.schema.json` | JSON Schema for a theme's answer to `preset.get`: `{envelopeVersion: 1, themeId, status}` with `status` `ok` (and the preset, whose `themeId` must match), `none`, or `unavailable` (with a stable lower snake case `reason`, and optionally the dotted `path` at fault and a `message`). |
+| `settings.json` | The inventory: every leaf with its path, owner, kind, label, scope, consuming surface, owning editor, default, bounds or choices, and the CLI command that sets it; and every asset declaration with its owner. |
+| `fixtures/round-trip.json` | A valid preset that sets every leaf to a non-default value and every asset declaration to an example. |
+| `fixtures/invalid.json` | One preset per value each leaf or asset declaration must refuse, with its path. |
 
 A theme package vendors these files and checks its preset against
 `preset.schema.json` in its own CI. A validator built from the vendored schema
 must accept `fixtures/round-trip.json` and refuse every preset in
 `fixtures/invalid.json`.
 
-The top-level asset declarations (`clip` for the background and `fonts`) are
-not in this version of the contract yet, so the strict schema refuses them.
+A theme id is BB's manifest form: a letter or digit, then letters, digits,
+`.`, `_` or `-`, at most 64 characters. Never the full
+`plugin:<pluginId>:<id>` form.
+
+Asset declarations sit at the top level beside `settings`. Omitted, an asset
+inherits; `null` clears it. This version declares `clip`, the background's
+media: a `name` and exactly one of `file` (`./`-relative inside the theme
+package, no `.` or `..` segments) or `url` (http or https). Font declarations
+(`fonts`) are not in this version yet, so the strict schema refuses them.

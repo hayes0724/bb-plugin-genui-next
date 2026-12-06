@@ -13,6 +13,7 @@ import { cleanup } from "@testing-library/react";
 import { z } from "zod";
 import {
   contractFiles,
+  ENVELOPE_VERSION,
   invalidPresetCases,
   presetFromValues,
   presetJsonSchema,
@@ -33,7 +34,7 @@ import {
   writeLeafInEditor,
 } from "./contract/round-trip";
 import { describeReading, neutralize, readSurface, type SurfaceReading } from "./contract/surface";
-import { settingsGroups } from "./settings";
+import { presetAssets, settingsGroups } from "./settings";
 import { settingsFixtures } from "./settings.fixtures";
 import { serverFeatures } from "./server";
 import { backgroundSettings } from "./background/model";
@@ -67,7 +68,7 @@ function committedContract(): Record<string, string> {
 }
 
 const samples = samplesByPath(settingsFixtures);
-const generated = () => contractFiles(settingsGroups, samples);
+const generated = () => contractFiles(settingsGroups, samples, presetAssets);
 
 describe("the settings registry", () => {
   it("has exactly one round-trip fixture per registered group", () => {
@@ -75,6 +76,11 @@ describe("the settings registry", () => {
       settingsGroups.map((group) => group.owner).sort(),
     );
     for (const fixture of settingsFixtures) expect(settingsGroups).toContain(fixture.group);
+  });
+
+  it("gives every preset asset an owner among the registered groups", () => {
+    const owners = settingsGroups.map((group) => group.owner);
+    for (const asset of presetAssets) expect(owners, asset.key).toContain(asset.owner);
   });
 
   it("gives every leaf a sample that is valid, differs from the default and sits on its control's step", () => {
@@ -137,16 +143,22 @@ describe("the vendored contract under contract/", () => {
       },
     });
     const groups = settingsGroups.map((group) => (group === backgroundSettings ? changed : group));
-    expect(staleContractFiles(contractFiles(groups, samples), committedContract())).toContain("contract/preset.schema.json");
+    expect(staleContractFiles(contractFiles(groups, samples, presetAssets), committedContract())).toContain(
+      "contract/preset.schema.json",
+    );
   });
 
   it("validates its own round-trip fixture and refuses each invalid case, as JSON Schema and as the engine's validator", () => {
     const files = committedContract();
     const fromJson = z.fromJSONSchema(JSON.parse(files["contract/preset.schema.json"]!));
-    const validator = presetValidator(settingsGroups);
+    const envelopeFromJson = z.fromJSONSchema(JSON.parse(files["contract/preset-envelope.schema.json"]!));
+    const validator = presetValidator(settingsGroups, presetAssets);
     const roundTrip = JSON.parse(files["contract/fixtures/round-trip.json"]!);
     expect(fromJson.safeParse(roundTrip).success).toBe(true);
     expect(validator.safeParse(roundTrip).success).toBe(true);
+    for (const asset of presetAssets) expect(roundTrip[asset.key], asset.key).toEqual(asset.example);
+    const answer = { envelopeVersion: ENVELOPE_VERSION, themeId: roundTrip.themeId, status: "ok", preset: roundTrip };
+    expect(envelopeFromJson.safeParse(answer).success).toBe(true);
     const invalid = JSON.parse(files["contract/fixtures/invalid.json"]!) as Array<{ path: string; preset: unknown }>;
     expect(invalid.length).toBeGreaterThan(0);
     for (const entry of invalid) {
@@ -202,8 +214,8 @@ for (const fixture of settingsFixtures) {
 
       it("refuses invalid input from a preset, the settings RPC and the CLI, and keeps the stored value", async () => {
         const host = track(await loadSettingsHost());
-        const validator = presetValidator(settingsGroups);
-        const cases = invalidPresetCases(settingsGroups).filter((entry) => entry.path === leaf.path);
+        const validator = presetValidator(settingsGroups, presetAssets);
+        const cases = invalidPresetCases(settingsGroups, presetAssets).filter((entry) => entry.path === leaf.path);
         expect(cases.length).toBeGreaterThan(0);
         for (const entry of cases) {
           expect(validator.safeParse(entry.preset).success, JSON.stringify(entry.value)).toBe(false);

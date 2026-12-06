@@ -1,0 +1,61 @@
+[
+  {
+    "mistake": "the full theme id instead of the manifest's local id",
+    "path": "themeId",
+    "preset": { "version": 2, "themeId": "plugin:theme-paper:paper" }
+  },
+  {
+    "mistake": "the version 1 number on a version 2 preset",
+    "path": "version",
+    "preset": { "version": 1, "themeId": "paper", "settings": { "background": { "glass": 0.2 } } }
+  },
+  {
+    "mistake": "a clip with both a file and a URL",
+    "path": "clip",
+    "preset": {
+      "version": 2,
+      "themeId": "paper",
+      "clip": { "name": "Sea", "file": "./assets/sea.mp4", "url": "https://example.com/sea.mp4" }
+    }
+  },
+  {
+    "mistake": "a clip file outside the theme package",
+    "path": "clip.file",
+    "preset": { "version": 2, "themeId": "paper", "clip": { "name": "Sea", "file": "./../sea.mp4" } }
+  },
+  {
+    "mistake": "a clip without a name",
+    "path": "clip.name",
+    "preset": { "version": 2, "themeId": "paper", "clip": { "name": "", "url": "https://example.com/sea.mp4" } }
+  },
+  {
+    "mistake": "a number written as text",
+    "path": "settings.background.glass",
+    "preset": { "version": 2, "themeId": "paper", "settings": { "background": { "glass": "0.5" } } }
+  },
+  {
+    "mistake": "an opacity below the minimum",
+    "path": "settings.background.opacity",
+    "preset": { "version": 2, "themeId": "paper", "settings": { "background": { "opacity": 0 } } }
+  },
+  {
+    "mistake": "a choice the leaf does not offer",
+    "path": "settings.background.scope",
+    "preset": { "version": 2, "themeId": "paper", "settings": { "background": { "scope": "everywhere" } } }
+  },
+  {
+    "mistake": "a misspelt leaf",
+    "path": "settings.background.glas",
+    "preset": { "version": 2, "themeId": "paper", "settings": { "background": { "glas": 0.5 } } }
+  },
+  {
+    "mistake": "an owner this contract does not have",
+    "path": "settings.chat",
+    "preset": { "version": 2, "themeId": "paper", "settings": { "chat": { "loader": "bb" } } }
+  },
+  {
+    "mistake": "font declarations, which this contract version does not have",
+    "path": "fonts",
+    "preset": { "version": 2, "themeId": "paper", "fonts": [{ "family": "Georgia", "system": true }] }
+  }
+]

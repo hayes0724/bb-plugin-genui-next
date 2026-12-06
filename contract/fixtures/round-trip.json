@@ -11,5 +11,9 @@
       "fit": "contain",
       "pauseOnBlur": false
     }
+  },
+  "clip": {
+    "name": "Round trip",
+    "file": "./assets/round-trip.mp4"
   }
 }
