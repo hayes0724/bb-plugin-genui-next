@@ -38,15 +38,22 @@ A **binding** is an alternate native implementation of an existing contract:
 implementations, never contracts, so they do not change contract counts.
 
 Bounds on nesting, sizes and counts are published in `GENUI_LIMITS`; a value at
-a bound is accepted and one past it is refused.
+a bound is accepted and one past it is refused. Recipe node and depth bounds
+apply to the full expansion: a recipe used inside another is expanded where it
+is used, each repeated reference counts, content passed to a slot counts once
+for every place that slot's recipe puts it, and each placement of a recipe's own
+slot input counts as one node.
 
 ## Compatibility
 
 `compat.ts` decides whether a new descriptor keeps old replies valid. The alias
-must stay the same; existing props must keep their positions and names with the
-same or wider types (a longer `maxLength`, more enum values, looser number
-bounds, required to optional); new props are allowed only at the end and must be
-optional; existing actions, state bindings and style tokens must remain.
+must stay the same. Each existing prop keeps its position, name and **shape**:
+the same kind at every level, so a string stays a string, an enum stays an enum
+and a single-child slot stays single. Within its shape a prop may widen (a longer
+`maxLength`, more enum values, looser number bounds, a larger `maxItems`, a slot
+taking more contracts, a new optional object field, required to optional). New
+props are allowed only at the end and must be optional. Existing actions, state
+bindings and style tokens must remain, payloads under the same rules.
 Implementation, purpose, tags, examples and dependencies may change. Anything
 else needs a new major with a new alias.
 
@@ -55,9 +62,14 @@ else needs a new major with a new alias.
 `catalog.ts` holds immutable snapshots. `applyCatalogChanges` takes a batch of
 installs and removals and the revision it was prepared against, validates the
 whole resulting catalog and returns either a new snapshot at the next revision
-or the issues with the previous snapshot unchanged. `createCatalogStore` wraps
+or the issues with the previous snapshot unchanged. A pack is judged by where
+the batch leaves it: removing and reinstalling it in one batch is an update and
+must still raise its revision. Snapshot lookups are read-only at runtime and
+their entries are frozen. `createCatalogStore` wraps
 that so its current snapshot only moves on success. `restoreCatalog` rebuilds a
-snapshot from its plain `state` and revalidates it against the running engine.
+snapshot from its plain `state` and revalidates it against the running engine,
+starting with the ledger: each record must agree with its own descriptor, and no
+contract ID or alias may appear twice.
 
 A change is refused, with stable issue codes from `issues.ts`, for: a format or
 limit violation, a duplicate contract ID or alias (in any installed pack,
@@ -74,3 +86,28 @@ checked against it, and an alias never moves to a different contract.
 
 Which installed contracts are active, and which binding serves each, is
 resolved on top of a snapshot by later work.
+
+## When the engine loses a renderer (proposal for later work)
+
+Today every change and every restore validates the whole catalog, so an engine
+update that drops a native renderer an installed pack names makes
+`restoreCatalog` fail and would block unrelated edits. Before persistence is
+wired, the proposed policy is:
+
+- Split checks into structural ones (format, IDs, aliases, ledger,
+  compatibility, cycles, dependencies, recipes, examples), which always refuse,
+  and environmental ones (unknown native key, engine too old), which depend on
+  the running engine.
+- On restore, an environmental failure marks the pack **unavailable** instead of
+  refusing the state. It stays in the saved state and the ledger, so its IDs and
+  aliases stay reserved and user choices keep their references. Its contracts
+  are not callable and render as Source; contracts that depend on them become
+  unavailable too. A binding with an unknown key is unavailable on its own and
+  the canonical implementation keeps working.
+- A change checks environmental rules only for the packs it touches, so
+  unrelated edits still commit. An unavailable pack can be removed or updated.
+- When an engine that ships the renderer returns, the next restore makes the
+  pack available again without any edit.
+
+This belongs to resolving and persisting the active set and to the first
+renderer adapter; it is not implemented here.
