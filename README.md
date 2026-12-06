@@ -103,6 +103,48 @@ To add settings to a feature: declare its group, add it to `settingsGroups`,
 add its fixture to `settingsFixtures`, then run `npm run contract` and commit
 the regenerated files.
 
+### Presets from themes
+
+A preset's top-level asset declarations sit beside `settings` and are listed
+in `presetAssets` in `features/settings.ts`. Each is a `PresetAsset`: a strict
+value schema with null included, its author JSON Schema, the files or URLs a
+value names, an example and refused values. The background declares `clip` in
+`features/background/preset.ts`: a name and exactly one of a `./`-relative
+`file` inside the theme package or an http(s) `url`. Omitted, an asset
+inherits; null clears it. A preset's `themeId` is the theme's local id in its
+package manifest (BB's rule: a letter or digit, then letters, digits, `.`, `_`
+or `-`, at most 64 characters), never the full `plugin:<pluginId>:<id>` form.
+
+A theme answers `preset.get({themeId})` with an envelope,
+`{envelopeVersion: 1, themeId, status}`, whose status is `ok` (with the preset),
+`none`, or `unavailable` (with a stable `reason` and optionally a `path`). The
+contract's `presetEnvelopeValidator` and `contract/preset-envelope.schema.json`
+are its strict form.
+
+| File | Job |
+| --- | --- |
+| `features/contract/producer.ts` | The theme's side: `answerPresetGet` answers per local id from the installed data. Invalid data answers `unavailable` with the path at fault and never throws, so the theme still loads and its other palettes still answer. |
+| `features/contract/envelope.ts` | GenUI Next's side: `presetAnswerSchema` is the `callRpc` output schema (the envelope, a newer envelope, or a legacy unwrapped version 1 preset, unknown JSON kept at every depth). `readPresetAnswer` turns an answer into `ok`, `none` or `unavailable` and never throws. |
+| `features/contract/digest.ts` | `presetDigest`: SHA-256 over the canonical JSON of the validated preset, the supplier's plugin id and version, and one identity per asset the preset names (`assetIdentity` of its bytes). Server only. |
+| `features/contract/examples/` | Test-only: hand-written valid and invalid presets, checked against the vendored schemas. |
+
+`readPresetAnswer` is strict about what it knows and lenient about what it
+does not. A theme id that differs from the one requested (in the envelope or
+the preset), a bad value at a known path, or an unsupported envelope or preset
+version makes the answer `unavailable`, with a stable reason and the path in
+the answer. A path no leaf or declaration knows (another feature's owner, a
+newer leaf, a key inside a clip) is listed in `unsupported`, and the supported
+paths still apply. The result holds the leaves set by path, the assets set by
+key, the normalized preset the digest hashes, and the received preset with its
+unknown fields kept. A version 1 preset is read as its version 2 form, except
+that a null clip means "no clip" there, so it is read as omitted. In version 2,
+null clears the active media.
+
+The digest changes when a leaf, an asset's location, the supplier's version or
+the bytes behind an asset change, and not for reordered keys or a version 1
+preset that reads the same as a version 2 one. Its canonical form is pinned by
+a test, because a changed form would make every theme look changed once.
+
 ### Storage and migrations
 
 Every feature's SQLite statements live in one ordered list,
@@ -253,6 +295,7 @@ read sees all of it at one point and every write goes through one boundary.
 | File | Job |
 | --- | --- |
 | `features/background/model.ts` | The settings descriptors, Zod schemas, limits, the error type. Shared by server and app. |
+| `features/background/preset.ts` | The preset's `clip` asset declaration. Shared by server and app. |
 | `features/background/settings.fixture.ts` | Test-only: the settings round-trip fixture. |
 | `features/background/server.ts` | Storage (tables in `features/migrations.ts`), the RPC contract, the `/media` route, the CLI, the upload sweep. |
 | `features/background/download.ts` | Server-side URL fetch: size cap while streaming, redirect limit, private-network guard. |
@@ -413,10 +456,10 @@ server.ts                     runs the migrations, composes every feature's serv
 app.tsx                       definePluginApp; composes every feature's app registration
 features/server.ts            serverFeatures registry
 features/app.ts               appFeatures registry
-features/settings.ts          settingsGroups: every feature's settings descriptors
+features/settings.ts          settingsGroups and presetAssets: every feature's settings and preset asset declarations
 features/settings.fixtures.ts test-only: one settings round-trip fixture per group
-features/contract/            leaf descriptors, the generated contract, the round-trip harness
-contract/                     generated: preset JSON Schema, settings inventory, fixtures
+features/contract/            leaf descriptors, the generated contract, the round-trip harness, preset envelopes and digest
+contract/                     generated: preset and envelope JSON Schemas, settings inventory, fixtures
 features/migrations.ts        the one shared, append-only SQLite migration list
 features/migrations-harness.ts  test-only: frozen 0–5, append-only rules, populated upgrade fixture
 vitest.config.ts, vitest.limits.ts, vitest.setup.ts  test projects and their time limits

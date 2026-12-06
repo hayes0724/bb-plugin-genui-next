@@ -349,5 +349,104 @@
         }
       }
     }
+  },
+  {
+    "path": "clip",
+    "value": {
+      "name": "No source"
+    },
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "clip": {
+        "name": "No source"
+      }
+    }
+  },
+  {
+    "path": "clip",
+    "value": {
+      "name": "Both",
+      "file": "./a.mp4",
+      "url": "https://example.com/a.mp4"
+    },
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "clip": {
+        "name": "Both",
+        "file": "./a.mp4",
+        "url": "https://example.com/a.mp4"
+      }
+    }
+  },
+  {
+    "path": "clip",
+    "value": {
+      "name": "",
+      "file": "./a.mp4"
+    },
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "clip": {
+        "name": "",
+        "file": "./a.mp4"
+      }
+    }
+  },
+  {
+    "path": "clip",
+    "value": {
+      "name": "Outside",
+      "file": "./../a.mp4"
+    },
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "clip": {
+        "name": "Outside",
+        "file": "./../a.mp4"
+      }
+    }
+  },
+  {
+    "path": "clip",
+    "value": {
+      "name": "Absolute",
+      "file": "/a.mp4"
+    },
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "clip": {
+        "name": "Absolute",
+        "file": "/a.mp4"
+      }
+    }
+  },
+  {
+    "path": "clip",
+    "value": {
+      "name": "Scheme",
+      "url": "ftp://example.com/a.mp4"
+    },
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "clip": {
+        "name": "Scheme",
+        "url": "ftp://example.com/a.mp4"
+      }
+    }
+  },
+  {
+    "path": "clip",
+    "value": "./a.mp4",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "clip": "./a.mp4"
+    }
   }
 ]

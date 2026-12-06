@@ -5,7 +5,11 @@ import {
   CONTRACT_FILES,
   contractFiles,
   invalidPresetCases,
+  isLocalThemeId,
+  type PresetAsset,
   PRESET_VERSION,
+  presetEnvelopeJsonSchema,
+  presetEnvelopeValidator,
   presetFromValues,
   presetJsonSchema,
   presetValidator,
@@ -228,11 +232,138 @@ describe("contractFiles and staleContractFiles", () => {
     // The new maximum moves the schema bound, the inventory and the refused value above it.
     expect(staleContractFiles(changed, committed)).toEqual([
       "contract/fixtures/invalid.json",
+      "contract/preset-envelope.schema.json",
       "contract/preset.schema.json",
       "contract/settings.json",
     ]);
     const { "contract/settings.json": _gone, ...missing } = committed;
     expect(staleContractFiles(committed, missing)).toEqual(["contract/settings.json"]);
     expect(staleContractFiles(committed, { ...committed, "contract/old.json": "{}\n" })).toEqual(["contract/old.json"]);
+  });
+});
+
+// ---- Top-level asset declarations and theme ids ---------------------------------
+
+const poster: PresetAsset = {
+  key: "poster",
+  owner: "view",
+  title: "Poster",
+  description: "One named image, or null for none.",
+  schema: z.union([z.strictObject({ name: z.string().min(1), file: z.string().startsWith("./") }), z.null()]),
+  jsonSchema: {
+    oneOf: [
+      { type: "null" },
+      {
+        type: "object",
+        additionalProperties: false,
+        required: ["name", "file"],
+        properties: { name: { type: "string", minLength: 1 }, file: { type: "string", pattern: "^\\./" } },
+      },
+    ],
+  },
+  objectKeys: ["name", "file"],
+  references: (value) =>
+    value !== null && typeof value === "object" ? [{ id: "poster", kind: "file", location: (value as { file: string }).file }] : [],
+  example: { name: "Sea", file: "./sea.png" },
+  invalid: [{ name: "Sea" }, { name: "", file: "./sea.png" }, { name: "Sea", file: "/etc/sea.png" }, "sea.png", { name: "Sea", file: "./sea.png", extra: 1 }],
+};
+const assets = [poster];
+
+describe("asset declarations", () => {
+  it("are optional top-level keys of the strict validator and the JSON Schema, null included", () => {
+    const validator = presetValidator(groups, assets);
+    const fromJson = z.fromJSONSchema(presetJsonSchema(groups, assets) as never);
+    for (const preset of [
+      { version: 2, themeId: "paper" },
+      { version: 2, themeId: "paper", poster: null },
+      { version: 2, themeId: "paper", poster: { name: "Sea", file: "./sea.png" }, settings: { view: { glass: 0.2 } } },
+    ]) {
+      expect(validator.safeParse(preset).success, JSON.stringify(preset)).toBe(true);
+      expect(fromJson.safeParse(preset).success, JSON.stringify(preset)).toBe(true);
+    }
+    for (const value of poster.invalid) {
+      const preset = { version: 2, themeId: "paper", poster: value };
+      expect(validator.safeParse(preset).success, JSON.stringify(value)).toBe(false);
+      expect(fromJson.safeParse(preset).success, JSON.stringify(value)).toBe(false);
+    }
+    // Without the declaration the key is unknown, and the strict validator refuses it.
+    expect(presetValidator(groups).safeParse({ version: 2, themeId: "paper", poster: null }).success).toBe(false);
+  });
+
+  it("are listed in the inventory, the round-trip fixture and the invalid cases", () => {
+    expect(settingsInventory(groups, assets).assets).toEqual([
+      { key: "poster", owner: "view", title: "Poster", description: "One named image, or null for none." },
+    ]);
+    const files = contractFiles(groups, samples, assets);
+    expect(JSON.parse(files["contract/fixtures/round-trip.json"]!).poster).toEqual(poster.example);
+    const cases = invalidPresetCases(groups, assets).filter((entry) => entry.path === "poster");
+    expect(cases.map((entry) => entry.value)).toEqual(poster.invalid);
+    for (const entry of cases) expect(presetValidator(groups, assets).safeParse(entry.preset).success).toBe(false);
+  });
+
+  it("refuse a key that clashes with the document's own keys or another declaration", () => {
+    for (const key of ["version", "themeId", "settings"]) {
+      expect(() => presetValidator(groups, [{ ...poster, key }])).toThrow(new RegExp(key));
+    }
+    expect(() => presetValidator(groups, [poster, poster])).toThrow(/poster/);
+  });
+});
+
+describe("theme ids", () => {
+  it("accept BB's manifest theme id form only", () => {
+    for (const id of ["matrix", "Tokyo-Night", "paper.v2", "a_b", "0", "x".repeat(64)]) expect(isLocalThemeId(id), id).toBe(true);
+    for (const id of ["", "-matrix", ".hidden", "plugin:theme:matrix", "a b", "x".repeat(65), "naïve"]) {
+      expect(isLocalThemeId(id), id).toBe(false);
+    }
+  });
+
+  it("are checked by the author validator and the JSON Schema", () => {
+    const fromJson = z.fromJSONSchema(presetJsonSchema(groups) as never);
+    for (const themeId of ["plugin:x:paper", "-paper", "x".repeat(65)]) {
+      expect(presetValidator(groups).safeParse({ version: 2, themeId }).success, themeId).toBe(false);
+      expect(fromJson.safeParse({ version: 2, themeId }).success, themeId).toBe(false);
+    }
+  });
+});
+
+describe("preset.get envelopes", () => {
+  const preset = { version: 2, themeId: "paper", poster: null, settings: { view: { glass: 0.2 } } };
+  const accepted = [
+    { envelopeVersion: 1, themeId: "paper", status: "ok", preset },
+    { envelopeVersion: 1, themeId: "paper", status: "none" },
+    { envelopeVersion: 1, themeId: "paper", status: "unavailable", reason: "invalid_preset" },
+    { envelopeVersion: 1, themeId: "paper", status: "unavailable", reason: "invalid_preset", path: "settings.view.glass", message: "Too high." },
+  ];
+  const refused: Array<[string, unknown]> = [
+    ["an ok without a preset", { envelopeVersion: 1, themeId: "paper", status: "ok" }],
+    ["a none with a preset", { envelopeVersion: 1, themeId: "paper", status: "none", preset }],
+    ["an unavailable without a reason", { envelopeVersion: 1, themeId: "paper", status: "unavailable" }],
+    ["a reason that is not snake case", { envelopeVersion: 1, themeId: "paper", status: "unavailable", reason: "Bad data" }],
+    ["another envelope version", { envelopeVersion: 2, themeId: "paper", status: "none" }],
+    ["an unknown status", { envelopeVersion: 1, themeId: "paper", status: "pending" }],
+    ["an extra key", { envelopeVersion: 1, themeId: "paper", status: "none", note: 1 }],
+    ["a full theme id", { envelopeVersion: 1, themeId: "plugin:x:paper", status: "none" }],
+    ["an invalid preset", { envelopeVersion: 1, themeId: "paper", status: "ok", preset: { ...preset, settings: { view: { glass: 2 } } } }],
+    ["a bare preset", preset],
+  ];
+
+  it("accept ok, none and unavailable in the validator and the JSON Schema alike", () => {
+    const validator = presetEnvelopeValidator(groups, assets);
+    const fromJson = z.fromJSONSchema(presetEnvelopeJsonSchema(groups, assets) as never);
+    for (const envelope of accepted) {
+      expect(validator.safeParse(envelope).success, JSON.stringify(envelope)).toBe(true);
+      expect(fromJson.safeParse(envelope).success, JSON.stringify(envelope)).toBe(true);
+    }
+    for (const [name, envelope] of refused) {
+      expect(validator.safeParse(envelope).success, name).toBe(false);
+      expect(fromJson.safeParse(envelope).success, name).toBe(false);
+    }
+  });
+
+  it("refuse an ok whose preset names another theme", () => {
+    const mismatch = { envelopeVersion: 1, themeId: "paper", status: "ok", preset: { ...preset, themeId: "ink" } };
+    const result = presetEnvelopeValidator(groups, assets).safeParse(mismatch);
+    expect(result.success).toBe(false);
+    expect(result.error?.issues.map((issue) => issue.path.join("."))).toEqual(["preset.themeId"]);
   });
 });

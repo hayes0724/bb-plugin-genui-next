@@ -1,0 +1,8 @@
+{
+  "version": 2,
+  "themeId": "matrix",
+  "clip": { "name": "Matrix rain", "url": "https://example.com/media/rain.mp4" },
+  "settings": {
+    "background": { "opacity": 1, "glass": 0.5, "fit": "cover" }
+  }
+}
