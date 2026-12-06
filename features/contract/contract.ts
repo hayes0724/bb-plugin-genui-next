@@ -19,8 +19,16 @@
 // preset (presetEnvelopeValidator, presetEnvelopeJsonSchema); the caller's
 // lenient reading of answers is features/contract/envelope.ts.
 //
+// Preset sections (PresetSection) register settings a preset may carry that
+// have no editor leaf of their own: fixed paths, and families of one path per
+// ID such as `genui.components.<id>`. A family is one record node in the tree,
+// keyed by the whole ID, never split at its dots. Every path, leaf or section,
+// maps to the tree through one lookup (registryLookup: specFor and
+// treeSegments), the same one the appearance store resolves with.
+//
 // Shared by the server and the app bundle: no Node or SDK runtime imports.
 import { z } from "zod";
+import { createPathLookup, type PathFamily, type PathLookup, type PathSpec } from "../appearance/lookup";
 import { invalidValues, type AnySettingsGroup, type Leaf } from "./descriptor";
 
 export const PRESET_VERSION = 2;
@@ -79,6 +87,41 @@ export interface PresetAsset {
   v1NullMeansOmitted?: boolean;
 }
 
+/** A fixed path a section registers; `path` starts with the section's owner. */
+export interface SectionPath extends PathSpec {
+  title: string;
+  /** The author's JSON Schema for the value. */
+  jsonSchema: JsonObject;
+  /** A valid value other than the default, for the round-trip fixture. */
+  sample: unknown;
+  /** Values every validator must refuse. */
+  invalid: readonly unknown[];
+}
+
+/** A family a section registers; `prefix` starts with the section's owner. */
+export interface SectionFamily extends PathFamily {
+  title: string;
+  /** The author's JSON Schema for the family's record node. */
+  jsonSchema: JsonObject;
+  /** Valid entries of the record node, for the round-trip fixture. */
+  sample: Readonly<Record<string, unknown>>;
+  /** Record nodes every validator must refuse: a malformed key, or a key with a bad value. */
+  invalid: readonly Readonly<Record<string, unknown>>[];
+}
+
+/** Settings a preset may carry under `settings.<owner>` beyond the editor leaves. */
+export interface PresetSection {
+  owner: string;
+  title: string;
+  paths: readonly SectionPath[];
+  families: readonly SectionFamily[];
+}
+
+/** A family's record node in a settings tree. */
+export class FamilyNode {
+  constructor(readonly family: SectionFamily) {}
+}
+
 // ---- Theme ids -----------------------------------------------------------------
 
 /** BB's manifest theme id rule (a local id, not the `plugin:<pluginId>:<id>` form). */
@@ -104,34 +147,117 @@ export type LeafValues = Readonly<Record<string, unknown>>;
 
 type JsonObject = { [key: string]: unknown };
 
-/** A group's leaves as a tree: dotted keys become nested objects. */
-export type SettingsTree = Map<string, Leaf | SettingsTree>;
+/** An owner's settings as a tree: dotted keys become nested objects; a family is one record node. */
+export type SettingsTree = Map<string, Leaf | SectionPath | FamilyNode | SettingsTree>;
 type Tree = SettingsTree;
+type TreeNode = Leaf | SectionPath | FamilyNode | Tree;
+
+function place(root: Tree, segments: readonly string[], node: Exclude<TreeNode, Tree>): void {
+  let at = root;
+  for (const segment of segments.slice(0, -1)) {
+    let child = at.get(segment);
+    if (child === undefined) {
+      child = new Map();
+      at.set(segment, child);
+    }
+    at = child as Tree;
+  }
+  at.set(segments.at(-1)!, node);
+}
 
 export function treeOf(group: AnySettingsGroup): Tree {
   const root: Tree = new Map();
-  for (const leaf of group.list) {
-    const segments = leaf.key.split(".");
-    let node = root;
-    for (const segment of segments.slice(0, -1)) {
-      let child = node.get(segment);
-      if (child === undefined) {
-        child = new Map();
-        node.set(segment, child);
-      }
-      node = child as Tree;
-    }
-    node.set(segments.at(-1)!, leaf);
-  }
+  for (const leaf of group.list) place(root, leaf.key.split("."), leaf);
   return root;
 }
 
-function checkGroups(groups: readonly AnySettingsGroup[]): void {
+/** A section's tree, below its owner: fixed paths split at every dot, each family one record node. */
+export function sectionTree(section: PresetSection): Tree {
+  const root: Tree = new Map();
+  const below = (path: string) => path.slice(section.owner.length + 1).split(".");
+  for (const path of section.paths) place(root, below(path.path), path);
+  for (const family of section.families) place(root, below(family.prefix.slice(0, -1)), new FamilyNode(family));
+  return root;
+}
+
+/** Each owner's tree, groups first, in registry order. */
+export function ownerTrees(
+  groups: readonly AnySettingsGroup[],
+  sections: readonly PresetSection[] = [],
+): Array<{ owner: string; title: string; tree: Tree }> {
+  checkGroups(groups, sections);
+  return [
+    ...groups.map((group) => ({ owner: group.owner, title: group.title, tree: treeOf(group) })),
+    ...sections.map((section) => ({ owner: section.owner, title: section.title, tree: sectionTree(section) })),
+  ];
+}
+
+/**
+ * The one lookup over every path a preset may set: each leaf, each section
+ * path and each section family. specFor checks a value; treeSegments places a
+ * path in the settings tree (`settings.<segments>`).
+ */
+export function registryLookup(groups: readonly AnySettingsGroup[], sections: readonly PresetSection[] = []): PathLookup {
+  checkGroups(groups, sections);
+  return createPathLookup(
+    [
+      ...groups.flatMap((group) => group.list.map((leaf): PathSpec => ({ path: leaf.path, schema: leaf.schema, default: leaf.default }))),
+      ...sections.flatMap((section) => section.paths),
+    ],
+    sections.flatMap((section) => section.families),
+  );
+}
+
+function checkGroups(groups: readonly AnySettingsGroup[], sections: readonly PresetSection[] = []): void {
   const owners = new Set<string>();
-  for (const group of groups) {
-    if (owners.has(group.owner)) throw new Error(`Two settings groups are owned by ${group.owner}.`);
-    owners.add(group.owner);
+  for (const { owner } of [...groups, ...sections]) {
+    if (owners.has(owner)) throw new Error(`Two settings groups are owned by ${owner}.`);
+    owners.add(owner);
   }
+  for (const section of sections) {
+    for (const path of [...section.paths.map((entry) => entry.path), ...section.families.map((family) => family.prefix)]) {
+      if (!path.startsWith(`${section.owner}.`)) throw new Error(`Section ${section.owner} registers ${path} outside its owner.`);
+    }
+  }
+}
+
+/** A family record node's entries as paths: a depth 2 family nests a second level. Null where a level is not an object. */
+export function familyEntries(
+  family: SectionFamily,
+  node: Readonly<Record<string, unknown>>,
+): Array<{ key: string; segments: string[]; value: unknown } | { key: string; segments: string[]; notObject: true }> {
+  const out: Array<{ key: string; segments: string[]; value: unknown } | { key: string; segments: string[]; notObject: true }> = [];
+  for (const [first, value] of Object.entries(node)) {
+    if ((family.depth ?? 1) === 1) {
+      out.push({ key: first, segments: [first], value });
+      continue;
+    }
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      out.push({ key: first, segments: [first], notObject: true });
+      continue;
+    }
+    for (const [second, inner] of Object.entries(value)) out.push({ key: `${first}.${second}`, segments: [first, second], value: inner });
+  }
+  return out;
+}
+
+/** The strict validator of a family's record node: every key and value through specFor. */
+function familyValidator(family: SectionFamily, lookup: PathLookup): z.ZodType {
+  return z.record(z.string(), z.unknown()).superRefine((node, ctx) => {
+    for (const entry of familyEntries(family, node)) {
+      if ("notObject" in entry) {
+        ctx.addIssue({ code: "custom", path: entry.segments, message: `${entry.key} must be an object.` });
+        continue;
+      }
+      const spec = lookup.specFor(`${family.prefix}${entry.key}`);
+      if (spec === undefined) {
+        ctx.addIssue({ code: "custom", path: entry.segments, message: `${entry.key} is not a ${family.title} key.` });
+        continue;
+      }
+      const parsed = spec.schema.safeParse(entry.value);
+      if (!parsed.success) ctx.addIssue({ code: "custom", path: entry.segments, message: parsed.error.issues[0]?.message ?? "Not allowed." });
+    }
+  });
 }
 
 const DOCUMENT_KEYS: readonly string[] = ["version", "themeId", "settings"];
@@ -150,12 +276,34 @@ function leafIndex(groups: readonly AnySettingsGroup[]): Map<string, Leaf> {
   return new Map(groups.flatMap((group) => group.list.map((leaf) => [leaf.path, leaf] as const)));
 }
 
+/** Every section path and family sample, by path; what the round-trip fixture sets for sections. */
+export function sectionSamples(sections: readonly PresetSection[]): Record<string, unknown> {
+  const samples: Record<string, unknown> = {};
+  for (const section of sections) {
+    for (const path of section.paths) samples[path.path] = path.sample;
+    for (const family of section.families) {
+      for (const entry of familyEntries(family, family.sample)) {
+        if (!("notObject" in entry)) samples[`${family.prefix}${entry.key}`] = entry.value;
+      }
+    }
+  }
+  return samples;
+}
+
 // ---- Validator ---------------------------------------------------------------
 
-function treeValidator(tree: Tree): z.ZodType {
+function treeValidator(tree: Tree, lookup: PathLookup): z.ZodType {
   return z.strictObject(
     Object.fromEntries(
-      [...tree].map(([name, node]) => [name, (node instanceof Map ? treeValidator(node) : node.schema).optional()]),
+      [...tree].map(([name, node]) => [
+        name,
+        (node instanceof Map
+          ? treeValidator(node, lookup)
+          : node instanceof FamilyNode
+            ? familyValidator(node.family, lookup)
+            : lookup.specFor(node.path)!.schema
+        ).optional(),
+      ]),
     ),
   );
 }
@@ -164,14 +312,17 @@ function treeValidator(tree: Tree): z.ZodType {
 export function presetValidator(
   groups: readonly AnySettingsGroup[],
   assets: readonly PresetAsset[] = [],
+  sections: readonly PresetSection[] = [],
 ): z.ZodType<Preset> {
-  checkGroups(groups);
   checkAssets(assets);
+  const lookup = registryLookup(groups, sections);
   return z.strictObject({
     version: z.literal(PRESET_VERSION),
     themeId: localThemeIdSchema,
     settings: z
-      .strictObject(Object.fromEntries(groups.map((group) => [group.owner, treeValidator(treeOf(group)).optional()])))
+      .strictObject(
+        Object.fromEntries(ownerTrees(groups, sections).map(({ owner, tree }) => [owner, treeValidator(tree, lookup).optional()])),
+      )
       .optional(),
     ...Object.fromEntries(assets.map((asset) => [asset.key, asset.schema.optional()])),
   }) as unknown as z.ZodType<Preset>;
@@ -184,8 +335,9 @@ export function presetValidator(
 export function presetEnvelopeValidator(
   groups: readonly AnySettingsGroup[],
   assets: readonly PresetAsset[] = [],
+  sections: readonly PresetSection[] = [],
 ): z.ZodType<PresetEnvelope> {
-  const preset = presetValidator(groups, assets);
+  const preset = presetValidator(groups, assets, sections);
   const base = { envelopeVersion: z.literal(ENVELOPE_VERSION), themeId: localThemeIdSchema };
   return z
     .discriminatedUnion("status", [
@@ -238,21 +390,30 @@ function leafJsonSchema(leaf: Leaf): JsonObject {
   }
 }
 
+function nodeJsonSchema(node: TreeNode): JsonObject {
+  if (node instanceof Map) return treeJsonSchema(node);
+  if (node instanceof FamilyNode) return { title: node.family.title, ...node.family.jsonSchema };
+  if ("jsonSchema" in node) return { title: node.title, ...node.jsonSchema, default: node.default };
+  return leafJsonSchema(node);
+}
+
 function treeJsonSchema(tree: Tree, title?: string): JsonObject {
   return {
     type: "object",
     ...(title === undefined ? {} : { title }),
     additionalProperties: false,
-    properties: Object.fromEntries(
-      [...tree].map(([name, node]) => [name, node instanceof Map ? treeJsonSchema(node) : leafJsonSchema(node)]),
-    ),
+    properties: Object.fromEntries([...tree].map(([name, node]) => [name, nodeJsonSchema(node)])),
   };
 }
 
 /** The author's JSON Schema (draft 2020-12) for a version 2 preset. */
-export function presetJsonSchema(groups: readonly AnySettingsGroup[], assets: readonly PresetAsset[] = []): JsonObject {
-  checkGroups(groups);
+export function presetJsonSchema(
+  groups: readonly AnySettingsGroup[],
+  assets: readonly PresetAsset[] = [],
+  sections: readonly PresetSection[] = [],
+): JsonObject {
   checkAssets(assets);
+  const trees = ownerTrees(groups, sections);
   return {
     $schema: "https://json-schema.org/draft/2020-12/schema",
     $comment: "Generated from the GenUI Next settings registry by `npm run contract`. Do not edit.",
@@ -267,7 +428,7 @@ export function presetJsonSchema(groups: readonly AnySettingsGroup[], assets: re
       settings: {
         type: "object",
         additionalProperties: false,
-        properties: Object.fromEntries(groups.map((group) => [group.owner, treeJsonSchema(treeOf(group), group.title)])),
+        properties: Object.fromEntries(trees.map(({ owner, title, tree }) => [owner, treeJsonSchema(tree, title)])),
       },
       ...Object.fromEntries(
         assets.map((asset) => [asset.key, { title: asset.title, description: asset.description, ...asset.jsonSchema }]),
@@ -280,8 +441,9 @@ export function presetJsonSchema(groups: readonly AnySettingsGroup[], assets: re
 export function presetEnvelopeJsonSchema(
   groups: readonly AnySettingsGroup[],
   assets: readonly PresetAsset[] = [],
+  sections: readonly PresetSection[] = [],
 ): JsonObject {
-  const { $schema, $comment, ...preset } = presetJsonSchema(groups, assets);
+  const { $schema, $comment, ...preset } = presetJsonSchema(groups, assets, sections);
   const base = (status: string) => ({
     envelopeVersion: { const: ENVELOPE_VERSION },
     themeId: localThemeIdJsonSchema,
@@ -349,12 +511,24 @@ export interface InventoryAsset {
   description: string;
 }
 
+/** A section's setting: a fixed path, or a family (`path` ends with `<id>`). */
+export interface InventorySectionPath {
+  path: string;
+  owner: string;
+  title: string;
+  /** personal: the person's choice outranks a theme's; themed: a theme's edits layer holds it. */
+  kind: "themed" | "personal";
+  family: boolean;
+  default?: unknown;
+}
+
 /** Every registered leaf and asset declaration, for inspection by people, the CLI and theme tooling. */
 export function settingsInventory(
   groups: readonly AnySettingsGroup[],
   assets: readonly PresetAsset[] = [],
-): { version: number; leaves: InventoryLeaf[]; assets: InventoryAsset[] } {
-  checkGroups(groups);
+  sections: readonly PresetSection[] = [],
+): { version: number; leaves: InventoryLeaf[]; assets: InventoryAsset[]; sections?: InventorySectionPath[] } {
+  checkGroups(groups, sections);
   checkAssets(assets);
   const leaves = groups.flatMap((group) =>
     group.list.map((leaf): InventoryLeaf => ({
@@ -373,10 +547,28 @@ export function settingsInventory(
       cli: `bb genui-next ${group.command(leaf.key, "<value>").join(" ")}`,
     })),
   );
+  const sectionPaths = sections.flatMap((section): InventorySectionPath[] => [
+    ...section.paths.map((path) => ({
+      path: path.path,
+      owner: section.owner,
+      title: path.title,
+      kind: path.kind ?? "themed",
+      family: false,
+      default: path.default,
+    })),
+    ...section.families.map((family) => ({
+      path: `${family.prefix}<id>`,
+      owner: section.owner,
+      title: family.title,
+      kind: family.kind ?? "themed",
+      family: true,
+    })),
+  ]);
   return {
     version: PRESET_VERSION,
     leaves,
     assets: assets.map(({ key, owner, title, description }) => ({ key, owner, title, description })),
+    ...(sections.length === 0 ? {} : { sections: sectionPaths }),
   };
 }
 
@@ -400,33 +592,59 @@ function getIn(source: unknown, segments: readonly string[]): unknown {
   return node;
 }
 
-/** A sparse preset holding `values`, in registry order. Throws on a path no group registered. */
-export function presetFromValues(groups: readonly AnySettingsGroup[], themeId: string, values: LeafValues): Preset {
-  const index = leafIndex(groups);
-  const unknown = Object.keys(values).filter((path) => !index.has(path));
+/**
+ * A sparse preset holding `values`, in registry order (family paths sorted
+ * after the fixed ones). Throws on a path nothing registered.
+ */
+export function presetFromValues(
+  groups: readonly AnySettingsGroup[],
+  themeId: string,
+  values: LeafValues,
+  sections: readonly PresetSection[] = [],
+): Preset {
+  const lookup = registryLookup(groups, sections);
+  const unknown = Object.keys(values).filter((path) => lookup.specFor(path) === undefined);
   if (unknown.length > 0) throw new Error(`No settings leaf is registered at ${unknown.join(", ")}.`);
+  const fixed = lookup.fixed.map((spec) => spec.path).filter((path) => Object.hasOwn(values, path));
+  const familyPaths = Object.keys(values)
+    .filter((path) => lookup.specFor(path)!.family !== undefined)
+    .sort();
   const settings: Record<string, Record<string, unknown>> = {};
-  for (const leaf of index.values()) {
-    if (!Object.hasOwn(values, leaf.path)) continue;
-    setIn(settings, [leaf.owner, ...leaf.key.split(".")], values[leaf.path]);
-  }
+  for (const path of [...fixed, ...familyPaths]) setIn(settings, lookup.treeSegments(path)!, values[path]);
   return Object.keys(settings).length === 0
     ? { version: PRESET_VERSION, themeId }
     : { version: PRESET_VERSION, themeId, settings };
 }
 
-/** A validated preset's values as one patch per owner, keyed by leaf key. Owners with no values are left out. */
+/**
+ * A validated preset's values as one patch per owner, keyed by the path below
+ * the owner (a leaf's key; a family's `<family>.<id>`). Owners with no values
+ * are left out.
+ */
 export function presetValues(
   groups: readonly AnySettingsGroup[],
   preset: Preset,
+  sections: readonly PresetSection[] = [],
 ): Record<string, Record<string, unknown>> {
-  checkGroups(groups);
+  const lookup = registryLookup(groups, sections);
   const patches: Record<string, Record<string, unknown>> = {};
-  for (const group of groups) {
-    for (const leaf of group.list) {
-      const value = getIn(preset.settings, [leaf.owner, ...leaf.key.split(".")]);
-      if (value === undefined) continue;
-      (patches[group.owner] ??= {})[leaf.key] = value;
+  const put = (path: string, value: unknown) => {
+    const owner = path.slice(0, path.indexOf("."));
+    (patches[owner] ??= {})[path.slice(owner.length + 1)] = value;
+  };
+  for (const spec of lookup.fixed) {
+    const value = getIn(preset.settings, lookup.treeSegments(spec.path)!);
+    if (value !== undefined) put(spec.path, value);
+  }
+  for (const section of sections) {
+    for (const family of section.families) {
+      const node = getIn(preset.settings, family.prefix.slice(0, -1).split("."));
+      if (typeof node !== "object" || node === null) continue;
+      for (const entry of familyEntries(family, node as Record<string, unknown>)) {
+        if (!("notObject" in entry) && lookup.specFor(`${family.prefix}${entry.key}`) !== undefined) {
+          put(`${family.prefix}${entry.key}`, entry.value);
+        }
+      }
     }
   }
   return patches;
@@ -439,8 +657,15 @@ export function presetValues(
 export function invalidPresetCases(
   groups: readonly AnySettingsGroup[],
   assets: readonly PresetAsset[] = [],
+  sections: readonly PresetSection[] = [],
 ): Array<{ path: string; value: unknown; preset: Preset }> {
   checkAssets(assets);
+  const lookup = registryLookup(groups, sections);
+  const withSettings = (segments: readonly string[], value: unknown): Preset => {
+    const settings: Record<string, Record<string, unknown>> = {};
+    setIn(settings, segments, value);
+    return { version: PRESET_VERSION, themeId: "invalid", settings };
+  };
   return [
     ...[...leafIndex(groups).values()].flatMap((leaf) =>
       invalidValues(leaf).map((value) => ({
@@ -449,6 +674,17 @@ export function invalidPresetCases(
         preset: presetFromValues(groups, "invalid", { [leaf.path]: value }),
       })),
     ),
+    ...sections.flatMap((section) => [
+      ...section.paths.flatMap((path) =>
+        path.invalid.map((value) => ({ path: path.path, value, preset: withSettings(lookup.treeSegments(path.path)!, value) })),
+      ),
+      ...section.families.flatMap((family) =>
+        family.invalid.map((node) => {
+          const prefix = family.prefix.slice(0, -1);
+          return { path: `${prefix}.${Object.keys(node)[0]}`, value: node, preset: withSettings(prefix.split("."), node) };
+        }),
+      ),
+    ]),
     ...assets.flatMap((asset) =>
       asset.invalid.map((value) => ({
         path: asset.key,
@@ -471,9 +707,22 @@ export function contractFiles(
   groups: readonly AnySettingsGroup[],
   samples: LeafValues,
   assets: readonly PresetAsset[] = [],
+  sections: readonly PresetSection[] = [],
 ): Record<string, string> {
   const index = leafIndex(groups);
   checkAssets(assets);
+  const lookup = registryLookup(groups, sections);
+  const sectionValues = sectionSamples(sections);
+  for (const [path, value] of Object.entries(sectionValues)) {
+    const spec = lookup.specFor(path);
+    if (spec === undefined || !spec.schema.safeParse(value).success) throw new Error(`The section sample for ${path} is not allowed.`);
+  }
+  for (const section of sections) {
+    for (const path of section.paths) {
+      const accepted = path.invalid.filter((value) => path.schema.safeParse(value).success);
+      if (accepted.length > 0) throw new Error(`${path.path} accepts values listed as invalid: ${JSON.stringify(accepted)}.`);
+    }
+  }
   for (const asset of assets) {
     if (asset.example === null || !asset.schema.safeParse(asset.example).success) {
       throw new Error(`The example for the asset ${asset.key} is not an allowed, non-null value.`);
@@ -489,14 +738,14 @@ export function contractFiles(
     if (!leaf.schema.safeParse(value).success) throw new Error(`The round-trip sample for ${path} is not allowed.`);
   }
   return {
-    "contract/preset.schema.json": json(presetJsonSchema(groups, assets)),
-    "contract/preset-envelope.schema.json": json(presetEnvelopeJsonSchema(groups, assets)),
-    "contract/settings.json": json(settingsInventory(groups, assets)),
+    "contract/preset.schema.json": json(presetJsonSchema(groups, assets, sections)),
+    "contract/preset-envelope.schema.json": json(presetEnvelopeJsonSchema(groups, assets, sections)),
+    "contract/settings.json": json(settingsInventory(groups, assets, sections)),
     "contract/fixtures/round-trip.json": json({
-      ...presetFromValues(groups, "round-trip", samples),
+      ...presetFromValues(groups, "round-trip", { ...samples, ...sectionValues }, sections),
       ...Object.fromEntries(assets.map((asset) => [asset.key, asset.example])),
     }),
-    "contract/fixtures/invalid.json": json(invalidPresetCases(groups, assets)),
+    "contract/fixtures/invalid.json": json(invalidPresetCases(groups, assets, sections)),
   };
 }
 

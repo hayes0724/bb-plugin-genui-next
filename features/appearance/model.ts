@@ -31,6 +31,8 @@ export const appearanceSnapshotSchema = z.strictObject({
   seq: z.number().int(),
   revision: z.number().int(),
   activationRev: z.number().int(),
+  /** The component catalog revision this revision resolves against. */
+  catalogRev: z.number().int(),
   activation: z
     .object({
       identity: z.string(),

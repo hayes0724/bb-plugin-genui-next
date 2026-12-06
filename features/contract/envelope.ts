@@ -23,21 +23,26 @@
 import { z } from "zod";
 import {
   ENVELOPE_VERSION,
+  familyEntries,
+  FamilyNode,
   isLocalThemeId,
+  ownerTrees,
   PRESET_VERSION,
   type LeafValues,
   type Preset,
   type PresetAsset,
+  type PresetSection,
   presetFromValues,
+  registryLookup,
   type SettingsTree,
-  treeOf,
 } from "./contract";
 import type { AnySettingsGroup } from "./descriptor";
 
-/** The settings groups and asset declarations a reader checks a preset against. */
+/** The settings groups, sections and asset declarations a reader checks a preset against. */
 export interface PresetContract {
   groups: readonly AnySettingsGroup[];
   assets: readonly PresetAsset[];
+  sections?: readonly PresetSection[];
 }
 
 const LEGACY_VERSION = 1;
@@ -302,8 +307,17 @@ function readPreset(
   const values: Record<string, unknown> = {};
   const assets: Record<string, unknown> = {};
   const unsupported: string[] = [];
-  const groups = new Map(contract.groups.map((group) => [group.owner, group]));
+  const sections = contract.sections ?? [];
+  const lookup = registryLookup(contract.groups, sections);
+  const trees = new Map(ownerTrees(contract.groups, sections).map(({ owner, tree }) => [owner, tree]));
   const declared = new Map(contract.assets.map((asset) => [asset.key, asset]));
+
+  /** A known path's value, checked strictly through the registry lookup. */
+  const take = (settingPath: string, child: unknown, at: string): void => {
+    const parsed = lookup.specFor(settingPath)!.schema.safeParse(child);
+    if (!parsed.success) refuse("invalid_preset", where(at), `${at}: ${parsed.error.issues[0]?.message ?? "not allowed"}.`);
+    values[settingPath] = parsed.data;
+  };
 
   const readTree = (tree: SettingsTree, value: unknown, path: string): void => {
     if (!isRecord(value)) refuse("invalid_preset", where(path), `${path} is not an object.`);
@@ -312,11 +326,20 @@ function readPreset(
       const childPath = join(path, key);
       if (node === undefined) unknownPaths(child, childPath, unsupported);
       else if (node instanceof Map) readTree(node, child, childPath);
-      else {
-        const parsed = node.schema.safeParse(child);
-        if (!parsed.success) refuse("invalid_preset", where(childPath), `${childPath}: ${parsed.error.issues[0]?.message ?? "not allowed"}.`);
-        values[node.path] = parsed.data;
-      }
+      else if (node instanceof FamilyNode) readFamily(node, child, childPath);
+      else take(node.path, child, childPath);
+    }
+  };
+
+  /** A family's record node: each key whole; one the family does not accept is unsupported. */
+  const readFamily = (node: FamilyNode, value: unknown, path: string): void => {
+    if (!isRecord(value)) refuse("invalid_preset", where(path), `${path} is not an object.`);
+    for (const entry of familyEntries(node.family, value as JsonRecord)) {
+      const entryPath = entry.segments.reduce(join, path);
+      if ("notObject" in entry) refuse("invalid_preset", where(entryPath), `${entryPath} is not an object.`);
+      const settingPath = `${node.family.prefix}${entry.key}`;
+      if (lookup.specFor(settingPath) === undefined) unknownPaths(entry.value, entryPath, unsupported);
+      else take(settingPath, entry.value, entryPath);
     }
   };
 
@@ -325,9 +348,9 @@ function readPreset(
     if (key === "settings") {
       if (!isRecord(value)) refuse("invalid_preset", where("settings"), "settings is not an object.");
       for (const [owner, leaves] of Object.entries(value as JsonRecord)) {
-        const group = groups.get(owner);
-        if (group === undefined) unknownPaths(leaves, `settings.${owner}`, unsupported);
-        else readTree(treeOf(group), leaves, `settings.${owner}`);
+        const tree = trees.get(owner);
+        if (tree === undefined) unknownPaths(leaves, `settings.${owner}`, unsupported);
+        else readTree(tree, leaves, `settings.${owner}`);
       }
       continue;
     }
@@ -340,7 +363,7 @@ function readPreset(
   }
 
   const preset: Preset = {
-    ...presetFromValues(contract.groups, requested, values),
+    ...presetFromValues(contract.groups, requested, values, sections),
     ...Object.fromEntries(contract.assets.filter((asset) => Object.hasOwn(assets, asset.key)).map((asset) => [asset.key, assets[asset.key]])),
   };
   return {

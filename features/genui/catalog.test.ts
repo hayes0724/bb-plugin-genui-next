@@ -577,11 +577,83 @@ describe("restoring from plain state", () => {
     ]);
   });
 
-  it("refuses state that no longer validates, for example after a renderer disappears", () => {
-    const state = installed().state;
-    const env = { ...fixtureEnv, nativeRenderers: new Set([...fixtureEnv.nativeRenderers].filter((k) => k !== "reports.table")) };
-    expect(codes(restoreCatalog(state, env))).toEqual(["unknown-native-key"]);
-    expect(new Set(codes(restoreCatalog({ revision: "x" }, env)))).toEqual(new Set(["invalid-state"]));
+  it("refuses state that is malformed", () => {
+    expect(new Set(codes(restoreCatalog({ revision: "x" }, fixtureEnv)))).toEqual(new Set(["invalid-state"]));
+  });
+});
+
+describe("when the engine cannot serve a pack", () => {
+  const without = (...keys: string[]): CatalogEnvironment => ({
+    ...fixtureEnv,
+    nativeRenderers: new Set([...fixtureEnv.nativeRenderers].filter((k) => !keys.includes(k))),
+  });
+  const saved = () => JSON.parse(JSON.stringify(installed().state));
+
+  it("marks only a binding unavailable when its renderer is gone, and keeps the canonical implementation", () => {
+    const restored = ok(restoreCatalog(saved(), without("reports.table")));
+    const table = restored.contracts.get("core/table@1")!;
+    expect(table.available).toBe(true);
+    expect(table.implementations.map((i) => [i.implementationId, i.available])).toEqual([
+      ["core.table", true],
+      ["reports.table", false],
+    ]);
+    expect(restored.unavailablePacks.size).toBe(0);
+  });
+
+  it("marks a pack unavailable when a canonical renderer is gone, with everything that depends on it", () => {
+    const restored = ok(restoreCatalog(saved(), without("core.text")));
+    expect([...restored.unavailablePacks.keys()]).toEqual(["core"]);
+    expect(restored.unavailablePacks.get("core")).toContain("core.text");
+    const unavailable = [...restored.contracts.values()].filter((c) => !c.available).map((c) => c.id);
+    // All of Core, the Custom recipe built from it, and nothing else.
+    expect(unavailable).toHaveLength(41);
+    expect(unavailable).toContain("custom/status-card@1");
+    expect(restored.contracts.get("custom/status-card@1")!.unavailableReason).toContain("core/card@1");
+    expect(restored.contracts.get("reports/view-00@1")!.available).toBe(true);
+    // Still installed: IDs and aliases stay reserved and the ledger is kept.
+    expect(restored.contracts.size).toBe(100);
+    expect(restored.aliases.get("Card")).toBe("core/card@1");
+    expect(restored.state).toEqual(installed().state);
+  });
+
+  it("marks a pack that needs a newer engine unavailable on restore", () => {
+    const state = saved();
+    state.packs.find((p: { id: string }) => p.id === "reports").minEngineVersion = "9.0.0";
+    const restored = ok(restoreCatalog(state, fixtureEnv));
+    expect(restored.unavailablePacks.get("reports")).toContain("9.0.0");
+    expect(restored.contracts.get("reports/view-00@1")!.available).toBe(false);
+    expect(restored.contracts.get("core/table@1")!.implementations[1]!.available).toBe(false);
+  });
+
+  it("commits unrelated changes, refuses an update that still needs the missing renderer, and lets the pack go", () => {
+    const env = without("core.text");
+    const restored = ok(restoreCatalog(saved(), env));
+    const extra = pack("extra", [component("extra/x@1")]);
+    const withExtra = { ...env, nativeRenderers: new Set([...env.nativeRenderers, "extra.x"]) };
+    const added = ok(applyCatalogChanges(restored, [install(extra)], { expectedRevision: restored.revision, env: withExtra }));
+    expect(added.contracts.get("extra/x@1")!.available).toBe(true);
+    expect(added.unavailablePacks.has("core")).toBe(true);
+
+    const core = threePackFixture()[0]!;
+    const update = applyCatalogChanges(added, [install({ ...core, revision: 2, version: "1.0.1" })], {
+      expectedRevision: added.revision,
+      env: withExtra,
+    });
+    expect(codes(update)).toEqual(["unknown-native-key"]);
+
+    const removed = applyCatalogChanges(added, [remove("custom"), remove("reports"), remove("core")], {
+      expectedRevision: added.revision,
+      env: withExtra,
+    });
+    expect(ok(removed).unavailablePacks.size).toBe(0);
+  });
+
+  it("makes the pack available again once the renderer is back, with no edit", () => {
+    const state = saved();
+    expect(ok(restoreCatalog(state, without("core.text"))).unavailablePacks.size).toBe(1);
+    const back = ok(restoreCatalog(state, fixtureEnv));
+    expect(back.unavailablePacks.size).toBe(0);
+    expect([...back.contracts.values()].every((c) => c.available)).toBe(true);
   });
 });
 

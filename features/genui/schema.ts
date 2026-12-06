@@ -36,7 +36,6 @@ export const GENUI_LIMITS = {
   maxTags: 12,
   maxDependencies: 16,
   maxActions: 8,
-  maxStyleTokens: 16,
   maxExamples: 4,
   /** UTF-8 bytes of one example's JSON. */
   maxExampleBytes: 4_096,
@@ -73,7 +72,7 @@ export const ALIAS_PATTERN = /^[A-Z][A-Za-z0-9]*$/;
 export const KEY_PATTERN = /^[a-z][a-z0-9-]*(?:\.[a-z0-9-]+)*$/;
 /** Prop, field, action and slot names. */
 export const NAME_PATTERN = /^[a-z][A-Za-z0-9]*$/;
-/** Style token names, e.g. `accent` or `row-gap`. */
+/** Tags, e.g. `chart` or `row-data`. */
 export const TOKEN_PATTERN = /^[a-z][a-z0-9-]*$/;
 /** Plain `major.minor.patch` versions. */
 export const VERSION_PATTERN = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
@@ -213,13 +212,43 @@ export const actionSchema = z.strictObject({
 });
 export type Action = z.infer<typeof actionSchema>;
 
-/** A style token the component reads; edited per component or shared. */
-export const styleTokenSchema = z.strictObject({
-  token: z.string().max(L.maxNameLength).regex(TOKEN_PATTERN),
-  kind: z.enum(["color", "length", "number", "enum"]),
-  values: z.array(z.string().min(1).max(L.maxNameLength)).min(1).max(L.maxEnumValues).optional(),
+/**
+ * The five generative-UI style settings (`genui.style.<leaf>`) and their values,
+ * as the spec's settings table fixes them. A component lists the subset it
+ * honours; `genui.componentStyle.<id>.<leaf>` overrides a shared leaf for one
+ * component.
+ */
+export const STYLE_LEAVES = Object.freeze({
+  density: Object.freeze(["compact", "comfortable", "roomy"] as const),
+  radius: Object.freeze(["inherit", "small", "medium"] as const),
+  surface: Object.freeze(["flat", "raised"] as const),
+  border: Object.freeze(["none", "subtle", "strong"] as const),
+  accent: Object.freeze(["neutral", "primary"] as const),
 });
-export type StyleToken = z.infer<typeof styleTokenSchema>;
+export type StyleLeaf = keyof typeof STYLE_LEAVES;
+export type StyleValue<Leaf extends StyleLeaf = StyleLeaf> = (typeof STYLE_LEAVES)[Leaf][number];
+export const STYLE_LEAF_NAMES = Object.freeze(Object.keys(STYLE_LEAVES) as StyleLeaf[]);
+
+/** Each leaf's value when no layer sets it. */
+export const STYLE_DEFAULTS: { readonly [Leaf in StyleLeaf]: StyleValue<Leaf> } = Object.freeze({
+  density: "comfortable",
+  radius: "inherit",
+  surface: "flat",
+  border: "subtle",
+  accent: "primary",
+});
+
+export const styleLeafSchema = z.enum(STYLE_LEAF_NAMES as [StyleLeaf, ...StyleLeaf[]]);
+
+/** Values for some of the leaves, each checked against its own values. */
+export const styleValuesSchema = z.strictObject({
+  density: z.enum(STYLE_LEAVES.density).optional(),
+  radius: z.enum(STYLE_LEAVES.radius).optional(),
+  surface: z.enum(STYLE_LEAVES.surface).optional(),
+  border: z.enum(STYLE_LEAVES.border).optional(),
+  accent: z.enum(STYLE_LEAVES.accent).optional(),
+});
+export type StyleValues = z.infer<typeof styleValuesSchema>;
 
 /** A component call in an example; slot props hold more of these. */
 export interface ExampleNode {
@@ -305,7 +334,8 @@ export const descriptorSchema = z.strictObject({
   stateBindings: z.array(name).max(L.maxProps).default([]),
   /** Contracts this one needs; a recipe must list every contract it uses. */
   dependencies: z.array(contractId).max(L.maxDependencies).default([]),
-  style: z.array(styleTokenSchema).max(L.maxStyleTokens).default([]),
+  /** The style leaves this component honours. */
+  style: z.array(styleLeafSchema).max(STYLE_LEAF_NAMES.length).default([]),
   /** The canonical implementation. Alternates arrive as bindings. */
   implementation: implementationSchema,
   examples: z.array(exampleSchema).min(1).max(L.maxExamples),

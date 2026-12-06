@@ -16,6 +16,9 @@ import {
   type AppearanceStore,
   type AppearanceView,
   type Basis,
+  type CatalogLink,
+  type LegacyCopy,
+  type PathFamily,
   type PathSpec,
   type WriteOutcome,
 } from "./store";
@@ -41,8 +44,13 @@ function migrate(db: Database.Database): void {
 }
 
 let epochs = 0;
-function store(db: Database.Database, paths: readonly PathSpec[] = appearancePaths): AppearanceStore {
-  return createAppearanceStore(db, { paths, copy: backgroundCopy, newEpoch: () => `epoch-${(epochs += 1)}`, keep: 50 });
+function store(
+  db: Database.Database,
+  paths: readonly PathSpec[] = appearancePaths,
+  families: readonly PathFamily[] = [],
+  copy: LegacyCopy = backgroundCopy,
+): AppearanceStore {
+  return createAppearanceStore(db, { paths, families, copy, newEpoch: () => `epoch-${(epochs += 1)}`, keep: 50 });
 }
 
 function addMedia(s: AppearanceStore, db: Database.Database, id: string): void {
@@ -78,12 +86,15 @@ type Step =
   | { addMedia: string }
   | { removeMedia: string }
   /** A server start: a fresh epoch, the startup import. */
-  | { restart: true; paths?: readonly PathSpec[] }
+  | { restart: true; paths?: readonly PathSpec[]; families?: readonly PathFamily[] }
   /** An older build writing background_state directly. */
   | { legacy: { settings: Record<string, unknown>; activeId: string | null } };
 
 interface Row {
   name: string;
+  /** The registry, when not the shipped one. */
+  paths?: readonly PathSpec[];
+  families?: readonly PathFamily[];
   /** background_state as an older build left it, before the first start. */
   legacy?: { settings: Record<string, unknown>; activeId: string | null };
   media?: string[];
@@ -98,6 +109,8 @@ interface Row {
     edits?: Record<string, unknown>;
     base?: Record<string, unknown>;
     legacyRow?: { settings: Record<string, unknown>; activeId: string | null };
+    /** Paths with neither a value nor a source. */
+    absent?: string[];
   };
 }
 
@@ -106,7 +119,7 @@ const rows: Row[] = [
     name: "fresh install: factory values, no media",
     steps: [],
     final: {
-      values: { "background.opacity": 1, "background.media": null, "genui.catalog": null },
+      values: { "background.opacity": 1, "background.media": null },
       sources: { "background.opacity": "default", "background.media": "default" },
       revision: 1,
       seq: 1,
@@ -382,6 +395,147 @@ const rows: Row[] = [
   },
 ];
 
+// ---- Path families and kinds --------------------------------------------------
+//
+// A test registry beside the shipped one: a personal list, a personal family
+// keyed by a dotted ID, and a themed family split at its last dot.
+
+const ID = /^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)*\/[a-z][A-Za-z0-9]*@(?:0|[1-9][0-9]*)$/;
+const kindPaths: PathSpec[] = [
+  ...appearancePaths,
+  { path: "t.list", schema: z.array(z.string()), default: ["core"], kind: "personal" },
+];
+const kindFamilies: PathFamily[] = [
+  { prefix: "t.on.", key: z.string().regex(ID), value: () => z.boolean(), kind: "personal" },
+  {
+    prefix: "t.look.",
+    key: z.string().refine((key) => ID.test(key.slice(0, key.lastIndexOf("."))) && key.endsWith(".size")),
+    value: () => z.enum(["small", "large"]),
+  },
+];
+const X = "t.on.acme.reports/table@1";
+const Y = "t.on.core/card@1";
+const LOOK = "t.look.acme.reports/table@1.size";
+
+const kindRowsInRegistry: Row[] = [
+  {
+    name: "family: a path of a known family is written, resolved and listed; an absent one has no value",
+    steps: [{ write: { [X]: false, [LOOK]: "large" }, expect: { ok: true, changed: true } }],
+    final: {
+      values: { [X]: false, [LOOK]: "large", "t.list": ["core"] },
+      sources: { [X]: "base", [LOOK]: "base", "t.list": "default" },
+      base: { [X]: false, [LOOK]: "large" },
+    },
+  },
+  {
+    name: "family: a malformed key or value is refused whole",
+    steps: [
+      { write: { "t.on.Not An Id": true }, expect: { invalid: ["t.on.Not An Id"] } },
+      { write: { [X]: "yes" }, expect: { invalid: [X] } },
+      { write: { "t.look.acme.reports/table@1.colour": "small" }, expect: { invalid: ["t.look.acme.reports/table@1.colour"] } },
+      { write: {}, inherit: ["t.on.Not An Id"], expect: { invalid: ["t.on.Not An Id"] } },
+    ],
+    final: { revision: 1 },
+  },
+  {
+    name: "personal: a write under a theme goes to base and outranks the theme's suggestion",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { [X]: false, [Y]: false, "t.list": ["core", "reports"] }, expect: "ok" },
+      { write: { [X]: true, "background.glass": 0.3 }, expect: { ok: true, changed: true } },
+    ],
+    final: {
+      base: { [X]: true },
+      edits: { "background.glass": 0.3 },
+      values: { [X]: true, [Y]: false, "t.list": ["core", "reports"] },
+      sources: { [X]: "base", [Y]: "preset", "t.list": "preset", "background.glass": "edit" },
+    },
+  },
+  {
+    name: "personal: a choice equal to the theme's suggestion is stored and survives a switch to the opposite one",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { [X]: true }, expect: "ok" },
+      { write: { [X]: true }, expect: { ok: true, changed: true } },
+      { claim: "theme:b", as: "g2" },
+      { publish: "g2", identity: "theme:b", preset: { [X]: false }, expect: "ok" },
+    ],
+    final: { base: { [X]: true }, values: { [X]: true }, sources: { [X]: "base" } },
+  },
+  {
+    name: "personal: a choice made under A survives A→B→A",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: {}, expect: "ok" },
+      { write: { [X]: false, "background.glass": 0.3 }, expect: { ok: true, changed: true } },
+      { claim: "theme:b", as: "g2" },
+      { publish: "g2", identity: "theme:b", preset: { [X]: true }, expect: "ok" },
+      { claim: "theme:a", as: "g3" },
+      { publish: "g3", identity: "theme:a", preset: {}, expect: "ok" },
+    ],
+    final: { base: { [X]: false }, edits: {}, values: { [X]: false, "background.glass": 0 } },
+  },
+  {
+    name: "personal: inherit removes the base entry and reveals the theme's suggestion",
+    steps: [
+      { write: { [X]: true, "t.list": [] }, expect: { ok: true, changed: true } },
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { [X]: false, "t.list": ["core", "custom"] }, expect: "ok" },
+      { write: {}, inherit: [X, "t.list"], expect: { ok: true, changed: true } },
+    ],
+    final: { base: {}, values: { [X]: false, "t.list": ["core", "custom"] }, sources: { [X]: "preset", "t.list": "preset" } },
+  },
+  {
+    name: "personal: a stale checked inherit conflicts with a newer choice",
+    steps: [
+      { write: { [X]: true }, expect: { ok: true, changed: true } },
+      { look: "window1" },
+      { write: { [X]: false }, expect: { ok: true, changed: true } },
+      { write: {}, inherit: [X], basis: "window1", expect: { conflict: "leaf", paths: { [X]: false } } },
+    ],
+    final: { base: { [X]: false } },
+  },
+  {
+    name: "personal: a personal-only checked write based before a theme switch commits; a mixed one conflicts",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: {}, expect: "ok" },
+      { look: "editor" },
+      { claim: "theme:b", as: "g2" },
+      { publish: "g2", identity: "theme:b", preset: {}, expect: "ok" },
+      { write: { [X]: false, "background.glass": 0.2 }, basis: "editor", expect: { conflict: "activation", paths: { [X]: undefined, "background.glass": 0 } } },
+      { write: { [X]: false }, basis: "editor", expect: { ok: true, changed: true } },
+    ],
+    final: { base: { [X]: false }, edits: {} },
+  },
+  {
+    name: "personal: an entry found in the edits layer is ignored, with an issue",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: {}, expect: "ok" },
+      // Themed in this build, so it lands in edits; personal in the next.
+      { restart: true, families: [{ ...kindFamilies[0]!, kind: "themed" }, kindFamilies[1]!] },
+      { write: { [X]: true }, expect: { ok: true, changed: true } },
+      { restart: true, families: kindFamilies },
+    ],
+    final: {
+      edits: { [X]: true },
+      base: {},
+      absent: [X],
+      issues: [{ path: X, layer: "edits", kind: "invalid" }],
+    },
+  },
+  {
+    name: "publish: family suggestions are kept, malformed keys dropped",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { [X]: false, [LOOK]: "small", "t.on.Bad": true, "t.look.x": "small" }, expect: "ok" },
+    ],
+    final: { values: { [X]: false, [LOOK]: "small" }, sources: { [X]: "preset", [LOOK]: "preset" } },
+  },
+];
+const kindRows: Row[] = kindRowsInRegistry.map((row) => ({ ...row, paths: kindPaths, families: kindFamilies }));
+
 /** The registry with one number leaf's maximum lowered, as a later build might ship it. */
 function withMax(path: string, max: number): PathSpec[] {
   return appearancePaths.map((spec) => (spec.path === path ? { ...spec, schema: z.number().min(0.1).max(max) } : spec));
@@ -416,7 +570,7 @@ function run(row: Row): { view: AppearanceView; db: Database.Database } {
       row.legacy.activeId,
     );
   }
-  let s = store(db);
+  let s = store(db, row.paths, row.families);
   for (const id of row.media ?? []) {
     db.prepare(
       `INSERT INTO background_media (id, name, kind, mime, size, bytes, source, source_url, created_at)
@@ -458,7 +612,7 @@ function run(row: Row): { view: AppearanceView; db: Database.Database } {
     } else if ("removeMedia" in step) {
       removeMedia(s, db, step.removeMedia);
     } else if ("restart" in step) {
-      s = store(db, step.paths);
+      s = store(db, step.paths ?? row.paths, step.families ?? row.families);
       s.start();
     } else if ("legacy" in step) {
       db.prepare("UPDATE background_state SET settings = ?, active_id = ? WHERE id = 1").run(
@@ -471,7 +625,7 @@ function run(row: Row): { view: AppearanceView; db: Database.Database } {
 }
 
 describe("appearance store", () => {
-  it.each(rows.map((row) => [row.name, row] as const))("%s", (_name, row) => {
+  it.each([...rows, ...kindRows].map((row) => [row.name, row] as const))("%s", (_name, row) => {
     const { view, db } = run(row);
     const { final } = row;
     if (final.values) expect(view.values).toMatchObject(final.values);
@@ -483,6 +637,28 @@ describe("appearance store", () => {
     if (final.edits) expect(view.layers.edits).toEqual(final.edits);
     if (final.base) expect(view.layers.base).toEqual(final.base);
     if (final.legacyRow) expect(legacyRow(db)).toEqual(final.legacyRow);
+    for (const path of final.absent ?? []) {
+      expect(Object.hasOwn(view.values, path), path).toBe(false);
+      expect(Object.hasOwn(view.sources, path), path).toBe(false);
+    }
+  });
+
+  it("never seeds or imports a personal path from the legacy copy", () => {
+    const db = database();
+    migrate(db);
+    let text: string | null = JSON.stringify({ [X]: true, "t.list": [], "background.glass": 0.4 });
+    const copy: LegacyCopy = {
+      read: () => text,
+      parse: (value) => JSON.parse(value) as Record<string, unknown>,
+      write: (_db, values) => JSON.stringify(values),
+    };
+    store(db, kindPaths, kindFamilies, copy).start();
+    expect(store(db, kindPaths, kindFamilies, copy).read().layers.base).toEqual({ "background.glass": 0.4 });
+    // An older build changes the copy again: only the themed path is imported.
+    text = JSON.stringify({ [X]: false, "t.list": ["x"], "background.glass": 0.6 });
+    const s = store(db, kindPaths, kindFamilies, copy);
+    s.start();
+    expect(s.read().layers.base).toEqual({ "background.glass": 0.6 });
   });
 
   it("writes a fresh epoch on every start and keeps seq", () => {
@@ -556,18 +732,172 @@ describe("appearance store", () => {
     expect((db.prepare("SELECT count(*) AS n FROM appearance_revision").get() as { n: number }).n).toBe(1);
   });
 
-  it("carries the settings, the selected media and the catalog binding in one revision", () => {
+  it("carries the settings and the selected media in one revision", () => {
     const db = database();
     migrate(db);
     const s = store(db);
     s.start();
     addMedia(s, db, M);
-    s.transact((tx) =>
-      tx.write({ expected: null, set: { "background.opacity": 0.4, "background.media": M, "genui.catalog": null }, cause: "edit" }),
-    );
+    s.transact((tx) => tx.write({ expected: null, set: { "background.opacity": 0.4, "background.media": M }, cause: "edit" }));
     const row = db
       .prepare("SELECT base FROM appearance_revision WHERE id = (SELECT revision_id FROM appearance_head)")
       .get() as { base: string };
-    expect(JSON.parse(row.base)).toEqual({ "background.opacity": 0.4, "background.media": M, "genui.catalog": null });
+    expect(JSON.parse(row.base)).toEqual({ "background.opacity": 0.4, "background.media": M });
+  });
+});
+
+// ---- The catalog reference -------------------------------------------------------
+
+/** A catalog whose head the test moves by hand; records what start and GC asked of it. */
+interface FakeCatalog extends CatalogLink {
+  /** The head the test sets. */
+  current: number;
+  calls: { prepared: number; collected: number[] };
+}
+
+function fakeCatalog(initial = 1): FakeCatalog {
+  const link: FakeCatalog = {
+    current: initial,
+    calls: { prepared: 0, collected: [] },
+    head: () => link.current,
+    prepare: () => {
+      link.calls.prepared += 1;
+    },
+    collect: (_db, oldest) => {
+      link.calls.collected.push(oldest);
+    },
+  };
+  return link;
+}
+
+function catalogStore(db: Database.Database, link: CatalogLink | undefined, keep = 50): AppearanceStore {
+  return createAppearanceStore(db, {
+    paths: appearancePaths,
+    copy: backgroundCopy,
+    newEpoch: () => `epoch-${(epochs += 1)}`,
+    keep,
+    ...(link === undefined ? {} : { catalog: link }),
+  });
+}
+
+const catalogRevs = (db: Database.Database) =>
+  (db.prepare("SELECT id, catalog_rev FROM appearance_revision ORDER BY id").all() as Array<{ id: number; catalog_rev: number | null }>).map(
+    (row) => [row.id, row.catalog_rev],
+  );
+
+describe("the catalog reference", () => {
+  it("records the catalog head in every revision, set at commit", () => {
+    const db = database();
+    migrate(db);
+    const link = fakeCatalog(3);
+    const s = catalogStore(db, link);
+    s.start();
+    expect(link.calls.prepared).toBe(1);
+    s.transact((tx) => tx.write({ expected: null, set: { "background.glass": 0.2 }, cause: "edit" }));
+    link.current = 4;
+    s.transact((tx) => {
+      tx.rebaseCatalog();
+      tx.write({ expected: null, set: { "background.glass": 0.3 }, cause: "edit" });
+    });
+    s.claim("theme:a");
+    expect(catalogRevs(db)).toEqual([
+      [1, 3],
+      [2, 3],
+      [3, 4],
+      [4, 4],
+    ]);
+    expect(s.read().catalogRev).toBe(4);
+  });
+
+  it("rebases with the same layers and touched paths: one seq, no activation change, no conflict", () => {
+    const db = database();
+    migrate(db);
+    const link = fakeCatalog();
+    const s = catalogStore(db, link);
+    s.start();
+    const claim = s.claim("theme:a");
+    s.publishPreset({ ...claim, activation: { identity: "theme:a" }, preset: { "background.fit": "contain" } });
+    s.transact((tx) => tx.write({ expected: null, set: { "background.glass": 0.4 }, cause: "edit" }));
+    const before = s.read();
+    link.current = 2;
+    const { value: rebased, changed } = s.transact((tx) => tx.rebaseCatalog());
+    expect({ rebased, changed }).toEqual({ rebased: true, changed: true });
+    const after = s.read();
+    expect(after).toMatchObject({
+      revision: before.revision + 1,
+      seq: before.seq + 1,
+      activationRev: before.activationRev,
+      catalogRev: 2,
+      layers: before.layers,
+      values: before.values,
+    });
+    // Nothing to do when the head already names the catalog head.
+    expect(s.transact((tx) => tx.rebaseCatalog())).toMatchObject({ value: false, changed: false });
+    // A checked write based before the rebase still commits: the rebase touched nothing.
+    const { value } = s.transact((tx) =>
+      tx.write({ expected: { epoch: before.epoch, revision: before.revision }, set: { "background.opacity": 0.5 }, cause: "edit" }),
+    );
+    expect(outcomeOf(value)).toEqual({ ok: true, changed: true });
+  });
+
+  it("rebases on start when the head names another catalog revision, a migrated NULL included", () => {
+    const db = database();
+    migrate(db);
+    // A build that predates the catalog: its revisions hold NULL.
+    const old = catalogStore(db, undefined);
+    old.start();
+    old.transact((tx) => tx.write({ expected: null, set: { "background.glass": 0.2 }, cause: "edit" }));
+    expect(old.read().catalogRev).toBeNull();
+    expect(catalogRevs(db)).toEqual([
+      [1, null],
+      [2, null],
+    ]);
+
+    const link = fakeCatalog(1);
+    const s = catalogStore(db, link);
+    s.start();
+    expect(catalogRevs(db)).toEqual([
+      [1, null],
+      [2, null],
+      [3, 1],
+    ]);
+    expect(s.read()).toMatchObject({ revision: 3, catalogRev: 1, layers: { base: { "background.glass": 0.2 } } });
+    expect(db.prepare("SELECT cause FROM appearance_revision WHERE id = 3").get()).toEqual({ cause: "catalog" });
+
+    // The same catalog on the next start: nothing commits.
+    const seq = s.read().seq;
+    catalogStore(db, link).start();
+    expect(s.read()).toMatchObject({ revision: 3, seq });
+    // A catalog that moved while the server was down (an engine change): one rebase.
+    link.current = 2;
+    catalogStore(db, link).start();
+    expect(s.read()).toMatchObject({ revision: 4, catalogRev: 2, seq: seq + 1 });
+  });
+
+  it("seeds a fresh install under the catalog head, with no rebase", () => {
+    const db = database();
+    migrate(db);
+    const s = catalogStore(db, fakeCatalog(1));
+    s.start();
+    expect(catalogRevs(db)).toEqual([[1, 1]]);
+    expect(s.read()).toMatchObject({ revision: 1, seq: 1, catalogRev: 1 });
+  });
+
+  it("collects catalog revisions below the oldest one a kept revision names, reading NULL as 1", () => {
+    const db = database();
+    migrate(db);
+    const old = catalogStore(db, undefined, 3);
+    old.start();
+    const link = fakeCatalog(5);
+    const s = catalogStore(db, link, 3);
+    s.start();
+    // Revisions 1 (NULL) and 2 (5) are kept, so catalog revision 1 must stay.
+    expect(link.calls.collected.at(-1)).toBe(1);
+    for (const glass of [0.1, 0.2, 0.3]) {
+      s.transact((tx) => tx.write({ expected: null, set: { "background.glass": glass }, cause: "edit" }));
+    }
+    // Only revisions 3–5 remain, all under catalog revision 5.
+    expect(catalogRevs(db).map(([id]) => id)).toEqual([3, 4, 5]);
+    expect(link.calls.collected.at(-1)).toBe(5);
   });
 });

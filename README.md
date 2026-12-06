@@ -115,6 +115,16 @@ inherits; null clears it. A preset's `themeId` is the theme's local id in its
 package manifest (BB's rule: a letter or digit, then letters, digits, `.`, `_`
 or `-`, at most 64 characters), never the full `plugin:<pluginId>:<id>` form.
 
+Settings a preset may carry that have no editor leaf yet are registered as
+preset sections (`presetSections`, `PresetSection`): fixed paths and families
+of one path per ID, each with its author JSON Schema, a sample and refused
+values. Generative UI registers `genui` (`features/genui/paths.ts`). A family
+is one record node in the preset's settings, keyed by the whole ID:
+`settings.genui.components["acme.reports/table@1"]`. The validator, the author
+schema, the conversion between values and presets, and the reader all place a
+path through one lookup (`registryLookup`: `specFor` and `treeSegments`), the
+same one the appearance store resolves with.
+
 A theme answers `preset.get({themeId})` with an envelope,
 `{envelopeVersion: 1, themeId, status}`, whose status is `ok` (with the preset),
 `none`, or `unavailable` (with a stable `reason` and optionally a `path`). The
@@ -153,8 +163,8 @@ Every feature's SQLite statements live in one ordered list,
 registers. `bb.storage.migrate` records applied statements by index in one table
 per plugin, so features cannot keep lists of their own: two lists would both
 start at index 0. Append only; never edit, reorder, merge, or drop a statement.
-Today the background owns indexes 0–5 and the appearance store owns indexes
-6–7; the next free index is 8. The index map at the top of
+Today the background owns indexes 0–5, the appearance store owns indexes
+6–8 and genui owns indexes 9–9; the next free index is 10. The index map at the top of
 `features/migrations.ts` records the same, and a test keeps both in step with
 the list. A feature never calls `bb.storage.migrate` itself.
 
@@ -246,13 +256,15 @@ two features declaring the same key is a load error.
 ## The appearance store
 
 Every feature's appearance (the settings leaves, the selected background, the
-component catalog reference) lives in one store, `features/appearance/`, so one
-read sees all of it at one point and every write goes through one boundary.
+generative UI selection and style, the component catalog reference) lives in
+one store, `features/appearance/`, so one read sees all of it at one point and
+every write goes through one boundary.
 
 | File | Job |
 | --- | --- |
 | `features/appearance/store.ts` | Revisions, the head pointer, resolution, checked writes, preset publication. Server only. |
-| `features/appearance/paths.ts` | Every path a revision may hold: each registered leaf, plus the reference slots. |
+| `features/appearance/lookup.ts` | `specFor` and `treeSegments`: the one lookup from a path, fixed or in a family, to its schema, kind and place in a preset. Browser-safe. |
+| `features/appearance/paths.ts` | Every path a revision may hold: each registered leaf, the reference slots, and the preset sections' paths and families. |
 | `features/appearance/model.ts` | The change signal, the basis and conflict shapes, the `appearance.get` view. Browser-safe. |
 | `features/appearance/server.ts` | Starts the head on every server start; registers `appearance.get`. |
 
@@ -261,8 +273,17 @@ read sees all of it at one point and every write goes through one boundary.
   `preset` (what a theme published) and `edits` (changes made under a theme).
   `appearance_head` is the only pointer to the current one. Old revisions are
   deleted after 50.
-- **Resolution on read.** Per path: an edit (only while a theme is active), then
-  the preset, then the base, then the leaf's default. A value that no longer
+- **Paths and kinds.** A path is fixed or belongs to a family (one path per ID
+  under a prefix, such as `genui.components.<id>`; the key is the whole rest of
+  the path). A path is themed or personal. A personal path (generative UI's
+  libraries, components and bindings) is always written to the base, even
+  while a theme is active, is never seeded, and an entry for it in the edits
+  layer is ignored and reported.
+- **Resolution on read.** Per themed path: an edit (only while a theme is
+  active), then the preset, then the base, then the leaf's default. Per
+  personal path: the base, then the preset (the theme's suggestion), then the
+  default. A family path that no layer holds has no value; its owner supplies
+  the default. A value that no longer
   passes its schema falls through to the next layer and is reported. A reference
   to something deleted (a removed library entry) resolves to its plain fallback,
   `null`, and is reported; it is not rewritten, so removing an entry changes no
@@ -270,8 +291,17 @@ read sees all of it at one point and every write goes through one boundary.
 - **Writes.** One `BEGIN IMMEDIATE` transaction each. A write may carry the
   revision it was based on (`expected`); it is then refused whole if any path it
   writes changed after that revision, if a theme change retired the edits since,
-  or if the server restarted since. Without one it is blind and the later commit
-  wins: the CLI, the legacy RPC callers, a Use click and a reset are blind.
+  or if the server restarted since. A change of personal paths only skips the
+  theme check, since a theme change never retires them. Without a basis a write
+  is blind and the later commit wins: the CLI, the legacy RPC callers, a Use
+  click and a reset are blind.
+- **The catalog reference.** Each revision names the component catalog
+  revision it was committed under (`catalog_rev`, set where revisions are
+  written). A catalog change commits a revision with the same layers under the
+  new catalog revision; it touches no path, so no checked write conflicts with
+  it. A revision from before the column reads as catalog revision 1, and the
+  first start rebases the head. Catalog revisions no kept revision names are
+  deleted.
 - **Commit order.** The head's `seq` moves on every commit a client can see,
   inventory changes included, and its `epoch` changes on every server start.
   Every answer carries both, read in the same transaction as its data, and every

@@ -221,9 +221,14 @@ describe("appearance adapters", () => {
     await background(host, "updateSettings", { opacity: 0.7 });
     const db = host.bb.storage.database();
     const { revision_id: id } = db.prepare("SELECT revision_id FROM appearance_head").get() as { revision_id: number };
-    const row = db.prepare("SELECT base FROM appearance_revision WHERE id = ?").get(id) as { base: string };
+    const row = db.prepare("SELECT base, catalog_rev FROM appearance_revision WHERE id = ?").get(id) as {
+      base: string;
+      catalog_rev: number;
+    };
     expect(JSON.parse(row.base)).toMatchObject({ "background.opacity": 0.7, "background.media": added.activeId });
+    expect(row.catalog_rev).toBe(1);
     const view = await appearance(host);
-    expect(view.values).toMatchObject({ "background.opacity": 0.7, "background.media": added.activeId, "genui.catalog": null });
+    expect(view.values).toMatchObject({ "background.opacity": 0.7, "background.media": added.activeId });
+    expect(view.catalogRev).toBe(1);
   });
 });

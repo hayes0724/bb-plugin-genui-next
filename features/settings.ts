@@ -9,11 +9,19 @@
 //
 // presetAssets lists the top-level asset declarations a preset may carry
 // beside its settings; each belongs to a registered group's owner.
-import type { PresetAsset } from "./contract/contract";
+//
+// presetSections lists settings a preset may carry that have no editor leaf
+// yet, including families of one path per ID. The appearance store registers
+// the same paths (features/appearance/paths.ts), so the store and the preset
+// contract resolve every path through one lookup.
+import type { PresetAsset, PresetSection } from "./contract/contract";
 import type { AnySettingsGroup } from "./contract/descriptor";
 import { backgroundSettings } from "./background/model";
 import { backgroundClip } from "./background/preset";
+import { genuiSection } from "./genui/paths";
 
 export const settingsGroups: readonly AnySettingsGroup[] = [backgroundSettings];
 
 export const presetAssets: readonly PresetAsset[] = [backgroundClip];
+
+export const presetSections: readonly PresetSection[] = [genuiSection];

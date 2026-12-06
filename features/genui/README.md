@@ -1,9 +1,12 @@
 # features/genui
 
-The generative UI feature. Today it holds the component pack format and the
-revisioned catalog: pure data and logic shared by the server and the app
-bundle, with no storage, no UI and no UI-language dependency. It is not
-registered in `features/server.ts` or `features/app.ts` yet.
+The generative UI feature. Today it holds the component pack format, the
+revisioned catalog, the resolver of the app-wide active set and their
+persistence through the appearance store. Everything but `persist.ts` and
+`service.ts` is pure and shared by the server and the app bundle, with no UI
+and no UI-language dependency. It has no RPC, CLI or UI yet and is not
+registered in `features/server.ts` or `features/app.ts`; the catalog table is
+started with the appearance store.
 
 ## Packs and contracts
 
@@ -25,8 +28,10 @@ A **descriptor** declares one component contract:
   a bounded list, optionally restricted to certain contracts. Optional props
   come last.
 - `actions` (events the view may raise, each with a payload), `stateBindings`
-  (value props a reply may bind to local state), `dependencies`, `style` tokens
-  and `examples` (named props; slot props hold `{ use, props }` nodes).
+  (value props a reply may bind to local state), `dependencies`, `style` (the
+  subset of the five style leaves the component honours: `density`, `radius`,
+  `surface`, `border`, `accent`, whose values the engine fixes in
+  `STYLE_LEAVES`) and `examples` (named props; slot props hold `{ use, props }` nodes).
 - `implementation`: the canonical implementation, either a native renderer key
   compiled into the engine or a declarative recipe that composes installed
   contracts. A recipe projects its own props (`{ input }`), passes literals
@@ -57,7 +62,7 @@ a string, an enum an enum, a single-child slot stays single; nothing is wrapped
 into a list), with the receiver's bounds containing the giver's. Objects read
 strictly refuse fields they do not declare; objects read by name ignore them.
 
-- **In** (props, slots, style values, recipe projections): the reply gives and
+- **In** (props, slots, recipe projections): the reply gives and
   the component reads strictly. A new revision may widen these.
 - **Out** (action payloads): the component gives and the old reply reads by
   name. A new revision may narrow fields or add new ones. It keeps every field
@@ -76,7 +81,7 @@ last committed descriptor.
 `compat.ts` applies that rule to a new descriptor against the last committed
 one. The alias must stay the same; old props keep their positions and names;
 new props are allowed only at the end and must be optional; old actions, state
-bindings and style tokens must remain. Implementation, purpose, tags, examples
+bindings and style leaves must remain. Implementation, purpose, tags, examples
 and dependencies may change. Anything else needs a new major with a new alias.
 
 A recipe projection uses the same rule from the recipe's own prop to the
@@ -97,8 +102,7 @@ copy. Snapshot lookups are read-only at runtime and their entries are frozen.
 
 Revisions only rise while a pack stays installed. A pack that was removed may
 return at any revision, older ones included; its contracts are still checked
-against the ledger, so old replies stay valid. Recording each pack's last
-committed revision, if wanted, belongs with persisting the active set. `createCatalogStore` wraps
+against the ledger, so old replies stay valid. `createCatalogStore` wraps
 that so its current snapshot only moves on success. `restoreCatalog` rebuilds a
 snapshot from its plain `state` and revalidates it against the running engine,
 starting with the ledger: each record must agree with its own descriptor, and no
@@ -117,30 +121,68 @@ The ledger in each snapshot remembers every contract ever committed with its
 alias and last descriptor, also after its pack is removed. A reinstall is
 checked against it, and an alias never moves to a different contract.
 
-Which installed contracts are active, and which binding serves each, is
-resolved on top of a snapshot by later work.
+## When the engine cannot serve a pack
 
-## When the engine loses a renderer (proposal for later work)
+Checks are structural (format, IDs, aliases, ledger, compatibility, cycles,
+dependencies, recipes, examples), which always refuse, or environmental (a
+native renderer the engine does not ship, a newer engine required), which
+depend on the running engine. A change refuses environmental problems only in
+the packs it brings in. An installed pack the engine cannot serve is marked
+**unavailable** instead: it stays installed and in the ledger, so its IDs and
+aliases stay reserved and choices keep their references; its contracts and
+those that depend on them are not callable, and a binding whose renderer is
+missing is unavailable on its own while the canonical implementation keeps
+working. Under an engine that serves it again, the pack is available with no
+edit.
 
-Today every change and every restore validates the whole catalog, so an engine
-update that drops a native renderer an installed pack names makes
-`restoreCatalog` fail and would block unrelated edits. Before persistence is
-wired, the proposed policy is:
+## The active set
 
-- Split checks into structural ones (format, IDs, aliases, ledger,
-  compatibility, cycles, dependencies, recipes, examples), which always refuse,
-  and environmental ones (unknown native key, engine too old), which depend on
-  the running engine.
-- On restore, an environmental failure marks the pack **unavailable** instead of
-  refusing the state. It stays in the saved state and the ledger, so its IDs and
-  aliases stay reserved and user choices keep their references. Its contracts
-  are not callable and render as Source; contracts that depend on them become
-  unavailable too. A binding with an unknown key is unavailable on its own and
-  the canonical implementation keeps working.
-- A change checks environmental rules only for the packs it touches, so
-  unrelated edits still commit. An unavailable pack can be removed or updated.
-- When an engine that ships the renderer returns, the next restore makes the
-  pack available again without any edit.
+`active-set.ts` resolves which installed contracts can be called, through
+which implementation and with which style, from one catalog snapshot and one
+`Selection`: the libraries (pack IDs) that are on, sparse per-contract choices
+and bindings, and style. A contract is callable when it is available, its
+library is on, its own choice (or its descriptor's default) is on, and
+everything it depends on is callable. Choices are keyed by contract ID, so they
+survive a library being off and wait, reported as pending, for a pack that
+installs them. A chosen binding that is missing or unavailable falls back to
+the canonical implementation and is reported. Style is the five settings
+`density`, `radius`, `surface`, `border` and `accent`: each component gets a
+value for the ones it supports, its own over the shared one over the default.
+`diffActiveSets` gives what a change gains, loses, breaks and rebinds.
 
-This belongs to resolving and persisting the active set and to the first
-renderer adapter; it is not implemented here.
+## Persistence
+
+The selection lives in the appearance store as paths (`paths.ts`), registered
+as the preset section `genui` in `features/settings.ts`:
+
+| Path | Kind | Value |
+| --- | --- | --- |
+| `genui.libraries` | personal | the complete list of pack IDs; `[]` turns every library off |
+| `genui.components.<id>` | personal | on or off |
+| `genui.bindings.<id>` | personal | the implementation ID |
+| `genui.style.<leaf>` | themed | one of the leaf's values |
+| `genui.componentStyle.<id>.<leaf>` | themed | one of the leaf's values |
+
+A family key is the whole contract ID, dots included. Personal paths are always
+written to the base and resolve base over a theme's suggestion over the
+default, so a theme switch never undoes a choice; `SELECTION_KIND` is the one
+place that decides it. Nothing is seeded into the base, so a theme's library
+suggestion applies until the person chooses.
+
+Installed packs live in `genui_catalog_revision` (`persist.ts`): immutable
+revisions, each recorded with the engine it was resolved under. Every
+appearance revision names its catalog revision. On start, an empty table gets
+the built-in packs (`engine.ts`), and a head recorded under another engine
+gets a new revision, which the appearance head is rebased onto; so one catalog
+revision always means one active set.
+
+`service.ts` reads and writes through the store. A read resolves the active set
+from the head revision and its catalog revision in one transaction. A selection
+write is checked and carries the preview the person confirmed; inside the
+write's transaction the set is resolved before and after at the head, a write
+that breaks a dependant is refused with the broken IDs, and one whose effect
+changed since the preview (a concurrent toggle, a catalog change, a theme
+switch) conflicts with the fresh preview. A reset must list every choice the
+base holds when it commits. A catalog change re-applies packs fetched
+beforehand to the catalog head, records the revision and rebases the head; a
+manager import can carry its own preview.

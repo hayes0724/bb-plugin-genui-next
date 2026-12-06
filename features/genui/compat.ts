@@ -3,25 +3,15 @@
 //
 // Compatible: the same alias; the old props in the same order and names; new
 // props only at the end and optional; every old action, state binding and style
-// token still present. Each surviving position is checked with the one rule in
-// `flow.ts`, in the direction its values travel: props and style values flow
-// in (old → new), action payloads flow out (new → old, read by name) and
-// state-bound props flow both ways. Anything else needs a new major (a new
+// leaf still present. Each surviving position is checked with the one rule in
+// `flow.ts`, in the direction its values travel: props flow in (old → new),
+// action payloads flow out (new → old, read by name) and state-bound props flow
+// both ways. Anything else needs a new major (a new
 // contract ID) and a new alias. Implementation, purpose, tags, examples and
 // dependencies may change freely; the catalog checks dependencies separately.
-import { flowIssue, payloadMember, type Flow, type Member } from "./flow";
+import { flowIssue, payloadMember, type Flow } from "./flow";
 import type { CatalogIssue } from "./issues";
-import type { Descriptor, StyleToken } from "./schema";
-
-/** A style token's stored value, as a member that flows in. */
-function tokenMember(token: StyleToken): Member {
-  return {
-    name: token.token,
-    // Kinds without fixed values compare by kind alone; an enum by its values.
-    type: token.values ? { type: "enum", values: token.values } : { type: "string", maxLength: 1 },
-    optional: false,
-  };
-}
+import type { Descriptor } from "./schema";
 
 export function checkCompatibility(prev: Descriptor, next: Descriptor): CatalogIssue[] {
   const issues: CatalogIssue[] = [];
@@ -66,17 +56,9 @@ export function checkCompatibility(prev: Descriptor, next: Descriptor): CatalogI
     if (!next.stateBindings.includes(binding)) incompatible("stateBindings", `state binding ${binding} was removed`);
   }
 
-  const tokens = new Map(next.style.map((t) => [t.token, t]));
-  for (const old of prev.style) {
-    const now = tokens.get(old.token);
-    if (!now) {
-      incompatible("style", `style token ${old.token} was removed`);
-    } else if (now.kind !== old.kind) {
-      incompatible("style", `style token ${old.token} changed kind: ${old.kind} → ${now.kind}`);
-    } else {
-      const issue = flowIssue(tokenMember(old), tokenMember(now), "in");
-      if (issue) incompatible("style", `style token ${old.token} ${issue}`);
-    }
+  // The leaves and their values are fixed by the engine, so a leaf only has to stay.
+  for (const leaf of prev.style) {
+    if (!next.style.includes(leaf)) incompatible("style", `style leaf ${leaf} is no longer supported`);
   }
 
   return issues;

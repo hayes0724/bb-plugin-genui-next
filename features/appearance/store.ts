@@ -9,26 +9,19 @@
 //   `seq`, bumped by every commit a client can see; `epoch`, rewritten on every
 //   start; `activation_rev`, the revision where the edits were last retired;
 //   and the preset claim state (`generation`, `claim`, `switch_pending`).
+// - Each revision also names the component catalog revision it was committed
+//   under (`catalog_rev`), set in one place, insertRevision, from the catalog
+//   head. A catalog change commits a rebase revision with the same layers, so
+//   a reader always resolves a revision against exactly one catalog.
 //
 // Every write runs in one BEGIN IMMEDIATE transaction that re-reads the head,
-// so writers on any connection are serialized. Resolution (edit > preset >
-// base > default, per path) runs on read, never at write time.
+// so writers on any connection are serialized. Resolution runs on read, never
+// at write time, per path by its kind (lookup.ts): a themed path resolves
+// edit > preset > base > default, a personal path base > preset > default.
 import type Database from "better-sqlite3";
-import type { z } from "zod";
+import { createPathLookup, type PathFamily, type PathSpec, type ResolvedPath } from "./lookup";
 
-/** One path a layer may hold: a settings leaf or a reference slot. */
-export interface PathSpec {
-  path: string;
-  schema: z.ZodType;
-  default: unknown;
-  /**
-   * Set for a reference slot (selected media, a font asset, the catalog
-   * revision). A non-null value names something in another table; `exists`
-   * checks it inside the reading or writing transaction. A slot whose asset is
-   * missing resolves to `null`, its plain fallback, and never to a lower layer.
-   */
-  slot?: { exists(db: Database.Database, value: unknown): boolean };
-}
+export type { PathFamily, PathKind, PathSpec } from "./lookup";
 
 /**
  * A legacy copy of part of the resolved appearance, kept for builds that
@@ -78,6 +71,8 @@ export interface AppearanceView {
   seq: number;
   revision: number;
   activationRev: number;
+  /** The catalog revision this revision was committed under; null when the store has no catalog. */
+  catalogRev: number | null;
   activation: Activation | null;
   layers: { base: Layer; preset: Layer | null; edits: Layer };
   values: Record<string, unknown>;
@@ -89,7 +84,11 @@ export interface AppearanceChange {
   /** What the writer based this on; null for a blind write (CLI, legacy RPC, a Use click, reset). */
   expected: Basis | null;
   set?: Record<string, unknown>;
-  /** Paths whose entry in the target layer is removed, revealing the layer below. */
+  /**
+   * Paths whose entry in the target layer is removed, revealing the layer
+   * below. For a personal path that is the base entry, revealing the theme's
+   * suggestion.
+   */
   inherit?: readonly string[];
   cause: "edit" | "reset" | "media" | "import";
 }
@@ -106,10 +105,23 @@ export type WriteOutcome =
   | { ok: false; code: "invalid"; issues: Array<{ path: string; message: string }> };
 
 export interface Tx {
-  /** Writes one change into the target layer (edits under an activation, else base); commits with the transaction. */
+  /**
+   * Writes one change; commits with the transaction. Each path goes to its
+   * kind's layer: a themed path to edits under an activation, else base; a
+   * personal path always to base.
+   */
   write(change: AppearanceChange): WriteOutcome;
   /** Marks an inventory change (a rename, an add or removal) that clients render. */
   bumpSeq(): void;
+  /** The head as this transaction sees it, including its own writes so far. */
+  read(): AppearanceView;
+  /**
+   * After a catalog change in the same transaction: commits a revision with
+   * the same layers, touched paths and activation under the new catalog head.
+   * It touches no path, so no checked write conflicts with it. False when the
+   * head already names the catalog head.
+   */
+  rebaseCatalog(): boolean;
 }
 
 export type PublishOutcome =
@@ -151,8 +163,23 @@ export interface AppearanceStore {
   ): PublishOutcome & { view?: P; changed: boolean };
 }
 
+/** The component catalog the revisions name; its tables belong to features/genui. */
+export interface CatalogLink {
+  /** The catalog head revision, read inside the caller's transaction. */
+  head(db: Database.Database): number;
+  /**
+   * Runs first in start()'s transaction: makes sure a catalog revision exists
+   * and that the head was recorded under the running engine.
+   */
+  prepare(db: Database.Database): void;
+  /** Deletes catalog revisions below `oldest`, never the head. */
+  collect(db: Database.Database, oldest: number): void;
+}
+
 export interface StoreOptions {
   paths: readonly PathSpec[];
+  families?: readonly PathFamily[];
+  catalog?: CatalogLink;
   copy?: LegacyCopy;
   now?: () => number;
   newEpoch?: () => string;
@@ -173,6 +200,8 @@ interface HeadRow {
 
 interface Revision {
   id: number;
+  /** NULL on revisions from before the catalog existed. */
+  catalogRev: number | null;
   activation: Activation | null;
   base: Layer;
   preset: Layer | null;
@@ -196,11 +225,11 @@ function randomEpoch(): string {
 }
 
 export function createAppearanceStore(db: Database.Database, options: StoreOptions): AppearanceStore {
-  const { paths, copy } = options;
+  const { paths, copy, catalog } = options;
   const now = options.now ?? Date.now;
   const newEpoch = options.newEpoch ?? randomEpoch;
   const keep = options.keep ?? 50;
-  const byPath = new Map(paths.map((spec) => [spec.path, spec]));
+  const { specFor, fixed } = createPathLookup(paths, options.families ?? []);
 
   const loadHead = (): HeadRow | undefined =>
     db
@@ -218,13 +247,22 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
 
   const loadRevision = (id: number): Revision => {
     const row = db
-      .prepare("SELECT id, activation, base, preset, edits, touched FROM appearance_revision WHERE id = ?")
+      .prepare("SELECT id, catalog_rev, activation, base, preset, edits, touched FROM appearance_revision WHERE id = ?")
       .get(id) as
-      | { id: number; activation: string | null; base: string; preset: string | null; edits: string; touched: string }
+      | {
+          id: number;
+          catalog_rev: number | null;
+          activation: string | null;
+          base: string;
+          preset: string | null;
+          edits: string;
+          touched: string;
+        }
       | undefined;
     if (row === undefined) throw new Error(`Appearance revision ${id} is missing.`);
     return {
       id: row.id,
+      catalogRev: row.catalog_rev,
       activation: parseJson<Activation | null>(row.activation, null),
       base: parseJson<Layer>(row.base, {}),
       preset: parseJson<Layer | null>(row.preset, null),
@@ -233,19 +271,38 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
     };
   };
 
-  /** Per path, the first layer holding a valid entry; a missing slot asset resolves to its fallback. */
+  /**
+   * Per path, the first layer holding a valid entry, in its kind's order; a
+   * missing slot asset resolves to its fallback. Fixed paths resolve to their
+   * default; a family path no layer holds is left out.
+   */
   function resolve(revision: Revision) {
     const values: Record<string, unknown> = {};
     const sources: Record<string, Source> = {};
     const issues: Issue[] = [];
-    const layers: Array<[LayerName, Source, Layer | null]> = [
-      ...(revision.activation === null ? [] : [["edits", "edit", revision.edits] as [LayerName, Source, Layer]]),
-      ["preset", "preset", revision.preset],
-      ["base", "base", revision.base],
-    ];
-    for (const spec of paths) {
+    const edits: [LayerName, Source, Layer | null] = ["edits", "edit", revision.activation === null ? null : revision.edits];
+    const preset: [LayerName, Source, Layer | null] = ["preset", "preset", revision.preset];
+    const base: [LayerName, Source, Layer | null] = ["base", "base", revision.base];
+    const order = { themed: [edits, preset, base], personal: [base, preset] } as const;
+
+    const familyPaths = new Set<string>();
+    for (const layer of [revision.base, revision.preset ?? {}, revision.edits]) {
+      for (const path of Object.keys(layer)) if (specFor(path)?.family !== undefined) familyPaths.add(path);
+    }
+    const specs: ResolvedPath[] = [...fixed, ...[...familyPaths].sort().map((path) => specFor(path)!)];
+
+    for (const spec of specs) {
+      if (spec.kind === "personal" && Object.hasOwn(revision.edits, spec.path)) {
+        issues.push({
+          path: spec.path,
+          layer: "edits",
+          kind: "invalid",
+          requested: revision.edits[spec.path],
+          message: "A personal setting is never an edit; this entry is ignored.",
+        });
+      }
       let found = false;
-      for (const [layer, source, entries] of layers) {
+      for (const [layer, source, entries] of order[spec.kind]) {
         if (entries === null || !Object.hasOwn(entries, spec.path)) continue;
         const value = entries[spec.path];
         const parsed = spec.schema.safeParse(value);
@@ -264,7 +321,7 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
         found = true;
         break;
       }
-      if (!found) {
+      if (!found && spec.hasDefault) {
         values[spec.path] = spec.default;
         sources[spec.path] = "default";
       }
@@ -278,21 +335,25 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
       seq: head.seq,
       revision: revision.id,
       activationRev: head.activation_rev,
+      // A revision from before the catalog reads as catalog revision 1, the built-in catalog.
+      catalogRev: catalog === undefined ? null : (revision.catalogRev ?? 1),
       activation: revision.activation,
       layers: { base: revision.base, preset: revision.preset, edits: revision.edits },
       ...resolve(revision),
     };
   }
 
-  function insertRevision(id: number, parent: number | null, cause: string, revision: Omit<Revision, "id">): void {
+  /** The only place a revision is written; it names the catalog head, so no writer can forget it. */
+  function insertRevision(id: number, parent: number | null, cause: string, revision: Omit<Revision, "id" | "catalogRev">): void {
     db.prepare(
-      `INSERT INTO appearance_revision (id, parent_id, committed_at, cause, activation, base, preset, edits, touched)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO appearance_revision (id, parent_id, committed_at, cause, catalog_rev, activation, base, preset, edits, touched)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       parent,
       now(),
       cause,
+      catalog === undefined ? null : catalog.head(db),
       revision.activation === null ? null : JSON.stringify(revision.activation),
       JSON.stringify(revision.base),
       revision.preset === null ? null : JSON.stringify(revision.preset),
@@ -328,12 +389,30 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
     writeCopy();
     const head = requireHead();
     db.prepare("DELETE FROM appearance_revision WHERE id <= ?").run(head.revision_id - keep);
+    if (catalog !== undefined) {
+      // MIN skips NULL, and a NULL row still reads as catalog revision 1.
+      const { oldest } = db.prepare("SELECT min(coalesce(catalog_rev, 1)) AS oldest FROM appearance_revision").get() as {
+        oldest: number;
+      };
+      catalog.collect(db, oldest);
+    }
+  }
+
+  /** Commits the head's layers again under the catalog head; false when it already names it. */
+  function rebase(): boolean {
+    if (catalog === undefined) throw new Error("This appearance store has no catalog.");
+    const head = requireHead();
+    const revision = loadRevision(head.revision_id);
+    if (revision.catalogRev === catalog.head(db)) return false;
+    insertRevision(revision.id + 1, revision.id, "catalog", revision);
+    movePointer(revision.id, revision.id + 1);
+    return true;
   }
 
   function validate(set: Record<string, unknown>, inherit: readonly string[]): Array<{ path: string; message: string }> {
     const issues: Array<{ path: string; message: string }> = [];
     for (const [path, value] of Object.entries(set)) {
-      const spec = byPath.get(path);
+      const spec = specFor(path);
       if (spec === undefined) {
         issues.push({ path, message: `Unknown appearance path ${path}.` });
         continue;
@@ -346,7 +425,7 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
       }
     }
     for (const path of inherit) {
-      if (!byPath.has(path)) issues.push({ path, message: `Unknown appearance path ${path}.` });
+      if (specFor(path) === undefined) issues.push({ path, message: `Unknown appearance path ${path}.` });
     }
     return issues;
   }
@@ -355,8 +434,12 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
    * One change, inside the caller's transaction. A checked write (non-null
    * `expected`) is refused, in this order: another epoch → conflict; a basis
    * this store never committed → invalid; any bad path or value → invalid; a
-   * basis older than the last activation → conflict; any written path touched
-   * after the basis → conflict. Any refusal rejects the change whole.
+   * basis older than the last activation, when the change writes a themed
+   * path → conflict; any written path touched after the basis → conflict. Any
+   * refusal rejects the change whole.
+   *
+   * A change of personal paths only skips the activation check: a theme switch
+   * retires edits, and personal paths are never edits.
    */
   function write(change: AppearanceChange): WriteOutcome {
     const head = requireHead();
@@ -384,21 +467,28 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
     const issues = validate(set, inherit);
     if (issues.length > 0) return { ok: false, code: "invalid", issues };
     if (expected !== null) {
-      if (expected.revision < head.activation_rev) return conflict("activation", written);
+      const themed = written.some((path) => specFor(path)!.kind === "themed");
+      if (themed && expected.revision < head.activation_rev) return conflict("activation", written);
       const stale = written.filter((path) => (revision.touched[path] ?? 0) > expected.revision);
       if (stale.length > 0) return conflict("leaf", stale);
     }
 
-    const target: "edits" | "base" = revision.activation === null ? "base" : "edits";
-    const layer: Layer = { ...revision[target] };
+    // Each path's layer by its kind. The no-op test compares that layer's
+    // entry, not the resolved value, so a choice equal to a theme's suggestion
+    // is still stored.
+    const layers: { base: Layer; edits: Layer } = { base: { ...revision.base }, edits: { ...revision.edits } };
+    const targetOf = (path: string): Layer =>
+      specFor(path)!.kind === "personal" || revision.activation === null ? layers.base : layers.edits;
     const changed: string[] = [];
     for (const [path, value] of Object.entries(set)) {
+      const layer = targetOf(path);
       if (!Object.hasOwn(layer, path) || !same(layer[path], value)) {
         layer[path] = value;
         changed.push(path);
       }
     }
     for (const path of inherit) {
+      const layer = targetOf(path);
       if (Object.hasOwn(layer, path)) {
         delete layer[path];
         changed.push(path);
@@ -409,7 +499,7 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
     const id = revision.id + 1;
     const touched = { ...revision.touched };
     for (const path of changed) touched[path] = id;
-    insertRevision(id, revision.id, change.cause, { ...revision, [target]: layer, touched });
+    insertRevision(id, revision.id, change.cause, { ...revision, ...layers, touched });
     movePointer(revision.id, id);
     return { ok: true, changed: true };
   }
@@ -434,6 +524,14 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
           bumpSeq() {
             changed = true;
           },
+          read() {
+            return viewOf(requireHead());
+          },
+          rebaseCatalog() {
+            const rebased = rebase();
+            if (rebased) changed = true;
+            return rebased;
+          },
         };
         const value = body(tx);
         if (changed) finishCommit();
@@ -445,52 +543,63 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
 
   function start(): void {
     db.transaction(() => {
-      const head = loadHead();
-      if (head === undefined) {
-        const base: Layer = {};
-        const text = copy?.read(db) ?? null;
-        if (copy !== undefined && text !== null) {
-          for (const [path, value] of Object.entries(copy.parse(text))) {
-            const spec = byPath.get(path);
-            if (spec !== undefined && spec.schema.safeParse(value).success) base[path] = value;
-          }
-        }
-        const touched = Object.fromEntries(Object.keys(base).map((path) => [path, 1]));
-        insertRevision(1, null, "seed", { activation: null, base, preset: null, edits: {}, touched });
-        db.prepare(
-          `INSERT INTO appearance_head
-             (id, revision_id, seq, epoch, activation_rev, generation, claim, switch_pending, mirror)
-           VALUES (1, 1, 1, ?, 1, 0, NULL, 0, '')`,
-        ).run(newEpoch());
-        writeCopy();
-        return;
-      }
-      db.prepare("UPDATE appearance_head SET epoch = ? WHERE id = 1").run(newEpoch());
-      if (copy === undefined) return;
-      // Anything an older build wrote to the copy since this code last wrote
-      // it is imported once, as one blind write. An older build saves its full
-      // settings, its own defaults included, so a leaf whose default differs
-      // between the two builds comes back as an explicit value. That is
-      // accepted: nothing the person set is lost.
-      const current = copy.read(db);
-      if (current !== null && current !== head.mirror) {
-        const theirs = copy.parse(current);
-        const ours = head.mirror === "" ? {} : copy.parse(head.mirror);
-        const imported: Record<string, unknown> = {};
-        for (const [path, value] of Object.entries(theirs)) {
-          if (same(value, ours[path])) continue;
-          if (validate({ [path]: value }, []).length === 0) imported[path] = value;
-        }
-        if (Object.keys(imported).length > 0) {
-          const outcome = write({ expected: null, set: imported, cause: "import" });
-          if (outcome.ok && outcome.changed) {
-            finishCommit();
-            return;
-          }
-        }
-      }
-      writeCopy();
+      catalog?.prepare(db);
+      startHead();
+      // The head names the catalog head from here on: a migrated revision
+      // (NULL) or one from before an engine change is rebased once.
+      if (catalog !== undefined && rebase()) finishCommit();
     }).immediate();
+  }
+
+  /** Seeds the head once, or writes a fresh epoch and imports the legacy copy. */
+  function startHead(): void {
+    const head = loadHead();
+    if (head === undefined) {
+      const base: Layer = {};
+      const text = copy?.read(db) ?? null;
+      if (copy !== undefined && text !== null) {
+        // Personal settings are never seeded: their defaults stay defaults,
+        // so a theme's suggestions apply until the person chooses.
+        for (const [path, value] of Object.entries(copy.parse(text))) {
+          const spec = specFor(path);
+          if (spec !== undefined && spec.kind === "themed" && spec.schema.safeParse(value).success) base[path] = value;
+        }
+      }
+      const touched = Object.fromEntries(Object.keys(base).map((path) => [path, 1]));
+      insertRevision(1, null, "seed", { activation: null, base, preset: null, edits: {}, touched });
+      db.prepare(
+        `INSERT INTO appearance_head
+           (id, revision_id, seq, epoch, activation_rev, generation, claim, switch_pending, mirror)
+         VALUES (1, 1, 1, ?, 1, 0, NULL, 0, '')`,
+      ).run(newEpoch());
+      writeCopy();
+      return;
+    }
+    db.prepare("UPDATE appearance_head SET epoch = ? WHERE id = 1").run(newEpoch());
+    if (copy === undefined) return;
+    // Anything an older build wrote to the copy since this code last wrote
+    // it is imported once, as one blind write. An older build saves its full
+    // settings, its own defaults included, so a leaf whose default differs
+    // between the two builds comes back as an explicit value. That is
+    // accepted: nothing the person set is lost.
+    const current = copy.read(db);
+    if (current !== null && current !== head.mirror) {
+      const theirs = copy.parse(current);
+      const ours = head.mirror === "" ? {} : copy.parse(head.mirror);
+      const imported: Record<string, unknown> = {};
+      for (const [path, value] of Object.entries(theirs)) {
+        if (same(value, ours[path]) || specFor(path)?.kind !== "themed") continue;
+        if (validate({ [path]: value }, []).length === 0) imported[path] = value;
+      }
+      if (Object.keys(imported).length > 0) {
+        const outcome = write({ expected: null, set: imported, cause: "import" });
+        if (outcome.ok && outcome.changed) {
+          finishCommit();
+          return;
+        }
+      }
+    }
+    writeCopy();
   }
 
   function claim(identity: string): { generation: number; expected: number } {
@@ -522,7 +631,7 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
         const preset: Layer = {};
         const dropped: Array<{ path: string; message: string }> = [];
         for (const [path, value] of Object.entries(input.preset)) {
-          const spec = byPath.get(path);
+          const spec = specFor(path);
           const parsed = spec?.schema.safeParse(value);
           if (spec === undefined) dropped.push({ path, message: `Unknown appearance path ${path}.` });
           else if (!parsed!.success) dropped.push({ path, message: parsed!.error.issues[0]?.message ?? "Not accepted." });

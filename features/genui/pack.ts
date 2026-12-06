@@ -138,12 +138,7 @@ function checkDescriptor(d: Descriptor, report: Report): void {
   for (const name of duplicates(d.actions.map((a) => a.name))) report(".actions", `Action ${name} is declared more than once`);
   d.actions.forEach((action, i) => checkFields(action.payload, `.actions[${i}].payload`, 1, report));
 
-  for (const token of duplicates(d.style.map((s) => s.token))) report(".style", `Style token ${token} is declared more than once`);
-  d.style.forEach((token, i) => {
-    if ((token.kind === "enum") !== (token.values !== undefined)) {
-      report(`.style[${i}]`, "An enum style token needs values; other kinds take none");
-    }
-  });
+  for (const leaf of duplicates(d.style)) report(".style", `Style leaf ${leaf} is listed more than once`);
 
   for (const id of duplicates(d.dependencies)) report(".dependencies", `Dependency ${id} is listed more than once`);
 }

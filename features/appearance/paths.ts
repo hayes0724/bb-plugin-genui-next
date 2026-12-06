@@ -1,10 +1,12 @@
 // Every path an appearance revision may hold: each registered settings leaf,
-// and the reference slots that name something stored in another table.
+// and the reference slots that name something stored in another table. The
+// component catalog is not a path: each revision names its catalog revision in
+// its own column (store.ts).
 // Server only (slot checks query SQLite).
 import { z } from "zod";
 import { MEDIA_ID_PATTERN } from "../background/model";
-import { settingsGroups } from "../settings";
-import type { PathSpec } from "./store";
+import { presetSections, settingsGroups } from "../settings";
+import type { PathFamily, PathSpec } from "./store";
 
 const leafPaths: PathSpec[] = settingsGroups.flatMap((group) =>
   group.list.map((leaf) => ({ path: leaf.path, schema: leaf.schema, default: leaf.default })),
@@ -20,15 +22,11 @@ const backgroundMedia: PathSpec = {
   },
 };
 
-/**
- * The component catalog revision in use. No catalog is stored by this build,
- * so any non-null reference is missing and resolves to the plain fallback.
- */
-const catalog: PathSpec = {
-  path: "genui.catalog",
-  schema: z.number().int().min(0).nullable(),
-  default: null,
-  slot: { exists: () => false },
-};
+export const appearancePaths: readonly PathSpec[] = [
+  ...leafPaths,
+  backgroundMedia,
+  ...presetSections.flatMap((section) => section.paths),
+];
 
-export const appearancePaths: readonly PathSpec[] = [...leafPaths, backgroundMedia, catalog];
+/** One path per ID under a prefix, from the preset sections: generative UI's component choices, bindings and per-component style. */
+export const appearanceFamilies: readonly PathFamily[] = presetSections.flatMap((section) => section.families);

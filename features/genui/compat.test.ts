@@ -14,7 +14,7 @@ const base = (overrides: Partial<DescriptorInput> = {}) =>
       ],
       actions: [{ name: "select", payload: [] }],
       stateBindings: ["value"],
-      style: [{ token: "accent", kind: "color" }],
+      style: ["accent"],
       examples: [{ title: "x", props: { label: "a", value: 1 } }],
       ...overrides,
     }),
@@ -118,16 +118,16 @@ describe("checkCompatibility", () => {
     expect(codes({ alias: "MetricV1" })).toEqual(["alias-changed"]);
   });
 
-  it("refuses dropping an action, a state binding or a style token, but accepts additions", () => {
+  it("refuses dropping an action, a state binding or a style leaf, but accepts additions", () => {
     expect(codes({ actions: [] })).toEqual(["incompatible-change"]);
     expect(codes({ stateBindings: [] })).toEqual(["incompatible-change"]);
     expect(codes({ style: [] })).toEqual(["incompatible-change"]);
-    expect(codes({ style: [{ token: "accent", kind: "length" }] })).toEqual(["incompatible-change"]);
+    expect(codes({ style: ["density"] })).toEqual(["incompatible-change"]);
     expect(
       codes({
         actions: [...prev.actions, { name: "clear", payload: [] }],
         stateBindings: ["value", "label"],
-        style: [...prev.style, { token: "gap", kind: "length" }],
+        style: [...prev.style, "density"],
       }),
     ).toEqual([]);
   });
