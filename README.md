@@ -644,7 +644,9 @@ holds every other test file at vitest's 5 s default. A test may not set its own
 limit: `vitest.setup.ts` fails any test whose effective limit is not its
 project's. `features/test-limits.test.ts` checks the membership against the
 negative fixtures in `features/test-limits-fixtures/`, the project limits,
-and that runtime check, on tests of its own that set their own limit.
+and that runtime check, on tests that raise or lower their own limit in each
+project (`features/test-limits-runtime.ts`, used by it and by
+`features/test-limits-unit.test.ts`).
 
 ### Continuous integration
 

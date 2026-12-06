@@ -3,8 +3,9 @@ import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { getConfig } from "@testing-library/dom";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import config from "../vitest.config";
+import { describeRuntimeCheck } from "./test-limits-runtime";
 import {
   ASYNC_UTIL_TIMEOUT_MS,
   INTEGRATION_FILES,
@@ -148,62 +149,14 @@ describe("test projects", () => {
     for (const name of ["integration", "unit"]) expect(project(name).setupFiles).toEqual(["vitest.setup.ts"]);
   });
 
-  // The setup file's runtime check, run by the real runner and the real
-  // setup file on tests of this file (the integration project, 30 s). Two
-  // tests set their own limit, in each of Vitest's forms; the check must fail
-  // each before its body runs. `it.fails` turns that expected failure into a
-  // pass (and a test that runs fine into a failure), so `afterEach`, which
-  // runs before that flip, records what failed them, and the last test
-  // checks it. The check looks only at limits, so it never catches a file in
+  // The setup file's runtime check against the real setup file, here in
+  // both directions; features/test-limits-unit.test.ts runs it in the unit
+  // project. The check looks only at limits, so it never catches a file in
   // the wrong project: that is the membership test's job, above.
-  describe("the runtime check", () => {
-    interface Seen {
-      state: string | undefined;
-      errors: string[];
-      limit: number | undefined;
-      ran: boolean;
-    }
-    const seen: Record<string, Seen> = {};
-    const ran = new Set<string>();
-    afterEach(({ task }) => {
-      seen[task.name] = {
-        state: task.result?.state,
-        errors: (task.result?.errors ?? []).map((error) => error.message),
-        limit: task.meta.timeLimit,
-        ran: ran.has(task.name),
-      };
-    });
+  describeRuntimeCheck("integration", [60_000, UNIT_TIMEOUT_MS]);
 
-    it("plain check", () => {
-      ran.add("plain check");
-    });
-
-    it.fails("options override", { timeout: UNIT_TIMEOUT_MS }, () => {
-      ran.add("options override");
-    });
-
-    it.fails(
-      "positional override",
-      () => {
-        ran.add("positional override");
-      },
-      UNIT_TIMEOUT_MS,
-    );
-
-    it("fails, at runtime, a test whose effective limit is not its project's, before its body runs", () => {
-      expect(seen["plain check"]).toEqual({ state: "pass", errors: [], limit: INTEGRATION_TIMEOUT_MS, ran: true });
-      for (const name of ["options override", "positional override"]) {
-        expect(seen[name], name).toEqual({
-          state: "fail",
-          errors: [limitError({ name, project: "integration", timeout: UNIT_TIMEOUT_MS })],
-          limit: UNIT_TIMEOUT_MS,
-          ran: false,
-        });
-      }
-      expect(seen["options override"]!.errors[0]).toContain("runs with a 5000 ms limit, but the integration project's is 30000 ms");
-    });
-
-    it("applies the same check to the unit project's limit", () => {
+  describe("the check itself", () => {
+    it("passes each project's own limit, names both limits otherwise, and fails a project the limits do not name", () => {
       const check = (project: string, timeout: number) => limitError({ name: "t", project, timeout });
       expect(check("unit", UNIT_TIMEOUT_MS)).toBeNull();
       expect(check("unit", INTEGRATION_TIMEOUT_MS)).toBe(
