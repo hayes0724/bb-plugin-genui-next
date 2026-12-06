@@ -1,12 +1,18 @@
-// Live performance check for the background layer, for `bb browser-automation`.
+// Live performance check for the background layer.
 //
-//   bb browser-automation run <session> --timeout 100s --json \
-//     --script "const PHASE = 'typing'; $(cat test/browser/perf.js)"
-//   bb browser-automation run <session> --timeout 100s --json \
-//     --script "const PHASE = 'scrolling'; $(cat test/browser/perf.js)"
+// Inputs (prefix the script with them):
+//   const BASE = "<BB server URL>";
+//   const PARAMS = {
+//     phase: "typing" | "scrolling",
+//     path: "/" for typing, a long thread route for scrolling,
+//     phaseMs: 15000,          // optional
+//     maxPluginRunMs: 50,      // optional: longest run of plugin code allowed
+//     timeoutMs: 20000,        // optional: wait for the route and the layer
+//   };
 //
-// (A host run is limited to 120 s, so the two 15 s phases run separately; they
-// add up to the 30 s of typing and scrolling the acceptance criterion names.)
+// (A bb browser-automation run is limited to 120 s, so the two 15 s phases run
+// separately; they add up to the 30 s of typing and scrolling the acceptance
+// criterion names.)
 //
 // It records a V8 CPU profile (the same sampler DevTools uses) over real typing
 // in the New thread composer, or real wheel-scrolling of a long thread, then
@@ -16,13 +22,18 @@
 // plugin code, and the frame-interval distribution while the work ran.
 //
 // Typing happens in the New thread composer and is cleared afterwards, so no
-// draft is left in any thread. Run it once with the background enabled and
-// once disabled (`bb genui-next background disable`) to compare.
+// draft is left in any thread. The positive control flips `opacity` over RPC
+// and puts back the value it found. Returns { probe, pass, failures, ... }:
+// it fails without a background layer, when the positive control cannot see
+// plugin code, or when a plugin run exceeds maxPluginRunMs.
 if (typeof BASE !== "string" || !/^https?:\/\//.test(BASE)) throw new Error("Prefix the script with const BASE = <BB server URL>;");
-if (typeof THREAD_PATH !== "string" || !THREAD_PATH.startsWith("/")) throw new Error("Prefix the script with const THREAD_PATH = <thread path>;");
-const LONG_THREAD = THREAD_PATH;
-const PHASE_MS = 15000;
-// PHASE is set by the caller: "typing" or "scrolling".
+if (typeof PARAMS !== "object" || PARAMS === null || !["typing", "scrolling"].includes(PARAMS.phase)) throw new Error("Prefix the script with const PARAMS = { phase: 'typing' | 'scrolling', path };");
+const PHASE = PARAMS.phase;
+const PATH = PARAMS.path ?? (PHASE === "typing" ? "/" : null);
+if (typeof PATH !== "string" || !PATH.startsWith("/")) throw new Error("PARAMS.path must be a route such as /projects/<p>/threads/<t>");
+const PHASE_MS = PARAMS.phaseMs ?? 15000;
+const MAX_PLUGIN_RUN_MS = PARAMS.maxPluginRunMs ?? 50;
+const TIMEOUT_MS = PARAMS.timeoutMs ?? 20000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const page = await browser.getPage("main");
@@ -61,12 +72,15 @@ const collect = () =>
   });
 
 const typingPhase = PHASE === "typing";
-await page.goto(BASE + (typingPhase ? "/" : LONG_THREAD));
+await page.goto(BASE + PATH);
 await page.waitForSelector(
   typingPhase ? "[data-app-composer]" : "[id=\"thread-detail-timeline-panel\"] .thread-scrollbar",
-  { timeout: 20000 },
+  { timeout: TIMEOUT_MS },
 );
-await sleep(2500);
+// A deadline, not a fixed wait: on a busy host the plugin can mount late. A
+// missing layer still fails below; the settle lets the video start.
+await page.waitForSelector(".gnx-bg-layer", { timeout: TIMEOUT_MS }).catch(() => {});
+await sleep(1000);
 const layers = await page.evaluate(() => document.querySelectorAll(".gnx-bg-layer").length);
 const video = await page.evaluate(() => {
   const element = document.querySelector(".gnx-bg-layer video");
@@ -204,13 +218,22 @@ const control = async () => {
   await cdp.send("Profiler.setSamplingInterval", { interval: 100 });
   await cdp.send("Profiler.start");
   await page.evaluate(async () => {
-    for (let round = 0; round < 40; round += 1) {
-      await fetch("/api/v1/plugins/genui-next/rpc/background.updateSettings", {
+    const call = async (method, input) => {
+      const response = await fetch(`/api/v1/plugins/genui-next/rpc/background.${method}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ opacity: round % 2 === 0 ? 0.9 : 1 }),
+        body: JSON.stringify(input),
       });
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      return (await response.json()).result;
+    };
+    const original = (await call("get", null)).settings.opacity;
+    try {
+      for (let round = 0; round < 40; round += 1) {
+        await call("updateSettings", { opacity: round % 2 === 0 ? 0.9 : 1 });
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      }
+    } finally {
+      await call("updateSettings", { opacity: original });
     }
   });
   const result = (await cdp.send("Profiler.stop")).profile;
@@ -221,9 +244,22 @@ const control = async () => {
 const measured = analyze(profile);
 const controlProfile = await control();
 
+const failures = [];
+const expect = (check, ok, expected, actual) => {
+  if (!ok) failures.push({ check, expected, actual });
+};
+expect("background layer present", layers > 0, "> 0", layers);
+expect("plugin bundle found", PLUGIN_BUNDLES.size > 0, "> 0", PLUGIN_BUNDLES.size);
+expect("positive control sees plugin code", controlProfile.pluginMs > 0, "> 0 ms", controlProfile.pluginMs);
+expect(`no plugin run over ${MAX_PLUGIN_RUN_MS} ms`, measured.longestPluginRunMs <= MAX_PLUGIN_RUN_MS, `<= ${MAX_PLUGIN_RUN_MS}`, measured.longestPluginRunMs);
+
 JSON.stringify(
   {
+    probe: "perf",
+    pass: failures.length === 0,
+    failures,
     phase: PHASE,
+    path: PATH,
     pluginBundles: [...PLUGIN_BUNDLES].map((url) => url.split("/").slice(-3).join("/")),
     backgroundLayers: layers,
     video,
