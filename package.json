@@ -9,7 +9,9 @@
     "build:scan": "npm run build && GNX_BUILD_SCAN=1 vitest run scripts/build-scan.test.ts",
     "contract": "GNX_WRITE_CONTRACT=1 vitest run features/settings.test.tsx -t \"vendored contract\"",
     "fixture-assets": "GNX_WRITE_FIXTURES=1 vitest run themes/fixtures/assets.test.ts",
-    "theme-template": "GNX_WRITE_TEMPLATE=1 vitest run themes/shared/template-copy.test.ts && vitest run themes/theme-default/template.test.ts"
+    "theme-template": "GNX_WRITE_TEMPLATE=1 vitest run themes/shared/template-copy.test.ts && vitest run themes/theme-default/template.test.ts",
+    "catalog": "vitest run scripts/catalog",
+    "catalog:staging": "vitest run scripts/catalog/staging.test.ts -t \"writes the staging catalog\""
   },
   "engines": {
     "bb": ">=0.51",
