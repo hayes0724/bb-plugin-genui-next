@@ -362,6 +362,8 @@ describe("theme sync's commit paths, on the syntax tree", () => {
     ["a call after a comment ending in a backslash", "features/chat/server.ts", '// see C:\\dir\\\nfoldPlain(s);', ["features/chat/server.ts:2 foldPlain: call outside features/appearance/store.ts, features/theme-sync/commit.ts"]],
     ["the same with CRLF", "features/chat/server.ts", '// see C:\\dir\\\r\nfoldPlain(s);', ["features/chat/server.ts:2 foldPlain: call outside features/appearance/store.ts, features/theme-sync/commit.ts"]],
     ["the same with U+2028", "features/chat/server.ts", '// see C:\\dir\\\u2028foldPlain(s);', ["features/chat/server.ts:2 foldPlain: call outside features/appearance/store.ts, features/theme-sync/commit.ts"]],
+    // The raw and cooked texts are matched apart: glued, a word character at either end would hide the name.
+    ["a name at the very end, after a comment ending in a backslash", "features/chat/server.ts", 'a //x\\\nfoldPlain', ["features/chat/server.ts:2 foldPlain: reference outside features/appearance/store.ts, features/theme-sync/commit.ts"]],
     ["a run entry after a comment ending in a backslash", SERVICE, '// x\\\nexecuteRun(d, i);', [`${SERVICE}:2 executeRun: is called outside the commit guard`]],
     ["a JSX attribute with an entity", "features/chat/view.tsx", 'const a = <b op="fold&#80;lain" />;', ["features/chat/view.tsx:1 foldPlain: named by a string"]],
     ["a JSX attribute with a hex entity", "features/chat/view.tsx", 'const a = <b op="&#x66;oldPlain" />;', ["features/chat/view.tsx:1 foldPlain: named by a string"]],
