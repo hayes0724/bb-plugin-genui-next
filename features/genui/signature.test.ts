@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { descriptorSchema, type PropType, type ValueType } from "./schema";
-import { compileSignature, isAssignable, typeDepth, validateValue } from "./signature";
+import { compileSignature, isAssignable, sameShape, typeDepth, validateValue } from "./signature";
 import { component } from "./test-fixtures";
 
 const str = (maxLength: number): ValueType => ({ type: "string", maxLength });
@@ -145,5 +145,31 @@ describe("typeDepth", () => {
         fields: [{ name: "a", type: { type: "array", items: str(1), maxItems: 1 }, optional: false }],
       }),
     ).toBe(3);
+  });
+});
+
+describe("sameShape", () => {
+  const obj = (tag: ValueType, extra = false): PropType => ({
+    type: "object",
+    fields: [
+      { name: "tag", type: tag, optional: false },
+      ...(extra ? [{ name: "more", type: str(1), optional: true }] : []),
+    ],
+  });
+  const cases: [string, PropType, PropType, boolean][] = [
+    ["wider string", str(5), str(9), true],
+    ["more enum values", { type: "enum", values: ["a"] }, { type: "enum", values: ["a", "b"] }, true],
+    ["integer to number", { type: "number", integer: true }, { type: "number" }, true],
+    ["enum to string", { type: "enum", values: ["a"] }, str(9), false],
+    ["string to enum", str(9), { type: "enum", values: ["a"] }, false],
+    ["single slot to list", { type: "slot", multiple: false }, { type: "slot", multiple: true, maxItems: 3 }, false],
+    ["longer list slot", { type: "slot", multiple: true, maxItems: 2 }, { type: "slot", multiple: true, maxItems: 3 }, true],
+    ["array of enum to array of string", { type: "array", items: { type: "enum", values: ["a"] }, maxItems: 2 }, { type: "array", items: str(5), maxItems: 2 }, false],
+    ["object gains optional field", obj(str(1)), obj(str(1), true), true],
+    ["object field changes kind", obj({ type: "enum", values: ["a"] }), obj(str(5)), false],
+    ["value to slot", str(1), { type: "slot", multiple: false }, false],
+  ];
+  it.each(cases)("%s", (_label, a, b, expected) => {
+    expect(sameShape(a, b)).toBe(expected);
   });
 });

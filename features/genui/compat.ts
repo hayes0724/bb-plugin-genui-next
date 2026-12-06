@@ -1,14 +1,15 @@
 // Whether a new revision of a contract keeps every reply written against the
 // old one valid. Shared by the server and the app bundle.
 //
-// Compatible: the same alias; the old props in the same order with the same or
-// wider types; new props only at the end and optional; every old action, state
-// binding and style token still present. Anything else needs a new major (a new
+// Compatible: the same alias; the old props in the same order, each with the
+// same shape (written the same way in a reply) and the same or wider bounds;
+// new props only at the end and optional; every old action, state binding and
+// style token still present, payloads under the same rule. Anything else needs a new major (a new
 // contract ID) and a new alias. Implementation, purpose, tags, examples and
 // dependencies may change freely; the catalog checks dependencies separately.
 import type { CatalogIssue } from "./issues";
 import type { Descriptor } from "./schema";
-import { fieldsAssignable, isAssignable } from "./signature";
+import { fieldsAssignable, fieldsSameShape, isAssignable, sameShape } from "./signature";
 
 export function checkCompatibility(prev: Descriptor, next: Descriptor): CatalogIssue[] {
   const issues: CatalogIssue[] = [];
@@ -31,7 +32,8 @@ export function checkCompatibility(prev: Descriptor, next: Descriptor): CatalogI
     if (!now) return incompatible(path, `prop ${old.name} was removed`);
     if (now.name !== old.name) return incompatible(path, `position ${i} was ${old.name} and is now ${now.name}`);
     if (old.optional && !now.optional) return incompatible(path, `prop ${old.name} became required`);
-    if (!isAssignable(old.type, now.type)) return incompatible(path, `prop ${old.name} changed to a narrower or different type`);
+    if (!sameShape(old.type, now.type)) return incompatible(path, `prop ${old.name} changed shape`);
+    if (!isAssignable(old.type, now.type)) return incompatible(path, `prop ${old.name} narrowed its type`);
   });
   next.props.slice(prev.props.length).forEach((added, j) => {
     if (!added.optional) incompatible(`props[${prev.props.length + j}]`, `new prop ${added.name} must be optional`);
@@ -41,7 +43,8 @@ export function checkCompatibility(prev: Descriptor, next: Descriptor): CatalogI
   for (const old of prev.actions) {
     const now = actions.get(old.name);
     if (!now) incompatible("actions", `action ${old.name} was removed`);
-    else if (!fieldsAssignable(old.payload, now.payload)) incompatible("actions", `action ${old.name} changed its payload`);
+    else if (!fieldsSameShape(old.payload, now.payload)) incompatible("actions", `action ${old.name} payload changed shape`);
+    else if (!fieldsAssignable(old.payload, now.payload)) incompatible("actions", `action ${old.name} narrowed its payload`);
   }
 
   for (const binding of prev.stateBindings) {

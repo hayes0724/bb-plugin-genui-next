@@ -159,6 +159,35 @@ export function isAssignable(from: PropType, to: PropType): boolean {
   }
 }
 
+/**
+ * Whether two types are written the same way in a reply: the same kind at
+ * every level, and a single slot stays single. Bounds, enum values and
+ * optional fields may differ. A compatible update needs the same shape at
+ * every existing position as well as `isAssignable`.
+ */
+export function sameShape(a: PropType, b: PropType): boolean {
+  if (a.type !== b.type) return false;
+  switch (a.type) {
+    case "slot":
+      return a.multiple === (b as typeof a).multiple;
+    case "array":
+      return sameShape(a.items, (b as typeof a).items);
+    case "object":
+      return fieldsSameShape(a.fields, (b as typeof a).fields);
+    default:
+      return true;
+  }
+}
+
+/** Fields present in both lists keep their shape. */
+export function fieldsSameShape(a: readonly Field[], b: readonly Field[]): boolean {
+  const other = new Map(b.map((f) => [f.name, f]));
+  return a.every((f) => {
+    const match = other.get(f.name);
+    return !match || sameShape(f.type, match.type);
+  });
+}
+
 /** Whether every object valid for `from` fields is valid for `to` fields. */
 export function fieldsAssignable(from: readonly Field[], to: readonly Field[]): boolean {
   const target = new Map(to.map((f) => [f.name, f]));

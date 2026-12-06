@@ -65,6 +65,50 @@ describe("checkCompatibility", () => {
     expect(codes({ props: [label!, value!, { ...tone!, optional: false }] })).toEqual(["incompatible-change"]);
   });
 
+  it("refuses a change of shape at an existing position even when every old value would still fit", () => {
+    const withSlot = (multiple: boolean) =>
+      base({
+        props: [
+          ...prev.props,
+          {
+            name: "child",
+            type: multiple ? { type: "slot", multiple: true, maxItems: 4 } : { type: "slot", multiple: false },
+            optional: true,
+          },
+        ],
+      });
+    const slotIssues = checkCompatibility(withSlot(false), withSlot(true));
+    expect(slotIssues.map((i) => i.code)).toEqual(["incompatible-change"]);
+    expect(slotIssues[0]!.message).toContain("changed shape");
+
+    const [label, value, tone] = prev.props;
+    const toString = checkCompatibility(prev, base({ props: [label!, value!, { ...tone!, type: { type: "string", maxLength: 9 } }] }));
+    expect(toString.map((i) => i.code)).toEqual(["incompatible-change"]);
+    expect(toString[0]!.message).toContain("changed shape");
+  });
+
+  it("tells an appended required prop apart from a changed one", () => {
+    const appended = checkCompatibility(
+      prev,
+      base({ props: [...prev.props, { name: "unit", type: { type: "string", maxLength: 8 }, optional: false }] }),
+    );
+    expect(appended[0]!.message).toContain("new prop unit must be optional");
+  });
+
+  it("checks shape inside objects and action payloads", () => {
+    const obj = (tag: { type: "enum"; values: string[] } | { type: "string"; maxLength: number }) =>
+      base({
+        props: [
+          ...prev.props,
+          { name: "meta", type: { type: "object", fields: [{ name: "tag", type: tag, optional: false }] }, optional: true },
+        ],
+        actions: [{ name: "select", payload: [{ name: "tag", type: tag, optional: false }] }],
+      });
+    expect(checkCompatibility(obj({ type: "enum", values: ["a"] }), obj({ type: "enum", values: ["a", "b"] }))).toEqual([]);
+    const issues = checkCompatibility(obj({ type: "enum", values: ["a"] }), obj({ type: "string", maxLength: 9 }));
+    expect(issues.map((i) => i.path)).toEqual(["props[3]", "actions"]);
+  });
+
   it("refuses an alias change", () => {
     expect(codes({ alias: "MetricV1" })).toEqual(["alias-changed"]);
   });
