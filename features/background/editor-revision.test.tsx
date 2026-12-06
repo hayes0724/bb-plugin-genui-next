@@ -206,6 +206,95 @@ describe("editor: checked saves", () => {
     expect(notes(slot)).toEqual([]);
   });
 
+  /**
+   * Scripts the editor's saves in order: "ok" forwards; "lost" commits on the
+   * server, then fails once released, as a reply lost on the wire. `reached(n)`
+   * resolves when save n (from 1) is being held.
+   */
+  function scriptSaves(server: Backend, script: Array<"ok" | "lost">) {
+    const holds = script.map(() => gate());
+    const arrivals = script.map(() => gate());
+    let calls = 0;
+    server.intercept.updateSettings = async (_input, forward) => {
+      const index = calls;
+      calls += 1;
+      const reply = await forward();
+      if (script[index] !== "lost") return reply;
+      arrivals[index]!.open();
+      await holds[index]!.promise;
+      throw new Error("The connection was lost.");
+    };
+    return {
+      release: async (save: number) => {
+        await act(async () => holds[save - 1]!.open());
+        for (let index = 0; index < 4; index += 1) await settle();
+      },
+      reached: (save: number) => act(async () => arrivals[save - 1]!.promise),
+    };
+  }
+
+  it("5, lost reply: another window's write of the same leaf since then is a conflict, not a re-send", async () => {
+    const server = await backend();
+    const slot = await editor(server);
+    const saves = scriptSaves(server, ["lost", "ok", "ok"]);
+    drag(slot, "Glass", 0.2);
+    await debounce();
+    await saves.reached(1);
+    drag(slot, "Glass", 0.6); // waits for the first save's reply
+    await debounce();
+    await elsewhere(server, "glass", "0.8");
+    await saves.release(1);
+
+    expect(server.saves().map((save) => save.input.glass)).toEqual([0.2, 0.6]);
+    expect((await server.read()).settings.glass).toBe(0.8);
+    expect(slider(slot, "Glass").value).toBe("0.8");
+    expect(notes(slot)).toHaveLength(1);
+  });
+
+  for (const [label, change] of [
+    ["a theme change", (server: Backend) => publishTheme(server, "themes:dusk", { "background.opacity": 0.5 })],
+    ["a server restart", (server: Backend) => openAppearanceStore(server.host.bb).start()],
+  ] as const) {
+    it(`5, lost reply: ${label} since then is a conflict, not a re-send, though the value is the editor's own`, async () => {
+      const server = await backend();
+      const slot = await editor(server);
+      const saves = scriptSaves(server, ["lost", "ok", "ok"]);
+      drag(slot, "Glass", 0.2);
+      await debounce();
+      await saves.reached(1);
+      drag(slot, "Glass", 0.6);
+      await debounce();
+      change(server); // glass still resolves to the lost save's 0.2
+      await saves.release(1);
+
+      expect(server.saves().map((save) => save.input.glass)).toEqual([0.2, 0.6]);
+      expect((await server.read()).settings.glass).toBe(0.2);
+      expect(slider(slot, "Glass").value).toBe("0.2");
+      expect(notes(slot)).toHaveLength(1);
+    });
+  }
+
+  it("5, lost reply: two lost replies in one run re-send once, then show the note", async () => {
+    const server = await backend();
+    const slot = await editor(server);
+    const saves = scriptSaves(server, ["lost", "ok", "lost", "ok", "ok"]);
+    drag(slot, "Glass", 0.2);
+    await debounce();
+    await saves.reached(1);
+    drag(slot, "Glass", 0.4);
+    await debounce();
+    await saves.release(1); // 0.4 conflicts with the editor's own 0.2 and is re-sent once
+    await saves.reached(3); // the re-send commits, and its reply is lost too
+    drag(slot, "Glass", 0.6);
+    await debounce();
+    await saves.release(3);
+
+    expect(server.saves().map((save) => save.input.glass)).toEqual([0.2, 0.4, 0.4, 0.6]);
+    expect((await server.read()).settings.glass).toBe(0.4);
+    expect(slider(slot, "Glass").value).toBe("0.4");
+    expect(notes(slot)).toHaveLength(1);
+  });
+
   it("5a: another window's save of the same leaf behind a draft conflicts: its value and the note show", async () => {
     const server = await backend();
     const slot = await editor(server);

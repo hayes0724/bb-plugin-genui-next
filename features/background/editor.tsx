@@ -321,6 +321,8 @@ function useSettingsDraft(
         lost !== undefined &&
         !run.resent &&
         reply.conflict.reason === "leaf" &&
+        // every() holds for an empty list, which would prove nothing.
+        reply.conflict.conflicts.length > 0 &&
         reply.conflict.conflicts.every(
           (conflict) => conflict.path === `background.${key}` && same(conflict.current, lost.value),
         );
