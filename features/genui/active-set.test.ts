@@ -15,7 +15,7 @@ import {
   type CatalogEnvironment,
   type CatalogSnapshot,
 } from "./catalog";
-import type { PackInput } from "./schema";
+import { STYLE_DEFAULTS, type PackInput } from "./schema";
 import { component, envFor, pack, threePackFixture } from "./test-fixtures";
 
 const install = (p: PackInput): CatalogChange => ({ op: "install", pack: p });
@@ -125,7 +125,7 @@ describe("a later import", () => {
     ...tenOff,
     components: { ...tenOff.components, "extra/widget@1": true, "extra/other@1": false },
     bindings: { "extra/widget@1": "extra.widget-alt" },
-    style: { shared: {}, components: { "extra/widget@1": { accent: "red" } } },
+    style: { shared: {}, components: { "extra/widget@1": { accent: "neutral" } } },
   };
 
   it("resolves a missing ID while preserving the person's edits", () => {
@@ -212,36 +212,45 @@ describe("unavailable packs", () => {
 describe("style", () => {
   const styled = catalogOf([
     pack("ui", [
-      component("ui/badge@1", {
-        style: [
-          { token: "accent", kind: "color" },
-          { token: "gap", kind: "length" },
-          { token: "tone", kind: "enum", values: ["calm", "loud"] },
-        ],
-      }),
-      component("ui/chip@1", { style: [{ token: "accent", kind: "color" }] }),
+      component("ui/badge@1", { style: ["density", "accent", "border"] }),
+      component("ui/chip@1", { style: ["accent"] }),
+      component("ui/plain@1"),
     ]),
   ]);
 
-  it("takes a per-component value over a shared one, and leaves undeclared tokens out", () => {
+  it("gives each component its supported leaves: its own value, then the shared one, then the default", () => {
     const set = resolveActiveSet(styled, {
       ...DEFAULT_SELECTION,
-      style: { shared: { accent: "teal", gap: "4px", size: 3 }, components: { "ui/chip@1": { accent: "red" } } },
+      style: { shared: { accent: "neutral", surface: "raised" }, components: { "ui/chip@1": { accent: "primary" } } },
     });
-    expect(set.entries.get("ui/badge@1")!.style).toEqual({ accent: "teal", gap: "4px" });
-    expect(set.entries.get("ui/chip@1")!.style).toEqual({ accent: "red" });
+    expect(set.entries.get("ui/badge@1")!.style).toEqual({
+      density: STYLE_DEFAULTS.density,
+      accent: "neutral",
+      border: STYLE_DEFAULTS.border,
+    });
+    expect(set.entries.get("ui/chip@1")!.style).toEqual({ accent: "primary" });
+    expect(set.entries.get("ui/plain@1")!.style).toEqual({});
+    expect(set.issues).toEqual([]);
   });
 
-  it("skips a value that does not suit the token, records it and falls through", () => {
+  it("ignores a per-component value for a leaf the component does not support, and records it", () => {
     const set = resolveActiveSet(styled, {
       ...DEFAULT_SELECTION,
-      style: { shared: { tone: "calm", gap: "4px" }, components: { "ui/badge@1": { tone: "shout", gap: "wide" } } },
+      style: { shared: {}, components: { "ui/chip@1": { density: "roomy", accent: "neutral" } } },
     });
-    expect(set.entries.get("ui/badge@1")!.style).toEqual({ tone: "calm", gap: "4px" });
-    expect(set.issues.filter((i) => i.kind === "invalid-style").map((i) => [i.id, i.token, i.requested])).toEqual([
-      ["ui/badge@1", "gap", "wide"],
-      ["ui/badge@1", "tone", "shout"],
+    expect(set.entries.get("ui/chip@1")!.style).toEqual({ accent: "neutral" });
+    expect(set.issues.map((i) => [i.kind, i.id, "leaf" in i ? i.leaf : undefined])).toEqual([
+      ["unsupported-style", "ui/chip@1", "density"],
     ]);
+  });
+
+  it("accepts only the spec's five leaves and their values", () => {
+    const withStyle = (style: unknown) => selectionSchema.safeParse({ ...DEFAULT_SELECTION, style }).success;
+    expect(withStyle({ shared: { density: "roomy", radius: "small", surface: "flat", border: "none", accent: "neutral" }, components: {} })).toBe(true);
+    expect(withStyle({ shared: { density: "huge" }, components: {} })).toBe(false);
+    expect(withStyle({ shared: { gap: "4px" }, components: {} })).toBe(false);
+    expect(withStyle({ shared: {}, components: { "ui/chip@1": { accent: "red" } } })).toBe(false);
+    expect(withStyle({ shared: {}, components: { "ui/chip@1": { tone: "calm" } } })).toBe(false);
   });
 });
 

@@ -16,13 +16,22 @@
 // reported as pending and takes effect when a pack brings it. Turning a pack
 // off keeps its children's choices. The chosen binding applies when it exists
 // and is available; otherwise the canonical implementation serves the
-// contract, the choice is kept and the fallback is reported.
+// contract, the choice is kept and the fallback is reported. Style gives each
+// component the leaves it supports: its own value, then the shared one, then
+// the leaf's default.
 import { z } from "zod";
 import type { CatalogSnapshot, ContractEntry, ImplementationEntry } from "./catalog";
-import { CONTRACT_ID_PATTERN, KEY_PATTERN, PACK_ID_PATTERN, TOKEN_PATTERN, type StyleToken } from "./schema";
+import {
+  CONTRACT_ID_PATTERN,
+  KEY_PATTERN,
+  PACK_ID_PATTERN,
+  STYLE_DEFAULTS,
+  styleValuesSchema,
+  type StyleLeaf,
+  type StyleValue,
+} from "./schema";
 
 const contractId = z.string().max(96).regex(CONTRACT_ID_PATTERN);
-const styleValue = z.union([z.string().max(64), z.number().refine(Number.isFinite)]);
 
 export const selectionSchema = z.strictObject({
   /** Packs that are on. Null: each pack's default. An empty list turns everything off. */
@@ -32,10 +41,10 @@ export const selectionSchema = z.strictObject({
   /** The implementation chosen per contract; a missing entry uses the canonical one. */
   bindings: z.record(contractId, z.string().max(96).regex(KEY_PATTERN)),
   style: z.strictObject({
-    /** Token values for every component that declares the token. */
-    shared: z.record(z.string().regex(TOKEN_PATTERN), styleValue),
-    /** Per-component token values, over the shared ones. */
-    components: z.record(contractId, z.record(z.string().regex(TOKEN_PATTERN), styleValue)),
+    /** Leaf values for every component that supports the leaf. */
+    shared: styleValuesSchema,
+    /** Per-component leaf values, over the shared ones. */
+    components: z.record(contractId, styleValuesSchema),
   }),
 });
 export type Selection = z.infer<typeof selectionSchema>;
@@ -60,8 +69,8 @@ export interface ActiveEntry {
   readonly reason?: string;
   /** The implementation that serves it: the chosen binding, or the canonical one. */
   readonly implementation: ImplementationEntry;
-  /** Resolved token values; tokens with no value are left out (the renderer's default). */
-  readonly style: Readonly<Record<string, string | number>>;
+  /** A value for every leaf the component supports, and no other. */
+  readonly style: Readonly<Partial<Record<StyleLeaf, StyleValue>>>;
 }
 
 export type ResolveIssue =
@@ -69,8 +78,8 @@ export type ResolveIssue =
   | { kind: "pending"; id: string; message: string }
   /** The chosen implementation is missing or unavailable; the canonical one serves. */
   | { kind: "binding-fallback"; id: string; requested: string; message: string }
-  /** A style value does not suit its token; the next value down applies. */
-  | { kind: "invalid-style"; id: string; token: string; requested: unknown; message: string };
+  /** A per-component value for a leaf the component does not support; ignored. */
+  | { kind: "unsupported-style"; id: string; leaf: StyleLeaf; message: string };
 
 export interface ActiveSet {
   readonly catalogRevision: number;
@@ -86,23 +95,6 @@ export interface ActiveSet {
     readonly byPack: ReadonlyMap<string, { readonly installed: number; readonly callable: number }>;
   };
   readonly issues: readonly ResolveIssue[];
-}
-
-const LENGTH = /^(0|-?\d+(\.\d+)?(px|rem|em|%))$/;
-const COLOR = /^[A-Za-z0-9#(),.%\s/-]{1,64}$/;
-
-/** Null when `value` suits the token; otherwise why not. */
-function styleIssue(token: StyleToken, value: unknown): string | null {
-  switch (token.kind) {
-    case "color":
-      return typeof value === "string" && COLOR.test(value) && !/url\s*\(/i.test(value) ? null : "expected a colour";
-    case "length":
-      return typeof value === "string" && LENGTH.test(value) ? null : "expected a length such as 8px or 1.5rem";
-    case "number":
-      return typeof value === "number" && Number.isFinite(value) ? null : "expected a number";
-    case "enum":
-      return typeof value === "string" && token.values!.includes(value) ? null : `expected one of ${token.values!.join(", ")}`;
-  }
 }
 
 /** A read-only, frozen view of a map. */
@@ -176,26 +168,18 @@ export function resolveActiveSet(catalog: CatalogSnapshot, selection: Selection)
       }
     }
 
-    const style: Record<string, string | number> = {};
+    const style: Partial<Record<StyleLeaf, StyleValue>> = {};
     const mine = selection.style.components[entry.id] ?? {};
-    for (const token of entry.descriptor.style) {
-      for (const [layer, values] of [
-        ["component", mine],
-        ["shared", selection.style.shared],
-      ] as const) {
-        if (!Object.hasOwn(values, token.token)) continue;
-        const value = values[token.token];
-        const problem = styleIssue(token, value);
-        if (problem === null) {
-          style[token.token] = value!;
-          break;
-        }
+    for (const leaf of entry.descriptor.style) {
+      style[leaf] = mine[leaf] ?? selection.style.shared[leaf] ?? STYLE_DEFAULTS[leaf];
+    }
+    for (const leaf of Object.keys(mine) as StyleLeaf[]) {
+      if (mine[leaf] !== undefined && !entry.descriptor.style.includes(leaf)) {
         issues.push({
-          kind: "invalid-style",
+          kind: "unsupported-style",
           id: entry.id,
-          token: token.token,
-          requested: value,
-          message: `${layer} value for ${token.token} on ${entry.id}: ${problem}`,
+          leaf,
+          message: `${entry.id} does not support the ${leaf} style; its value is ignored`,
         });
       }
     }

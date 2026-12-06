@@ -31,7 +31,7 @@
 // where a reply writes (an old revision, or a recipe's own prop); `downstream` is
 // the component side (the new revision, or the recipe's target prop).
 //
-// - "in": props, slots, style values and recipe projections. The reply gives,
+// - "in": props, slots and recipe projections. The reply gives,
 //   the component receives and reads strictly: fit(upstream → downstream).
 // - "out": action payloads. The component gives, the reply receives and reads
 //   by name: fit(downstream → upstream, named). A revision may narrow fields and

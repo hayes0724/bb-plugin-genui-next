@@ -25,8 +25,10 @@ A **descriptor** declares one component contract:
   a bounded list, optionally restricted to certain contracts. Optional props
   come last.
 - `actions` (events the view may raise, each with a payload), `stateBindings`
-  (value props a reply may bind to local state), `dependencies`, `style` tokens
-  and `examples` (named props; slot props hold `{ use, props }` nodes).
+  (value props a reply may bind to local state), `dependencies`, `style` (the
+  subset of the five style leaves the component honours: `density`, `radius`,
+  `surface`, `border`, `accent`, whose values the engine fixes in
+  `STYLE_LEAVES`) and `examples` (named props; slot props hold `{ use, props }` nodes).
 - `implementation`: the canonical implementation, either a native renderer key
   compiled into the engine or a declarative recipe that composes installed
   contracts. A recipe projects its own props (`{ input }`), passes literals
@@ -57,7 +59,7 @@ a string, an enum an enum, a single-child slot stays single; nothing is wrapped
 into a list), with the receiver's bounds containing the giver's. Objects read
 strictly refuse fields they do not declare; objects read by name ignore them.
 
-- **In** (props, slots, style values, recipe projections): the reply gives and
+- **In** (props, slots, recipe projections): the reply gives and
   the component reads strictly. A new revision may widen these.
 - **Out** (action payloads): the component gives and the old reply reads by
   name. A new revision may narrow fields or add new ones. It keeps every field
@@ -76,7 +78,7 @@ last committed descriptor.
 `compat.ts` applies that rule to a new descriptor against the last committed
 one. The alias must stay the same; old props keep their positions and names;
 new props are allowed only at the end and must be optional; old actions, state
-bindings and style tokens must remain. Implementation, purpose, tags, examples
+bindings and style leaves must remain. Implementation, purpose, tags, examples
 and dependencies may change. Anything else needs a new major with a new alias.
 
 A recipe projection uses the same rule from the recipe's own prop to the

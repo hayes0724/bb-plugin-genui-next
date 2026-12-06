@@ -88,6 +88,13 @@ describe("validatePack", () => {
     expect(codes(one({ actions: [{ name: "go" }, { name: "go" }] }))).toEqual(["invalid-pack"]);
   });
 
+  it("takes style as a subset of the five spec leaves, each listed once", () => {
+    expect(codes(one({ style: ["density", "radius", "surface", "border", "accent"] }))).toEqual([]);
+    expect(codes(one({ style: ["gap" as never] }))).toEqual(["invalid-pack"]);
+    expect(codes(one({ style: ["accent", "accent"] }))).toEqual(["invalid-pack"]);
+    expect(codes(one({ style: [{ token: "accent", kind: "color" } as never] }))).toEqual(["invalid-pack"]);
+  });
+
   it("treats a dependency on itself as a cycle", () => {
     expect(codes(one({ dependencies: ["core/a@1"] }))).toEqual(["cycle"]);
   });
