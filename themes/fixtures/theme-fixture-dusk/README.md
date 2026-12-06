@@ -9,7 +9,9 @@ A throwaway dark theme for testing GenUI Next presets. Not for release.
 
 ## Assets
 
-Every file under `assets/` is listed here with its licence and source.
+Every file under `assets/` is listed here with its licence and source. The
+font is for the fonts work: no preset names it yet, because font declarations
+are not in this version of the contract.
 
 | File | What | Licence | Source |
 | --- | --- | --- | --- |

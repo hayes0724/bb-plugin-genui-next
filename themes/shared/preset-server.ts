@@ -14,6 +14,10 @@
 // invalid preset should fail (see themes/fixtures for the checks).
 //
 // Theme packages copy this directory. It imports only zod and the plugin SDK.
+// A package must hold its own copy of this directory and of contract/, and
+// declare zod and @get-bb/plugin-sdk as dependencies; the fixtures under
+// themes/fixtures reach both through parent paths and build only inside this
+// repository (see themes/fixtures/README.md).
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
