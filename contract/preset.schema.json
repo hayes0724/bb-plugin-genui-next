@@ -92,16 +92,34 @@
               "description": "Turns every chat part below on or off at once.",
               "default": true
             },
-            "codeChips": {
+            "promptBar": {
               "type": "boolean",
-              "title": "Code chips",
-              "description": "Inline code in messages gets a hairline edge.",
+              "title": "Prompt bar",
+              "description": "The message box sits on a soft ledge, and its edge darkens while you type.",
               "default": true
             },
             "mergedBanners": {
               "type": "boolean",
               "title": "Merged banners",
               "description": "The banners above the message box join into one card.",
+              "default": true
+            },
+            "approvalCard": {
+              "type": "boolean",
+              "title": "Approval cards",
+              "description": "Approvals and questions sit on a card surface, with a clear ring on the focused button.",
+              "default": true
+            },
+            "userBubbles": {
+              "type": "boolean",
+              "title": "User bubbles",
+              "description": "Your messages show as a soft filled bubble without an outline.",
+              "default": true
+            },
+            "codeChips": {
+              "type": "boolean",
+              "title": "Code chips",
+              "description": "Inline code in messages gets a hairline edge.",
               "default": true
             }
           }

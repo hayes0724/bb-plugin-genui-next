@@ -1,6 +1,6 @@
 ---
 name: genui-next
-description: Drive the GenUI Next plugin's customizations from the `bb genui-next` CLI. Use when the user asks to set, change, check, or troubleshoot the animated background behind New thread and thread screens, to add, switch, rename, or remove a background video or image, or to turn the chat restyle or one of its parts (such as code chips or merged banners) on or off.
+description: Drive the GenUI Next plugin's customizations from the `bb genui-next` CLI. Use when the user asks to set, change, check, or troubleshoot the animated background behind New thread and thread screens, to add, switch, rename, or remove a background video or image, or to turn the chat restyle or one of its parts (such as the prompt bar, user bubbles or code chips) on or off.
 ---
 
 # GenUI Next
@@ -132,8 +132,11 @@ nothing showing, the restyle leaves BB's page exactly as it is.
 | Key | Values | Default | Effect |
 | --- | --- | --- | --- |
 | `enabled` | boolean | `true` | The whole restyle. Off shows BB's chat unchanged; each part keeps its setting. |
-| `codeChips` | boolean | `true` | Inline code in messages gets a hairline edge inside BB's own chip. Code blocks, file previews and plan cards are unchanged. |
+| `promptBar` | boolean | `true` | The message box sits on a soft ledge, and its edge darkens while it holds focus. |
 | `mergedBanners` | boolean | `true` | The banners above the message box (child threads, background commands, approvals, questions) join into one card with a hairline between them. |
+| `approvalCard` | boolean | `true` | Approval, question and plan-review cards above the message box take the card surface, and a focused button gets a clear ring. Inside merged banners the merged card draws their edge. |
+| `userBubbles` | boolean | `true` | Your messages show as a filled bubble without an outline, a little snugger. |
+| `codeChips` | boolean | `true` | Inline code in messages gets a hairline edge inside BB's own chip. Code blocks, file previews and plan cards are unchanged. |
 
 More parts arrive as BB elements for them are confirmed; `status` lists the
 parts this build has.

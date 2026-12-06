@@ -24,6 +24,10 @@ export const BB_THEME_VARIABLES = [
   "--card",
   "--accent",
   "--radius",
+  "--secondary",
+  "--input",
+  "--shadow-xs",
+  "--shadow-lift",
 ];
 
 interface Rule {

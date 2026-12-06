@@ -128,17 +128,17 @@
       "cli": "bb genui-next chat set enabled <value>"
     },
     {
-      "path": "chat.codeChips",
+      "path": "chat.promptBar",
       "owner": "chat",
-      "key": "codeChips",
+      "key": "promptBar",
       "kind": "boolean",
-      "label": "Code chips",
-      "hint": "Inline code in messages gets a hairline edge.",
+      "label": "Prompt bar",
+      "hint": "The message box sits on a soft ledge, and its edge darkens while you type.",
       "scope": "app",
-      "surface": "inline code in messages",
+      "surface": "prompt box",
       "editor": "chat",
       "default": true,
-      "cli": "bb genui-next chat set codeChips <value>"
+      "cli": "bb genui-next chat set promptBar <value>"
     },
     {
       "path": "chat.mergedBanners",
@@ -152,6 +152,45 @@
       "editor": "chat",
       "default": true,
       "cli": "bb genui-next chat set mergedBanners <value>"
+    },
+    {
+      "path": "chat.approvalCard",
+      "owner": "chat",
+      "key": "approvalCard",
+      "kind": "boolean",
+      "label": "Approval cards",
+      "hint": "Approvals and questions sit on a card surface, with a clear ring on the focused button.",
+      "scope": "app",
+      "surface": "approval and question cards",
+      "editor": "chat",
+      "default": true,
+      "cli": "bb genui-next chat set approvalCard <value>"
+    },
+    {
+      "path": "chat.userBubbles",
+      "owner": "chat",
+      "key": "userBubbles",
+      "kind": "boolean",
+      "label": "User bubbles",
+      "hint": "Your messages show as a soft filled bubble without an outline.",
+      "scope": "app",
+      "surface": "user messages",
+      "editor": "chat",
+      "default": true,
+      "cli": "bb genui-next chat set userBubbles <value>"
+    },
+    {
+      "path": "chat.codeChips",
+      "owner": "chat",
+      "key": "codeChips",
+      "kind": "boolean",
+      "label": "Code chips",
+      "hint": "Inline code in messages gets a hairline edge.",
+      "scope": "app",
+      "surface": "inline code in messages",
+      "editor": "chat",
+      "default": true,
+      "cli": "bb genui-next chat set codeChips <value>"
     }
   ],
   "assets": [

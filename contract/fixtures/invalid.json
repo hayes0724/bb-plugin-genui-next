@@ -390,40 +390,40 @@
     }
   },
   {
-    "path": "chat.codeChips",
+    "path": "chat.promptBar",
     "value": "true",
     "preset": {
       "version": 2,
       "themeId": "invalid",
       "settings": {
         "chat": {
-          "codeChips": "true"
+          "promptBar": "true"
         }
       }
     }
   },
   {
-    "path": "chat.codeChips",
+    "path": "chat.promptBar",
     "value": 1,
     "preset": {
       "version": 2,
       "themeId": "invalid",
       "settings": {
         "chat": {
-          "codeChips": 1
+          "promptBar": 1
         }
       }
     }
   },
   {
-    "path": "chat.codeChips",
+    "path": "chat.promptBar",
     "value": null,
     "preset": {
       "version": 2,
       "themeId": "invalid",
       "settings": {
         "chat": {
-          "codeChips": null
+          "promptBar": null
         }
       }
     }
@@ -463,6 +463,123 @@
       "settings": {
         "chat": {
           "mergedBanners": null
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.approvalCard",
+    "value": "true",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "approvalCard": "true"
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.approvalCard",
+    "value": 1,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "approvalCard": 1
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.approvalCard",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "approvalCard": null
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.userBubbles",
+    "value": "true",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "userBubbles": "true"
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.userBubbles",
+    "value": 1,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "userBubbles": 1
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.userBubbles",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "userBubbles": null
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.codeChips",
+    "value": "true",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "codeChips": "true"
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.codeChips",
+    "value": 1,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "codeChips": 1
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.codeChips",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "codeChips": null
         }
       }
     }

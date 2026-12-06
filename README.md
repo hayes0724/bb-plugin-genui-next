@@ -441,7 +441,7 @@ How it works:
   change is one revision, published on `chat:changed` and `appearance:changed`
   after it commits.
 - **Gating.** While at least one part shows, `<html>` carries `data-gnx-chat`
-  with the tokens of the parts that show (`data-gnx-chat="codeChips"`), and
+  with the tokens of the parts that show (`data-gnx-chat="promptBar codeChips"`), and
   every rule starts with `:root[data-gnx-chat~="<part>"]`. When nothing shows,
   because the feature is off or every part is, the attribute, the stylesheet,
   every marker and the observer are removed; turning a part back on adds them
@@ -464,11 +464,21 @@ How it works:
   holds no banner, so the controller marks it with `data-gnx-chat-banners` only
   while it has a `section[aria-label]` child, and re-checks it when its
   children change. `mergedBanners` then draws the stack as one card.
+- **Prompt box, cards and bubbles.** The controller marks BB's prompt box
+  (`data-gnx-chat-prompt`), each approval, question or plan-review card in the
+  banner stack (`data-gnx-chat-approval`) and each user message bubble
+  (`data-gnx-chat-user`), so every BB selector stays in `CHAT_MARKERS`. An
+  approval card inside the merged card draws no ring of its own. BB's
+  controls inside a card keep their order and keyboard handling; the part only
+  adds a 2px focus ring in BB's `--ring` colour.
 
 | Hook (BB 0.51.0) | Used for |
 | --- | --- |
+| `[data-app-composer] form[data-promptbox]` | The prompt box, on New thread and in a thread: `promptBar`. |
+| `[data-message-column] > .ml-auto > .items-end > .rounded-xl` | A user's message bubble: `userBubbles`. An assistant's message column is never aligned to the end. Seen in a running BB. |
 | `[data-message-column] [data-markdown-preview] code`, not inside `pre` | Inline code in a user or assistant message: `codeChips`. File previews and plan-review cards render the same markdown outside any message column. |
 | `[data-app-composer] > div.grid`, with `section[aria-label]` children | The banner stack: `mergedBanners`. Seen in a running BB with the child-threads and background-commands banners. Approval, question and plan-review cards render as a `section[aria-label]` in the same grid according to BB's client code, each with a bottom margin that the merged card removes; not yet seen live. |
+| `[data-app-composer] > div.grid > section[data-testid="approval-banner"]`, `"user-question-banner"`, `"plan-review-banner"` | Approval, question and plan-review cards: `approvalCard`. From BB's client code; not yet seen live. The same cards drawn inline inside a child-threads banner, and a plugin's request card, stay BB's. |
 
 BB 0.51.0 marks no message as streaming in the page: the state is a React
 prop, and a running turn shows only as the prompt box's submit action reading
