@@ -7,16 +7,16 @@
 //
 // Per declared file, in this order: a face or file the library already has is
 // reused (a new declaration over a stored file becomes a face, taking no file
-// slot); with nothing staged it is missing; at 24 files or 256 faces it is
-// full and the staged hold stays for a retry; otherwise a face is added over
-// the staged file, which takes over from the stage hold. No bytes are copied
-// and nothing is evicted.
+// slot); with neither a stored nor a staged file it is missing, at any count;
+// at 24 files or 256 faces it is full and the staged hold stays for a retry;
+// otherwise a face is added over the staged file, which takes over from the
+// stage hold. No bytes are copied and nothing is evicted.
 import { randomBytes } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { ActivationAsset } from "../appearance/store";
 import type { StageSource } from "../background/content";
 import type { FontStyle } from "./format";
-import { admitFace, stageHolds, writeFonts, type ContentAddress } from "./store";
+import { admitFace, inLibrary, stageHolds, writeFonts, type ContentAddress } from "./store";
 
 /** One declared font file whose content the preset layer names. */
 export interface FontRef {
@@ -48,9 +48,14 @@ export function promoteFonts(
         record("reused");
         continue;
       }
+      // Missing before full: a file neither in the library nor staged has no
+      // bytes to add, and room would not help.
+      if (!inLibrary(db, ref.content) && !stageHolds(db, ref.content)) {
+        record("missing");
+        continue;
+      }
       if (admission.admit === "full") {
-        // Missing before full: with no staged bytes, room would not help.
-        record(admission.what === "files" && !stageHolds(db, ref.content) ? "missing" : "full");
+        record("full");
         continue;
       }
       const face = {
@@ -67,10 +72,6 @@ export function promoteFonts(
       if (admission.admit === "file") {
         f.addFace(face);
         record("reused");
-        continue;
-      }
-      if (!stageHolds(db, ref.content)) {
-        record("missing");
         continue;
       }
       f.addFace(face);

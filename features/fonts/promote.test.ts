@@ -1,5 +1,5 @@
 // Promoting staged fonts into the library inside a publish: reused before
-// missing before full, a face over the staged file with no bytes copied, the
+// missing before full (at any count), a face over the staged file with no bytes copied, the
 // stage holds released, and the 24-file and 256-face caps.
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
@@ -77,11 +77,25 @@ describe("promoteFonts", () => {
     ]);
   });
 
-  it("answers missing when nothing is staged, before checking room", () => {
+  it("answers missing when nothing is staged, below capacity, writing nothing and still promoting the other refs", () => {
     const db = database();
-    for (let index = 0; index < MAX_FONT_FILES; index += 1) {
-      addFontBytes(db, { family: `F${index}`, weight: 400, style: "normal", bytes: woff2(200 + index, index), source: "url", sourceUrl: null });
-    }
+    const staged = woff2(900, 1);
+    stage(db, "K", staged);
+    const outcomes = promoteFonts(db, { refs: [ref("absent", woff2(999, 77)), ref("present", staged)], origin: "o", now: 1, newId });
+    expect([outcomes.absent?.outcome, outcomes.present?.outcome]).toEqual(["missing", "promoted"]);
+    expect(listFaces(db).map((face) => face.content)).toEqual([address(staged)]);
+    expect(db.prepare("SELECT content_hash FROM fonts_file").pluck().all()).toEqual([address(staged)]);
+    expectFontInvariant(db);
+  });
+
+  it.each([
+    ["24 files", () => Array.from({ length: MAX_FONT_FILES }, (_, index) => woff2(200 + index, index))],
+    ["256 faces", () => Array.from({ length: MAX_FONT_FACES }, () => woff(400))],
+  ])("answers missing before full at %s when nothing is staged", (_label, files) => {
+    const db = database();
+    files().forEach((bytes, index) =>
+      addFontBytes(db, { family: `F${index}`, weight: 400, style: "normal", bytes, source: "url", sourceUrl: null }),
+    );
     expect(promoteFonts(db, { refs: [ref("x", woff2(999, 77))], origin: "o", now: 1, newId }).x?.outcome).toBe("missing");
   });
 
