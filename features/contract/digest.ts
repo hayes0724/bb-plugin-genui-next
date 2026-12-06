@@ -20,7 +20,12 @@ export interface DigestInput {
   supplier: { pluginId: string; version: string };
   /** A validated, normalized preset. */
   preset: Preset;
-  /** Identity per asset reference id (AssetReference.id): assetIdentity of the bytes, or a remote revision. */
+  /**
+   * Identity per asset reference id (AssetReference.id), as `<kind>:<value>`:
+   * assetIdentity of the bytes, or for a mutable remote asset a revision or
+   * content digest (`etag:…`, `revision:…`). A URL is not an identity: the
+   * bytes behind it can change while it stays the same, so it is refused.
+   */
   assets: Readonly<Record<string, string>>;
 }
 
@@ -39,6 +44,11 @@ export function canonicalJson(value: unknown): string {
   throw new Error(`A ${typeof value} is not JSON.`);
 }
 
+/** `<kind>:<value>`, where kind is a short lowercase word and not a URL scheme. */
+const IDENTITY = /^[a-z][a-z0-9-]*:\S+$/;
+const isIdentity = (value: unknown): value is string =>
+  typeof value === "string" && IDENTITY.test(value) && !/^https?:/i.test(value);
+
 const sha256 = (data: string | Uint8Array) => `sha256:${createHash("sha256").update(data).digest("hex")}`;
 
 /** An asset's identity from its bytes. */
@@ -53,9 +63,9 @@ export function presetDigest(contract: PresetContract, input: DigestInput): stri
     Object.hasOwn(preset, asset.key) ? asset.references(preset[asset.key]).map((reference) => reference.id) : [],
   );
   const given = Object.keys(input.assets);
-  const missing = named.filter((id) => typeof input.assets[id] !== "string" || input.assets[id] === "");
+  const missing = named.filter((id) => !isIdentity(input.assets[id]));
   const extra = given.filter((id) => !named.includes(id));
-  if (missing.length > 0) throw new Error(`No identity for the preset's asset ${missing.join(", ")}.`);
+  if (missing.length > 0) throw new Error(`No identity (a content digest or revision, not a URL) for the preset's asset ${missing.join(", ")}.`);
   if (extra.length > 0) throw new Error(`An identity was given for ${extra.join(", ")}, which the preset does not name.`);
   return sha256(
     canonicalJson({

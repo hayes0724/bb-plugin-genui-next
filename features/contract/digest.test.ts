@@ -94,6 +94,16 @@ describe("presetDigest", () => {
     expect(() => digest({ assets: { clip: "" } })).toThrow(/clip/);
   });
 
+  it("refuses a bare URL as an identity: a remote asset needs a revision or a digest of its content", () => {
+    const remote = preset({ clip: { name: "Rain", url: "https://example.com/rain.mp4" } });
+    for (const identity of ["https://example.com/rain.mp4", "http://example.com/rain.mp4", "rain.mp4", "sha256:"]) {
+      expect(() => presetDigest(contract, { supplier, preset: remote, assets: { clip: identity } }), identity).toThrow(/clip/);
+    }
+    for (const identity of [assetIdentity(clipBytes), "etag:W/abc123", "revision:2026-12-01"]) {
+      expect(presetDigest(contract, { supplier, preset: remote, assets: { clip: identity } }), identity).toMatch(/^sha256:/);
+    }
+  });
+
   it("refuses a preset the contract does not accept", () => {
     expect(() => digest({ preset: preset({ settings: { background: { glass: 2 } } }) })).toThrow();
     expect(() => digest({ preset: preset({ fonts: [] }) })).toThrow();
