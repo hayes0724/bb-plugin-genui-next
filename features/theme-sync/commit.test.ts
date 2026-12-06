@@ -3,28 +3,25 @@
 // the database is closed and reopened (a process restart) or kept open (a
 // service restart in the same process), and the store started again. The read
 // must be the complete old snapshot or the complete new one, field for field.
-// Real SQLite in a temp file.
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import Database from "better-sqlite3";
+// Real SQLite in a temp file, opened as the harness opens it (openDatabase).
+import type Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { backgroundCopy } from "../background/legacy-copy";
 import { appearanceFamilies, appearancePaths } from "../appearance/paths";
 import { genuiCatalog } from "../appearance/server";
 import { createAppearanceStore, type AppearanceStore, type AppearanceView } from "../appearance/store";
-import { MIGRATIONS } from "../migrations";
 import { commitStep, type CommitOp, type FaultPoint } from "./commit";
+import { migratedFile, openDatabase } from "./harness";
 
-const dirs: string[] = [];
+const dirs: Array<() => void> = [];
 const opened: Database.Database[] = [];
 afterEach(() => {
   opened.splice(0).forEach((db) => db.open && db.close());
-  dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
+  dirs.splice(0).forEach((remove) => remove());
 });
 
 function open(file: string): { db: Database.Database; store: AppearanceStore } {
-  const db = new Database(file);
+  const db = openDatabase(file);
   opened.push(db);
   const store = createAppearanceStore(db, {
     paths: appearancePaths,
@@ -45,12 +42,7 @@ const supplier = { pluginId: "acme", version: "1.0.0", fingerprint: "1.0.0|t" };
 
 /** A applied (glass 0.4) with the edit glass 0.2: the old snapshot every row starts from. */
 function seeded() {
-  const dir = mkdtempSync(join(tmpdir(), "theme-sync-"));
-  dirs.push(dir);
-  const file = join(dir, "plugin.db");
-  const first = new Database(file);
-  for (const statement of MIGRATIONS) first.exec(statement);
-  first.close();
+  const file = migratedFile(dirs);
   const { db, store } = open(file);
   const claim = store.claim(A);
   store.publishPreset({ ...claim, activation: { identity: A, themeId: "plugin:acme:a", supplier, digest: D1 }, preset: { "background.glass": 0.4 } });
