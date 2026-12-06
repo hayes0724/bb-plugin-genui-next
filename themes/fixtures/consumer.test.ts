@@ -106,8 +106,8 @@ function engine(): Host {
   return host;
 }
 
-async function load(fixture: Fixture | { pluginId: string; server: (bb: BbPluginApi) => void }): Promise<Host> {
-  const host = createFakePluginHost({ pluginId: "pluginId" in fixture ? fixture.pluginId : pluginIdOf(manifestOf(fixture).name) });
+async function load(fixture: Fixture | { pluginId: string; server: (bb: BbPluginApi) => void }, sdk?: object): Promise<Host> {
+  const host = createFakePluginHost({ pluginId: "pluginId" in fixture ? fixture.pluginId : pluginIdOf(manifestOf(fixture).name), ...(sdk === undefined ? {} : { sdk: sdk as never }) });
   hosts.push(host);
   await fixture.server(host.bb);
   loaded.set(host.bb.pluginId, host);
@@ -170,7 +170,7 @@ describe.each(Object.entries(fixtures))("the %s fixture package", (_, fixture) =
     expect(pluginIdOf(manifest.name)).toMatch(/^theme-fixture-[a-z]+$/);
     for (const field of ["name", "description", "server"]) expect(typeof bb[field], field).toBe("string");
     expect(bb.branding, "branding").toMatchObject({ icon: expect.any(String) });
-    expect(readFileSync(packageFile(fixture, bb.server as string), "utf8")).toMatch(/presetServer\(/);
+    expect(readFileSync(packageFile(fixture, bb.server as string), "utf8")).toMatch(/themeServer\(/);
   });
 
   it("declares two palettes, each with its CSS inside the package", () => {
@@ -186,9 +186,9 @@ describe.each(Object.entries(fixtures))("the %s fixture package", (_, fixture) =
 
   it("loads and advertises preset.get, taking a local theme id and answering with an envelope", async () => {
     const host = await load(fixture);
-    expect(host.harness.registrations.rpcMethods).toEqual(["preset.get"]);
+    expect(host.harness.registrations.rpcMethods).toEqual(["preset.get", "install.status"]);
     const published = host.harness.registrations.experimental_publishedRpcMethods;
-    expect(published.map((entry) => entry.method)).toEqual(["preset.get"]);
+    expect(published.map((entry) => entry.method)).toEqual(["preset.get", "install.status"]);
     const input = z.fromJSONSchema(published[0]!.inputSchema as never);
     expect(input.safeParse({ themeId: manifest.bb.themes[0]!.id }).success).toBe(true);
     expect(input.safeParse({ themeId: `plugin:${host.bb.pluginId}:${manifest.bb.themes[0]!.id}` }).success).toBe(false);
@@ -315,5 +315,72 @@ describe("reading the fixture palettes", () => {
       reason: "supplier",
       supplierReason: "unknown_theme",
     });
+  });
+});
+
+/**
+ * A theme area shared by the packages loaded on it: theme.get and theme.set
+ * keep one selection, subscribe serves an open socket (the SDK replays
+ * "connected" to a new connection listener), and plugins.list holds the
+ * engine's row when it is installed.
+ */
+function themeArea(engineRow: { id: string; enabled: boolean; status: string } | null) {
+  const selection = { themeId: "nord", faviconColor: "teal" };
+  const sets: Array<{ themeId: string }> = [];
+  const answer = () => ({ ...selection, customCss: null, resolvedCodeTheme: { dark: "x", light: "y", files: {} } });
+  return {
+    selection,
+    sets,
+    sdk: {
+      theme: {
+        get: async () => answer(),
+        set: async (input: { themeId: string; faviconColor: string }) => {
+          sets.push(input);
+          selection.themeId = input.themeId;
+          return answer();
+        },
+      },
+      subscribe: ({ event, callback }: { event: string; callback: (payload: unknown) => void }) => {
+        if (event === "realtime:connection") queueMicrotask(() => callback({ state: "connected", reconnected: false, reconnectDelayMs: null }));
+        return () => {};
+      },
+      plugins: { list: async () => ({ plugins: engineRow === null ? [] : [engineRow] }) },
+    },
+  };
+}
+
+describe("a fresh install, then the engine", () => {
+  it("dawn selects itself once, and the engine's preset.get for the selection then answers ok", async () => {
+    const area = themeArea({ id: "genui-next", enabled: true, status: "running" });
+    const dawn = await load(fixtures.dawn!, area.sdk);
+    await dawn.harness.lifecycle.install();
+    expect(area.sets).toEqual([{ themeId: "plugin:theme-fixture-dawn:dawn", faviconColor: "teal" }]);
+    const [, supplier, local] = area.selection.themeId.split(":");
+    expect(supplier).toBe(dawn.bb.pluginId);
+    const reading = expectOk(await callPreset(dawn, local!));
+    expect(reading.preset.themeId).toBe("dawn");
+    const status = (await dawn.harness.behavior.callRpc("install.status", {})) as { view: { state: string; history: string | null; engine: { key: string } } };
+    expect(status.view).toMatchObject({ state: "in-use", history: "selected-on-install", engine: { key: "engine-applies" } });
+  });
+
+  it("dusk never selects itself, and its status names the palettes to choose", async () => {
+    const area = themeArea({ id: "genui-next", enabled: true, status: "running" });
+    const dusk = await load(fixtures.dusk!, area.sdk);
+    await dusk.harness.lifecycle.install();
+    expect(area.sets).toEqual([]);
+    const status = (await dusk.harness.behavior.callRpc("install.status", {})) as { view: unknown };
+    expect(status.view).toEqual({ state: "not-in-use", history: "never-selects", action: { kind: "use-in-appearance", palette: "dusk" }, engine: { key: "engine-will-apply", action: null }, refetchAt: null });
+  });
+
+  it.each([
+    ["absent", null, "colours-only", "get-engine"],
+    ["turned off", { id: "genui-next", enabled: false, status: "stopped" }, "engine-off", "open-plugins"],
+  ] as const)("with the engine %s, dawn still selects itself and says colours only", async (_, row, key, action) => {
+    const area = themeArea(row);
+    const dawn = await load(fixtures.dawn!, area.sdk);
+    await dawn.harness.lifecycle.install();
+    expect(area.selection.themeId).toBe("plugin:theme-fixture-dawn:dawn");
+    const status = (await dawn.harness.behavior.callRpc("install.status", {})) as { view: unknown };
+    expect(status.view).toMatchObject({ state: "in-use", history: "selected-on-install", engine: { key, action } });
   });
 });

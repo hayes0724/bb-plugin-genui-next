@@ -10,7 +10,7 @@
   },
   "bb": {
     "name": "Fixture Dusk [Test]",
-    "description": "A throwaway dark theme for testing GenUI Next presets: a violet palette with a GenUI Next preset, and a variant whose preset is malformed.",
+    "description": "A throwaway dark theme for testing GenUI Next presets: a violet palette with a GenUI Next preset, and a variant whose preset is malformed. Colours work on their own; the full look (background, fonts, chat) needs the GenUI Next plugin.",
     "branding": { "icon": "Moon" },
     "server": "./server.ts",
     "skills": [],
@@ -18,5 +18,6 @@
       { "id": "dusk", "name": "Fixture Dusk", "description": "Violet dark palette with a GenUI Next preset.", "css": "./themes/dusk.css" },
       { "id": "dusk-malformed", "name": "Fixture Dusk Malformed", "description": "The same palette with a preset GenUI Next must refuse.", "css": "./themes/dusk-malformed.css" }
     ]
-  }
+  },
+  "genuiNext": { "firstInstall": null }
 }
