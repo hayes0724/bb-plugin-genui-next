@@ -706,6 +706,7 @@ counts every hook in a live BB.
 npm run setup                     # npm ci, then the one allowed install script (better-sqlite3)
 npm test                          # vitest: shell, migrations, settings contract, server, download, backdrop, overlay, editor
 npm run build                     # tsc --noEmit && bb plugin build .
+npm run build:scan                # build, then check dist/ for chunks, import() and telemetry markers
 npm run contract                  # regenerate contract/ after changing a settings descriptor
 npm run fixture-assets            # regenerate the fixture themes' asset bytes
 bb plugin install path:. --yes    # register this directory in place
