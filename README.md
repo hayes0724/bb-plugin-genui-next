@@ -736,6 +736,17 @@ it ran.
 To add a dependency, run `npm install <name>` as usual (scripts stay off),
 then `npm test`.
 
+The OpenUI language packages (`@openuidev/react-lang` and
+`@openuidev/lang-core`, which render generative-UI fences) are pinned
+exactly. Their dependencies `@openuidev/observability`,
+`@openuidev/devtools` and `ci-info` are pinned through `overrides`. Each was
+read before it was first installed. The supply-chain test's `AUDITED` list
+holds the version and lockfile integrity hash of all five and fails on any
+other. lang-core's `postinstall` sends install telemetry and writes to the
+home directory, which is why it is on `BLOCKED`. An upgrade means reading the
+new versions again, then changing `AUDITED`, `overrides` and the exact
+versions together.
+
 `npm test` runs two vitest projects (`vitest.config.ts`). `integration` holds
 the test files listed in `vitest.limits.ts`: every one that imports the fake
 host, the app renderer or a plugin entry, or reads computed style through

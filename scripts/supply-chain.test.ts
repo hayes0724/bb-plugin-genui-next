@@ -16,12 +16,47 @@ export const REBUILT = ["better-sqlite3"] as const;
 /** Packages whose install script is known and never runs. */
 export const BLOCKED = ["@openuidev/lang-core", "fsevents"] as const;
 
+/**
+ * The OpenUI packages and what they pull in, each read before it was first
+ * installed: the version and the lockfile's integrity hash. An upgrade is a
+ * new audit and a change here (README, "Installing dependencies").
+ */
+export const AUDITED: Readonly<Record<string, { version: string; integrity: string }>> = {
+  "@openuidev/react-lang": {
+    version: "1.2.1",
+    integrity: "sha512-AtOJZXRDSzd3Wn6wXQYaxOC+LnfYXUS+NZJXtkXOAR7BMjhiT7FlID4f0x1UehQb+V6D6REubAfexW1Mq22PLw==",
+  },
+  "@openuidev/lang-core": {
+    version: "1.2.1",
+    integrity: "sha512-9rLIVYMBoGBUuF0NbehpFDwm5K6OLlERyhN5d2lH0HK+FZ/hIfEIlMhMlEoBkYtGDgY8TVVzOlB27amfgx7YlA==",
+  },
+  "@openuidev/observability": {
+    version: "0.0.4",
+    integrity: "sha512-4fjIrWu3TqTlfDE/m7cG10CH1vV7wQk5GPwMOmXeF9vJtkg92dg4Bdk3AjKgud7H7Xypwwjgt52VcLGZCE2CJQ==",
+  },
+  "@openuidev/devtools": {
+    version: "0.3.2",
+    integrity: "sha512-ToTW6bDbCrz5pmPmtZ7tXddTBcE5R4D+pRyuyuF1cT3T2XhbwYfwMWF+Fpq+Fl9USNwUxWkMSSeiajtNbRbkOQ==",
+  },
+  "ci-info": {
+    version: "4.5.0",
+    integrity: "sha512-d1uM8k5UZEyPza1n/MG3ko8nKupKN0KJpFsipgPcgaCCvV+IqIfJ+NzTjetlLM+UcXZx3+cLrNr76+eAO7G1Mw==",
+  },
+};
+
 interface LockEntry {
   version?: string;
+  integrity?: string;
+  resolved?: string;
   hasInstallScript?: boolean;
 }
 const lock = () => JSON.parse(read("package-lock.json")) as { packages: Record<string, LockEntry> };
-const manifest = () => JSON.parse(read("package.json")) as { scripts: Record<string, string> };
+const manifest = () =>
+  JSON.parse(read("package.json")) as {
+    scripts: Record<string, string>;
+    dependencies: Record<string, string>;
+    overrides?: Record<string, string>;
+  };
 
 /** The package name of a lockfile key such as `node_modules/a/node_modules/@b/c`. */
 const packageName = (key: string) => key.slice(key.lastIndexOf("node_modules/") + "node_modules/".length);
@@ -63,5 +98,43 @@ describe("install scripts", () => {
   it("is what npm itself reads in the repository", () => {
     const value = execFileSync("npm", ["config", "get", "ignore-scripts"], { cwd: ROOT, encoding: "utf8" });
     expect(value.trim()).toBe("true");
+  });
+});
+
+describe("the lockfile", () => {
+  it("resolves every package from the public registry", () => {
+    const elsewhere = Object.entries(lock().packages)
+      .filter(([, entry]) => entry.resolved !== undefined && !entry.resolved.startsWith("https://registry.npmjs.org/"))
+      .map(([key]) => key);
+    expect(elsewhere).toEqual([]);
+  });
+});
+
+describe("the OpenUI packages", () => {
+  it("are runtime dependencies at exact versions", () => {
+    const { dependencies } = manifest();
+    expect(dependencies["@openuidev/react-lang"]).toBe("1.2.1");
+    expect(dependencies["@openuidev/lang-core"]).toBe("1.2.1");
+  });
+
+  it("override every audited package to its audited version", () => {
+    const expected = Object.fromEntries(
+      Object.entries(AUDITED)
+        .filter(([name]) => name !== "@openuidev/react-lang")
+        .map(([name, { version }]) => [name, version]),
+    );
+    expect(manifest().overrides).toEqual(expected);
+  });
+
+  it("are locked at exactly the audited version and integrity, each once", () => {
+    const watched = (name: string) => name.startsWith("@openuidev/") || name === "ci-info";
+    const locked = Object.entries(lock().packages)
+      .filter(([key]) => key !== "" && watched(packageName(key)))
+      .map(([key, entry]) => ({ name: packageName(key), version: entry.version, integrity: entry.integrity }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const audited = Object.entries(AUDITED)
+      .map(([name, entry]) => ({ name, ...entry }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    expect(locked).toEqual(audited);
   });
 });
