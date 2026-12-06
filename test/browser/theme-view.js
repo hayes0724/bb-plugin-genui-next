@@ -25,8 +25,11 @@
 //   preview      Chat and Component samples, Dark then Light mode: the class
 //                lands on the sample only; the page's classes do not change.
 //   narrow       At each width, exactly one navigation control is exposed and
-//                the tabs, when shown, are not clipped; at 420 px the picker
-//                reaches every view. 700 px is 1400 px at 200% zoom.
+//                the tabs, when shown, are not clipped. 700 px is 1400 px at
+//                200% zoom. Then the viewport narrows 20 px at a time from
+//                420 px until the tabs no longer fit (three short labels fit
+//                at 420): there the picker, labelled Settings section,
+//                replaces them and reaches every view.
 //   rows-<width> At that viewport width (700 is 1400 px at 200% zoom; 390 and
 //                320 are phones), every setting row keeps its actions inside
 //                the row and clear of its values, and the view does not
@@ -39,7 +42,8 @@
 //                left so for the screenshot; the next render puts it back.
 //   reset        Back at 1400 px with "Your edits": Reset setting on Glass is a
 //                checked write; the row leaves the filter and focus moves to
-//                the filter; the server holds the default.
+//                the next row shown, else the previous, else the filter; the
+//                server holds the default.
 //   restore      Puts the seeded setting back (PARAMS.originalGlass, from
 //                wide's result) and checks it. The seed must last across the
 //                phases for their screenshots, so it is put back here rather
@@ -120,6 +124,7 @@ const snapshot = () =>
         show: show !== null && active === show,
         leaf: active?.closest("[data-gnx-leaf]")?.getAttribute("data-gnx-leaf") ?? null,
         label: active?.getAttribute("aria-label") ?? null,
+        row: active?.getAttribute("data-gnx-row") ?? null,
       },
       filter: show?.value ?? null,
       heading: document.querySelector("[data-gnx-view] h3")?.textContent.trim() ?? null,
@@ -260,8 +265,18 @@ try {
       expect(`${width} px: exactly one navigation control`, exposed === 1, 1, exposed);
       if (s.tabs.length > 0) expect(`${width} px: tabs not clipped`, s.tablistClipped === false, false, s.tablistClipped);
     }
-    const s = await snapshot();
-    expect("420 px: the picker, labelled Settings section", s.picker !== null && JSON.stringify(s.picker.options) === JSON.stringify(VIEWS), VIEWS, s.picker);
+    let s = await snapshot();
+    for (let width = 400; s.picker === null && width >= 200; width -= 20) {
+      await page.setViewport({ width, height: 900 });
+      await frames();
+      s = await snapshot();
+      const exposed = (s.tabs.length > 0 ? 1 : 0) + (s.picker === null ? 0 : 1);
+      out.widths.push({ width, nav: s.picker === null ? "tabs" : "picker", clipped: s.tablistClipped, view: s.view });
+      expect(`${width} px: exactly one navigation control`, exposed === 1, 1, exposed);
+      if (s.tabs.length > 0) expect(`${width} px: tabs not clipped`, s.tablistClipped === false, false, s.tablistClipped);
+    }
+    out.pickerFrom = s.picker === null ? null : out.widths.at(-1).width;
+    expect("the picker, labelled Settings section, once the tabs do not fit", s.picker !== null && JSON.stringify(s.picker.options) === JSON.stringify(VIEWS), VIEWS, s.picker);
     out.reachable = [];
     for (const [value, label] of [["background", "Background"], ["chat", "Chat"], ["theme", "Theme"]]) {
       await setSelect("Settings section", value);
@@ -340,16 +355,29 @@ try {
       expect(`${width} px: rows stay a table at 40rem or more`, layout.stacked === false, false, layout.stacked);
     }
   } else if (PHASE === "reset") {
+    // The rows phases' copy of Edit is not React's; take it out before React renders that row again.
+    await page.evaluate(() => document.querySelectorAll("[data-probe-details]").forEach((element) => element.remove()));
     await page.setViewport({ width: 1400, height: 900 });
     await until("the Glass row", () => document.querySelector('[data-gnx-row="background.glass"]') !== null);
     await frames();
     await setSelect("Show", "edits");
     await until("the Glass reset", () => document.querySelector('[aria-label="Glass: reset to the default, 0%"]') !== null);
+    // Where focus belongs once Glass leaves "Your edits": the next row shown, else the previous, else the filter.
+    const order = await page.evaluate(() => [...document.querySelectorAll("[data-gnx-theme-view] [data-gnx-row]")].map((row) => row.getAttribute("data-gnx-row")).filter((path) => path !== "colours"));
+    const at = order.indexOf("background.glass");
+    const nearest = order[at + 1] ?? order[at - 1] ?? null;
+    out.expectedFocus = nearest ?? "the Show filter";
     expect("Reset setting on Glass clicked", await clickByLabel("Glass: reset to the default, 0%"), true, false);
     await until("the Glass row leaving Your edits", () => document.querySelector('[data-gnx-row="background.glass"]') === null);
+    await until("focus placed", (nearest) => (nearest === null ? document.activeElement?.tagName === "SELECT" : document.activeElement?.getAttribute("data-gnx-row") === nearest), nearest, 5000);
     const s = await snapshot();
     out.focus = s.focus;
-    expect("focus moves to the filter when no row is left", s.focus.show === true, "the Show filter", s.focus);
+    expect(
+      "focus moves to the next row shown, else the previous, else the filter",
+      nearest === null ? s.focus.show === true : s.focus.row === nearest,
+      out.expectedFocus,
+      s.focus,
+    );
     const after = await rpc("background.get", null);
     out.serverGlass = after.settings.glass;
     expect("the server holds the default", after.settings.glass === 0, 0, after.settings.glass);
