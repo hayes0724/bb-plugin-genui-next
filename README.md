@@ -170,11 +170,13 @@ keeps itself.
 All features share one plugin id, so every name that lives in a shared
 namespace starts with the feature name:
 
-- RPC methods: `background.get`, `background.updateSettings`, and so on.
+- RPC methods: `background.get`, `background.updateSettings`, `appearance.get`,
+  and so on.
 - HTTP routes: `/background/media`, under `/api/v1/plugins/genui-next/http/`.
-- Realtime channels: `background:changed`.
+- Realtime channels: `background:changed`, `appearance:changed`.
 - SQLite tables and triggers: `background_media`, `background_state`,
-  `background_upload`, `background_upload_chunk`, `background_upload_cleanup`.
+  `background_upload`, `background_upload_chunk`, `background_upload_cleanup`,
+  `appearance_revision`, `appearance_head`.
 - DOM attributes, classes and CSS variables: the `gnx` prefix, then the
   feature: `data-gnx-bg-host`, `.gnx-bg-layer`, `--gnx-bg-opacity`.
 - Schedules: `expire-uploads` is the one exception today; prefix the next one.
@@ -196,6 +198,47 @@ bb genui-next background status --json
 Every command accepts `--json`. A feature contributes keys under its own name;
 two features declaring the same key is a load error.
 
+## The appearance store
+
+Every feature's appearance (the settings leaves, the selected background, the
+component catalog reference) lives in one store, `features/appearance/`, so one
+read sees all of it at one point and every write goes through one boundary.
+
+| File | Job |
+| --- | --- |
+| `features/appearance/store.ts` | Revisions, the head pointer, resolution, checked writes, preset publication. Server only. |
+| `features/appearance/paths.ts` | Every path a revision may hold: each registered leaf, plus the reference slots. |
+| `features/appearance/model.ts` | The change signal, the basis and conflict shapes, the `appearance.get` view. Browser-safe. |
+| `features/appearance/server.ts` | Starts the head on every server start; registers `appearance.get`. |
+
+- **Revisions.** `appearance_revision` rows are immutable. Each holds three
+  sparse layers mapping a path to a value: `base` (what the person set),
+  `preset` (what a theme published) and `edits` (changes made under a theme).
+  `appearance_head` is the only pointer to the current one. Old revisions are
+  deleted after 50.
+- **Resolution on read.** Per path: an edit (only while a theme is active), then
+  the preset, then the base, then the leaf's default. A value that no longer
+  passes its schema falls through to the next layer and is reported. A reference
+  to something deleted (a removed library entry) resolves to its plain fallback,
+  `null`, and is reported; it is not rewritten, so removing an entry changes no
+  layer.
+- **Writes.** One `BEGIN IMMEDIATE` transaction each. A write may carry the
+  revision it was based on (`expected`); it is then refused whole if any path it
+  writes changed after that revision, if a theme change retired the edits since,
+  or if the server restarted since. Without one it is blind and the later commit
+  wins: the CLI, the legacy RPC callers, a Use click and a reset are blind.
+- **Commit order.** The head's `seq` moves on every commit a client can see,
+  inventory changes included, and its `epoch` changes on every server start.
+  Every answer carries both, read in the same transaction as its data, and every
+  change is published after its commit on `background:changed` and
+  `appearance:changed` with `{ seq, epoch }`. No-ops, conflicts and refusals
+  publish nothing.
+- **The legacy copy.** `background_state` is rewritten from the resolution on
+  every commit, for older builds. New code reads it only at start: to seed the
+  first revision, and to import once what an older build wrote there while
+  downgraded. An older build writes its full settings, so a setting whose default
+  changed between the two builds comes back as an explicit value.
+
 ## The background feature
 
 | File | Job |
@@ -208,7 +251,8 @@ two features declaring the same key is a load error.
 | `features/background/backdrop.ts` | The framework-free DOM controller and its CSS. No React, no SDK. |
 | `features/background/app.tsx` | `BackgroundSync` (the overlay) and the registration. |
 | `features/background/editor.tsx` | The settings section: library, add by URL, upload, controls. |
-| `features/background/order.ts` | Which RPC answer the overlay and the editor show when answers arrive out of order. |
+| `features/background/order.ts` | Which RPC answer the overlay and the editor show (commit order), and which signals need a re-read. |
+| `features/background/legacy-copy.ts` | `background_state` as the appearance store's copy for older builds. |
 
 How it works, in the parts that are easy to get wrong:
 
@@ -236,15 +280,22 @@ How it works, in the parts that are easy to get wrong:
   fades into it, and starts the thread layer below the top bar, which lives inside
   the panel and is only 92% opaque. `backdrop-filter` exists only while `glass`
   is above 0.
-- **Answer order.** The overlay and the editor read the snapshot on mount, on
-  every `background:changed`, and on reconnect (the overlay also on focus), and
-  the answers can arrive in any order. A read's answer is shown only if no read
-  sent after it has been shown, so a slow mount read cannot bring back an old
-  clip. The editor's own changes answer with a snapshot too and follow the same
-  rule, so a late reply cannot undo a newer read; the editor reads once more
-  after every change, so it ends on the server's state even if a signal is
-  missed. Send order is not commit order, so a change that finishes late on the
-  server (a slow URL download) can still briefly show older state.
+- **Answer order.** The overlay and the editor read the snapshot on mount, on a
+  `background:changed` for a commit they do not show yet, and on reconnect (the
+  overlay also on focus), and the answers can arrive in any order. Every answer
+  carries the `seq` and `epoch` it was read at. Within one epoch an answer is
+  shown only if its `seq` is higher than the one shown, so a slow mount read
+  cannot bring back an old clip, and a slow URL download that commits last is
+  shown. Across a server restart (a new epoch) an answer is shown only for a
+  request sent after the shown one was accepted. The editor's own changes answer
+  with a snapshot and follow the same rule; no read follows them.
+- **Editor saves.** A settings save carries the revision its control showed when
+  the person started changing it. While a save is out, a newer value waits and
+  goes out on the reply's revision, so a drag never conflicts with itself. If the
+  setting changed elsewhere since (another window, the CLI, a theme switch, a
+  restart), the save is refused whole and the control shows the current value
+  with "Changed elsewhere, showing the current value". A save whose reply was
+  lost but that committed is recognised by its own value and re-sent once.
 - **Storage.** Media bytes are SQLite BLOBs in the plugin database, never the
   256 KB key-value store. A range request slices inside SQLite with `substr`, so
   it never copies the whole file into JavaScript.
