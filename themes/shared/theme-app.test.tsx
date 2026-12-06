@@ -92,26 +92,27 @@ describe("the install section", () => {
     expect(app.settingsSections[0]!.title).toBe("Theme");
   });
 
-  it(`renders each of the ${distinct.size} distinct views with its words and actions`, async () => {
+  it("covers more than 30 distinct views", () => {
     expect(distinct.size).toBeGreaterThan(30);
-    for (const status of distinct.values()) {
-      const slot = render(status);
-      const { view } = status;
-      expect((await slot.findByRole("status")).textContent).toBe(stateText(status));
-      if (view.history !== null) expect(slot.getByText(HISTORY_TEXT[view.history](status))).toBeTruthy();
-      expect(slot.getByText(ENGINE_TEXT[view.engine.key](status))).toBeTruthy();
-      const open = slot.queryByRole("button", { name: "Open Appearance" });
-      expect(open !== null).toBe(view.action !== null);
-      if (view.action !== null) expect(slot.getByText(`Choose ${palettes.find((p) => p.id === view.action!.palette)!.name} in Appearance.`)).toBeTruthy();
-      const plugins = slot.queryByRole("button", { name: "Open plugins" });
-      expect(plugins !== null).toBe(view.engine.action === "open-plugins");
-      const get = slot.queryByRole("link", { name: "Get GenUI Next" });
-      expect(get !== null).toBe(view.engine.action === "get-engine");
-      if (get !== null) expect(get.getAttribute("href")).toBe(ENGINE_URL);
-      expect(slot.queryByText(/full look/)).toBeNull();
-      expect(slot.inspection.rpcCalls.every((call) => call.method === "install.status")).toBe(true);
-      slot.unmount();
-    }
+  });
+
+  // One test per view, so each stays short under load.
+  it.each([...distinct.entries()])("renders view %s with its words and actions", async (_, status) => {
+    const slot = render(status);
+    const { view } = status;
+    expect((await slot.findByRole("status")).textContent).toBe(stateText(status));
+    if (view.history !== null) expect(slot.getByText(HISTORY_TEXT[view.history](status))).toBeTruthy();
+    expect(slot.getByText(ENGINE_TEXT[view.engine.key](status))).toBeTruthy();
+    const open = slot.queryByRole("button", { name: "Open Appearance" });
+    expect(open !== null).toBe(view.action !== null);
+    if (view.action !== null) expect(slot.getByText(`Choose ${palettes.find((p) => p.id === view.action!.palette)!.name} in Appearance.`)).toBeTruthy();
+    const plugins = slot.queryByRole("button", { name: "Open plugins" });
+    expect(plugins !== null).toBe(view.engine.action === "open-plugins");
+    const get = slot.queryByRole("link", { name: "Get GenUI Next" });
+    expect(get !== null).toBe(view.engine.action === "get-engine");
+    if (get !== null) expect(get.getAttribute("href")).toBe(ENGINE_URL);
+    expect(slot.queryByText(/full look/)).toBeNull();
+    expect(slot.inspection.rpcCalls.every((call) => call.method === "install.status")).toBe(true);
   });
 
   describe("says only what the palette's preset supplies", () => {
@@ -143,7 +144,11 @@ describe("the install section", () => {
       expect(slot.getByText("GenUI Next is turned off. Turn it on to use Sample's background.")).toBeTruthy();
     });
 
-    it("lists several features, and says preset when it can't tell", () => {
+    it("links to the engine's public page", () => {
+    expect(ENGINE_URL).toBe("https://github.com/hayes0724/bb-plugin-genui-next");
+  });
+
+  it("lists several features, and says preset when it can't tell", () => {
       expect(featureText(["background"])).toBe("background");
       expect(featureText(["background", "chat"])).toBe("background and chat styling");
       expect(featureText(["background", "chat", "genui"])).toBe("background, chat styling and generative UI styling");

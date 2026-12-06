@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { EngineKey, HistoryKey, InstallStatus, installStatusContract, PresetFeature } from "./install-status";
 
 /** Where to get the engine. */
-export const ENGINE_URL = "https://github.com/hayes0724/genui-next";
+export const ENGINE_URL = "https://github.com/hayes0724/bb-plugin-genui-next";
 /** A window focus re-reads at most this often. */
 const FOCUS_REFETCH_MS = 2000;
 
