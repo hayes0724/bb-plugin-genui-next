@@ -1082,3 +1082,594 @@ describe("content addresses, failure markers and staged imports", () => {
     expect(db.prepare("SELECT count(*) AS n FROM background_media").pluck().get()).toBe(0);
   });
 });
+
+// ---- Commits under a claim (theme sync) ----------------------------------------
+//
+// One table, one row per operation × rule: publish (refresh and switch),
+// reapply, failed activation and the plain fold. For each: a superseded
+// generation writes nothing, a commit clears a pending switch, and a
+// retirement sets activation_rev. Then the publish no-op rows. Uses the kind
+// registry, so personal paths (t.list, t.on.*) are present.
+
+type ClaimExpect = "changed" | "unchanged" | "superseded";
+
+/** What a stand-in promoter reports for one asset, and optionally a library row it inserts. */
+interface Promote {
+  content: string;
+  /** Forced outcome; otherwise `reused` when the library holds the content, else `missing`. */
+  outcome?: string;
+  /** Inserts a library row with this id (and the content) when it runs. */
+  insert?: string;
+}
+
+type ClaimStep =
+  | { claim: string; as: string }
+  | { look: string }
+  | { write: Record<string, unknown>; inherit?: string[]; basis?: string; expect: Expected }
+  | {
+      publish: string;
+      identity: string;
+      preset: Record<string, unknown>;
+      digest?: string;
+      version?: string;
+      fingerprint?: string;
+      promote?: Promote;
+      reapply?: boolean;
+      expect: ClaimExpect;
+    }
+  | { fail: string; identity: string; reason?: string; expect: ClaimExpect }
+  | { fold: string; identity: string; expect: ClaimExpect; personal?: string[] }
+  | { addMedia: string }
+  | { removeMedia: string }
+  /** Records the head's activation.appliedAt under a name. */
+  | { appliedAt: string }
+  /** Asserts the head at this point. */
+  | { view: { switchPending?: boolean; edits?: Record<string, unknown>; values?: Record<string, unknown>; revision?: number } };
+
+interface ClaimRow {
+  name: string;
+  media?: string[];
+  steps: ClaimStep[];
+  final: Row["final"] & {
+    switchPending?: boolean;
+    claim?: string | null;
+    preset?: Record<string, unknown> | null;
+    activation?: Record<string, unknown> | null;
+    /** The head's appliedAt equals the one recorded under this name. */
+    appliedAtAs?: string;
+    /** Library rows. */
+    media?: number;
+  };
+}
+
+const D1 = "sha256:" + "d1".repeat(32);
+const D2 = "sha256:" + "d2".repeat(32);
+
+const claimRows: ClaimRow[] = [
+  // ---- publish, refresh ----
+  {
+    name: "publish refresh: keeps every edit, no retirement, the preset replaced",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, expect: "changed" },
+      { write: { "background.glass": 0.2 }, expect: { ok: true, changed: true } },
+      { claim: "theme:a", as: "g2" },
+      { publish: "g2", identity: "theme:a", preset: { "background.glass": 0.4, "background.fit": "contain" }, digest: D2, expect: "changed" },
+    ],
+    final: {
+      values: { "background.glass": 0.2, "background.fit": "contain" },
+      sources: { "background.glass": "edit", "background.fit": "preset" },
+      edits: { "background.glass": 0.2 },
+      activationRev: 2,
+      switchPending: false,
+      activation: { identity: "theme:a", digest: D2 },
+    },
+  },
+  {
+    name: "publish refresh: a superseded generation writes nothing",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, expect: "changed" },
+      { claim: "theme:a", as: "g2" },
+      { claim: "theme:a", as: "g3" },
+      { publish: "g2", identity: "theme:a", preset: { "background.glass": 0.9 }, digest: D2, expect: "superseded" },
+    ],
+    final: { revision: 2, seq: 2, values: { "background.glass": 0.4 }, activation: { digest: D1 }, claim: "theme:a" },
+  },
+  // ---- publish, switch ----
+  {
+    name: "publish switch: retires older edits, keeps one made after the claim, sets activation_rev, clears the pending switch",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, expect: "changed" },
+      { write: { "background.glass": 0.2 }, expect: { ok: true, changed: true } },
+      { claim: "theme:b", as: "g2" },
+      { write: { "background.opacity": 0.6 }, expect: { ok: true, changed: true } },
+      { publish: "g2", identity: "theme:b", preset: { "background.fit": "contain" }, digest: D2, expect: "changed" },
+    ],
+    final: {
+      edits: { "background.opacity": 0.6 },
+      values: { "background.glass": 0, "background.fit": "contain", "background.opacity": 0.6 },
+      activationRev: 5,
+      switchPending: false,
+      claim: "theme:b",
+    },
+  },
+  {
+    name: "publish switch: a superseded generation writes nothing and leaves the switch pending",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, expect: "changed" },
+      { claim: "theme:b", as: "g2" },
+      { claim: "theme:c", as: "g3" },
+      { publish: "g2", identity: "theme:b", preset: { "background.glass": 0.9 }, digest: D2, expect: "superseded" },
+    ],
+    final: { revision: 2, seq: 2, switchPending: true, claim: "theme:c", activation: { identity: "theme:a" } },
+  },
+  // ---- reapply ----
+  {
+    name: "reapply: same identity, retires the edits except one made after the claim, keeps personal choices and the base",
+    steps: [
+      { write: { "background.opacity": 0.5 }, expect: { ok: true, changed: true } },
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, expect: "changed" },
+      { write: { "background.glass": 0.2, [X]: true }, expect: { ok: true, changed: true } },
+      { claim: "theme:a", as: "g2" },
+      { write: { "background.fit": "contain" }, expect: { ok: true, changed: true } },
+      { publish: "g2", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, reapply: true, expect: "changed" },
+    ],
+    final: {
+      edits: { "background.fit": "contain" },
+      base: { "background.opacity": 0.5, [X]: true },
+      values: { "background.glass": 0.4, "background.opacity": 0.5, [X]: true },
+      activationRev: 6,
+      switchPending: false,
+    },
+  },
+  {
+    name: "reapply: a superseded generation writes nothing",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, expect: "changed" },
+      { write: { "background.glass": 0.2 }, expect: { ok: true, changed: true } },
+      { claim: "theme:a", as: "g2" },
+      { claim: "theme:a", as: "g3" },
+      { publish: "g2", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, reapply: true, expect: "superseded" },
+    ],
+    final: { edits: { "background.glass": 0.2 }, revision: 3, activationRev: 2 },
+  },
+  // ---- failed activation ----
+  {
+    name: "failed activation, new identity: BB colours plus base, the old theme's edits retired except post-claim ones, nothing folded",
+    steps: [
+      { write: { "background.opacity": 0.5 }, expect: { ok: true, changed: true } },
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { "background.glass": 0.4, [X]: true }, digest: D1, expect: "changed" },
+      { write: { "background.glass": 0.2 }, expect: { ok: true, changed: true } },
+      { claim: "theme:b", as: "g2" },
+      { write: { "background.fit": "contain" }, expect: { ok: true, changed: true } },
+      { fail: "g2", identity: "theme:b", reason: "invalid_preset", expect: "changed" },
+    ],
+    final: {
+      preset: null,
+      edits: { "background.fit": "contain" },
+      base: { "background.opacity": 0.5 },
+      values: { "background.glass": 0, "background.opacity": 0.5, "background.fit": "contain" },
+      sources: { "background.glass": "default", "background.opacity": "base", "background.fit": "edit" },
+      activation: { identity: "theme:b", failure: { reason: "invalid_preset" } },
+      activationRev: 6,
+      switchPending: false,
+    },
+  },
+  {
+    name: "failed activation, new identity: a superseded generation writes nothing",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, expect: "changed" },
+      { claim: "theme:b", as: "g2" },
+      { claim: "theme:c", as: "g3" },
+      { fail: "g2", identity: "theme:b", expect: "superseded" },
+    ],
+    final: { revision: 2, seq: 2, switchPending: true, activation: { identity: "theme:a" }, values: { "background.glass": 0.4 } },
+  },
+  {
+    name: "failed activation, same identity (a refresh fails): nothing committed, the snapshot and edits kept",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, expect: "changed" },
+      { write: { "background.glass": 0.2 }, expect: { ok: true, changed: true } },
+      { claim: "theme:a", as: "g2" },
+      { fail: "g2", identity: "theme:a", reason: "supplier_unreachable", expect: "unchanged" },
+    ],
+    final: { revision: 3, seq: 3, edits: { "background.glass": 0.2 }, activation: { identity: "theme:a", digest: D1 }, switchPending: false },
+  },
+  {
+    name: "T4 / 35: A→B→A, B never published, A's return fails: nothing committed, the switch stays pending; A's later success restores shipped A",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, expect: "changed" },
+      { write: { "background.glass": 0.2 }, expect: { ok: true, changed: true } },
+      { claim: "theme:b", as: "g2" },
+      { claim: "theme:a", as: "g3" },
+      { fail: "g3", identity: "theme:a", reason: "supplier_unreachable", expect: "unchanged" },
+      // Nothing committed: A's layers and edit stay on screen and the switch is still pending.
+      { view: { switchPending: true, edits: { "background.glass": 0.2 }, values: { "background.glass": 0.2 }, revision: 3 } },
+      { claim: "theme:a", as: "g4" },
+      { publish: "g4", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, expect: "changed" },
+    ],
+    final: { edits: {}, values: { "background.glass": 0.4 }, sources: { "background.glass": "preset" }, switchPending: false, activationRev: 4 },
+  },
+  {
+    name: "A→B(failed)→A: A's return is a switch and restores shipped A",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, expect: "changed" },
+      { write: { "background.glass": 0.2 }, expect: { ok: true, changed: true } },
+      { claim: "theme:b", as: "g2" },
+      { fail: "g2", identity: "theme:b", expect: "changed" },
+      { claim: "theme:a", as: "g3" },
+      { publish: "g3", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, expect: "changed" },
+    ],
+    final: { edits: {}, values: { "background.glass": 0.4 }, activation: { identity: "theme:a" }, activationRev: 5 },
+  },
+  {
+    name: "Q2: edits made under a failed activation go to its edits layer and survive the theme's later publish",
+    steps: [
+      { claim: "theme:b", as: "g1" },
+      { fail: "g1", identity: "theme:b", expect: "changed" },
+      { write: { "background.glass": 0.3 }, expect: { ok: true, changed: true } },
+      { claim: "theme:b", as: "g2" },
+      { publish: "g2", identity: "theme:b", preset: { "background.glass": 0.7 }, digest: D1, expect: "changed" },
+    ],
+    final: { edits: { "background.glass": 0.3 }, base: {}, values: { "background.glass": 0.3 }, sources: { "background.glass": "edit" } },
+  },
+  // ---- plain fold ----
+  {
+    name: "fold: the theme's look moves into the base, personal suggestions too (Q1a); edits and preset cleared; activation_rev set",
+    steps: [
+      { write: { "background.opacity": 0.5, [Y]: true }, expect: { ok: true, changed: true } },
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { "background.glass": 0.4, "background.fit": "contain", [X]: true, [Y]: false }, digest: D1, expect: "changed" },
+      { write: { "background.glass": 0.2 }, expect: { ok: true, changed: true } },
+      { claim: "plain:default", as: "g2" },
+      { fold: "g2", identity: "plain:default", expect: "changed", personal: [X] },
+    ],
+    final: {
+      base: { "background.opacity": 0.5, "background.glass": 0.2, "background.fit": "contain", [X]: true, [Y]: true },
+      edits: {},
+      preset: null,
+      activation: null,
+      values: { "background.glass": 0.2, "background.fit": "contain", "background.opacity": 0.5, [X]: true, [Y]: true },
+      sources: { "background.glass": "base", "background.fit": "base", [X]: "base", [Y]: "base" },
+      activationRev: 5,
+      switchPending: false,
+      claim: "plain:default",
+    },
+  },
+  {
+    name: "fold: a stale checked write from before it conflicts (activation)",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, expect: "changed" },
+      { look: "editor" },
+      { claim: "plain:default", as: "g2" },
+      { fold: "g2", identity: "plain:default", expect: "changed" },
+      { write: { "background.glass": 0.9 }, basis: "editor", expect: { conflict: "activation", paths: { "background.glass": 0.4 } } },
+    ],
+    final: { base: { "background.glass": 0.4 } },
+  },
+  {
+    name: "fold: marks the folded paths changed, so a stale write of a folded personal suggestion conflicts (leaf)",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { [X]: true }, digest: D1, expect: "changed" },
+      { look: "editor" },
+      { claim: "plain:default", as: "g2" },
+      { fold: "g2", identity: "plain:default", expect: "changed", personal: [X] },
+      // A personal-only write skips the activation check; only the fold's touched mark refuses it.
+      { write: { [X]: false }, basis: "editor", expect: { conflict: "leaf", paths: { [X]: true } } },
+    ],
+    final: { base: { [X]: true }, values: { [X]: true } },
+  },
+  {
+    name: "fold: a resolved clip folds as its library id; a content address with no entry folds as null",
+    media: [M],
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { "background.media": C(M) }, digest: D1, expect: "changed" },
+      { claim: "plain:default", as: "g2" },
+      { fold: "g2", identity: "plain:default", expect: "changed" },
+      { claim: "theme:b", as: "g3" },
+      { publish: "g3", identity: "theme:b", preset: { "background.media": C(N) }, digest: D2, expect: "changed" },
+      { claim: "plain:other", as: "g4" },
+      { fold: "g4", identity: "plain:other", expect: "changed" },
+    ],
+    final: { base: { "background.media": null }, values: { "background.media": null }, issues: [] },
+  },
+  {
+    name: "fold: plain → plain commits nothing and clears the pending switch",
+    steps: [
+      { claim: "plain:default", as: "g1" },
+      { fold: "g1", identity: "plain:default", expect: "unchanged" },
+      { claim: "plain:other", as: "g2" },
+      { fold: "g2", identity: "plain:other", expect: "unchanged" },
+    ],
+    final: { revision: 1, seq: 1, switchPending: false, claim: "plain:other" },
+  },
+  {
+    name: "fold: a superseded generation writes nothing",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, expect: "changed" },
+      { claim: "plain:default", as: "g2" },
+      { claim: "theme:a", as: "g3" },
+      { fold: "g2", identity: "plain:default", expect: "superseded" },
+    ],
+    final: { revision: 2, seq: 2, base: {}, activation: { identity: "theme:a" }, switchPending: true },
+  },
+  {
+    name: "A→plain→A: the folded values sit in the base and A shows as shipped",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, expect: "changed" },
+      { write: { "background.glass": 0.2 }, expect: { ok: true, changed: true } },
+      { claim: "plain:default", as: "g2" },
+      { fold: "g2", identity: "plain:default", expect: "changed" },
+      { claim: "theme:a", as: "g3" },
+      { publish: "g3", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, expect: "changed" },
+    ],
+    final: { base: { "background.glass": 0.2 }, edits: {}, values: { "background.glass": 0.4 }, sources: { "background.glass": "preset" } },
+  },
+  // ---- the publish no-op (§4.2) ----
+  {
+    name: "no-op: a refresh with the same digest commits nothing; appliedAt stays",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, expect: "changed" },
+      { appliedAt: "first" },
+      { claim: "theme:a", as: "g2" },
+      { publish: "g2", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, expect: "unchanged" },
+    ],
+    final: { revision: 2, seq: 2, appliedAtAs: "first", switchPending: false },
+  },
+  {
+    name: "no-op (T1): only the supplier fingerprint changed: nothing committed, the activation keeps the fingerprint it was published under",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, fingerprint: "1.0.0|t1", expect: "changed" },
+      { claim: "theme:a", as: "g2" },
+      { publish: "g2", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, fingerprint: "1.0.0|t2", expect: "unchanged" },
+    ],
+    final: { revision: 2, seq: 2, activation: { supplier: { pluginId: "acme", version: "1.0.0", fingerprint: "1.0.0|t1" } } },
+  },
+  {
+    name: "no-op: a new supplier version changes the digest, so it publishes and keeps the edits",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, version: "1.0.0", expect: "changed" },
+      { write: { "background.glass": 0.2 }, expect: { ok: true, changed: true } },
+      { claim: "theme:a", as: "g2" },
+      { publish: "g2", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D2, version: "1.1.0", expect: "changed" },
+    ],
+    final: { revision: 4, edits: { "background.glass": 0.2 }, activation: { digest: D2, supplier: { version: "1.1.0" } } },
+  },
+  {
+    name: "no-op: the same digest but the promoted entry has since been removed (now missing): publishes",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { "background.media": C(M) }, digest: D1, promote: { content: C(M), insert: M }, expect: "changed" },
+      { removeMedia: M },
+      { claim: "theme:a", as: "g2" },
+      { publish: "g2", identity: "theme:a", preset: { "background.media": C(M) }, digest: D1, promote: { content: C(M) }, expect: "changed" },
+      { appliedAt: "second" },
+      { claim: "theme:a", as: "g3" },
+      { publish: "g3", identity: "theme:a", preset: { "background.media": C(M) }, digest: D1, promote: { content: C(M) }, expect: "unchanged" },
+    ],
+    final: { revision: 3, appliedAtAs: "second", activation: { assets: { clip: { outcome: "missing" } } }, values: { "background.media": null } },
+  },
+  {
+    name: "no-op: an entry recorded as promoted and now reused counts as the same outcome",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { "background.media": C(M) }, digest: D1, promote: { content: C(M), insert: M }, expect: "changed" },
+      { claim: "theme:a", as: "g2" },
+      { publish: "g2", identity: "theme:a", preset: { "background.media": C(M) }, digest: D1, promote: { content: C(M) }, expect: "unchanged" },
+    ],
+    final: { revision: 2, activation: { assets: { clip: { outcome: "promoted" } } }, media: 1 },
+  },
+  {
+    name: "no-op: the promoter's dry run writes nothing",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { "background.media": C(M) }, digest: D1, promote: { content: C(M), outcome: "missing" }, expect: "changed" },
+      { claim: "theme:a", as: "g2" },
+      { publish: "g2", identity: "theme:a", preset: { "background.media": C(M) }, digest: D1, promote: { content: C(M), outcome: "missing", insert: N }, expect: "unchanged" },
+    ],
+    final: { revision: 2, media: 0 },
+  },
+  {
+    name: "no-op never applies while a switch is pending (A→B→A): the same digest publishes as a switch",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, expect: "changed" },
+      { write: { "background.glass": 0.2 }, expect: { ok: true, changed: true } },
+      { claim: "theme:b", as: "g2" },
+      { claim: "theme:a", as: "g3" },
+      { publish: "g3", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, expect: "changed" },
+    ],
+    final: { edits: {}, values: { "background.glass": 0.4 }, switchPending: false, activationRev: 4 },
+  },
+  {
+    name: "no-op never applies over a failed activation: the theme's first success publishes",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { fail: "g1", identity: "theme:a", expect: "changed" },
+      { claim: "theme:a", as: "g2" },
+      { publish: "g2", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, expect: "changed" },
+    ],
+    final: { revision: 3, values: { "background.glass": 0.4 }, activation: { identity: "theme:a", digest: D1 } },
+  },
+];
+
+function runClaimRow(row: ClaimRow) {
+  const db = database();
+  migrate(db);
+  let clock = 1_000;
+  const s = createAppearanceStore(db, {
+    paths: kindPaths,
+    families: kindFamilies,
+    copy: backgroundCopy,
+    newEpoch: () => `epoch-${(epochs += 1)}`,
+    now: () => (clock += 1),
+  });
+  for (const id of row.media ?? []) insertMedia(db, id);
+  s.start();
+  const bases = new Map<string, Basis>();
+  const claims = new Map<string, { generation: number; expected: number }>();
+  const applied = new Map<string, number | undefined>();
+  const result = (outcome: { ok: true; changed: boolean } | { ok: false; code: "superseded" }): ClaimExpect =>
+    outcome.ok ? (outcome.changed ? "changed" : "unchanged") : "superseded";
+  row.steps.forEach((step, index) => {
+    const at = `${row.name}, step ${index}`;
+    if ("look" in step) {
+      const view = s.read();
+      bases.set(step.look, { epoch: view.epoch, revision: view.revision });
+    } else if ("write" in step) {
+      const basis = step.basis === undefined ? null : bases.get(step.basis)!;
+      const { value } = s.transact((tx) => tx.write({ expected: basis, set: step.write, inherit: step.inherit ?? [], cause: "edit" }));
+      expect(outcomeOf(value), at).toEqual(step.expect);
+    } else if ("claim" in step) {
+      claims.set(step.as, s.claim(step.claim));
+    } else if ("publish" in step) {
+      const version = step.version ?? "1.0.0";
+      const { promote } = step;
+      const outcome = s.publishPreset({
+        ...claims.get(step.publish)!,
+        activation: {
+          identity: step.identity,
+          themeId: step.identity,
+          supplier: { pluginId: "acme", version, fingerprint: step.fingerprint ?? `${version}|t` },
+          ...(step.digest === undefined ? {} : { digest: step.digest }),
+        },
+        preset: step.preset,
+        ...(step.reapply === undefined ? {} : { reapply: step.reapply }),
+        ...(promote === undefined
+          ? {}
+          : {
+              beforeCommit: (tx: Database.Database) => {
+                if (promote.insert !== undefined) insertMedia(tx, promote.insert, promote.content);
+                const held = tx.prepare("SELECT 1 FROM background_media WHERE content_hash = ?").get(promote.content) !== undefined;
+                const outcome = promote.outcome ?? (promote.insert !== undefined ? "promoted" : held ? "reused" : "missing");
+                return { clip: { source: { file: "./a.mp4" }, identity: promote.content, outcome } };
+              },
+            }),
+      });
+      expect(result(outcome), at).toBe(step.expect);
+    } else if ("fail" in step) {
+      const outcome = s.failActivation({
+        ...claims.get(step.fail)!,
+        activation: {
+          identity: step.identity,
+          themeId: step.identity,
+          supplier: { pluginId: "acme", version: "1.0.0", fingerprint: "1.0.0|t" },
+          failure: { reason: step.reason ?? "supplier_unreachable", message: "It failed." },
+        },
+      });
+      expect(result(outcome), at).toBe(step.expect);
+    } else if ("fold" in step) {
+      const outcome = s.foldPlain({ ...claims.get(step.fold)!, identity: step.identity });
+      expect(result(outcome), at).toBe(step.expect);
+      if (step.personal !== undefined && outcome.ok) expect(outcome.folded.personal, at).toEqual(step.personal);
+    } else if ("addMedia" in step) {
+      addMedia(s, db, step.addMedia);
+    } else if ("removeMedia" in step) {
+      removeMedia(s, db, step.removeMedia);
+    } else if ("appliedAt" in step) {
+      applied.set(step.appliedAt, s.read().activation?.appliedAt);
+    } else if ("view" in step) {
+      const view = s.read();
+      const { switchPending, edits, values, revision } = step.view;
+      if (switchPending !== undefined) expect(view.switchPending, at).toBe(switchPending);
+      if (edits !== undefined) expect(view.layers.edits, at).toEqual(edits);
+      if (values !== undefined) expect(view.values, at).toMatchObject(values);
+      if (revision !== undefined) expect(view.revision, at).toBe(revision);
+    }
+  });
+  return { view: s.read(), db, applied };
+}
+
+describe("commits under a claim", () => {
+  it.each(claimRows.map((row) => [row.name, row] as const))("%s", (_name, row) => {
+    const { view, db, applied } = runClaimRow(row);
+    const { final } = row;
+    if (final.values) expect(view.values).toMatchObject(final.values);
+    if (final.sources) expect(view.sources).toMatchObject(final.sources);
+    if (final.issues) expect(view.issues).toEqual(final.issues.map((issue) => expect.objectContaining(issue)));
+    if (final.revision !== undefined) expect(view.revision).toBe(final.revision);
+    if (final.seq !== undefined) expect(view.seq).toBe(final.seq);
+    if (final.activationRev !== undefined) expect(view.activationRev).toBe(final.activationRev);
+    if (final.edits) expect(view.layers.edits).toEqual(final.edits);
+    if (final.base) expect(view.layers.base).toEqual(final.base);
+    if (final.preset !== undefined) expect(view.layers.preset).toEqual(final.preset);
+    if (final.switchPending !== undefined) expect(view.switchPending).toBe(final.switchPending);
+    if (final.claim !== undefined) expect(view.claim).toBe(final.claim);
+    if (final.activation === null) expect(view.activation).toBeNull();
+    else if (final.activation !== undefined) expect(view.activation).toMatchObject(final.activation);
+    if (final.appliedAtAs !== undefined) expect(view.activation?.appliedAt).toBe(applied.get(final.appliedAtAs));
+    if (final.media !== undefined) expect(db.prepare("SELECT count(*) FROM background_media").pluck().get()).toBe(final.media);
+  });
+
+  it("a failed activation has no digest, and its failure is recorded", () => {
+    const { view } = runClaimRow({
+      name: "failed",
+      steps: [
+        { claim: "theme:b", as: "g1" },
+        { fail: "g1", identity: "theme:b", reason: "timeout", expect: "changed" },
+      ],
+      final: {},
+    });
+    expect(view.activation).not.toHaveProperty("digest");
+    expect(view.activation).toMatchObject({ failure: { reason: "timeout", message: "It failed." }, appliedAt: expect.any(Number) });
+  });
+
+  it("the fold records the theme and the personal paths it folded in its revision's cause", () => {
+    const { db } = runClaimRow({
+      name: "fold cause",
+      steps: [
+        { claim: "theme:a", as: "g1" },
+        { publish: "g1", identity: "theme:a", preset: { [X]: true, "background.glass": 0.4 }, digest: D1, expect: "changed" },
+        { claim: "plain:default", as: "g2" },
+        { fold: "g2", identity: "plain:default", expect: "changed", personal: [X] },
+      ],
+      final: {},
+    });
+    const cause = db.prepare("SELECT cause FROM appearance_revision ORDER BY id DESC LIMIT 1").pluck().get() as string;
+    expect(cause.startsWith("fold ")).toBe(true);
+    expect(JSON.parse(cause.slice("fold ".length))).toEqual({ from: "theme:a", to: "plain:default", personal: [X] });
+  });
+
+  it.each(["publish", "reapply", "fail", "fold"] as const)("%s: a throw from the fault hook inside the transaction rolls everything back", (op) => {
+    const db = database();
+    migrate(db);
+    const s = createAppearanceStore(db, { paths: kindPaths, families: kindFamilies, copy: backgroundCopy });
+    s.start();
+    const a = s.claim("theme:a");
+    s.publishPreset({ ...a, activation: { identity: "theme:a", digest: D1 }, preset: { "background.glass": 0.4 } });
+    s.transact((tx) => tx.write({ expected: null, set: { "background.glass": 0.2 }, cause: "edit" }));
+    const before = s.read();
+    const fault = () => {
+      throw new Error("crash");
+    };
+    const target = op === "fold" ? "plain:default" : op === "fail" ? "theme:b" : "theme:a";
+    const claim = s.claim(target);
+    const pending = s.read();
+    expect(() => {
+      if (op === "fold") s.foldPlain({ ...claim, identity: target, fault });
+      else if (op === "fail") s.failActivation({ ...claim, activation: { identity: target, failure: { reason: "timeout", message: "x" } }, fault });
+      else s.publishPreset({ ...claim, activation: { identity: target, digest: D2 }, preset: { "background.glass": 0.9 }, reapply: op === "reapply", fault });
+    }).toThrow("crash");
+    const after = s.read();
+    expect({ ...after, epoch: "" }).toEqual({ ...pending, epoch: "" });
+    expect(after.layers).toEqual(before.layers);
+  });
+});

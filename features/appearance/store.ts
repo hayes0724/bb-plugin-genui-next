@@ -49,14 +49,29 @@ export interface LegacyCopy {
 
 export type Layer = Record<string, unknown>;
 
+/**
+ * What a theme's reconciliation produced, stored with the revision it
+ * committed: the engine's receipt. A plain palette has none.
+ */
 export interface Activation {
-  /** `<supplier plugin id>:<full theme id>`, or `plain:<full theme id>`; version and digest are not part of it. */
+  /** `<supplier plugin id>:<full theme id>`; version and digest are not part of it. */
   identity: string;
-  supplierVersion?: string;
+  /** The full BB theme id. */
+  themeId?: string;
+  /** The supplier as observed when this was committed; `fingerprint` is `<version>|<updatedAt>`. */
+  supplier?: { pluginId: string; version: string; fingerprint: string };
+  /** The preset's canonical digest; absent on a failed activation. */
   digest?: string;
+  /** Set only by a commit that changed the layers or the asset outcomes. */
   appliedAt?: number;
   /** Per asset reference id (`clip`): what the publish did with it. */
   assets?: Record<string, ActivationAsset>;
+  /** Preset paths the contract does not know. */
+  unsupported?: string[];
+  /** Known paths whose values were refused at publish. */
+  dropped?: Array<{ path: string; message: string }>;
+  /** Set on a failed activation: the theme was selected but could not be read. */
+  failure?: { reason: string; path?: string; message: string };
 }
 
 /** Where a resolved value came from; `fallback` is a slot whose asset is missing. */
@@ -86,6 +101,10 @@ export interface AppearanceView {
   /** The catalog revision this revision was committed under; null when the store has no catalog. */
   catalogRev: number | null;
   activation: Activation | null;
+  /** The identity the newest claim named (`plain:<theme id>` for a plain palette); null before any claim. */
+  claim: string | null;
+  /** A claim for another identity has not committed yet: the layers still show the previous result. */
+  switchPending: boolean;
   layers: { base: Layer; preset: Layer | null; edits: Layer };
   values: Record<string, unknown>;
   sources: Record<string, Source>;
@@ -136,24 +155,53 @@ export interface Tx {
   rebaseCatalog(): boolean;
 }
 
-export interface PublishInput {
+/** The claim a commit is made under: the generation and the revision the claim was made at. */
+export interface ClaimInput {
   generation: number;
   expected: number;
+  /** Tests only: runs first inside the transaction, after the generation check; a throw rolls everything back. */
+  fault?: () => void;
+}
+
+export interface PublishInput extends ClaimInput {
   activation: Activation;
   preset: Layer;
   /**
    * Runs inside the publish's transaction, after the generation check and
    * before the revision is built, so what it writes commits with the revision
    * or not at all. Its outcomes are merged into `activation.assets`.
+   *
+   * It may also run once as a dry run, inside a savepoint that is rolled
+   * back, to learn the outcomes a same-digest refresh would record.
    */
   beforeCommit?: (db: Database.Database) => Record<string, ActivationAsset> | void;
+  /** Reset to theme: a switch with the same identity, retiring the edits. */
+  reapply?: boolean;
+}
+
+export interface FailInput extends ClaimInput {
+  /** The failed theme: identity, theme id, supplier and `failure`; no digest. */
+  activation: Activation & { failure: NonNullable<Activation["failure"]> };
+}
+
+export interface FoldInput extends ClaimInput {
+  /** The plain palette's identity, `plain:<theme id>`. */
+  identity: string;
 }
 
 export type ClaimedOutcome<T> = { ok: true; value: T } | { ok: false; code: "superseded" };
 
+type Superseded = { ok: false; code: "superseded" };
+
 export type PublishOutcome =
-  | { ok: true; dropped: Array<{ path: string; message: string }> }
-  | { ok: false; code: "superseded" };
+  | { ok: true; changed: boolean; retired: boolean; dropped: Array<{ path: string; message: string }> }
+  | Superseded;
+
+export type FailOutcome = { ok: true; changed: boolean; retired: boolean } | Superseded;
+
+export type FoldOutcome =
+  | { ok: true; changed: boolean; retired: boolean; folded: { themed: string[]; personal: string[] } }
+  | Superseded;
 
 export interface AppearanceStore {
   /** Seeds the head once, writes a fresh epoch and imports an older build's changes to the legacy copy. Run on every start. */
@@ -184,7 +232,28 @@ export interface AppearanceStore {
    * conflicts on its next save.
    */
   publishPreset(input: PublishInput): PublishOutcome;
-  publishPreset<P>(input: PublishInput, project: (view: AppearanceView) => P): PublishOutcome & { view?: P; changed: boolean };
+  publishPreset<P>(input: PublishInput, project: (view: AppearanceView) => P): PublishOutcome & { view?: P };
+  /**
+   * Records that the claimed theme could not be read. Classified by the
+   * head's activation, not the claim: when it already names this identity (a
+   * refresh, or a return to it while a switch is pending) nothing commits and
+   * the head keeps its layers, edits and pending switch. Otherwise it commits a
+   * failed activation as a switch: no preset, the old edits retired except
+   * those made after the claim, the base untouched.
+   */
+  failActivation(input: FailInput): FailOutcome;
+  failActivation<P>(input: FailInput, project: (view: AppearanceView) => P): FailOutcome & { view?: P };
+  /**
+   * The switch to a plain palette: every themed path whose value comes from an
+   * edit or the preset, and every personal path whose value is the theme's
+   * suggestion, is written to the base as it resolved (a slot that fell back
+   * as null) and marked changed, so a stale write of it conflicts. Then the
+   * edits, preset and activation are cleared. The revision's cause names the
+   * theme, the plain palette and the personal paths folded. With no
+   * activation it only clears a pending switch.
+   */
+  foldPlain(input: FoldInput): FoldOutcome;
+  foldPlain<P>(input: FoldInput, project: (view: AppearanceView) => P): FoldOutcome & { view?: P };
   /**
    * Runs `body` in one IMMEDIATE transaction only while `generation` is the
    * current claim; otherwise writes nothing and answers `superseded`. It
@@ -370,6 +439,8 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
       // A revision from before the catalog reads as catalog revision 1, the built-in catalog.
       catalogRev: catalog === undefined ? null : (revision.catalogRev ?? 1),
       activation: revision.activation,
+      claim: head.claim,
+      switchPending: head.switch_pending === 1,
       layers: { base: revision.base, preset: revision.preset, edits: revision.edits },
       ...resolve(revision),
     };
@@ -649,12 +720,84 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
       .immediate();
   }
 
-  function publishPreset<P>(input: PublishInput, project?: (view: AppearanceView) => P) {
+  /**
+   * What an operation under a claim decided: nothing at all (`none`), only
+   * clear a pending switch (`noop`), or commit a revision.
+   */
+  type ClaimDecision<T> =
+    | { kind: "none"; value: T }
+    | { kind: "noop"; value: T }
+    | { kind: "commit"; value: T; cause: string; next: Omit<Revision, "id" | "catalogRev">; retire: boolean };
+
+  /**
+   * The one way to commit under a claim (28.2): checks the generation first
+   * and writes nothing when it moved; clears switch_pending whenever it
+   * commits, a no-op included; sets activation_rev when it retires edits.
+   */
+  function commitUnderClaim<T, P>(
+    input: ClaimInput,
+    body: (head: HeadRow, revision: Revision) => ClaimDecision<T>,
+    project?: (view: AppearanceView) => P,
+  ): ({ ok: true; changed: boolean; value: T; view?: P }) | (Superseded & { changed: false }) {
     return db
       .transaction(() => {
         const head = requireHead();
-        if (head.generation !== input.generation) return { ok: false as const, code: "superseded" as const, changed: false };
+        if (head.generation !== input.generation) return { ok: false as const, code: "superseded" as const, changed: false as const };
+        input.fault?.();
         const revision = loadRevision(head.revision_id);
+        const decision = body(head, revision);
+        if (decision.kind === "noop" && head.switch_pending === 1) {
+          db.prepare("UPDATE appearance_head SET switch_pending = 0 WHERE id = 1").run();
+        }
+        const changed = decision.kind === "commit";
+        if (decision.kind === "commit") {
+          const id = revision.id + 1;
+          insertRevision(id, revision.id, decision.cause, decision.next);
+          movePointer(revision.id, id, { clearSwitch: true, ...(decision.retire ? { activationRev: id } : {}) });
+          finishCommit();
+        }
+        const out = { ok: true as const, changed, value: decision.value };
+        return project === undefined ? out : { ...out, view: project(viewOf(requireHead())) };
+      })
+      .immediate();
+  }
+
+  /** Edits made after the claim (touched after `expected`) carry over a retirement: an intervening edit wins. */
+  const keptEdits = (revision: Revision, expected: number): Layer =>
+    Object.fromEntries(Object.entries(revision.edits).filter(([path]) => (revision.touched[path] ?? 0) > expected));
+
+  /**
+   * Asset outcomes in a comparable form. An entry the head records as
+   * `promoted` is `reused` by every later publish while it exists, so the
+   * head's `promoted` compares as `reused`. A predicted `promoted` means the
+   * entry is gone and would be made again: a change.
+   */
+  const comparableOutcomes = (assets: Record<string, ActivationAsset> | undefined, recorded: boolean) =>
+    Object.fromEntries(
+      Object.entries(assets ?? {})
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([id, asset]) => [id, { ...asset, outcome: recorded && asset.outcome === "promoted" ? "reused" : asset.outcome }]),
+    );
+
+  /** Runs `body` in a savepoint that is always rolled back, and returns what it returned. */
+  function dryRun<T>(body: () => T): T {
+    const rollback = Symbol("dry run");
+    let result: T | undefined;
+    try {
+      db.transaction(() => {
+        result = body();
+        throw rollback;
+      })();
+    } catch (error) {
+      if (error !== rollback) throw error;
+    }
+    return result as T;
+  }
+
+  function publishPreset<P>(input: PublishInput, project?: (view: AppearanceView) => P) {
+    const outcome = commitUnderClaim(
+      input,
+      (head, revision): ClaimDecision<{ retired: boolean; dropped: Array<{ path: string; message: string }> }> => {
         // Invalid or unknown values are dropped and reported; the rest apply.
         // A slot may name an asset that is missing: it resolves to its fallback on read.
         const preset: Layer = {};
@@ -666,29 +809,91 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
           else if (!parsed!.success) dropped.push({ path, message: parsed!.error.issues[0]?.message ?? "Not accepted." });
           else preset[path] = value;
         }
+        const current = revision.activation;
         const retire =
-          revision.activation === null ||
-          revision.activation.identity !== input.activation.identity ||
-          head.switch_pending === 1;
-        // Edits made after this run's claim carry over: an intervening edit during apply wins.
-        const edits = retire
-          ? Object.fromEntries(Object.entries(revision.edits).filter(([path]) => (revision.touched[path] ?? 0) > input.expected))
-          : revision.edits;
+          input.reapply === true || current === null || current.identity !== input.activation.identity || head.switch_pending === 1;
+        // The no-op (a refresh whose input matches the head): same identity, no
+        // pending switch, the same digest, no failure on the head, and the
+        // asset outcomes the promoter would record unchanged. The supplier's
+        // fingerprint is deliberately not compared.
+        if (!retire && current !== null && current.failure === undefined && input.activation.digest !== undefined && current.digest === input.activation.digest) {
+          const predicted = { ...input.activation.assets, ...(input.beforeCommit === undefined ? {} : dryRun(() => input.beforeCommit!(db) ?? {})) };
+          if (same(comparableOutcomes(predicted, false), comparableOutcomes(current.assets, true))) {
+            return { kind: "noop", value: { retired: false, dropped } };
+          }
+        }
         const handled = input.beforeCommit?.(db) ?? {};
         const assets = { ...input.activation.assets, ...handled };
-        const id = revision.id + 1;
-        insertRevision(id, revision.id, "preset", {
-          ...revision,
-          activation: { ...input.activation, ...(Object.keys(assets).length > 0 ? { assets } : {}), appliedAt: now() },
-          preset,
-          edits,
-        });
-        movePointer(revision.id, id, { clearSwitch: true, ...(retire ? { activationRev: id } : {}) });
-        finishCommit();
-        const view = viewOf(requireHead());
-        return { ok: true as const, dropped, changed: true, ...(project === undefined ? {} : { view: project(view) }) };
-      })
-      .immediate();
+        const activation: Activation = { ...input.activation, appliedAt: now() };
+        delete activation.assets;
+        delete activation.dropped;
+        if (Object.keys(assets).length > 0) activation.assets = assets;
+        if (dropped.length > 0) activation.dropped = dropped;
+        return {
+          kind: "commit",
+          value: { retired: retire, dropped },
+          cause: input.reapply === true ? "reapply" : "preset",
+          next: { ...revision, activation, preset, edits: retire ? keptEdits(revision, input.expected) : revision.edits },
+          retire,
+        };
+      },
+      project,
+    );
+    if (!outcome.ok) return outcome;
+    const { value, ...rest } = outcome;
+    return { ...rest, ...value };
+  }
+
+  function failActivation<P>(input: FailInput, project?: (view: AppearanceView) => P) {
+    const outcome = commitUnderClaim(input, (_head, revision): ClaimDecision<{ retired: boolean }> => {
+      // The head already shows this theme: keep its snapshot, edits and pending switch.
+      if (revision.activation?.identity === input.activation.identity) return { kind: "none", value: { retired: false } };
+      const activation: Activation = { ...input.activation, appliedAt: now() };
+      delete activation.digest;
+      return {
+        kind: "commit",
+        value: { retired: true },
+        cause: "failed",
+        next: { ...revision, activation, preset: null, edits: keptEdits(revision, input.expected) },
+        retire: true,
+      };
+    }, project);
+    if (!outcome.ok) return outcome;
+    const { value, ...rest } = outcome;
+    return { ...rest, ...value };
+  }
+
+  function foldPlain<P>(input: FoldInput, project?: (view: AppearanceView) => P) {
+    type Folded = { retired: boolean; folded: { themed: string[]; personal: string[] } };
+    const outcome = commitUnderClaim(input, (_head, revision): ClaimDecision<Folded> => {
+      const none = { themed: [], personal: [] };
+      if (revision.activation === null) return { kind: "noop", value: { retired: false, folded: none } };
+      const { values, sources, issues } = resolve(revision);
+      const base: Layer = { ...revision.base };
+      const folded: Folded["folded"] = { themed: [], personal: [] };
+      for (const [path, source] of Object.entries(sources)) {
+        const spec = specFor(path)!;
+        // A slot that fell back shows nothing; which layer it fell back in decides whether the theme owned it.
+        const from = source === "fallback" ? issues.find((issue) => issue.path === path && issue.kind === "missing")?.layer : source;
+        const themeOwned = from === "edit" || from === "edits" || from === "preset";
+        if (spec.kind === "themed" ? !themeOwned : from !== "preset") continue;
+        base[path] = values[path];
+        (spec.kind === "themed" ? folded.themed : folded.personal).push(path);
+      }
+      const id = revision.id + 1;
+      const touched = { ...revision.touched };
+      for (const path of [...folded.themed, ...folded.personal]) touched[path] = id;
+      return {
+        kind: "commit",
+        value: { retired: true, folded },
+        cause: `fold ${JSON.stringify({ from: revision.activation.identity, to: input.identity, personal: folded.personal })}`,
+        next: { activation: null, base, preset: null, edits: {}, touched },
+        retire: true,
+      };
+    }, project);
+    if (!outcome.ok) return outcome;
+    const { value, ...rest } = outcome;
+    return { ...rest, ...value };
   }
 
   function underClaim<T>(generation: number, body: (db: Database.Database) => T): ClaimedOutcome<T> {
@@ -700,5 +905,5 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
       .immediate();
   }
 
-  return { start, read, transact, claim, publishPreset, underClaim } as AppearanceStore;
+  return { start, read, transact, claim, publishPreset, failActivation, foldPlain, underClaim } as AppearanceStore;
 }

@@ -50,6 +50,7 @@ export const INTEGRATION_FILES: readonly string[] = [
   "features/chat/editor.test.tsx",
   "features/chat/server.test.ts",
   "features/contract/surface.test.ts",
+  "features/theme-sync/signal-panels.test.tsx",
   "themes/fixtures/consumer.test.ts",
 ];
 

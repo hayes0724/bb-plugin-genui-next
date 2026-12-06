@@ -242,7 +242,7 @@ describe("appearance adapters", () => {
       const assets = { clip: { source: { file: "./clip.mp4" }, identity: content, outcome: "reused" } };
       const outcome = store.publishPreset({
         ...claim,
-        activation: { identity: "acme:theme", supplierVersion: "1.0.0", assets },
+        activation: { identity: "acme:theme", supplier: { pluginId: "acme", version: "1.0.0", fingerprint: "1.0.0|" }, assets },
         preset: { "background.media": content },
       });
       expect(outcome.ok).toBe(true);

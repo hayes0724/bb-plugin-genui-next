@@ -269,6 +269,8 @@ every write goes through one boundary.
 | `features/appearance/paths.ts` | Every path a revision may hold: each registered leaf, the reference slots, and the preset sections' paths and families. |
 | `features/appearance/model.ts` | The change signal, the basis and conflict shapes, the `appearance.get` view. Browser-safe. |
 | `features/appearance/server.ts` | Starts the head on every server start; registers `appearance.get`. |
+| `features/appearance/signal.ts` | Every feature's change channel in one list, and `signalAll`, which a theme commit uses to reach every panel. |
+| `features/theme-sync/commit.ts` | A reconciliation run's commit step: one store operation under its claim, then one signal on every channel. Server only. |
 
 - **Revisions.** `appearance_revision` rows are immutable. Each holds three
   sparse layers mapping a path to a value: `base` (what the person set),
@@ -303,6 +305,35 @@ every write goes through one boundary.
   clip becoming a library entry) commits with the revision or not at all, and
   records per-asset outcomes in the activation. `underClaim` runs work that no
   client sees (staging) in one transaction only while its claim is current.
+- **The commits a theme makes.** Each goes through one helper that checks the
+  claim's generation first (a superseded run writes nothing), clears a pending
+  switch whenever it commits, and sets the activation revision whenever it
+  retires edits:
+  - *Publish.* A refresh of the same theme keeps every edit; a switch (another
+    theme, a switch pending after A→B→A, or Reset to theme with `reapply`)
+    retires the edits except those made after the claim. A refresh whose
+    digest, asset outcomes and head match commits nothing at all: no revision,
+    `seq`, apply time or signal. To learn the asset outcomes it runs the
+    promoter once in a savepoint that is rolled back. An entry the head records
+    as `promoted` compares as `reused`; the supplier's fingerprint is not
+    compared.
+  - *Failed activation.* Classified by the head's activation, not the claim.
+    When it already names the theme (a refresh, or a return while a switch is
+    pending) nothing commits and the snapshot and edits stay. Otherwise it
+    commits as a switch with no preset: BB's colours plus the person's base,
+    nothing folded. Edits made meanwhile go to its edits layer and survive the
+    theme's later publish.
+  - *Plain fold.* Every themed value that came from an edit or the preset, and
+    every personal value that came from the preset (a suggestion), is written to
+    the base as it resolved; a slot that fell back is written as `null`. Each
+    folded path is marked changed by the fold, so an editor's stale write of it
+    conflicts; a personal-only write skips the theme check, so this is what
+    refuses it. Then the edits, preset and activation are cleared. The
+    revision's cause records the theme, the plain palette and the personal
+    paths it folded. With no activation it only clears a pending switch.
+  - *Signal.* A commit that changed something is followed by `signalAll`, the
+    commit's `{seq, epoch}` on every feature channel, since a theme changes
+    leaves across features.
 - **Writes.** One `BEGIN IMMEDIATE` transaction each. A write may carry the
   revision it was based on (`expected`); it is then refused whole if any path it
   writes changed after that revision, if a theme change retired the edits since,
