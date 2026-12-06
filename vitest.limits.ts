@@ -25,14 +25,16 @@ export const ASYNC_UTIL_TIMEOUT_MS = 10_000;
 /**
  * The integration project. A test file belongs here when it meets one of these
  * criteria, directly or through a local module it imports;
- * features/test-limits.test.ts fails a file that meets 1 or 2 and is missing:
+ * features/test-limits.test.ts fails a file that meets any of them and is
+ * missing:
  *
  * 1. It imports the fake host, the app renderer or a plugin entry.
  * 2. It reads computed style through features/contract/surface.ts. jsdom's
  *    first getComputedStyle in a file costs about 0.6 s, and such files
  *    passed the unit limit alone but took over 5 s on a host at load 50.
- * 3. It runs npm or the plugin build in a child process (the supply-chain
- *    checks). Not detected by the test; listed by hand.
+ * 3. It starts a child process: it imports node:child_process (or execa or
+ *    cross-spawn). The supply-chain checks run npm; the stage test runs
+ *    mkfifo.
  *
  * The limit is set for the whole file, never per test.
  */
@@ -48,6 +50,7 @@ export const INTEGRATION_FILES: readonly string[] = [
   "features/background/editor.test.tsx",
   "features/background/editor-revision.test.tsx",
   "features/background/server.test.ts",
+  "features/background/stage.test.ts",
   "features/chat/app.test.tsx",
   "features/chat/editor.test.tsx",
   "features/chat/server.test.ts",
@@ -91,4 +94,5 @@ export const LIMIT_FIXTURES: readonly string[] = [
   "features/test-limits-fixtures/directory.fixture.ts",
   "features/test-limits-fixtures/js-specifier.fixture.ts",
   "features/test-limits-fixtures/mixed.fixture.ts",
+  "features/test-limits-fixtures/spawns.fixture.ts",
 ];
