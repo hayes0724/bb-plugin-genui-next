@@ -220,6 +220,7 @@ describe("the catalog validator", () => {
       entry(r).icon = "Sun";
       r.remove("themes/theme-test/LICENSE");
     }, [], "staging"],
+    ["staging: an icon BB can't fetch (not https)", (r) => (entry(r).icon = { url: "HTTP://h.example/a.svg" }), [`${T} icon`], "staging"],
     ["staging: still no UNLICENSED", (r) => (r.pkg.license = "UNLICENSED"), [`${T} license`], "staging"],
   ])("rejects %s", (_name, mutate, expected, mode = "public") => {
     const r = repo();
