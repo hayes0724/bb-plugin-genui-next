@@ -122,7 +122,7 @@
                     "promptBar": {
                       "type": "boolean",
                       "title": "Prompt bar",
-                      "description": "The message box sits on a soft ledge, and its edge darkens while you type.",
+                      "description": "The message box has a soft shadow. Its edge becomes more distinct on focus.",
                       "default": true
                     },
                     "mergedBanners": {

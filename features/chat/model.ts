@@ -35,7 +35,7 @@ export const chatSettings = defineSettings({
     }),
     promptBar: booleanLeaf({
       label: "Prompt bar",
-      hint: "The message box sits on a soft ledge, and its edge darkens while you type.",
+      hint: "The message box has a soft shadow. Its edge becomes more distinct on focus.",
       surface: "prompt box",
       default: true,
     }),

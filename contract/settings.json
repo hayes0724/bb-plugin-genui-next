@@ -133,7 +133,7 @@
       "key": "promptBar",
       "kind": "boolean",
       "label": "Prompt bar",
-      "hint": "The message box sits on a soft ledge, and its edge darkens while you type.",
+      "hint": "The message box has a soft shadow. Its edge becomes more distinct on focus.",
       "scope": "app",
       "surface": "prompt box",
       "editor": "chat",

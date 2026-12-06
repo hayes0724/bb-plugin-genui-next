@@ -12,7 +12,8 @@
 //   - markers and root: the data-gnx-chat* markers and <html> attributes, and
 //     codeOutsideMessages: code chips outside a message body (a file preview,
 //     a plan-review card), which must be 0.
-//   - surfaces: the reading column, the prompt bar, the merged banner card,
+//   - surfaces: the reading column, the prompt bar and its empty hint (the
+//     empty paragraph's ::before, its opacity composited), the merged banner card,
 //     the last user message bubble and an approval card. For each, its colour
 //     at the saved glass, whether it is opaque, and the worst-case body-text
 //     contrast: the colour composited over pure white, ignoring blur. White
@@ -146,6 +147,21 @@ if (typeof TIMING === "undefined" || !TIMING) {
         worstCaseContrast: ratio(ink, worst),
       };
     };
+    /**
+     * The empty prompt's hint, which BB paints as the empty paragraph's
+     * ::before: its colour with its opacity composited over the prompt box.
+     */
+    const promptHint = (box) => {
+      const paragraph = box?.querySelector(".ProseMirror p.is-editor-empty:first-child");
+      if (!paragraph) return null;
+      const style = getComputedStyle(paragraph, "::before");
+      const [r, g, b, a] = rgba(style.color);
+      const alpha = (a / 255) * parseFloat(style.opacity);
+      const card = rgba(getComputedStyle(box).backgroundColor);
+      const backdrop = card[3] === 255 ? card : overWhite(card);
+      const ink = [r, g, b].map((v, i) => Math.round(v * alpha + backdrop[i] * (1 - alpha)));
+      return { content: style.content.slice(0, 40), color: style.color, opacity: style.opacity, contrast: ratio(ink, backdrop) };
+    };
     const panel = document.querySelector('[id="thread-detail-timeline-panel"]');
     const markers = {};
     for (const name of ["code", "banners", "prompt", "approval", "user", "pending", "pending-below", "nested", "bundle", "unread-work", "streaming", "stop", "log"]) {
@@ -193,6 +209,7 @@ if (typeof TIMING === "undefined" || !TIMING) {
       surfaces: {
         column: surface(panel?.querySelector(".thread-scrollbar > div > .mx-auto"), "[data-markdown-preview] p"),
         promptBar: surface(panel?.querySelector("[data-app-composer] form[data-promptbox]"), "[contenteditable], textarea"),
+        promptHint: promptHint(panel?.querySelector("[data-app-composer] form[data-promptbox]")),
         bannerCard: surface(panel?.querySelector("[data-app-composer] > div.grid > section[aria-label]"), "span, p, button"),
         userBubble: surface(
           [...(panel?.querySelectorAll("[data-message-column] > .ml-auto > .items-end > .rounded-xl") ?? [])].at(-1) ?? null,
@@ -208,6 +225,7 @@ if (typeof TIMING === "undefined" || !TIMING) {
     report.surfaces.column.worstCaseContrast >= 4.5 &&
     (report.surfaces.promptBar === null || (report.surfaces.promptBar.opaque && report.surfaces.promptBar.textContrast >= 4.5)) &&
     (report.surfaces.bannerCard === null || (report.surfaces.bannerCard.opaque && report.surfaces.bannerCard.textContrast >= 4.5)) &&
+    (report.surfaces.promptHint === null || report.surfaces.promptHint.contrast >= 4.5) &&
     (report.surfaces.userBubble === null || report.surfaces.userBubble.textContrast >= 4.5) &&
     (report.surfaces.approvalCard === null || report.surfaces.approvalCard.textContrast >= 4.5);
   if (typeof APPROVAL_SAMPLE !== "undefined" && APPROVAL_SAMPLE) report.approvalSample = await approvalSample();

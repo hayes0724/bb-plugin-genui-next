@@ -474,7 +474,7 @@ How it works:
 
 | Hook (BB 0.51.0) | Used for |
 | --- | --- |
-| `[data-app-composer] form[data-promptbox]` | The prompt box, on New thread and in a thread: `promptBar`. |
+| `[data-app-composer] form[data-promptbox]` | The prompt box, on New thread and in a thread: `promptBar`. Its empty hint is the `::before` of `.ProseMirror p.is-editor-empty:first-child` (a textarea's `::placeholder` in plain mode), which BB paints at 70% opacity; the part paints it at full opacity for 4.5:1. |
 | `[data-message-column] > .ml-auto > .items-end > .rounded-xl` | A user's message bubble: `userBubbles`. An assistant's message column is never aligned to the end. Seen in a running BB. |
 | `[data-message-column] [data-markdown-preview] code`, not inside `pre` | Inline code in a user or assistant message: `codeChips`. File previews and plan-review cards render the same markdown outside any message column. |
 | `[data-app-composer] > div.grid`, with `section[aria-label]` children | The banner stack: `mergedBanners`. Seen in a running BB with the child-threads and background-commands banners. Approval, question and plan-review cards render as a `section[aria-label]` in the same grid according to BB's client code, each with a bottom margin that the merged card removes; not yet seen live. |

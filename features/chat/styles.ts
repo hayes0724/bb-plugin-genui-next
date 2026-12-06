@@ -10,7 +10,8 @@ export const CHAT_CSS = `
 /* promptBar, from components/primitives/PromptBar.tsx (the composer's card
    shadow, and its edge stepping up to the stronger line while it holds
    focus): BB's lift keeps its upward shadow and gains BB's smallest ledge
-   below, and the edge takes BB's input line while focus is inside. */
+   below, the edge takes BB's input line while focus is inside, and the empty
+   prompt's hint is drawn at full strength. */
 :root[data-gnx-chat~="promptBar"] [data-gnx-chat-prompt] {
   background-color: var(--card);
   border-top-color: var(--border);
@@ -24,6 +25,13 @@ export const CHAT_CSS = `
   border-right-color: var(--input);
   border-bottom-color: var(--input);
   border-left-color: var(--input);
+}
+/* The empty prompt's hint: BB paints its subtle foreground at 70% opacity,
+   below 4.5:1 on the card; at full opacity it clears it in both modes. */
+:root[data-gnx-chat~="promptBar"] [data-gnx-chat-prompt] .ProseMirror p.is-editor-empty:first-child::before,
+:root[data-gnx-chat~="promptBar"] [data-gnx-chat-prompt] textarea::placeholder {
+  color: var(--subtle-foreground);
+  opacity: 1;
 }
 @media (prefers-reduced-motion: no-preference) {
   :root[data-gnx-chat~="promptBar"] [data-gnx-chat-prompt] {

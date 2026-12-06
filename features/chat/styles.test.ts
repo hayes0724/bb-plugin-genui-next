@@ -28,6 +28,7 @@ export const BB_THEME_VARIABLES = [
   "--input",
   "--shadow-xs",
   "--shadow-lift",
+  "--subtle-foreground",
 ];
 
 interface Rule {
@@ -97,6 +98,21 @@ describe("the chat stylesheet", () => {
     for (const rule of rules) {
       if (!/(^|[;\s])(animation|transition)(-[\w-]+)?\s*:/.test(rule.body)) continue;
       expect(rule.within, rule.selector).toContain("@media (prefers-reduced-motion: no-preference)");
+    }
+  });
+
+  it("with the prompt bar on, paints the empty prompt's hint in BB's subtle foreground at full opacity", () => {
+    // BB draws the hint at 70% opacity, which misses 4.5:1 on its own card.
+    // jsdom computes no pseudo-element, so this reads the rule; the live
+    // check measures the hint's contrast in a browser.
+    for (const hint of [".ProseMirror p.is-editor-empty:first-child::before", "textarea::placeholder"]) {
+      const rule = rules.find((candidate) => selectors(candidate).some((selector) => selector.endsWith(hint)));
+      expect(rule, hint).toBeDefined();
+      for (const selector of selectors(rule!)) {
+        expect(selector).toMatch(/^:root\[data-gnx-chat~="promptBar"\] \[data-gnx-chat-prompt\] /);
+      }
+      expect(rule!.body).toMatch(/(^|;)\s*color: var\(--subtle-foreground\);/);
+      expect(rule!.body).toMatch(/(^|;)\s*opacity: 1;/);
     }
   });
 
