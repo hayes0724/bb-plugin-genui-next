@@ -137,6 +137,7 @@ describe("the catalog validator", () => {
     ["a bare IPv4 address with a port", (r) => describe_(r, "Served from 192.168.1.20:8080."), [`${T} private-url`]],
     ["bare localhost", (r) => describe_(r, "Open localhost in a browser."), [`${T} private-url`]],
     ["localhost with a port", (r) => describe_(r, "Runs on localhost:3000."), [`${T} private-url`]],
+    ["an IPv4 address with leading zeros", (r) => describe_(r, "Try 192.168.001.001 first."), [`${T} private-url`]],
     ["a bracketed IPv6 literal with a port", (r) => describe_(r, "Served from [fd00::1]:8080."), [`${T} private-url`]],
     ["a compressed IPv6 literal", (r) => describe_(r, "Bound to fe80::1 only."), [`${T} private-url`]],
     ["IPv6 loopback", (r) => describe_(r, "Listens on ::1."), [`${T} private-url`]],
@@ -244,7 +245,7 @@ describe("the catalog validator", () => {
     ["file names in the text", (r) => describe_(r, "Ships theme.css, a README.md and icon.svg; works with Node.js.")],
     [
       "versions, times, ratios, scope operators and CSS pseudo-elements",
-      (r) => describe_(r, "Version 0.1.0 (since 0.0.12), build 1.2.3.4.5 (or 2026.12.6.1), at 10:30:00, in 16:9; like std::vector, joined with :: ; styles ::before and ::after."),
+      (r) => describe_(r, "Version 0.1.0 (since 0.0.12), build 1.2.3.4.5 (or 2026.12.6.1), at 10:30:00, in 16:9; like std::vector, joined with :: ; styles ::before and ::after; my-localhost and localhost-dev; MAC-like aa:bb:cc:dd:ee:ff:00:11:22."),
     ],
     // A known gap: a host whose last label is also a file extension passes as a file name (foo.sh, foo.md).
     ["a host whose last label is a file extension (known gap)", (r) => describe_(r, "Notes on example.sh.")],
@@ -268,10 +269,10 @@ describe("the catalog validator", () => {
 
   it("names each address whole, with its port and brackets", () => {
     const r = repo();
-    describe_(r, "Served from 192.168.1.20:8080, localhost:3000 and [fd00::1]:8080.");
+    describe_(r, "Served from 192.168.1.20:8080, localhost:3000, [fd00::1]:8080 and ::ffff:10.0.0.5.");
     const messages = check(r).map((finding) => finding.message);
-    for (const address of ["192.168.1.20:8080", "localhost:3000", "[fd00::1]:8080"]) expect(messages.some((message) => message.includes(address)), address).toBe(true);
-    expect(messages).toHaveLength(3);
+    for (const address of ["192.168.1.20:8080", "localhost:3000", "[fd00::1]:8080", "::ffff:10.0.0.5"]) expect(messages.some((message) => message.includes(address)), address).toBe(true);
+    expect(messages).toHaveLength(4);
   });
 
   it("refuses a catalog that is not JSON", () => {

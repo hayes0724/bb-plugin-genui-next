@@ -124,18 +124,24 @@ const FILE_EXTENSIONS = new Set(["svg", "png", "jpg", "jpeg", "webp", "gif", "we
 
 /**
  * Addresses without a name, with or without a port: IPv4 (four parts of
- * 0-255, not inside a longer dotted run; a four-part version such as 1.2.3.4
- * reads as one too), localhost, and IPv6, bracketed, or bare when it has "::"
- * or all eight groups (so times like 10:30:00 and std::vector are not
- * addresses). In this order: each match is blanked before the next pattern
- * runs, so a bracketed literal counts once.
+ * 0-255, leading zeros allowed, not inside a longer dotted run; a four-part
+ * version such as 1.2.3.4 reads as one too), localhost, and IPv6, bracketed,
+ * or bare when it has "::" or all eight groups, an IPv4 tail included
+ * (::ffff:10.0.0.5); times like 10:30:00 and std::vector are not addresses.
+ * In this order: each match is blanked before the next pattern runs, so an
+ * address counts once.
  */
-const OCTET = "(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)";
+const OCTET = "0*(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)";
+const IPV4 = `(?:${OCTET}\\.){3}${OCTET}`;
+const HEX = "[0-9a-f]{1,4}";
 const ADDRESSES = [
-  new RegExp(`(?<![\\w.:-])(?:${OCTET}\\.){3}${OCTET}(?::\\d+)?(?!\\.?\\d|\\w)`, "g"),
+  new RegExp(`(?<![\\w.:-])${IPV4}(?::\\d+)?(?!\\.?\\d|\\w)`, "g"),
   /(?<![\w.-])localhost(?![\w-])(?::\d+)?/gi,
   /\[[0-9a-f]*:[0-9a-f:.]*\](?::\d+)?/gi,
-  /(?<![\w:.])(?=[0-9a-f:]*[0-9a-f])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?)(?![\w:])/gi,
+  new RegExp(
+    `(?<![\\w:.])(?=[0-9a-f:]*[0-9a-f])(?:(?:(?:${HEX}:){6}|(?:${HEX}(?::${HEX})*)?::(?:${HEX}:)*)${IPV4}|(?:${HEX}:){7}${HEX}|(?:${HEX}(?::${HEX})*)?::(?:${HEX}(?::${HEX})*)?)(?![\\w:])`,
+    "gi",
+  ),
 ];
 
 /** Whether a bare host word may appear in the public catalog: the same exact hosts as isPublicUrl; bare github.com alone too. */
