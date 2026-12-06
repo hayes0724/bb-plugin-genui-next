@@ -1,0 +1,238 @@
+import { describe, expect, it } from "vitest";
+import { z } from "zod";
+import { booleanLeaf, choiceLeaf, defineSettings, numberLeaf } from "./descriptor";
+import {
+  CONTRACT_FILES,
+  contractFiles,
+  invalidPresetCases,
+  PRESET_VERSION,
+  presetFromValues,
+  presetJsonSchema,
+  presetValidator,
+  presetValues,
+  settingsInventory,
+  staleContractFiles,
+} from "./contract";
+
+const command = (owner: string) => (key: string, value: string) => [owner, "set", key, value];
+
+const view = (glassMax = 1) =>
+  defineSettings({
+    owner: "view",
+    title: "View",
+    editor: "view",
+    setCommand: command("view"),
+    leaves: {
+      enabled: booleanLeaf({ label: "On", surface: "layer", default: true }),
+      glass: numberLeaf({ label: "Glass", hint: "See-through", surface: "column", min: 0, max: glassMax, step: 0.05, default: 0 }),
+    },
+  });
+
+const ui = defineSettings({
+  owner: "ui",
+  title: "UI",
+  editor: "ui",
+  setCommand: (key, value) => ["ui", ...key.split("."), "set", value],
+  leaves: {
+    animations: booleanLeaf({ label: "Motion", surface: "blocks", default: true }),
+    "style.density": choiceLeaf({
+      label: "Density",
+      surface: "rows",
+      choices: [
+        { value: "compact", label: "Compact" },
+        { value: "comfortable", label: "Comfortable" },
+      ],
+      default: "comfortable",
+    }),
+  },
+});
+
+const groups = [view(), ui];
+const samples = { "view.enabled": false, "view.glass": 0.5, "ui.animations": false, "ui.style.density": "compact" };
+
+describe("presetValidator", () => {
+  const validator = presetValidator(groups);
+
+  it("accepts a sparse preset and an empty one", () => {
+    expect(validator.safeParse({ version: 2, themeId: "paper" }).success).toBe(true);
+    const sparse = { version: 2, themeId: "paper", settings: { view: { glass: 0.4 }, ui: { style: { density: "compact" } } } };
+    expect(validator.parse(sparse)).toEqual(sparse);
+  });
+
+  it("is strict: unknown owners, leaves and top-level keys, bad types, ranges and versions fail", () => {
+    const bad = [
+      { version: 1, themeId: "paper" },
+      { version: 2 },
+      { version: 2, themeId: "" },
+      { version: 2, themeId: "paper", extra: true },
+      { version: 2, themeId: "paper", settings: { nope: {} } },
+      { version: 2, themeId: "paper", settings: { view: { glas: 0.4 } } },
+      { version: 2, themeId: "paper", settings: { view: { glass: 1.5 } } },
+      { version: 2, themeId: "paper", settings: { view: { enabled: "true" } } },
+      { version: 2, themeId: "paper", settings: { ui: { style: { density: "roomy" } } } },
+      { version: 2, themeId: "paper", settings: { ui: { "style.density": "compact" } } },
+      { version: 2, themeId: "paper", settings: { view: { glass: null } } },
+    ];
+    for (const preset of bad) expect(validator.safeParse(preset).success, JSON.stringify(preset)).toBe(false);
+  });
+
+  it("reports the failing path", () => {
+    const result = validator.safeParse({ version: 2, themeId: "p", settings: { ui: { style: { density: "x" } } } });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0]?.path).toEqual(["settings", "ui", "style", "density"]);
+  });
+
+  it("refuses two groups with one owner", () => {
+    expect(() => presetValidator([view(), view()])).toThrow(/view/);
+  });
+});
+
+describe("presetJsonSchema", () => {
+  const schema = presetJsonSchema(groups);
+
+  it("carries titles, defaults and bounds from the descriptors", () => {
+    expect(schema).toMatchObject({
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      type: "object",
+      additionalProperties: false,
+      required: ["version", "themeId"],
+      properties: {
+        version: { const: PRESET_VERSION },
+        settings: {
+          properties: {
+            view: {
+              title: "View",
+              additionalProperties: false,
+              properties: {
+                glass: { type: "number", minimum: 0, maximum: 1, default: 0, title: "Glass", description: "See-through" },
+              },
+            },
+            ui: { properties: { style: { type: "object", properties: { density: { enum: ["compact", "comfortable"] } } } } },
+          },
+        },
+      },
+    });
+  });
+
+  it("accepts and refuses exactly what the validator does", () => {
+    const fromJson = z.fromJSONSchema(schema as never);
+    const validator = presetValidator(groups);
+    const presets: unknown[] = [
+      presetFromValues(groups, "round-trip", samples),
+      { version: 2, themeId: "paper" },
+      ...invalidPresetCases(groups).map((entry) => entry.preset),
+      { version: 2, themeId: "paper", extra: 1 },
+    ];
+    for (const preset of presets) {
+      expect(fromJson.safeParse(preset).success, JSON.stringify(preset)).toBe(validator.safeParse(preset).success);
+    }
+  });
+});
+
+describe("presetFromValues and presetValues", () => {
+  it("nest dotted keys under their owner and flatten them back", () => {
+    const preset = presetFromValues(groups, "round-trip", samples);
+    expect(preset).toEqual({
+      version: 2,
+      themeId: "round-trip",
+      settings: { view: { enabled: false, glass: 0.5 }, ui: { animations: false, style: { density: "compact" } } },
+    });
+    expect(presetValues(groups, preset)).toEqual({
+      view: { enabled: false, glass: 0.5 },
+      ui: { animations: false, "style.density": "compact" },
+    });
+  });
+
+  it("omits leaves without a value, so the preset stays sparse", () => {
+    expect(presetFromValues(groups, "p", { "view.glass": 0.2 })).toEqual({ version: 2, themeId: "p", settings: { view: { glass: 0.2 } } });
+    expect(presetValues(groups, { version: 2, themeId: "p" })).toEqual({});
+  });
+
+  it("refuses a path no group registered", () => {
+    expect(() => presetFromValues(groups, "p", { "view.nope": 1 })).toThrow(/view\.nope/);
+  });
+});
+
+describe("invalidPresetCases", () => {
+  it("covers every leaf, and the validator refuses each case at its path", () => {
+    const cases = invalidPresetCases(groups);
+    const validator = presetValidator(groups);
+    expect(new Set(cases.map((entry) => entry.path))).toEqual(new Set(groups.flatMap((group) => group.list.map((leaf) => leaf.path))));
+    for (const entry of cases) {
+      const result = validator.safeParse(entry.preset);
+      expect(result.success, JSON.stringify(entry)).toBe(false);
+      expect(result.error?.issues[0]?.path.join(".")).toBe(`settings.${entry.path}`);
+    }
+  });
+});
+
+describe("settingsInventory", () => {
+  it("lists every leaf with owner, scope, surface, editor, default and its set command", () => {
+    const inventory = settingsInventory(groups);
+    expect(inventory.version).toBe(PRESET_VERSION);
+    expect(inventory.leaves.map((leaf) => leaf.path)).toEqual(["view.enabled", "view.glass", "ui.animations", "ui.style.density"]);
+    expect(inventory.leaves[1]).toEqual({
+      path: "view.glass",
+      owner: "view",
+      key: "glass",
+      kind: "number",
+      label: "Glass",
+      hint: "See-through",
+      scope: "app",
+      surface: "column",
+      editor: "view",
+      default: 0,
+      min: 0,
+      max: 1,
+      step: 0.05,
+      cli: "bb genui-next view set glass <value>",
+    });
+    expect(inventory.leaves[3]).toMatchObject({
+      kind: "choice",
+      choices: [
+        { value: "compact", label: "Compact" },
+        { value: "comfortable", label: "Comfortable" },
+      ],
+      cli: "bb genui-next ui style density set <value>",
+    });
+  });
+});
+
+describe("contractFiles and staleContractFiles", () => {
+  it("writes every contract file as stable, newline-terminated JSON", () => {
+    const files = contractFiles(groups, samples);
+    expect(Object.keys(files).sort()).toEqual([...CONTRACT_FILES].sort());
+    for (const text of Object.values(files)) {
+      expect(text.endsWith("\n")).toBe(true);
+      expect(() => JSON.parse(text)).not.toThrow();
+    }
+    expect(contractFiles(groups, samples)).toEqual(files);
+    expect(JSON.parse(files["contract/fixtures/round-trip.json"]!)).toEqual(presetFromValues(groups, "round-trip", samples));
+  });
+
+  it("refuses samples that miss a leaf, name an unknown one or are invalid", () => {
+    const { "ui.animations": _missing, ...partial } = samples;
+    expect(() => contractFiles(groups, partial)).toThrow(/ui\.animations/);
+    expect(() => contractFiles(groups, { ...samples, "ui.nope": 1 })).toThrow(/ui\.nope/);
+    expect(() => contractFiles(groups, { ...samples, "view.glass": 3 })).toThrow(/view\.glass/);
+  });
+
+  it("finds nothing stale when the committed files match", () => {
+    const files = contractFiles(groups, samples);
+    expect(staleContractFiles(files, { ...files })).toEqual([]);
+  });
+
+  it("flags every file a changed descriptor changes, and missing or extra files", () => {
+    const committed = contractFiles(groups, samples);
+    const changed = contractFiles([view(0.9), ui], samples);
+    // The new maximum moves the schema bound, the inventory and the refused value above it.
+    expect(staleContractFiles(changed, committed)).toEqual([
+      "contract/fixtures/invalid.json",
+      "contract/preset.schema.json",
+      "contract/settings.json",
+    ]);
+    const { "contract/settings.json": _gone, ...missing } = committed;
+    expect(staleContractFiles(committed, missing)).toEqual(["contract/settings.json"]);
+    expect(staleContractFiles(committed, { ...committed, "contract/old.json": "{}\n" })).toEqual(["contract/old.json"]);
+  });
+});

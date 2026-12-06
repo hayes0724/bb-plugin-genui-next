@@ -7,6 +7,7 @@ import plugin from "./server";
 import type { Snapshot } from "./features/background/model";
 import { SLIDER_DEBOUNCE_MS } from "./features/background/editor";
 import { mp4 } from "./features/background/test-helpers";
+import { effectiveStyle } from "./features/contract/surface";
 
 describe("plugin shell", () => {
   it("loads the server entry and registers the genui-next CLI", async () => {
@@ -111,7 +112,11 @@ describe("root server → signal → app slots", () => {
     document.body.append(panel);
     const read = () => bb.host.harness.behavior.callRpc("background.get", null) as Promise<Snapshot>;
     const video = () => panel.querySelector(":scope > .gnx-bg-layer video");
-    const style = () => document.querySelector("style[data-gnx-background]")?.textContent ?? "";
+    // What the New thread layer shows, not the variable text that feeds it.
+    const layerOpacity = () => {
+      const layer = panel.querySelector(":scope > .gnx-bg-layer");
+      return layer === null ? null : effectiveStyle(layer, "opacity");
+    };
 
     bb.overlay();
     const editor = bb.settings();
@@ -140,10 +145,10 @@ describe("root server → signal → app slots", () => {
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, SLIDER_DEBOUNCE_MS + 30)); });
     await settle();
     expect((await read()).settings.opacity).toBe(0.4);
-    expect(style()).not.toContain("--gnx-bg-opacity: 0.4");
+    expect(layerOpacity()).toBe("1");
     await bb.deliver();
     await settle();
-    expect(style()).toContain("--gnx-bg-opacity: 0.4");
+    expect(layerOpacity()).toBe("0.4");
 
     // A change from outside (the CLI) while connected reaches both slots only through the signal.
     const slider = () => (editor.getByRole("slider", { name: "Opacity" }) as HTMLInputElement).value;
@@ -152,11 +157,11 @@ describe("root server → signal → app slots", () => {
     await settle();
     expect((await read()).settings.opacity).toBe(0.55);
     expect(slider()).toBe("0.4");
-    expect(style()).toContain("--gnx-bg-opacity: 0.4");
+    expect(layerOpacity()).toBe("0.4");
     await bb.deliver();
     await settle();
     expect(slider()).toBe("0.55");
-    expect(style()).toContain("--gnx-bg-opacity: 0.55");
+    expect(layerOpacity()).toBe("0.55");
 
     // Turning it off through the checkbox removes the layer everywhere.
     fireEvent.click(editor.getByRole("checkbox", { name: /Show the background/ }));
@@ -177,7 +182,7 @@ describe("root server → signal → app slots", () => {
     expect(restarted.settings).toMatchObject({ enabled: true, opacity: 0.7 });
     expect(restarted.activeId).toBe(uploaded.activeId);
     expect(video()?.getAttribute("src")).toBe(uploaded.library[0]!.url);
-    expect(style()).toContain("--gnx-bg-opacity: 0.7");
+    expect(layerOpacity()).toBe("0.7");
     expect((editor.getByRole("slider", { name: "Opacity" }) as HTMLInputElement).value).toBe("0.7");
     expect(editor.getByRole("checkbox", { name: /Show the background/ }).getAttribute("aria-checked")).toBe("true");
 

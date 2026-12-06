@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BACKDROP_CSS, createBackdrop, type Backdrop } from "./backdrop";
 import { DEFAULT_SETTINGS, type Settings, type Snapshot } from "./model";
+import { effectiveStyle } from "../contract/surface";
 
 const ROOT = "root-compose-main-panel";
 const TIMELINE = "thread-detail-timeline-panel";
@@ -331,42 +332,95 @@ describe("layers", () => {
   });
 });
 
-describe("settings reach the CSS", () => {
-  const css = () => document.querySelector("style[data-gnx-background]")?.textContent ?? "";
+// Surface checks read what the consuming element shows (its computed style
+// with var() resolved, through effectiveStyle), never a setting's variable
+// text, a marker attribute or the generated CSS: those can be right while a
+// rule keyed to the wrong selector or a literal value breaks the surface.
 
-  it("writes opacity, fit, and glass as variables on the host-panel marker", () => {
-    addPanel(ROOT);
+/** A theme's variables and BB's own fade gradients, as BB's stylesheets define them before the plugin loads. */
+function addThemeAndBbCss(): void {
+  const style = document.createElement("style");
+  style.setAttribute("data-test-bb", "");
+  style.textContent = `:root { --background: ivory; --border: gray; --bb-app-chrome-row-height: 48px; }
+[class*="bg-gradient"] { background-image: linear-gradient(red, blue); }`;
+  document.head.prepend(style);
+}
+
+/** The reading columns' fill at a glass value, with the theme's ivory background. */
+const fill = (glass: number) => `color-mix(in oklab, ivory calc(100% - ${glass} * 45%), transparent)`;
+const blur = (glass: number) => `blur(calc(${glass} * 16px))`;
+const HALF_MASK = "linear-gradient(black 0%, black 35%, transparent 55%)";
+
+describe("settings reach the surfaces", () => {
+  beforeEach(addThemeAndBbCss);
+
+  it("shows opacity on both layers, fit on both media elements and glass on both reading columns", () => {
+    const root = addPanel(ROOT);
+    const { panel, column, footerColumn } = addBbTimeline();
     start().apply(snapshot({ settings: { opacity: 0.4, fit: "contain", glass: 0.5 } }));
-    expect(css()).toContain("[data-gnx-bg-host] { --gnx-bg-opacity: 0.4; --gnx-bg-fit: contain; --gnx-bg-glass: 0.5; }");
+    for (const host of [root, panel]) {
+      expect(effectiveStyle(layerOf(host)!, "opacity"), host.id).toBe("0.4");
+      expect(effectiveStyle(mediaOf(host)!, "object-fit"), host.id).toBe("contain");
+    }
+    for (const element of [column, footerColumn]) {
+      expect(effectiveStyle(element, "background")).toBe(fill(0.5));
+      expect(effectiveStyle(element, "backdrop-filter")).toBe(blur(0.5));
+    }
   });
 
-  it("updates the variables when a setting changes and leaves the static rules in place", () => {
-    addPanel(ROOT);
+  it("follows a changed setting on the surfaces already on screen", () => {
+    const root = addPanel(ROOT);
+    const { column } = addBbTimeline();
     const controller = start();
-    controller.apply(snapshot({ settings: { opacity: 0.4 } }));
-    controller.apply(snapshot({ settings: { opacity: 0.7 } }));
-    expect(css()).toContain("--gnx-bg-opacity: 0.7");
-    expect(css()).not.toContain("--gnx-bg-opacity: 0.4");
-    expect(css()).toContain(BACKDROP_CSS.trim());
+    controller.apply(snapshot({ settings: { opacity: 0.4, fit: "contain", glass: 0.5 } }));
+    controller.apply(snapshot({ settings: { opacity: 0.7, fit: "cover", glass: 0.2 } }));
+    expect(effectiveStyle(layerOf(root)!, "opacity")).toBe("0.7");
+    expect(effectiveStyle(mediaOf(root)!, "object-fit")).toBe("cover");
+    expect(effectiveStyle(column, "background")).toBe(fill(0.2));
+    expect(effectiveStyle(column, "backdrop-filter")).toBe(blur(0.2));
+    expect(effectiveStyle(layerOf(root)!, "position")).toBe("absolute");
   });
 
-  it("sets data-gnx-half only on a New thread layer when halfOnNewThread is on", () => {
+  it("shows the factory surfaces at the defaults", () => {
+    const root = addPanel(ROOT);
+    const { column } = addBbTimeline();
+    start().apply(snapshot());
+    expect(effectiveStyle(layerOf(root)!, "opacity")).toBe("1");
+    expect(effectiveStyle(mediaOf(root)!, "object-fit")).toBe("cover");
+    expect(effectiveStyle(column, "background")).toBe(fill(0));
+    expect(effectiveStyle(column, "backdrop-filter")).toBe("none");
+    expect(effectiveStyle(layerOf(root)!, "mask-image")).toBe("none");
+  });
+
+  it("fades only a New thread layer, and only while halfOnNewThread is on", () => {
     const root = addPanel(ROOT);
     const timeline = addPanel(TIMELINE);
     const controller = start();
     controller.apply(snapshot({ settings: { halfOnNewThread: true } }));
-    expect(layerOf(root)?.hasAttribute("data-gnx-half")).toBe(true);
-    expect(layerOf(timeline)?.hasAttribute("data-gnx-half")).toBe(false);
+    expect(effectiveStyle(layerOf(root)!, "mask-image")).toBe(HALF_MASK);
+    expect(effectiveStyle(layerOf(root)!, "-webkit-mask-image")).toBe(HALF_MASK);
+    expect(effectiveStyle(layerOf(timeline)!, "mask-image")).toBe("none");
     controller.apply(snapshot({ settings: { halfOnNewThread: false } }));
-    expect(layerOf(root)?.hasAttribute("data-gnx-half")).toBe(false);
+    expect(effectiveStyle(layerOf(root)!, "mask-image")).toBe("none");
   });
 
-  it("is static CSS: layer geometry, no filter, no canvas, no hard-coded colors", () => {
-    expect(BACKDROP_CSS).toContain("position: absolute; inset: 0; z-index: -1; overflow: hidden;");
-    expect(BACKDROP_CSS).toContain("pointer-events: none; opacity: var(--gnx-bg-opacity, 1);");
-    expect(BACKDROP_CSS).toContain("object-fit: var(--gnx-bg-fit, cover);");
-    expect(BACKDROP_CSS).toContain("[data-gnx-bg-host] { position: relative; isolation: isolate; }");
-    expect(BACKDROP_CSS).toContain("black 0%, black 35%, transparent 55%");
+  it("lays the layer out behind the panel's content, filling it, with the media filling the layer", () => {
+    const root = addPanel(ROOT);
+    start().apply(snapshot());
+    const layer = layerOf(root)!;
+    expect(["position", "isolation"].map((property) => effectiveStyle(root, property))).toEqual(["relative", "isolate"]);
+    expect(
+      ["position", "z-index", "overflow", "pointer-events"].map((property) => effectiveStyle(layer, property)),
+    ).toEqual(["absolute", "-1", "hidden", "none"]);
+    expect(["display", "width", "height"].map((property) => effectiveStyle(mediaOf(root)!, property))).toEqual([
+      "block",
+      "100%",
+      "100%",
+    ]);
+  });
+
+  // The anti-goals are rules about the CSS itself, so these read its text.
+  it("ships static CSS with no filter and no hard-coded colors", () => {
     expect(BACKDROP_CSS).not.toMatch(/\bfilter\s*:/);
     expect(BACKDROP_CSS).not.toMatch(/#[0-9a-f]{3,8}\b|rgb\(|rgba\(|hsl\(|oklch\(/i);
   });
@@ -429,64 +483,57 @@ function selectorList(selector: string): string[] {
 
 const styleText = () => document.querySelector("style[data-gnx-background]")?.textContent ?? "";
 
-/** The elements a rule whose body contains `needle` selects right now. */
-function selectedBy(needle: string): Set<Element> {
-  const selected = new Set<Element>();
-  for (const rule of rulesOf(styleText())) {
-    if (!rule.body.includes(needle)) continue;
-    for (const element of document.querySelectorAll(rule.selector)) selected.add(element);
-  }
-  return selected;
-}
-
 describe("reading surface", () => {
+  beforeEach(addThemeAndBbCss);
+
   it("paints the reading column and the footer column with the theme background at glass 0", () => {
     const { column, footerColumn } = addBbTimeline();
     start().apply(snapshot());
-    const fill = selectedBy("color-mix(in oklab, var(--background) calc(100% - var(--gnx-bg-glass, 0) * 45%), transparent)");
-    expect(fill).toEqual(new Set([column, footerColumn]));
-    expect(selectedBy("box-shadow: 0 0 0 1px var(--border)")).toEqual(new Set([column, footerColumn]));
+    for (const element of [column, footerColumn]) {
+      expect(effectiveStyle(element, "background")).toBe(fill(0));
+      expect(effectiveStyle(element, "box-shadow")).toBe("0 0 0 1px gray");
+    }
   });
 
   it("makes the sticky footer wrapper and the scroll area transparent so the margins show the media", () => {
     const { footerWrapper, scroll } = addBbTimeline();
     start().apply(snapshot());
-    expect(selectedBy("background: transparent")).toEqual(new Set([footerWrapper, scroll]));
+    expect(effectiveStyle(footerWrapper, "background")).toBe("transparent");
+    expect(effectiveStyle(scroll, "background")).toBe("transparent");
   });
 
   it("removes BB's footer fade gradient, which would show as a band over the media", () => {
     const { fade, elsewhere } = addBbTimeline();
+    const gradient = effectiveStyle(elsewhere, "background-image");
+    expect(gradient).not.toBe("none");
     start().apply(snapshot());
-    const cleared = selectedBy("background-image: none");
-    expect(cleared.has(fade)).toBe(true);
+    expect(effectiveStyle(fade, "background-image")).toBe("none");
     // Only gradients inside the footer region; other gradients are BB's own business.
-    expect(cleared.has(elsewhere)).toBe(false);
+    expect(effectiveStyle(elsewhere, "background-image")).toBe(gradient);
   });
 
   it("leaves the footer fade alone in a panel without a layer", () => {
     addBbTimeline();
     const second = addBbTimeline();
     start().apply(snapshot());
-    expect(selectedBy("background-image: none").has(second.fade)).toBe(false);
+    const bbGradient = effectiveStyle(second.elsewhere, "background-image");
+    expect(bbGradient).not.toBe("none");
+    expect(effectiveStyle(second.fade, "background-image")).toBe(bbGradient);
   });
 
   it("starts the thread layer below the top bar so the bar stays solid", () => {
-    addBbTimeline();
-    addPanel(ROOT);
+    const { panel } = addBbTimeline();
+    const root = addPanel(ROOT);
     start().apply(snapshot());
-    const rule = rulesOf(styleText()).find((candidate) => candidate.body.includes("--bb-app-chrome-row-height"));
-    expect(rule?.selector).toBe('[data-gnx-bg-host="thread"] > .gnx-bg-layer');
-    expect(rule?.body).toBe("top: var(--bb-app-chrome-row-height, 0px);");
-    const topped = new Set(document.querySelectorAll(rule?.selector ?? ""));
-    expect(topped).toEqual(new Set([document.querySelector(`#${TIMELINE} > .gnx-bg-layer`)]));
+    expect(effectiveStyle(layerOf(panel)!, "top")).toBe("48px");
+    expect(effectiveStyle(layerOf(root)!, "top")).not.toBe("48px");
   });
 
   it("keeps Markdown tables and their scroll wrappers opaque", () => {
     const { table, tableWrapper } = addBbTimeline();
     start().apply(snapshot());
-    const opaque = selectedBy("background: var(--background)");
-    expect(opaque.has(table)).toBe(true);
-    expect(opaque.has(tableWrapper)).toBe(true);
+    expect(effectiveStyle(table, "background")).toBe("ivory");
+    expect(effectiveStyle(tableWrapper, "background")).toBe("ivory");
   });
 
   it("covers a wrapper that scrolls through a Tailwind overflow utility class", () => {
@@ -498,44 +545,53 @@ describe("reading surface", () => {
     wrapper.append(table);
     preview.append(wrapper);
     start().apply(snapshot());
-    const opaque = selectedBy("background: var(--background)");
-    expect(opaque.has(wrapper)).toBe(true);
-    expect(opaque.has(table)).toBe(true);
+    expect(effectiveStyle(wrapper, "background")).toBe("ivory");
+    expect(effectiveStyle(table, "background")).toBe("ivory");
   });
+
+  /** Every surface the reading-surface rules change, as the page shows it now. */
+  const readingSurfaces = (timeline: ReturnType<typeof addBbTimeline>) => [
+    effectiveStyle(timeline.column, "background"),
+    effectiveStyle(timeline.column, "box-shadow"),
+    effectiveStyle(timeline.footerColumn, "background"),
+    effectiveStyle(timeline.footerWrapper, "background"),
+    effectiveStyle(timeline.scroll, "background"),
+    effectiveStyle(timeline.table, "background"),
+    effectiveStyle(timeline.fade, "background-image"),
+  ];
 
   it("styles only a timeline panel that carries a layer", () => {
     const first = addBbTimeline();
     const second = addBbTimeline(); // a split or side-chat view's second panel
+    const stock = readingSurfaces(second);
     start().apply(snapshot());
-    expect(selectedBy("color-mix(").has(first.column)).toBe(true);
-    expect(selectedBy("color-mix(").has(second.column)).toBe(false);
-    expect(selectedBy("background: transparent").has(second.footerWrapper)).toBe(false);
-    expect(selectedBy("background: var(--background)").has(second.table)).toBe(false);
+    expect(effectiveStyle(first.column, "background")).toBe(fill(0));
+    expect(readingSurfaces(second)).toEqual(stock);
   });
 
   it("leaves the timeline stock for scope new-thread, a disabled background, and no active entry", () => {
-    const { panel } = addBbTimeline();
+    const timeline = addBbTimeline();
     addPanel(ROOT);
+    const stock = readingSurfaces(timeline);
     const controller = start();
     for (const settings of [{ scope: "new-thread" as const }, { enabled: false }]) {
       controller.apply(snapshot({ settings }));
-      expect(panel.hasAttribute("data-gnx-bg-host")).toBe(false);
-      for (const needle of ["color-mix(", "background: transparent", "background: var(--background)", "box-shadow"]) {
-        const touched = [...selectedBy(needle)].filter((element) => panel.contains(element));
-        expect(touched, `${JSON.stringify(settings)} ${needle}`).toEqual([]);
-      }
+      expect(readingSurfaces(timeline), JSON.stringify(settings)).toEqual(stock);
     }
     controller.apply(snapshot({ active: false }));
-    expect(panel.hasAttribute("data-gnx-bg-host")).toBe(false);
+    expect(readingSurfaces(timeline)).toEqual(stock);
   });
 
   it("does not style the New thread panel's contents", () => {
     const root = addPanel(ROOT);
     root.innerHTML = '<div class="thread-scrollbar"><div><div class="mx-auto"></div></div></div>';
+    const column = root.querySelector(".mx-auto")!;
+    const stock = effectiveStyle(column, "background");
     start().apply(snapshot());
-    expect(selectedBy("color-mix(")).toEqual(new Set());
+    expect(effectiveStyle(column, "background")).toBe(stock);
   });
 
+  // A structural rule about the CSS: every reading-surface rule names the thread marker.
   it("scopes every reading-surface rule to the thread marker", () => {
     start().apply(snapshot({ settings: { glass: 0.5 } }));
     const reading = rulesOf(styleText()).filter((rule) => /color-mix|box-shadow|backdrop-filter|background:/.test(rule.body));
@@ -548,34 +604,39 @@ describe("reading surface", () => {
   });
 
   describe("glass", () => {
-    it("has no backdrop-filter anywhere at glass 0", () => {
-      addBbTimeline();
+    const blurOf = (timeline: ReturnType<typeof addBbTimeline>) =>
+      [timeline.column, timeline.footerColumn, timeline.scroll, timeline.footerWrapper, timeline.table].map((element) =>
+        effectiveStyle(element, "backdrop-filter"),
+      );
+
+    it("blurs nothing at glass 0, and the static CSS has no backdrop-filter at all", () => {
+      const timeline = addBbTimeline();
       start().apply(snapshot({ settings: { glass: 0 } }));
+      expect(blurOf(timeline)).toEqual(["none", "none", "none", "none", "none"]);
       expect(BACKDROP_CSS).not.toContain("backdrop-filter");
-      expect(styleText()).not.toContain("backdrop-filter");
     });
 
     it("adds a blur proportional to glass on both columns only while glass is above 0", () => {
-      const { column, footerColumn, panel } = addBbTimeline();
+      const timeline = addBbTimeline();
       const controller = start();
       controller.apply(snapshot({ settings: { glass: 0.5 } }));
-      expect(styleText()).toContain("backdrop-filter: blur(calc(var(--gnx-bg-glass) * 16px))");
-      expect(styleText()).toContain("--gnx-bg-glass: 0.5");
-      expect(selectedBy("backdrop-filter")).toEqual(new Set([column, footerColumn]));
-      expect([...selectedBy("backdrop-filter")].every((element) => panel.contains(element))).toBe(true);
-
+      expect(blurOf(timeline)).toEqual([blur(0.5), blur(0.5), "none", "none", "none"]);
       controller.apply(snapshot({ settings: { glass: 0 } }));
-      expect(styleText()).not.toContain("backdrop-filter");
-      expect(styleText()).toContain("--gnx-bg-glass: 0;");
+      expect(blurOf(timeline)).toEqual(["none", "none", "none", "none", "none"]);
     });
 
     it("never puts a filter on the media", () => {
-      addBbTimeline();
+      const { panel } = addBbTimeline();
       start().apply(snapshot({ settings: { glass: 1 } }));
+      for (const element of [layerOf(panel)!, mediaOf(panel)!]) {
+        expect(effectiveStyle(element, "filter")).toBe("none");
+        expect(effectiveStyle(element, "backdrop-filter")).toBe("none");
+      }
       expect(styleText().replace(/backdrop-filter/g, "")).not.toMatch(/\bfilter\s*:/);
     });
   });
 
+  // A rule about the CSS itself: colors come only from the theme.
   it("derives every color from theme variables", () => {
     addBbTimeline();
     start().apply(snapshot({ settings: { glass: 0.7, opacity: 0.5 } }));

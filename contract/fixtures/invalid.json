@@ -1,0 +1,353 @@
+[
+  {
+    "path": "background.enabled",
+    "value": "true",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "enabled": "true"
+        }
+      }
+    }
+  },
+  {
+    "path": "background.enabled",
+    "value": 1,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "enabled": 1
+        }
+      }
+    }
+  },
+  {
+    "path": "background.enabled",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "enabled": null
+        }
+      }
+    }
+  },
+  {
+    "path": "background.scope",
+    "value": "not-a-choice",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "scope": "not-a-choice"
+        }
+      }
+    }
+  },
+  {
+    "path": "background.scope",
+    "value": "ALL",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "scope": "ALL"
+        }
+      }
+    }
+  },
+  {
+    "path": "background.scope",
+    "value": "all ",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "scope": "all "
+        }
+      }
+    }
+  },
+  {
+    "path": "background.scope",
+    "value": 0,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "scope": 0
+        }
+      }
+    }
+  },
+  {
+    "path": "background.scope",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "scope": null
+        }
+      }
+    }
+  },
+  {
+    "path": "background.halfOnNewThread",
+    "value": "true",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "halfOnNewThread": "true"
+        }
+      }
+    }
+  },
+  {
+    "path": "background.halfOnNewThread",
+    "value": 1,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "halfOnNewThread": 1
+        }
+      }
+    }
+  },
+  {
+    "path": "background.halfOnNewThread",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "halfOnNewThread": null
+        }
+      }
+    }
+  },
+  {
+    "path": "background.opacity",
+    "value": 0.05,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "opacity": 0.05
+        }
+      }
+    }
+  },
+  {
+    "path": "background.opacity",
+    "value": 1.05,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "opacity": 1.05
+        }
+      }
+    }
+  },
+  {
+    "path": "background.opacity",
+    "value": "1",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "opacity": "1"
+        }
+      }
+    }
+  },
+  {
+    "path": "background.opacity",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "opacity": null
+        }
+      }
+    }
+  },
+  {
+    "path": "background.glass",
+    "value": -0.05,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "glass": -0.05
+        }
+      }
+    }
+  },
+  {
+    "path": "background.glass",
+    "value": 1.05,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "glass": 1.05
+        }
+      }
+    }
+  },
+  {
+    "path": "background.glass",
+    "value": "0",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "glass": "0"
+        }
+      }
+    }
+  },
+  {
+    "path": "background.glass",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "glass": null
+        }
+      }
+    }
+  },
+  {
+    "path": "background.fit",
+    "value": "not-a-choice",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "fit": "not-a-choice"
+        }
+      }
+    }
+  },
+  {
+    "path": "background.fit",
+    "value": "COVER",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "fit": "COVER"
+        }
+      }
+    }
+  },
+  {
+    "path": "background.fit",
+    "value": "cover ",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "fit": "cover "
+        }
+      }
+    }
+  },
+  {
+    "path": "background.fit",
+    "value": 0,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "fit": 0
+        }
+      }
+    }
+  },
+  {
+    "path": "background.fit",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "fit": null
+        }
+      }
+    }
+  },
+  {
+    "path": "background.pauseOnBlur",
+    "value": "true",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "pauseOnBlur": "true"
+        }
+      }
+    }
+  },
+  {
+    "path": "background.pauseOnBlur",
+    "value": 1,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "pauseOnBlur": 1
+        }
+      }
+    }
+  },
+  {
+    "path": "background.pauseOnBlur",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "background": {
+          "pauseOnBlur": null
+        }
+      }
+    }
+  }
+]

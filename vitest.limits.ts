@@ -21,6 +21,7 @@ export const INTEGRATION_TIMEOUT_MS = 30_000;
 export const INTEGRATION_FILES: readonly string[] = [
   "shell.test.ts",
   "features/migrations.test.ts",
+  "features/settings.test.tsx",
   "features/test-limits.test.ts",
   "features/background/app.test.tsx",
   "features/background/docs.test.ts",

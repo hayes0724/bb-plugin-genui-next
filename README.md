@@ -52,6 +52,57 @@ page lists one section per feature. A feature may also return optional preset
 hooks (defined with the theme feature) so the theme feature can apply, reset
 and read it.
 
+### Settings descriptors and the contract
+
+A feature declares each appearance setting it owns as a leaf descriptor in its
+browser-safe model module, with `defineSettings` and the `booleanLeaf`,
+`choiceLeaf` and `numberLeaf` builders from `features/contract/descriptor.ts`.
+A leaf has a typed value, a default, its owner (the feature), a scope (always
+`app`: every appearance choice is app-wide), the surface it changes, the
+settings section that edits it, and the label, hint and choice labels that
+section shows. The background's leaves are `backgroundSettings` in
+`features/background/model.ts`; its storage schema, defaults, the CLI's
+parsing of `background set` and the editor's labels and slider bounds all come
+from them.
+
+`features/settings.ts` lists every feature's group in `settingsGroups`, a third
+registry next to the server and app ones. It must stay safe to import from both
+bundles, so its entries come from model modules only.
+`features/contract/contract.ts` derives from it the engine's strict preset
+validator, the author's JSON Schema and an inventory, and writes them with two
+fixtures to `contract/` (see [contract/README.md](contract/README.md)).
+
+`features/settings.test.tsx` checks every registered leaf on the whole plugin:
+its default, refusal of invalid values from a preset, the settings RPC and the
+CLI, a CLI write and an editor write that each survive a reload and read back
+through another entry point, a preset round trip, that its editor control shows
+the descriptor's label, hint, choices or bounds, and that a write changes the
+surface it consumes while that surface is on screen. Each group needs a
+round-trip fixture in `features/settings.fixtures.ts` (the background's is
+`features/background/settings.fixture.ts`) with one non-default sample per leaf
+and a surface table. The fixture renders the real consuming elements (for the
+background, the overlay and backdrop over two BB panels with BB's reading and
+footer columns and a theme's variables), and the table names, per leaf, each
+consuming element by selector, what to read (a CSS property, presence, or a DOM
+property such as a video's `paused`) and the value it shows at the default and
+at the sample. Every reading goes through `readSurface` in
+`features/contract/surface.ts`, which reads the consumer's computed style with
+`var()` resolved, never a stored value, a variable's text, a marker attribute
+or the generated CSS. The test mounts the surface once, checks the default,
+writes the sample and checks it live, then disables each changed CSS reading's
+rule and expects the surface to stop showing the sample. A leaf with no table
+row, or whose readings are the same at the default and the sample, fails. Its
+editor wraps each leaf's control in an element marked `data-gnx-leaf="<path>"`
+that shows the label and, when the descriptor has a hint, shows it in an
+element marked `data-gnx-leaf-hint`; the control is a checkbox for a boolean, a
+radiogroup of choice labels for a choice, and a slider with the descriptor's
+min, max and step for a number. The same test fails when the files under
+`contract/` are stale.
+
+To add settings to a feature: declare its group, add it to `settingsGroups`,
+add its fixture to `settingsFixtures`, then run `npm run contract` and commit
+the regenerated files.
+
 ### Storage and migrations
 
 Every feature's SQLite statements live in one ordered list,
@@ -149,7 +200,8 @@ two features declaring the same key is a load error.
 
 | File | Job |
 | --- | --- |
-| `features/background/model.ts` | Zod schemas, limits, the error type. Shared by server and app. |
+| `features/background/model.ts` | The settings descriptors, Zod schemas, limits, the error type. Shared by server and app. |
+| `features/background/settings.fixture.ts` | Test-only: the settings round-trip fixture. |
 | `features/background/server.ts` | Storage (tables in `features/migrations.ts`), the RPC contract, the `/media` route, the CLI, the upload sweep. |
 | `features/background/download.ts` | Server-side URL fetch: size cap while streaming, redirect limit, private-network guard. |
 | `features/background/media.ts` | Magic-byte sniffing and the `Range` response. |
@@ -235,8 +287,9 @@ look slightly off at an edge. Nothing else breaks. Re-check the selectors in
 
 ```
 npm install
-npm test                          # vitest: shell, migrations, server, download, backdrop, overlay, editor
+npm test                          # vitest: shell, migrations, settings contract, server, download, backdrop, overlay, editor
 npm run build                     # tsc --noEmit && bb plugin build .
+npm run contract                  # regenerate contract/ after changing a settings descriptor
 bb plugin install path:. --yes    # register this directory in place
 bb plugin reload genui-next       # after editing sources
 bb plugin dev                     # rebuild and reload on every save
@@ -286,6 +339,10 @@ server.ts                     runs the migrations, composes every feature's serv
 app.tsx                       definePluginApp; composes every feature's app registration
 features/server.ts            serverFeatures registry
 features/app.ts               appFeatures registry
+features/settings.ts          settingsGroups: every feature's settings descriptors
+features/settings.fixtures.ts test-only: one settings round-trip fixture per group
+features/contract/            leaf descriptors, the generated contract, the round-trip harness
+contract/                     generated: preset JSON Schema, settings inventory, fixtures
 features/migrations.ts        the one shared, append-only SQLite migration list
 features/migrations-harness.ts  test-only: frozen 0–5, append-only rules, populated upgrade fixture
 vitest.config.ts, vitest.limits.ts, vitest.setup.ts  test projects and their time limits

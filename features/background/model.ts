@@ -1,5 +1,6 @@
 // Shared by the server and the app bundle: no Node or SDK runtime imports.
 import { z } from "zod";
+import { booleanLeaf, choiceLeaf, defineSettings, numberLeaf, type SettingsValues } from "../contract/descriptor";
 
 export const MAX_MEDIA_BYTES = 64 * 1024 * 1024;
 export const MAX_LIBRARY_ENTRIES = 32;
@@ -36,36 +37,82 @@ export function isMediaMime(value: string): value is MediaMime {
   return Object.hasOwn(MEDIA_MIME_TYPES, value);
 }
 
-const settingsShape = {
-  enabled: z.boolean(),
-  scope: z.enum(["all", "new-thread"]),
-  halfOnNewThread: z.boolean(),
-  opacity: z.number().min(0.1).max(1),
-  glass: z.number().min(0).max(1),
-  fit: z.enum(["cover", "contain"]),
-  pauseOnBlur: z.boolean(),
-};
+/**
+ * The background's appearance settings. Everything else about them (the
+ * storage schema, the defaults, the CLI's parsing, the preset contract and the
+ * editor's labels) is derived from these descriptors.
+ */
+export const backgroundSettings = defineSettings({
+  owner: "background",
+  title: "Background",
+  editor: "background",
+  setCommand: (key, value) => ["background", "set", key, value],
+  leaves: {
+    enabled: booleanLeaf({
+      label: "Show the background",
+      surface: "backdrop layer",
+      default: true,
+    }),
+    scope: choiceLeaf({
+      label: "Where it shows",
+      surface: "eligible thread panels",
+      choices: [
+        { value: "all", label: "All screens" },
+        { value: "new-thread", label: "New thread only" },
+      ],
+      default: "all",
+    }),
+    halfOnNewThread: booleanLeaf({
+      label: "Half wallpaper on New thread",
+      hint: "Fade the background out at the middle of the New thread screen.",
+      surface: "half-height fade on New thread",
+      default: false,
+    }),
+    opacity: numberLeaf({
+      label: "Opacity",
+      surface: "media layer",
+      min: 0.1,
+      max: 1,
+      step: 0.05,
+      default: 1,
+    }),
+    glass: numberLeaf({
+      label: "Glass",
+      hint: "0 keeps the reading column opaque. Higher lets the background show through, blurred.",
+      surface: "reading column and footer surface",
+      min: 0,
+      max: 1,
+      step: 0.05,
+      default: 0,
+    }),
+    fit: choiceLeaf({
+      label: "Fit",
+      surface: "media object fit",
+      choices: [
+        { value: "cover", label: "Cover" },
+        { value: "contain", label: "Contain" },
+      ],
+      default: "cover",
+    }),
+    pauseOnBlur: booleanLeaf({
+      label: "Pause when BB is not focused",
+      hint: "Videos always pause while BB is hidden.",
+      surface: "visible, unfocused video playback",
+      default: true,
+    }),
+  },
+});
 
-export const settingsSchema = z.strictObject(settingsShape);
-export type Settings = z.infer<typeof settingsSchema>;
+export const settingsSchema = backgroundSettings.schema;
+export type Settings = SettingsValues<typeof backgroundSettings>;
 
 /** Any subset of the settings; used by `updateSettings`. */
-export const settingsPatchSchema = z.strictObject(settingsShape).partial();
+export const settingsPatchSchema = backgroundSettings.patchSchema;
 export type SettingsPatch = z.infer<typeof settingsPatchSchema>;
 
-export const DEFAULT_SETTINGS: Settings = {
-  enabled: true,
-  scope: "all",
-  halfOnNewThread: false,
-  opacity: 1,
-  glass: 0,
-  fit: "cover",
-  pauseOnBlur: true,
-};
+export const DEFAULT_SETTINGS: Settings = backgroundSettings.defaults;
 
-export const SETTING_KEYS = Object.keys(DEFAULT_SETTINGS) as Array<
-  keyof Settings
->;
+export const SETTING_KEYS: Array<keyof Settings> = [...backgroundSettings.keys];
 
 export const mediaInfoSchema = z.object({
   id: z.string(),
