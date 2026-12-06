@@ -2,6 +2,9 @@
 // 1–6, 10, 11, 17, 22–24 and 27–42. Each row is its steps written out on a
 // scriptable BB and a fake clock, over a real SQLite store. A numbered test
 // name is the row's number in the design.
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AssetStep } from "./assets";
 import { A, B, C, cleanupWorlds, FakeBb, FakeClock, noAssets, okAnswer, settle, world, type World } from "./harness";
@@ -596,6 +599,30 @@ describe("theme sync: bounded runs and lost signals", () => {
     expect(w.head().values["background.glass"]).toBe(0.9);
   });
 
+  it("39 (in a run, moved): the selection moves to C during B's hung re-check: nothing commits for B, the run is superseded, C is claimed", async () => {
+    const w = await appliedA();
+    w.bb.answers.set("c", okAnswer("c", GLASS(0.9)));
+    w.bb.onPreset = (localId) => {
+      if (localId !== "b") return;
+      w.bb.onPreset = null;
+      const from = w.bb.counts.themeGet;
+      // The re-check hangs, and so does the next poll's read (it fires first, at the same instant as the
+      // bound), so only the bound can end B's run.
+      w.bb.onThemeGet = (count) => (count === from + 1 || count === from + 2 ? "hang" : undefined);
+      // The event of this selection is lost.
+      w.bb.select("plugin:other:c", { silent: true });
+    };
+    const revisions = () => w.db.prepare("SELECT count(*) FROM appearance_revision").pluck().get() as number;
+    const before = revisions();
+    w.bb.select("plugin:acme:b");
+    await settle();
+    expect(w.sync.state().phase).toBe("running");
+    await w.clock.advance(10_000);
+    expect(w.head().activation).toMatchObject({ identity: C });
+    // One revision: C's. B never committed.
+    expect(revisions()).toBe(before + 1);
+  });
+
   it("invariant 2: a lost-event switch to C while B's run is slow is claimed within one poll", async () => {
     let release!: () => void;
     const slow: AssetStep = {
@@ -716,6 +743,155 @@ describe("theme sync: one service object across restarts", () => {
     second.abort(new Error("done"));
     await secondRun;
     expect(w.bb.listenerCount).toBe(0);
+  });
+});
+
+describe("theme sync: one commit path, every commit signalled", () => {
+  /** Each place the service commits, and how a test reaches it from A applied. */
+  const SITES: Record<string, { arrange?: (w: World) => void; act: (w: World) => void }> = {
+    publish: { act: (w) => w.bb.select("plugin:acme:b") },
+    "failed activation": {
+      arrange: (w) => w.bb.answers.set("b", { error: "invalid_output" }),
+      act: (w) => w.bb.select("plugin:acme:b"),
+    },
+    fold: { act: (w) => w.bb.select("default") },
+    // The failure committed outside a run when the selected theme's plugin is down; it stays down.
+    "not running": {
+      arrange: (w) => w.bb.setPlugin("other", { status: "starting" }),
+      act: (w) => w.bb.select("plugin:other:c"),
+    },
+  };
+  const POINTS = ["before-commit", "after-commit", "before-signal"] as const;
+  const cases = Object.keys(SITES).flatMap((site) => POINTS.map((point) => [site, point] as const));
+
+  it.each(cases)("%s, fault %s: once settled, each change of the head is signalled exactly once, and no rejection escapes", async (site, point) => {
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => rejections.push(reason);
+    process.on("unhandledRejection", onRejection);
+    try {
+      let armed = false;
+      const w = await appliedA({
+        fault: (at) => {
+          if (!armed || at !== point) return undefined;
+          armed = false;
+          if (at === "before-signal") return "drop";
+          throw new Error(`fault at ${at}`);
+        },
+      });
+      SITES[site]!.arrange?.(w);
+      const before = w.head();
+      const sent = w.signals.length;
+      armed = true;
+      SITES[site]!.act(w);
+      await settle();
+      await w.clock.ticks(3);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await settle();
+      expect(armed).toBe(false);
+      const head = w.head();
+      const changed = head.seq !== before.seq || head.epoch !== before.epoch;
+      expect(w.signals.slice(sent)).toEqual(changed ? [{ seq: head.seq, epoch: head.epoch }] : []);
+      // A fault before the commit is internal and not committed: retried, it commits (the plugin that is down excepted).
+      if (point === "before-commit" && site !== "not running") expect(changed).toBe(true);
+      if (point !== "before-commit") expect(changed).toBe(true);
+      // A fault is never blamed on a supplier that is running.
+      if (site !== "not running") expect(w.sync.state().lastError?.reason).not.toBe("supplier_unreachable");
+      expect(rejections).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onRejection);
+    }
+  });
+
+  it("a wake that throws outside any commit (the claim fails) is logged, nothing escapes, and the next tick applies the selection", async () => {
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => rejections.push(reason);
+    process.on("unhandledRejection", onRejection);
+    try {
+      const w = await appliedA();
+      const claim = w.store.claim.bind(w.store);
+      let failOnce = true;
+      w.store.claim = (identity) => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error("database is locked");
+        }
+        return claim(identity);
+      };
+      w.bb.select("plugin:acme:b");
+      await settle();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(rejections).toEqual([]);
+      await w.clock.ticks(1);
+      expect(w.head().activation).toMatchObject({ identity: B });
+    } finally {
+      process.off("unhandledRejection", onRejection);
+    }
+  });
+
+  it("the service's own signal throws on B's publish: it is not counted as sent, so it is sent once when the run ends; no retry, no supplier blamed", async () => {
+    const w = await appliedA();
+    const sent = w.signals.length;
+    w.failSignals = 1;
+    w.bb.select("plugin:acme:b");
+    await settle();
+    const head = w.head();
+    expect(head.activation).toMatchObject({ identity: B });
+    expect(w.signals.slice(sent)).toEqual([{ seq: head.seq, epoch: head.epoch }]);
+    expect(w.sync.state().retry).toBeNull();
+    expect(themeStatus(head, w.sync.state(), { fold: null, supplier: null }).reason).toBeUndefined();
+  });
+
+  it("a new epoch at the same seq is signalled at the next poll tick", async () => {
+    const w = await appliedA();
+    const sent = w.signals.length;
+    w.store.start();
+    const head = w.head();
+    await w.clock.ticks(1);
+    expect(w.signals.slice(sent)).toEqual([{ seq: head.seq, epoch: head.epoch }]);
+  });
+
+  it("a start signal that throws does not fail the start: the service runs, and the head is signalled at the next tick", async () => {
+    const w = world();
+    w.bb.answers.set("a", okAnswer("a", GLASS(0.4)));
+    w.failSignals = 1;
+    let failed: unknown = null;
+    const controller = new AbortController();
+    const running = w.sync.start(controller.signal).catch((error: unknown) => (failed = error));
+    await settle();
+    expect(failed).toBeNull();
+    expect(w.bb.listenerCount).toBe(3);
+    await w.clock.ticks(1);
+    const head = w.head();
+    expect(w.signals).toEqual([{ seq: head.seq, epoch: head.epoch }]);
+    controller.abort(new Error("done"));
+    await running;
+  });
+
+  it("the store's commit operations are reached only through the commit step, and the service commits only through its guard", () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const sources = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) return entry.name === "node_modules" ? [] : sources(path);
+        return /\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name) && !/harness|fixture/.test(entry.name) ? [path] : [];
+      });
+    const root = join(here, "..");
+    const calls = (pattern: RegExp) =>
+      sources(root)
+        .filter((file) => pattern.test(readFileSync(file, "utf8")))
+        .map((file) => relative(root, file))
+        .sort();
+    // The store's operations under a claim: only the commit step calls them.
+    expect(calls(/\.(publishPreset|failActivation|foldPlain)\(/)).toEqual(["theme-sync/commit.ts"]);
+    // The commit step: only the run module.
+    expect(calls(/\bcommitStep\(/)).toEqual(["theme-sync/commit.ts", "theme-sync/run.ts"]);
+    // The run module's committing entries: only the service, and there only inside its guard.
+    expect(calls(/\b(executeRun|commitFailure)\(/)).toEqual(["theme-sync/run.ts", "theme-sync/service.ts"]);
+    const service = readFileSync(join(here, "service.ts"), "utf8");
+    const all = service.match(/\b(executeRun|commitFailure)\(/g) ?? [];
+    const guarded = service.match(/\bguarded\([^)]*\(deps\) =>\s*(executeRun|commitFailure)\(deps,/g) ?? [];
+    expect(all.length).toBeGreaterThan(0);
+    expect(guarded).toHaveLength(all.length);
   });
 });
 

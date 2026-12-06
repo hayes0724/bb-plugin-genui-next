@@ -199,6 +199,8 @@ export interface World {
   signals: ChangeSignal[];
   /** While set, a signal the service sends is lost on the way: the publish returns, nothing arrives. */
   loseSignals: boolean;
+  /** While above 0, the service's signal throws (and counts down): a publish that fails. */
+  failSignals: number;
   /** Claims the store saw (generation numbers in order). */
   sync: ThemeSync;
   start(): Promise<void>;
@@ -250,6 +252,10 @@ export function world(options: { file?: string; bb?: FakeBb; clock?: FakeClock; 
     store,
     assets: options.assets ?? noAssets,
     signal: (view) => {
+      if (w.failSignals > 0) {
+        w.failSignals -= 1;
+        throw new Error("publish failed");
+      }
       if (!w.loseSignals) signals.push(view);
     },
     now: clock.now,
@@ -264,6 +270,7 @@ export function world(options: { file?: string; bb?: FakeBb; clock?: FakeClock; 
     clock,
     signals,
     loseSignals: false,
+    failSignals: 0,
     sync,
     async start() {
       controller = new AbortController();

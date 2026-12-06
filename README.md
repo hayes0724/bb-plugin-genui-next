@@ -564,10 +564,20 @@ plugin never changes the palette selection itself.
 - **Not ready.** A plugin palette whose supplier is not listed, enabled and
   running is never fetched and never fails: the service waits for the supplier
   (`waiting_supplier` when the head already claims that palette).
-- **Failures.** `supplier_unreachable` and a timeout are retried after 2, 4,
-  8, 16, 32 and then every 60 s; other failures stay until something changes
-  or `theme retry`. A failed activation keeps the previous preset only when the
+- **Bounds.** Every wait in a run has a limit: `preset.get` and the host
+  reads 10 s each, the asset step 120 s (a download may take 60 s). A
+  timed-out re-check of the selection counts as moved, so nothing commits for
+  the old theme.
+- **Failures.** `supplier_unreachable` and `timeout` (the theme or its assets)
+  are retried after 2, 4, 8, 16, 32 and then every 60 s; other failures stay
+  until something changes or `theme retry`. `internal` is an error in GenUI
+  Next itself, not the theme's; it is retried only when nothing was
+  committed. A failed activation keeps the previous preset only when the
   theme is the same one.
+- **Signals.** Every commit the service makes goes through one guard that
+  classifies errors and, when it ends, signals every panel if the head has
+  moved past the last signal that went out. Each poll tick checks the same, so
+  a signal that failed (the start signal included) goes out within 10 s.
 - **State.** The service's memory (phase, hold, retry) is rebuilt by one run
   at startup; the start signal tells every panel to read again first. The
   store is the record: `theme status` shows the head and the memory apart.

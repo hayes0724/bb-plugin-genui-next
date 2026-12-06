@@ -160,7 +160,11 @@ another theme. A plain palette keeps the look the theme left behind.
 it is refused (exit 1) if those settings changed after that revision. `retry`
 and `reapply` print an outcome: `published`, `unchanged`, `failed` (with a
 reason), `superseded` (the palette changed meanwhile), `waiting_supplier` (the
-theme's plugin is not running) or `timeout`. `holding` in `status` means BB
+theme's plugin is not running) or `timeout` (still running after 30 s). A
+`failed` reason is the theme's own (such as `invalid_preset`), `timeout` (the
+theme or its assets took too long; retried), `supplier_unreachable` (the
+theme's plugin did not answer; retried) or `internal` (an error in GenUI Next
+itself; see the server log). `holding` in `status` means BB
 briefly reports a plain palette while the theme's plugin reloads; the theme is
 kept for up to 60 s.
 

@@ -48,6 +48,12 @@ export interface RunDeps {
   readTimeoutMs: number;
   assetTimeoutMs: number;
   fault?: Fault;
+  /**
+   * Called as soon as a commit has changed the head (before its signal).
+   * Required, so only the service's commit guard, which supplies it, can run
+   * anything here that commits.
+   */
+  onCommitted: () => void;
 }
 
 export interface RunInput {
@@ -57,8 +63,6 @@ export interface RunInput {
   generation: number;
   expected: number;
   signal: AbortSignal;
-  /** Called as soon as a commit of this run has changed the head (before its signal). */
-  onCommitted?: () => void;
 }
 
 /** Only these say nothing about the theme itself, so only they are retried. */
@@ -66,14 +70,9 @@ export const RETRYABLE: ReadonlySet<FailureReason> = new Set(["supplier_unreacha
 
 const PRESENT_OUTCOMES = new Set(["promoted", "reused"]);
 
-function commit(deps: RunDeps, input: Pick<RunInput, "onCommitted">, op: CommitOp) {
+function commit(deps: RunDeps, op: CommitOp) {
   return commitStep(
-    {
-      store: deps.store,
-      signal: deps.signal,
-      ...(deps.fault === undefined ? {} : { fault: deps.fault }),
-      ...(input.onCommitted === undefined ? {} : { committed: input.onCommitted }),
-    },
+    { store: deps.store, signal: deps.signal, committed: deps.onCommitted, ...(deps.fault === undefined ? {} : { fault: deps.fault }) },
     op,
   );
 }
@@ -89,7 +88,7 @@ function supplierOf(obs: Observation) {
  */
 export function commitFailure(
   deps: RunDeps,
-  input: Pick<RunInput, "target" | "obs" | "generation" | "expected" | "onCommitted">,
+  input: Pick<RunInput, "target" | "obs" | "generation" | "expected">,
   failure: { reason: FailureReason; path?: string; message: string },
 ): RunOutcome {
   const activation: Activation & { failure: NonNullable<Activation["failure"]> } = {
@@ -98,13 +97,13 @@ export function commitFailure(
     supplier: supplierOf(input.obs),
     failure: { reason: failure.reason, message: failure.message, ...(failure.path === undefined ? {} : { path: failure.path }) },
   };
-  const result = commit(deps, input, { kind: "fail", input: { generation: input.generation, expected: input.expected, activation } });
+  const result = commit(deps, { kind: "fail", input: { generation: input.generation, expected: input.expected, activation } });
   if (!result.ok) return { kind: "superseded", wake: false };
   return { kind: "failed", ...failure, retryable: RETRYABLE.has(failure.reason), committed: result.changed };
 }
 
 function fold(deps: RunDeps, input: RunInput): RunOutcome {
-  const result = commit(deps, input, { kind: "fold", input: { generation: input.generation, expected: input.expected, identity: input.target.identity } });
+  const result = commit(deps, { kind: "fold", input: { generation: input.generation, expected: input.expected, identity: input.target.identity } });
   if (!result.ok) return { kind: "superseded", wake: false };
   return { kind: result.changed ? "published" : "unchanged" };
 }
@@ -254,7 +253,7 @@ export async function executeRun(deps: RunDeps, input: RunInput): Promise<RunOut
     ...(Object.keys(prepared.assets).length > 0 ? { assets: prepared.assets } : {}),
     ...(reading.unsupported.length > 0 ? { unsupported: reading.unsupported.map((entry) => entry.path) } : {}),
   };
-  const result = commit(deps, input, {
+  const result = commit(deps, {
     kind: "publish",
     input: {
       generation: input.generation,

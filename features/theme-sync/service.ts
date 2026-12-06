@@ -37,6 +37,8 @@ export interface SyncDeps {
   holdMs?: number;
   /** Tests only: the run's commit fault points. */
   fault?: Fault;
+  /** Where the service reports what it cannot otherwise surface (bb.log.warn). */
+  log?: (message: string) => void;
 }
 
 export type Phase = "idle" | "observing" | "holding" | "waiting_supplier" | "running" | "waiting_retry" | "stopped";
@@ -66,8 +68,6 @@ interface Running {
   target: Target;
   generation: number;
   abort: AbortController;
-  /** Set as soon as one of this run's commits changed the head. */
-  committed: boolean;
   again: boolean;
   againIntent: Intent;
   /** Requests merged into the follow-up observation, resolved with its result. */
@@ -102,6 +102,8 @@ export function createThemeSync(deps: SyncDeps) {
   const readTimeoutMs = deps.readTimeoutMs ?? 10_000;
   const holdMs = deps.holdMs ?? 60_000;
   const head = () => deps.store.read();
+  const log = deps.log ?? (() => {});
+  const describeError = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
   /** The newest start's session; null while stopped. */
   let current: Session | null = null;
@@ -147,7 +149,8 @@ export function createThemeSync(deps: SyncDeps) {
       }
     }
 
-    const runDeps: RunDeps = {
+    /** Everything a commit needs except its callback; only guarded() completes it. */
+    const baseDeps: Omit<RunDeps, "onCommitted"> = {
       store: deps.store,
       host: deps.host,
       assets: deps.assets,
@@ -158,6 +161,32 @@ export function createThemeSync(deps: SyncDeps) {
       assetTimeoutMs: deps.assetTimeoutMs ?? ASSET_TIMEOUT_MS,
       ...(deps.fault === undefined ? {} : { fault: deps.fault }),
     };
+
+    /**
+     * The one way this session commits (a run, or the failure it commits when
+     * the selected theme's plugin is not running; a source scan in
+     * sync.test.ts holds every call to this form). Whatever `work` does, it
+     * never rejects: an exception it did not expect is `internal`, committed
+     * if one of its commits changed the head, retried only if none did; and
+     * when it ends, a head past the last signal is signalled once.
+     */
+    async function guarded(abort: AbortSignal | null, work: (deps: RunDeps) => Promise<RunOutcome> | RunOutcome): Promise<RunOutcome> {
+      let committed = false;
+      try {
+        return await work({ ...baseDeps, onCommitted: () => (committed = true) });
+      } catch (error) {
+        if (abort?.aborted === true) return { kind: "superseded", wake: false };
+        log(`theme sync: ${committed ? "after a commit" : "before any commit"}: ${describeError(error)}`);
+        return { kind: "failed", reason: "internal", message: describeError(error), retryable: !committed, committed };
+      } finally {
+        if (!stopped) signalIfBehind();
+      }
+    }
+
+    /** Starts a wake nobody awaits; whatever goes wrong in it is logged, never left unhandled. */
+    function fire(cause: Cause): void {
+      wake(cause).catch((error: unknown) => log(`theme sync: ${cause} wake: ${describeError(error)}`));
+    }
 
     function phase(): Phase {
       if (stopped) return "stopped";
@@ -182,19 +211,22 @@ export function createThemeSync(deps: SyncDeps) {
       state.retry = { identity: target.identity, fingerprint: target.fingerprint, at: now() + delay, attempt, reason };
       retryTimer = timers.setTimeout(() => {
         retryTimer = null;
-        void wake("retry");
+        fire("retry");
       }, delay);
     }
 
     /**
      * The poll re-arms when it fires, so a long run never stops the polling
      * (invariant 2). Only its own timer re-arms it, and close() clears that.
+     * Each tick also signals a head past the last signal (a start signal that
+     * threw, a new epoch, any commit whose signal failed): one comparison.
      */
     function schedulePoll(): void {
       pollTimer = timers.setTimeout(() => {
         pollTimer = null;
         schedulePoll();
-        void wake("poll");
+        signalIfBehind();
+        fire("poll");
       }, pollMs);
     }
 
@@ -224,35 +256,13 @@ export function createThemeSync(deps: SyncDeps) {
         target,
         generation,
         abort,
-        committed: false,
         again: false,
         againIntent: NO_INTENT,
         againWaiters: [],
         done: Promise.resolve({ kind: "idle" }),
       };
       running = run;
-      run.done = executeRun(runDeps, {
-        target,
-        obs,
-        intent,
-        generation,
-        expected,
-        signal: abort.signal,
-        onCommitted: () => {
-          run.committed = true;
-        },
-      })
-        .catch((error: unknown): RunOutcome => {
-          if (abort.signal.aborted && !run.committed) return { kind: "superseded", wake: false };
-          // Not the supplier's doing: its own reason. Retried only if nothing was committed.
-          return {
-            kind: "failed",
-            reason: "internal",
-            message: error instanceof Error ? error.message : String(error),
-            retryable: !run.committed,
-            committed: run.committed,
-          };
-        })
+      run.done = guarded(abort.signal, (deps) => executeRun(deps, { target, obs, intent, generation, expected, signal: abort.signal }))
         .then((outcome) => {
           stopSignal.removeEventListener("abort", onStop);
           return finish(run, outcome);
@@ -264,15 +274,20 @@ export function createThemeSync(deps: SyncDeps) {
       const newest = running === run;
       if (newest) running = null;
       if (!stopped) {
-        signalIfBehind();
         record(run.target, outcome);
         if (run.again) {
           const waiters = run.againWaiters.splice(0);
           const requested = waiters.length > 0;
-          void wake(requested ? "request" : "again", requested ? run.againIntent : undefined).then((result) => waiters.forEach((resolve) => resolve(result)));
+          wake(requested ? "request" : "again", requested ? run.againIntent : undefined).then(
+            (result) => waiters.forEach((resolve) => resolve(result)),
+            (error: unknown) => {
+              log(`theme sync: follow-up wake: ${describeError(error)}`);
+              waiters.forEach((resolve) => resolve({ kind: "skipped" }));
+            },
+          );
         } else if (outcome.kind === "superseded" && (outcome.wake || newest) && running === null) {
           // Superseded by another process, or the selection moved after the last await (N2, §3 step 6.1).
-          void wake("superseded");
+          fire("superseded");
         }
       }
       return { kind: "ran", outcome };
@@ -325,7 +340,7 @@ export function createThemeSync(deps: SyncDeps) {
       if (decision.kind !== "waiting_supplier" && decision.kind !== "not_ready") state.waitingSupplier = null;
       if (decision.kind !== "idle" && requestFor !== undefined && requestFor !== decision.target.identity) {
         // The selection moved while the request was made: it is dropped, and the observation decides as usual.
-        void wake("config");
+        fire("config");
         return { kind: "superseded" };
       }
       switch (decision.kind) {
@@ -340,12 +355,14 @@ export function createThemeSync(deps: SyncDeps) {
           running?.abort.abort(new Error("superseded"));
           state.waitingSupplier = { identity: decision.target.identity, status: obs.supplier?.status ?? "missing" };
           if (state.retry !== null) clearRetry();
-          const outcome = commitFailure(runDeps, { target: decision.target, obs, generation, expected }, {
-            reason: "supplier_unreachable",
-            message: `The theme's plugin is ${obs.supplier?.status ?? "missing"}.`,
-          });
+          const target = decision.target;
+          const status = obs.supplier?.status ?? "missing";
+          const outcome = await guarded(null, (deps) =>
+            commitFailure(deps, { target, obs, generation, expected }, { reason: "supplier_unreachable", message: `The theme's plugin is ${status}.` }),
+          );
+          // No timer: every poll re-observes without fetching (§7).
           if (outcome.kind === "failed") {
-            state.last = { identity: decision.target.identity, fingerprint: decision.target.fingerprint, outcome: "failed", retryable: true };
+            state.last = { identity: target.identity, fingerprint: target.fingerprint, outcome: "failed", retryable: true };
             state.lastError = { reason: outcome.reason, message: outcome.message, at: now() };
           }
           return { kind: "waiting_supplier" };
@@ -395,20 +412,24 @@ export function createThemeSync(deps: SyncDeps) {
     }
 
     function open(): void {
-      const onEvent = (cause: Cause) => () => void wake(cause);
+      const onEvent = (cause: Cause) => () => fire(cause);
       unsubscribes.push(deps.host.subscribe("system:config-changed", onEvent("config")));
       unsubscribes.push(deps.host.subscribe("system:changed", onEvent("supplier")));
       unsubscribes.push(
         deps.host.subscribe("realtime:connection", (payload) => {
-          if ((payload as { reconnected?: boolean } | null)?.reconnected === true) void wake("reconnect");
+          if ((payload as { reconnected?: boolean } | null)?.reconnected === true) fire("reconnect");
         }),
       );
       // T5: a service restart in the same process makes no client reconnect, so
       // a commit whose signal was lost would stay unseen. Panels already at this
-      // seq skip the re-read.
-      signal(head());
+      // seq skip the re-read. If it throws, the first poll tick sends it.
+      try {
+        signal(head());
+      } catch (error) {
+        log(`theme sync: the start signal failed: ${describeError(error)}`);
+      }
       if (stopSignal.aborted) return;
-      void wake("startup");
+      fire("startup");
       schedulePoll();
     }
 

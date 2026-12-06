@@ -67,6 +67,7 @@ export function registerThemeServer(
     store,
     assets: createAssetStep({ stageClip: (request) => stager.stageClip(request), ...(options.now === undefined ? {} : { now: options.now }) }),
     signal: (view) => signalAll(bb, view),
+    log: (message) => bb.log.warn(message),
     ...options,
   });
   bb.background.service(THEME_SYNC_SERVICE, { start: (signal) => sync.start(signal) });
