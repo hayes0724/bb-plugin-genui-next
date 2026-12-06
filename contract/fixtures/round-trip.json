@@ -13,8 +13,11 @@
     },
     "chat": {
       "enabled": false,
-      "codeChips": false,
-      "mergedBanners": false
+      "promptBar": false,
+      "mergedBanners": false,
+      "approvalCard": false,
+      "userBubbles": false,
+      "codeChips": false
     },
     "genui": {
       "libraries": [

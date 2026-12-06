@@ -9,8 +9,9 @@ const call = (host: SettingsHost, method: string, input?: unknown) => host.harne
 /**
  * A message as BB 0.51 renders it (inline code in a paragraph, and a code
  * block), the same snippet in a plan-review card and a file preview, which
- * BB draws with the same markdown renderer outside any message, and the prompt
- * box's banner stack holding two banners and an approval card.
+ * BB draws with the same markdown renderer outside any message, a user's
+ * message, and the prompt box under its banner stack holding two banners and
+ * an approval card.
  */
 export const MESSAGE_MARKUP = `
   <div data-timeline-row-id="row-1">
@@ -24,6 +25,17 @@ export const MESSAGE_MARKUP = `
   <div data-timeline-row-id="row-2">
     <div data-testid="plan-review-request" class="overflow-hidden rounded-lg border border-border bg-card">
       <div class="overflow-auto px-3 py-2"><div data-markdown-preview class="text-xs"><p>Run <code>npm test</code> first.</p></div></div>
+    </div>
+  </div>
+  <div data-timeline-row-id="row-3">
+    <div class="w-full" data-message-column>
+      <div class="group/message ml-auto flex w-fit max-w-[70%] flex-col items-end">
+        <div class="flex w-fit max-w-full flex-col items-end">
+          <div class="max-w-full rounded-xl border border-border-seam bg-surface-recessed px-4 py-2.5 text-sm leading-relaxed text-foreground">
+            <div data-markdown-preview><p>Please check it.</p></div>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
   <div class="file-preview"><div data-markdown-preview><p>Run <code>npm test</code> first.</p></div></div>
@@ -44,13 +56,35 @@ export const MESSAGE_MARKUP = `
         </div>
       </section>
     </div>
-    <div data-follow-up-composer-anchor></div>
+    <div data-follow-up-composer-anchor>
+      <div data-follow-up-composer data-follow-up-composer-expanded class="relative z-20">
+        <div data-composer-box class="w-full">
+          <form data-promptbox class="group/promptbox relative w-full rounded-xl border border-border bg-background shadow-lift">
+            <div contenteditable="true" role="textbox" aria-label="Ask for a follow-up" tabindex="0"></div>
+          </form>
+        </div>
+      </div>
+    </div>
   </div>`;
 
 /** A theme's variables, as BB's theme CSS defines them on the root. */
-export const THEME_CSS = ":root { --radius: 0.5rem; --muted: ivory; --border: gray; --card: white; }";
-/** The BB utility classes the readings below depend on. */
-export const BB_UTILITIES_CSS = ".mb-2 { margin-bottom: 0.5rem; }";
+export const THEME_CSS = `:root {
+  --radius: 0.5rem; --muted: ivory; --border: gray; --card: white; --secondary: whitesmoke;
+  --input: darkgray; --ring: black; --shadow-xs: 0 2px 0 0 silver; --shadow-lift: 0 4px 12px silver;
+}`;
+/** BB's utility classes on the markup above, so a part that is off reads as BB draws it. */
+export const BB_UTILITIES_CSS = `
+  .mb-2 { margin-bottom: 0.5rem; }
+  .border { border-width: 1px; border-style: solid; }
+  .border-border { border-color: gray; }
+  .border-border-seam { border-color: silver; }
+  .bg-background { background-color: white; }
+  .bg-surface-recessed { background-color: lavender; }
+  .shadow-lift { box-shadow: 0 4px 12px silver; }
+  .rounded-lg { border-radius: 0.5rem; }
+  .rounded-xl { border-radius: 0.75rem; }
+  .px-4 { padding-left: 1rem; padding-right: 1rem; }
+`;
 
 export const INLINE_CODE = "[data-message-column] [data-markdown-preview] p > code";
 export const BLOCK_CODE = "[data-message-column] [data-markdown-preview] pre > code";
@@ -60,12 +94,24 @@ export const CHAT_ROOT = ":root[data-gnx-chat]";
 export const BANNER_STACK = "[data-app-composer] > div.grid";
 export const SECOND_BANNER = `${BANNER_STACK} > section + section`;
 export const APPROVAL_CARD = `${BANNER_STACK} > section[data-testid="approval-banner"]`;
+export const PROMPT_BOX = "[data-app-composer] form[data-promptbox]";
+export const USER_BUBBLE = '[data-timeline-row-id="row-3"] .rounded-xl';
 
 /** The code chip's inset hairline, as the rule draws it with the theme above. */
 const RING = "inset 0 0 0 1px gray";
 /** The merged banner card's ring and corner. */
 const CARD_RING = "0 0 0 1px gray";
 const CARD_CORNER = "calc(0.5rem + 2px)";
+/** The prompt box: BB's lift with a ledge under it, and BB's lift alone. */
+const PROMPT_SHADOW = "0 4px 12px silver, 0 2px 0 0 silver";
+const BB_PROMPT_SHADOW = "0 4px 12px silver";
+/** BB's recessed fill and seam on the utilities above, as jsdom reads a plain colour. */
+const BB_RECESSED = "rgb(230, 230, 250)";
+const BB_SEAM = "rgb(192, 192, 192)";
+/** Our rule's transparent edge, as jsdom reads it. */
+const CLEAR = "rgba(0, 0, 0, 0)";
+/** An approval card on its own: a hairline ring with the same ledge. */
+const APPROVAL_RING = "0 0 0 1px gray, 0 2px 0 0 silver";
 /** jsdom's reading of a property no rule sets. */
 const UNSET = "";
 
@@ -106,7 +152,7 @@ export async function renderChat(host: SettingsHost): Promise<SurfaceMount> {
 
 export const chatFixture = defineSettingsFixture({
   group: chatSettings,
-  samples: { enabled: false, codeChips: false, mergedBanners: false },
+  samples: { enabled: false, promptBar: false, mergedBanners: false, approvalCard: false, userBubbles: false, codeChips: false },
   read: async (host) => ((await call(host, "get")) as ChatSnapshot).settings,
   readCli: async (host) => {
     const result = await host.harness.behavior.runCli(["chat", "status", "--json"]);
@@ -121,15 +167,16 @@ export const chatFixture = defineSettingsFixture({
       // chat parts in threads
       enabled: [
         { consumer: CHAT_ROOT, read: { present: true }, atDefault: true, atSample: false },
-        { consumer: INLINE_CODE, read: { css: "box-shadow" }, atDefault: RING, atSample: UNSET },
+        { consumer: PROMPT_BOX, read: { css: "box-shadow" }, atDefault: PROMPT_SHADOW, atSample: BB_PROMPT_SHADOW },
         { consumer: BANNER_STACK, read: { css: "box-shadow" }, atDefault: CARD_RING, atSample: UNSET },
-      ],
-      // inline code in messages
-      codeChips: [
+        { consumer: APPROVAL_CARD, read: { css: "background-color" }, atDefault: "white", atSample: BB_RECESSED },
+        { consumer: USER_BUBBLE, read: { css: "background-color" }, atDefault: "whitesmoke", atSample: BB_RECESSED },
         { consumer: INLINE_CODE, read: { css: "box-shadow" }, atDefault: RING, atSample: UNSET },
-        { consumer: BLOCK_CODE, read: { css: "box-shadow" }, atDefault: UNSET, atSample: UNSET },
-        { consumer: PLAN_CODE, read: { css: "box-shadow" }, atDefault: UNSET, atSample: UNSET },
-        { consumer: FILE_CODE, read: { css: "box-shadow" }, atDefault: UNSET, atSample: UNSET },
+      ],
+      // prompt box
+      promptBar: [
+        { consumer: PROMPT_BOX, read: { css: "box-shadow" }, atDefault: PROMPT_SHADOW, atSample: BB_PROMPT_SHADOW },
+        { consumer: USER_BUBBLE, read: { css: "background-color" }, atDefault: "whitesmoke", atSample: "whitesmoke" },
       ],
       // banner stack above the message box
       mergedBanners: [
@@ -137,7 +184,29 @@ export const chatFixture = defineSettingsFixture({
         { consumer: BANNER_STACK, read: { css: "border-radius" }, atDefault: CARD_CORNER, atSample: UNSET },
         // BB spaces an approval card below with a margin; in the card it would show as a strip.
         { consumer: APPROVAL_CARD, read: { css: "margin-bottom" }, atDefault: "0px", atSample: "0.5rem" },
+        // Out of the merged card, the approval card draws its own ring and corner.
+        { consumer: APPROVAL_CARD, read: { css: "box-shadow" }, atDefault: "none", atSample: APPROVAL_RING },
+        { consumer: APPROVAL_CARD, read: { css: "border-radius" }, atDefault: "0px", atSample: CARD_CORNER },
         { consumer: INLINE_CODE, read: { css: "box-shadow" }, atDefault: RING, atSample: RING },
+      ],
+      // approval and question cards
+      approvalCard: [
+        { consumer: APPROVAL_CARD, read: { css: "background-color" }, atDefault: "white", atSample: BB_RECESSED },
+        { consumer: BANNER_STACK, read: { css: "box-shadow" }, atDefault: CARD_RING, atSample: CARD_RING },
+      ],
+      // user messages
+      userBubbles: [
+        { consumer: USER_BUBBLE, read: { css: "background-color" }, atDefault: "whitesmoke", atSample: BB_RECESSED },
+        { consumer: USER_BUBBLE, read: { css: "border-top-color" }, atDefault: CLEAR, atSample: BB_SEAM },
+        { consumer: USER_BUBBLE, read: { css: "padding-left" }, atDefault: "0.875rem", atSample: "1rem" },
+        { consumer: PROMPT_BOX, read: { css: "box-shadow" }, atDefault: PROMPT_SHADOW, atSample: PROMPT_SHADOW },
+      ],
+      // inline code in messages
+      codeChips: [
+        { consumer: INLINE_CODE, read: { css: "box-shadow" }, atDefault: RING, atSample: UNSET },
+        { consumer: BLOCK_CODE, read: { css: "box-shadow" }, atDefault: UNSET, atSample: UNSET },
+        { consumer: PLAN_CODE, read: { css: "box-shadow" }, atDefault: UNSET, atSample: UNSET },
+        { consumer: FILE_CODE, read: { css: "box-shadow" }, atDefault: UNSET, atSample: UNSET },
       ],
     },
   },

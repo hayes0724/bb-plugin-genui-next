@@ -10,12 +10,12 @@ const skill = read("skills/genui-next/SKILL.md");
 const readme = read("README.md");
 
 describe("chat docs", () => {
-  it("lists every chat setting in the skill with its values and default", () => {
+  it("lists every chat setting in the skill with its values, default and the editor's hint word for word", () => {
     const section = skill.slice(skill.indexOf("## Chat"));
     for (const leaf of chatSettings.list) {
       const row = section.split("\n").find((line) => line.startsWith(`| \`${leaf.key}\``));
       expect(row, `a chat settings row for ${leaf.key}`).toBeDefined();
-      expect(row).toContain(`| \`${leaf.key}\` | ${leafValuesText(leaf)} | \`${String(leaf.default)}\` |`);
+      expect(row).toContain(`| \`${leaf.key}\` | ${leafValuesText(leaf)} | \`${String(leaf.default)}\` | ${leaf.hint}`);
     }
   });
 

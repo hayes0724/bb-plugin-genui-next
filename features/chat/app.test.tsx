@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import plugin from "../../server";
 import { effectiveStyle } from "../contract/surface";
 import { CHAT_CODE_ATTRIBUTE, CHAT_ROOT_ATTRIBUTE, CHAT_STYLE_ATTRIBUTE } from "./markers";
-import { BANNER_STACK, INLINE_CODE, SECOND_BANNER, renderChat } from "./settings.fixture";
+import { APPROVAL_CARD, BANNER_STACK, INLINE_CODE, PROMPT_BOX, SECOND_BANNER, renderChat } from "./settings.fixture";
 
 type Host = ReturnType<typeof createFakePluginHost>;
 const hosts: Host[] = [];
@@ -71,7 +71,7 @@ describe("chat overlay", () => {
     const mount = await renderChat(host);
     mounts.push(mount);
     await until(() => markedCount() === 1, "the inline code mark");
-    expect(document.documentElement.getAttribute(CHAT_ROOT_ATTRIBUTE)).toBe("codeChips mergedBanners");
+    expect(document.documentElement.getAttribute(CHAT_ROOT_ATTRIBUTE)).toBe("promptBar mergedBanners approvalCard userBubbles codeChips");
     expect(effectiveStyle(document.querySelector(INLINE_CODE)!, "box-shadow")).toBe("inset 0 0 0 1px gray");
     // The merged banners: one card, a hairline between banners, none on the first.
     expect(effectiveStyle(document.querySelector(BANNER_STACK)!, "gap")).toBe("0px");
@@ -82,14 +82,13 @@ describe("chat overlay", () => {
     await cli(host, "set", "mergedBanners", "off");
     await mount.update();
     await until(() => document.querySelector("[data-gnx-chat-banners]") === null, "the banner mark to go");
-    expect(effectiveStyle(document.querySelector(SECOND_BANNER)!, "border-top-width")).toBe("medium");
+    // BB's own banner border is back.
+    expect(effectiveStyle(document.querySelector(`${BANNER_STACK} > section`)!, "border-top-width")).toBe("1px");
 
     await cli(host, "set", "codeChips", "off");
     await mount.update();
     await until(() => markedCount() === 0, "the mark to go");
-    // Every part off with the restyle on: nothing of the chat stays on the page.
-    expect(hasRoot()).toBe(false);
-    expect(styleCount()).toBe(0);
+    expect(document.documentElement.getAttribute(CHAT_ROOT_ATTRIBUTE)).toBe("promptBar approvalCard userBubbles");
     expect(effectiveStyle(document.querySelector(INLINE_CODE)!, "box-shadow")).toBe("");
 
     await cli(host, "disable");
@@ -101,6 +100,36 @@ describe("chat overlay", () => {
     await mount.update();
     await until(() => markedCount() === 1, "the mark to come back");
     expect(styleCount()).toBe(1);
+  });
+
+  it("shows where the keyboard is: the prompt box edge darkens while it holds focus, and a focused approval button gets a ring", async () => {
+    const host = await load();
+    const mount = await renderChat(host);
+    mounts.push(mount);
+    await until(() => document.querySelector("[data-gnx-chat-prompt]") !== null, "the prompt box mark");
+    // jsdom keeps a computed style across a focus change, so focus comes first.
+    const prompt = document.querySelector(PROMPT_BOX)!;
+    (prompt.querySelector('[role="textbox"]') as HTMLElement).focus();
+    expect(effectiveStyle(prompt, "border-top-color")).toBe("darkgray");
+    expect(effectiveStyle(prompt, "border-left-color")).toBe("darkgray");
+
+    // Every control in the approval card stays reachable by Tab, in BB's
+    // order, and the focused one shows a ring.
+    const card = document.querySelector(APPROVAL_CARD)!;
+    const buttons = [...card.querySelectorAll("button")];
+    expect(buttons.map((button) => button.textContent)).toEqual(["Approval needed", "v", "Deny", "Allow for session", "Allow once"]);
+    const allow = buttons.at(-1)!;
+    allow.focus();
+    expect(document.activeElement).toBe(allow);
+    expect(effectiveStyle(allow, "outline-style")).toBe("solid");
+    expect(effectiveStyle(allow, "outline-width")).toBe("2px");
+    expect(effectiveStyle(allow, "outline-color")).toBe("black");
+    for (const button of buttons) {
+      expect(button.tabIndex, button.textContent!).toBe(0);
+      for (const [property, hidden] of [["display", "none"], ["visibility", "hidden"], ["pointer-events", "none"]] as const) {
+        expect(effectiveStyle(button, property), `${button.textContent} ${property}`).not.toBe(hidden);
+      }
+    }
   });
 
   it("leaves no mark, attribute, style, observer or frame when unmounted", async () => {

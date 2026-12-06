@@ -12,10 +12,20 @@
 //   - markers and root: the data-gnx-chat* markers and <html> attributes, and
 //     codeOutsideMessages: code chips outside a message body (a file preview,
 //     a plan-review card), which must be 0.
-//   - surfaces: the reading column, the prompt bar and the merged banner card.
-//     For each, its colour at the saved glass, whether it is opaque, and the
-//     worst-case body-text contrast: the colour composited over pure white,
-//     ignoring blur. White bounds any video frame, so this is the floor.
+//   - surfaces: the reading column, the prompt bar and its empty hint (the
+//     empty paragraph's ::before, its opacity composited), the merged banner card,
+//     the last user message bubble and an approval card. For each, its colour
+//     at the saved glass, whether it is opaque, and the worst-case body-text
+//     contrast: the colour composited over pure white, ignoring blur. White
+//     bounds any video frame, so this is the floor.
+//   - teardown: every element carrying a data-gnx-chat* attribute and every
+//     chat stylesheet. Run it after `bb genui-next chat disable` on the same
+//     open page; both must be 0.
+//
+// With APPROVAL_SAMPLE = 1 it also puts a copy of BB's approval card markup in
+// the banner stack (in this page only; nothing is sent to BB), waits a frame,
+// then presses Tab from the card's first control and reports each focused
+// control and its outline, and the card's text contrast.
 //
 // With TIMING = 1 it measures thread switches as the spec's slice 6 does: from
 // a sidebar row click to the moment the target thread's last
@@ -34,6 +44,64 @@ const ORIGIN = BASE;
 if (typeof PROJECT !== "string") throw new Error("Prefix the script with const PROJECT = <project id>;");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const page = await browser.getPage("main");
+
+/**
+ * Puts a copy of BB 0.51's approval card in the banner stack, Tabs through its
+ * controls and removes it. Only this page's DOM changes; the buttons do nothing.
+ */
+async function approvalSample() {
+  const added = await page.evaluate(() => {
+    const stack = document.querySelector("[data-app-composer] > div.grid");
+    if (!stack) return false;
+    stack.insertAdjacentHTML(
+      "beforeend",
+      `<section aria-label="Approval needed" data-testid="approval-banner" data-gnx-probe class="@container mb-2 flex min-h-0 min-w-0 max-w-full flex-col overflow-hidden rounded-lg border border-border bg-surface-recessed text-xs text-muted-foreground">
+        <div class="flex min-h-9 shrink-0 items-center gap-2 pl-3 pr-1.5 border-b border-border-hairline py-1.5">
+          <button type="button" aria-expanded="true" aria-label="Approval needed" class="flex min-h-7 min-w-0 flex-1 items-center rounded-md text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"><span class="min-w-0 text-xs font-medium text-foreground whitespace-normal">Approval needed</span></button>
+          <button type="button" aria-expanded="true" aria-label="Hide details" class="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">v</button>
+        </div>
+        <div class="min-h-0 overflow-y-auto px-3 pb-3 pt-2.5">
+          <h3 class="min-w-0 text-xs font-medium text-foreground">Run npm test</h3>
+          <div class="mt-2"><p class="text-xs text-muted-foreground">The agent wants to run a command in this workspace.</p></div>
+          <div class="mt-3 flex flex-wrap items-center gap-2"><button type="button" class="mr-auto">Deny</button><button type="button">Allow for session</button><button type="button">Allow once</button></div>
+        </div>
+      </section>`,
+    );
+    return true;
+  });
+  if (!added) return null;
+  await sleep(300);
+  await page.evaluate(() => document.querySelector("[data-gnx-probe] button").focus());
+  const steps = [];
+  for (let index = 0; index < 5; index += 1) {
+    if (index > 0) await page.keyboard.press("Tab");
+    steps.push(
+      await page.evaluate(() => {
+        const element = document.activeElement;
+        const style = getComputedStyle(element);
+        return {
+          inCard: element.closest("[data-gnx-probe]") !== null,
+          label: element.getAttribute("aria-label") ?? element.textContent.trim(),
+          outline: `${style.outlineStyle} ${style.outlineWidth} ${style.outlineColor}`,
+          ring: style.boxShadow,
+        };
+      }),
+    );
+  }
+  const card = await page.evaluate(() => {
+    const element = document.querySelector("[data-gnx-probe]");
+    const style = getComputedStyle(element);
+    return {
+      marked: element.hasAttribute("data-gnx-chat-approval"),
+      background: style.backgroundColor,
+      boxShadow: style.boxShadow,
+      marginBottom: style.marginBottom,
+      text: getComputedStyle(element.querySelector("p")).color,
+    };
+  });
+  await page.evaluate(() => document.querySelector("[data-gnx-probe]")?.remove());
+  return { steps, card, keyboard: steps.every((step) => step.inCard) };
+}
 
 if (typeof TIMING === "undefined" || !TIMING) {
   if (typeof THREAD_ID !== "string") throw new Error("Prefix the script with: const THREAD_ID = 'thr_…';");
@@ -79,9 +147,24 @@ if (typeof TIMING === "undefined" || !TIMING) {
         worstCaseContrast: ratio(ink, worst),
       };
     };
+    /**
+     * The empty prompt's hint, which BB paints as the empty paragraph's
+     * ::before: its colour with its opacity composited over the prompt box.
+     */
+    const promptHint = (box) => {
+      const paragraph = box?.querySelector(".ProseMirror p.is-editor-empty:first-child");
+      if (!paragraph) return null;
+      const style = getComputedStyle(paragraph, "::before");
+      const [r, g, b, a] = rgba(style.color);
+      const alpha = (a / 255) * parseFloat(style.opacity);
+      const card = rgba(getComputedStyle(box).backgroundColor);
+      const backdrop = card[3] === 255 ? card : overWhite(card);
+      const ink = [r, g, b].map((v, i) => Math.round(v * alpha + backdrop[i] * (1 - alpha)));
+      return { content: style.content.slice(0, 40), color: style.color, opacity: style.opacity, contrast: ratio(ink, backdrop) };
+    };
     const panel = document.querySelector('[id="thread-detail-timeline-panel"]');
     const markers = {};
-    for (const name of ["code", "pending", "pending-below", "nested", "bundle", "unread-work", "banners", "streaming", "stop", "log"]) {
+    for (const name of ["code", "banners", "prompt", "approval", "user", "pending", "pending-below", "nested", "bundle", "unread-work", "streaming", "stop", "log"]) {
       markers[name] = count(`[data-gnx-chat-${name}]`);
     }
     const codeOutsideMessages = [...document.querySelectorAll("[data-gnx-chat-code]")].filter((element) => element.closest("[data-message-column]") === null).length;
@@ -112,13 +195,27 @@ if (typeof TIMING === "undefined" || !TIMING) {
         "[data-app-composer] > div.grid > section[aria-label]": count("[data-app-composer] > div.grid > section[aria-label]"),
         'section[data-testid="approval-banner"]': count('section[data-testid="approval-banner"]'),
         'section[data-testid="user-question-banner"]': count('section[data-testid="user-question-banner"]'),
+        'section[data-testid="plan-review-banner"]': count('section[data-testid="plan-review-banner"]'),
+        "[data-message-column] > .ml-auto > .items-end > .rounded-xl": count("[data-message-column] > .ml-auto > .items-end > .rounded-xl"),
+      },
+      teardown: {
+        chatAttributes: [document.documentElement, ...document.querySelectorAll("*")].filter((element) =>
+          element.getAttributeNames().some((name) => name.startsWith("data-gnx-chat")),
+        ).length,
+        chatStyles: count("style[data-gnx-chat-style]"),
       },
       markers,
       codeOutsideMessages,
       surfaces: {
         column: surface(panel?.querySelector(".thread-scrollbar > div > .mx-auto"), "[data-markdown-preview] p"),
         promptBar: surface(panel?.querySelector("[data-app-composer] form[data-promptbox]"), "[contenteditable], textarea"),
+        promptHint: promptHint(panel?.querySelector("[data-app-composer] form[data-promptbox]")),
         bannerCard: surface(panel?.querySelector("[data-app-composer] > div.grid > section[aria-label]"), "span, p, button"),
+        userBubble: surface(
+          [...(panel?.querySelectorAll("[data-message-column] > .ml-auto > .items-end > .rounded-xl") ?? [])].at(-1) ?? null,
+          "[data-markdown-preview] p",
+        ),
+        approvalCard: surface(panel?.querySelector('[data-app-composer] > div.grid > section[data-testid$="-banner"]'), "h3, p, span"),
       },
     };
   });
@@ -127,7 +224,11 @@ if (typeof TIMING === "undefined" || !TIMING) {
     report.surfaces.column !== null &&
     report.surfaces.column.worstCaseContrast >= 4.5 &&
     (report.surfaces.promptBar === null || (report.surfaces.promptBar.opaque && report.surfaces.promptBar.textContrast >= 4.5)) &&
-    (report.surfaces.bannerCard === null || (report.surfaces.bannerCard.opaque && report.surfaces.bannerCard.textContrast >= 4.5));
+    (report.surfaces.bannerCard === null || (report.surfaces.bannerCard.opaque && report.surfaces.bannerCard.textContrast >= 4.5)) &&
+    (report.surfaces.promptHint === null || report.surfaces.promptHint.contrast >= 4.5) &&
+    (report.surfaces.userBubble === null || report.surfaces.userBubble.textContrast >= 4.5) &&
+    (report.surfaces.approvalCard === null || report.surfaces.approvalCard.textContrast >= 4.5);
+  if (typeof APPROVAL_SAMPLE !== "undefined" && APPROVAL_SAMPLE) report.approvalSample = await approvalSample();
   console.log(JSON.stringify(report, null, 2));
 } else {
   if (typeof TIMING_A !== "string" || typeof TIMING_B !== "string") throw new Error("Supply TIMING_A and TIMING_B thread ids.");

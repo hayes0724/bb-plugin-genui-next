@@ -39,7 +39,14 @@ describe("chat server", () => {
     expect(snapshot).toMatchObject({ settings: DEFAULT_CHAT_SETTINGS, revision: 1, seq: 1 });
     expect((await cliJson(host, "status")).settings).toEqual(DEFAULT_CHAT_SETTINGS);
     const view = await appearance(host);
-    expect(view.values).toMatchObject({ "chat.enabled": true, "chat.codeChips": true, "chat.mergedBanners": true });
+    expect(view.values).toMatchObject({
+      "chat.enabled": true,
+      "chat.promptBar": true,
+      "chat.mergedBanners": true,
+      "chat.approvalCard": true,
+      "chat.userBubbles": true,
+      "chat.codeChips": true,
+    });
     expect({ revision: view.revision, seq: view.seq, epoch: view.epoch }).toEqual({
       revision: snapshot.revision,
       seq: snapshot.seq,
@@ -68,7 +75,7 @@ describe("chat server", () => {
 
   it("prints the parts that show in status, and plain text without --json", async () => {
     const host = await load();
-    expect((await cliJson(host, "status")).parts).toEqual(["codeChips", "mergedBanners"]);
+    expect((await cliJson(host, "status")).parts).toEqual(["promptBar", "mergedBanners", "approvalCard", "userBubbles", "codeChips"]);
     await run(host, "disable");
     expect((await cliJson(host, "status")).parts).toEqual([]);
     const text = await run(host, "status");
@@ -95,7 +102,14 @@ describe("chat server", () => {
     await cliJson(host, "set", "codeChips", "false");
     host = await host.harness.lifecycle.reload(plugin);
     hosts.push(host);
-    expect((await chat(host, "get")).settings).toEqual({ enabled: true, codeChips: false, mergedBanners: true });
+    expect((await chat(host, "get")).settings).toEqual({
+      enabled: true,
+      promptBar: true,
+      mergedBanners: true,
+      approvalCard: true,
+      userBubbles: true,
+      codeChips: false,
+    });
   });
 
   it("publishes { seq, epoch } on chat:changed and appearance:changed after the commit, and nothing for a no-op", async () => {

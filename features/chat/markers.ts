@@ -20,6 +20,12 @@ export const CHAT_ROOT_ATTRIBUTE = "data-gnx-chat";
 export const CHAT_STYLE_ATTRIBUTE = "data-gnx-chat-style";
 export const CHAT_CODE_ATTRIBUTE = "data-gnx-chat-code";
 export const CHAT_BANNERS_ATTRIBUTE = "data-gnx-chat-banners";
+export const CHAT_PROMPT_ATTRIBUTE = "data-gnx-chat-prompt";
+export const CHAT_APPROVAL_ATTRIBUTE = "data-gnx-chat-approval";
+export const CHAT_USER_ATTRIBUTE = "data-gnx-chat-user";
+
+/** The banner stack: BB's grid above the prompt box. */
+const BANNER_STACK = "[data-app-composer] > div.grid";
 
 export interface ChatMarker {
   part: ChatPart;
@@ -38,27 +44,49 @@ export interface ChatMarker {
 
 /**
  * One row per marker, as BB 0.51 renders each element:
+ * - the prompt box is a <form data-promptbox> in the composer, on New thread
+ *   and in a thread;
+ * - the banners above the prompt box (child threads, background commands) are
+ *   each a <section aria-label> in one grid, which BB renders even when it
+ *   holds none. Approval, question and plan-review cards are sections in the
+ *   same grid, told apart by BB's test id; the same cards drawn inline inside
+ *   a child-threads banner stay BB's;
  * - a message body (a user's or an assistant's, streaming or not) is a
  *   markdown preview inside the row's message column; inline code is a <code>
  *   there, and a code block a <code> inside a <pre>. The same markdown
  *   renderer also draws file previews and plan-review cards, outside any
- *   message column, and those stay BB's;
- * - the banners above the prompt box (child threads, background commands,
- *   approvals, questions) are each a <section aria-label> in one grid, which
- *   BB renders even when it holds none.
+ *   message column, and those stay BB's. A user's message is the rounded box
+ *   in a column aligned to the end, which an assistant's column never is.
  */
 export const CHAT_MARKERS: readonly ChatMarker[] = [
+  {
+    part: "promptBar",
+    attribute: CHAT_PROMPT_ATTRIBUTE,
+    selector: "[data-app-composer] form[data-promptbox]",
+  },
+  {
+    part: "mergedBanners",
+    attribute: CHAT_BANNERS_ATTRIBUTE,
+    selector: BANNER_STACK,
+    withChild: ":scope > section[aria-label]",
+  },
+  {
+    part: "approvalCard",
+    attribute: CHAT_APPROVAL_ATTRIBUTE,
+    selector: ["approval-banner", "user-question-banner", "plan-review-banner"]
+      .map((id) => `${BANNER_STACK} > section[data-testid="${id}"]`)
+      .join(", "),
+  },
+  {
+    part: "userBubbles",
+    attribute: CHAT_USER_ATTRIBUTE,
+    selector: "[data-message-column] > .ml-auto > .items-end > .rounded-xl",
+  },
   {
     part: "codeChips",
     attribute: CHAT_CODE_ATTRIBUTE,
     selector: "[data-message-column] [data-markdown-preview] code",
     exclude: "pre",
-  },
-  {
-    part: "mergedBanners",
-    attribute: CHAT_BANNERS_ATTRIBUTE,
-    selector: "[data-app-composer] > div.grid",
-    withChild: ":scope > section[aria-label]",
   },
 ];
 

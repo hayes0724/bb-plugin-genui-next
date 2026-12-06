@@ -33,16 +33,34 @@ export const chatSettings = defineSettings({
       surface: "chat parts in threads",
       default: true,
     }),
-    codeChips: booleanLeaf({
-      label: "Code chips",
-      hint: "Inline code in messages gets a hairline edge.",
-      surface: "inline code in messages",
+    promptBar: booleanLeaf({
+      label: "Prompt bar",
+      hint: "The message box has a soft shadow. Its edge becomes more distinct on focus.",
+      surface: "prompt box",
       default: true,
     }),
     mergedBanners: booleanLeaf({
       label: "Merged banners",
       hint: "The banners above the message box join into one card.",
       surface: "banner stack above the message box",
+      default: true,
+    }),
+    approvalCard: booleanLeaf({
+      label: "Approval cards",
+      hint: "Approvals and questions sit on a card surface, with a clear ring on the focused button.",
+      surface: "approval and question cards",
+      default: true,
+    }),
+    userBubbles: booleanLeaf({
+      label: "User bubbles",
+      hint: "Your messages show as a soft filled bubble without an outline.",
+      surface: "user messages",
+      default: true,
+    }),
+    codeChips: booleanLeaf({
+      label: "Code chips",
+      hint: "Inline code in messages gets a hairline edge.",
+      surface: "inline code in messages",
       default: true,
     }),
   },
