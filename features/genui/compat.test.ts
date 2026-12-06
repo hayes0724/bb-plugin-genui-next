@@ -139,9 +139,11 @@ describe("checkCompatibility", () => {
     const at = { name: "at", type: { type: "number" as const }, optional: true };
     const verdict = (before: ReturnType<typeof go>, after: ReturnType<typeof go>) =>
       checkCompatibility(before, after).map((i) => i.code);
-    // The reply reads fields by name: a new field is ignored, a dropped optional one was never relied on.
+    // The reply reads fields by name: a new field is ignored. A declared field stays
+    // declared, even an optional one, or a later revision could bring it back as
+    // another type that the oldest replies were never written for.
     expect(verdict(go(id(["a"])), go(id(["a"]), at))).toEqual([]);
-    expect(verdict(go(id(["a"]), at), go(id(["a"])))).toEqual([]);
+    expect(verdict(go(id(["a"]), at), go(id(["a"])))).toEqual(["incompatible-change"]);
     // Narrower values are fine; wider ones reach a handler never written for them.
     expect(verdict(go(id(["a", "b"])), go(id(["a"])))).toEqual([]);
     expect(verdict(go(id(["a"])), go(id(["a", "b"])))).toEqual(["incompatible-change"]);

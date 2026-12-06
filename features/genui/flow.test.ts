@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 import { applyCatalogChanges, emptyCatalog } from "./catalog";
 import { checkCompatibility } from "./compat";
-import { fitIssue, type Member } from "./flow";
+import { fitIssue, flowIssue, type Member } from "./flow";
 import { descriptorSchema, type DescriptorInput, type Field, type PropType, type ValueType } from "./schema";
 import { validateFields, validatePropValue, validateProps, type ReadMode } from "./signature";
 import { component, envFor, pack } from "./test-fixtures";
@@ -64,7 +64,13 @@ function failures(giver: PropType, receiver: PropType, read: ReadMode): number {
   return values.filter((v) => validatePropValue(receiver, v, "v", read).length > 0).length;
 }
 
-type Row = [label: string, giver: PropType, receiver: PropType, read: ReadMode, fits: boolean, writtenDifferently?: boolean];
+/**
+ * Why a refusal may have no failing sample: "shape", the value is written
+ * differently; "declared", a field the receiver reads by name must stay declared
+ * so that a later revision cannot bring it back with another type.
+ */
+type Refusal = "shape" | "declared";
+type Row = [label: string, giver: PropType, receiver: PropType, read: ReadMode, fits: boolean, refusal?: Refusal];
 
 const rows: Row[] = [
   ["longer string", str(5), str(9), "strict", true],
@@ -77,17 +83,19 @@ const rows: Row[] = [
   ["boolean", { type: "boolean" }, { type: "boolean" }, "strict", true],
   ["more enum values", en("a"), en("a", "b"), "strict", true],
   ["fewer enum values", en("a", "b"), en("a"), "strict", false],
-  ["enum into string", en("a"), str(9), "strict", false, true],
+  ["enum into string", en("a"), str(9), "strict", false, "shape"],
   ["string into enum", str(1), en("a"), "strict", false],
   ["number into string", { type: "number" }, str(9), "strict", false],
   ["longer array", { type: "array", items: str(5), maxItems: 2 }, { type: "array", items: str(9), maxItems: 3 }, "strict", true],
   ["shorter array", { type: "array", items: str(5), maxItems: 3 }, { type: "array", items: str(5), maxItems: 2 }, "strict", false],
   ["array items narrow", { type: "array", items: en("a", "b"), maxItems: 2 }, { type: "array", items: en("a"), maxItems: 2 }, "strict", false],
-  ["array items change kind", { type: "array", items: en("a"), maxItems: 2 }, { type: "array", items: str(5), maxItems: 2 }, "strict", false, true],
+  ["array items change kind", { type: "array", items: en("a"), maxItems: 2 }, { type: "array", items: str(5), maxItems: 2 }, "strict", false, "shape"],
   ["object gains optional field", obj(req("a", str(1))), obj(req("a", str(1)), opt("b", str(1))), "strict", true],
   ["object gains required field", obj(req("a", str(1))), obj(req("a", str(1)), req("b", str(1))), "strict", false],
   ["object loses field, strict", obj(req("a", str(1)), opt("b", str(1))), obj(req("a", str(1))), "strict", false],
   ["object loses field, by name", obj(req("a", str(1)), opt("b", str(1))), obj(req("a", str(1))), "named", true],
+  ["receiver field no longer given, by name", obj(req("a", str(1))), obj(req("a", str(1)), opt("b", str(1))), "named", false, "declared"],
+  ["receiver field no longer given, strict", obj(req("a", str(1))), obj(req("a", str(1)), opt("b", str(1))), "strict", true],
   ["field becomes required", obj(opt("a", str(1))), obj(req("a", str(1))), "strict", false],
   ["field becomes optional", obj(req("a", str(1))), obj(opt("a", str(1))), "strict", true],
   ["nested field widens", obj(req("t", en("a"))), obj(req("t", en("a", "b"))), "strict", true],
@@ -104,12 +112,12 @@ const rows: Row[] = [
 ];
 
 describe("fitIssue against the validators", () => {
-  it.each(rows)("%s", (_label, giver, receiver, read, fits, writtenDifferently) => {
+  it.each(rows)("%s", (_label, giver, receiver, read, fits, refusal) => {
     expect(fitIssue(giver, receiver, read) === null).toBe(fits);
     const failed = failures(giver, receiver, read);
     if (fits) expect(failed).toBe(0);
-    else if (!writtenDifferently) expect(failed).toBeGreaterThan(0);
-    else expect(fitIssue(giver, receiver, read)).toContain("changed shape");
+    else if (!refusal) expect(failed).toBeGreaterThan(0);
+    else expect(fitIssue(giver, receiver, read)).toContain(refusal === "shape" ? "changed shape" : "no longer given");
   });
 });
 
@@ -139,7 +147,7 @@ const expected: Record<string, Record<Position, boolean>> = {
   "optional becomes required": { prop: false, "state-bound prop": false, payload: true },
   "required becomes optional": { prop: true, "state-bound prop": false, payload: false },
   "object gains an optional field": { prop: true, "state-bound prop": false, payload: true },
-  "object loses an optional field": { prop: false, "state-bound prop": false, payload: true },
+  "object loses an optional field": { prop: false, "state-bound prop": false, payload: false },
   "enum becomes string": { prop: false, "state-bound prop": false, payload: false },
 };
 
@@ -175,7 +183,10 @@ describe("checkCompatibility by position, against the validators", () => {
     expect(ok).toBe(expected[label]![position]);
     const failed = crossFailures(position, before, after);
     if (ok) expect(failed).toBe(0);
-    else if (label !== "enum becomes string") expect(failed).toBeGreaterThan(0);
+    // Refused without a failing value: a changed shape, or a payload field that must stay declared.
+    else if (label !== "enum becomes string" && !(position === "payload" && label === "object loses an optional field")) {
+      expect(failed).toBeGreaterThan(0);
+    }
   });
 });
 
@@ -240,5 +251,46 @@ describe("recipe projections, against the validators", () => {
     else if (_label !== "enum into string" && !(bound?.own && !bound.target)) {
       expect(refusedDown + refusedUp).toBeGreaterThan(0);
     }
+  });
+});
+
+// --- Transitivity ------------------------------------------------------------------
+
+/** Types that differ in every way the rule looks at, for chains of revisions. */
+const pool: PropType[] = [
+  str(1), str(5), str(9),
+  { type: "number" }, { type: "number", min: 0 }, { type: "number", min: 0, max: 10, integer: true },
+  { type: "boolean" },
+  en("a"), en("a", "b"), en("b", "a"), en("b"),
+  { type: "array", items: en("a"), maxItems: 2 }, { type: "array", items: en("a", "b"), maxItems: 3 },
+  obj(req("a", str(1))), obj(opt("a", str(1))), obj(req("a", str(5))),
+  obj(req("a", str(1)), opt("b", str(1))), obj(opt("b", str(1)), req("a", str(1))), obj(req("a", str(1)), opt("b", en("a"))), obj(req("a", str(1)), opt("b", en("a", "b"))),
+  obj(req("a", str(1)), req("b", str(1))), obj(req("a", str(1)), opt("b", str(5))),
+  obj(req("a", str(1)), opt("b", obj(opt("c", en("a"))))), obj(req("a", str(1)), opt("b", obj(opt("d", str(1))))),
+  single(), single(["core/text@1"]), list(2), list(3), list(3, ["core/text@1"]),
+];
+const members: Member[] = pool.flatMap((type) => [
+  { name: "v", type, optional: false },
+  { name: "v", type, optional: true },
+]);
+
+describe("the rule is transitive in every direction", () => {
+  it.each(["in", "out", "both"] as const)("%s: if A → B and B → C are accepted, so is A → C", (flow) => {
+    const step = (a: Member, b: Member) => flowIssue(a, b, flow) === null;
+    const broken: string[] = [];
+    let chains = 0;
+    for (const a of members) {
+      for (const b of members) {
+        if (a === b || !step(a, b)) continue;
+        for (const c of members) {
+          if (c === b || !step(b, c)) continue;
+          chains++;
+          if (!step(a, c)) broken.push([a, b, c].map((m) => JSON.stringify(m)).join(" → "));
+        }
+      }
+    }
+    expect(broken.slice(0, 3)).toEqual([]);
+    // "both" only links types written differently with the same values.
+    expect(chains).toBeGreaterThan(flow === "both" ? 2 : 50);
   });
 });

@@ -18,7 +18,14 @@
 // - Fields (of objects, payloads and members): a field the receiver requires is
 //   one the giver always has; a field the giver may omit is optional for the
 //   receiver; each shared field fits. A giver field the receiver does not
-//   declare is refused when read strictly and ignored when read by name.
+//   declare is refused when read strictly and ignored when read by name. Read
+//   by name, every field the receiver declares must still be declared by the
+//   giver, optional ones included; otherwise the rule would not be transitive
+//   (drop an optional field, then bring it back as another type).
+//
+// The rule is transitive in every direction: if A → B and B → C fit, A → C
+// fits, so a chain of compatible revisions never reaches what a direct update
+// would refuse.
 //
 // DIRECTIONS. Each position says which way its values travel. `upstream` is
 // where a reply writes (an old revision, or a recipe's own prop); `downstream` is
@@ -27,7 +34,8 @@
 // - "in": props, slots, style values and recipe projections. The reply gives,
 //   the component receives and reads strictly: fit(upstream → downstream).
 // - "out": action payloads. The component gives, the reply receives and reads
-//   by name: fit(downstream → upstream, named).
+//   by name: fit(downstream → upstream, named). A revision may narrow fields and
+//   add new ones; it keeps every field an older revision declared.
 // - "both": state-bound props. The view writes the value back into reply state
 //   that other calls read, so it must fit strictly in each direction.
 import type { Field, PropType } from "./schema";
@@ -101,6 +109,9 @@ export function fieldsFitIssue(giver: readonly Field[], receiver: readonly Field
     const g = given.get(field.name);
     if (!g) {
       if (!field.optional) return `field ${field.name} is required but never given`;
+      // Read by name, a declared field stays declared: dropped now, it could
+      // return later as another type that the oldest readers never expected.
+      if (read === "named") return `field ${field.name} is declared by the reader and no longer given`;
       continue;
     }
     const issue = memberFitIssue(g, field, read);

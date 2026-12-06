@@ -60,10 +60,18 @@ strictly refuse fields they do not declare; objects read by name ignore them.
 - **In** (props, slots, style values, recipe projections): the reply gives and
   the component reads strictly. A new revision may widen these.
 - **Out** (action payloads): the component gives and the old reply reads by
-  name. A new revision may narrow these or add fields, never widen them or make
-  a relied-on field optional.
+  name. A new revision may narrow fields or add new ones. It keeps every field
+  an older revision declared, optional ones included, and never widens one or
+  makes a required one optional. Dropping an optional field would let a later
+  revision bring it back as another type, which the oldest replies never
+  expected.
 - **Both** (state-bound props): the view writes the value back into reply state,
   so it must fit each way; in practice the type stays the same.
+
+The rule is transitive in each direction, so a chain of compatible revisions
+never reaches anything a direct update from the first one would refuse; this
+also holds across removing and reinstalling a pack, since the ledger keeps the
+last committed descriptor.
 
 `compat.ts` applies that rule to a new descriptor against the last committed
 one. The alias must stay the same; old props keep their positions and names;

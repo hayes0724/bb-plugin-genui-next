@@ -239,6 +239,62 @@ describe("compatibility", () => {
   });
 });
 
+describe("chains of revisions", () => {
+  type Payload = NonNullable<DescriptorInput["actions"]>[number]["payload"];
+  const tag = (type: { type: "enum"; values: string[] } | { type: "string"; maxLength: number }, optional = true) => ({
+    name: "tag",
+    type,
+    optional,
+  });
+  const nested = (values: string[]) => ({
+    name: "meta",
+    type: { type: "object" as const, fields: [{ name: "kind", type: { type: "enum" as const, values }, optional: true }] },
+    optional: true,
+  });
+  const revision = (payload: Payload, revision: number) =>
+    pack("core", [component("core/a@1", { alias: "A", actions: [{ name: "go", payload }] })], { revision });
+  const env = envFor([revision([], 1)]);
+  const step = (from: CatalogSnapshot, payload: Payload, rev: number, reinstall: boolean) =>
+    apply(from, reinstall ? [remove("core"), install(revision(payload, rev))] : [install(revision(payload, rev))], env);
+
+  const variants: Payload[] = [
+    [],
+    [tag({ type: "enum", values: ["a"] })],
+    [tag({ type: "enum", values: ["a"] }, false)],
+    [tag({ type: "string", maxLength: 9 })],
+    [tag({ type: "enum", values: ["a", "b"] })],
+    [nested(["a"])],
+    [nested(["a", "b"])],
+    [nested([])].map((f) => ({ ...f, type: { type: "object" as const, fields: [{ name: "other", type: { type: "boolean" as const }, optional: true }] } })),
+  ];
+
+  it("refuses the reported chain: an optional payload field dropped, then returned as another type", () => {
+    const rev1 = ok(apply(emptyCatalog(), [install(revision([tag({ type: "enum", values: ["a"] })], 1))], env));
+    expect(codes(step(rev1, [], 2, false))).toEqual(["incompatible-change"]);
+    expect(codes(step(rev1, [tag({ type: "string", maxLength: 9 })], 2, false))).toEqual(["incompatible-change"]);
+  });
+
+  it.each([false, true])("accepts a chain only when the direct update is accepted (reinstall between steps: %s)", (reinstall) => {
+    const start = (payload: Payload) => ok(apply(emptyCatalog(), [install(revision(payload, 1))], env));
+    const broken: string[] = [];
+    let accepted = 0;
+    for (const a of variants) {
+      for (const b of variants) {
+        const middle = step(start(a), b, 2, reinstall);
+        if (!middle.ok) continue;
+        for (const c of variants) {
+          const chained = step(middle.snapshot, c, 3, reinstall).ok;
+          const direct = step(start(a), c, 3, reinstall).ok;
+          if (chained) accepted++;
+          if (chained && !direct) broken.push(JSON.stringify([a, b, c]));
+        }
+      }
+    }
+    expect(broken).toEqual([]);
+    expect(accepted).toBeGreaterThan(10);
+  });
+});
+
 describe("dependencies", () => {
   it("refuses a cycle across packs and names it", () => {
     const a = pack("a", [component("a/x@1", { dependencies: ["b/y@1"] })]);
