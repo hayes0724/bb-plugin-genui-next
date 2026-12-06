@@ -31,6 +31,7 @@ import { startMediaHasher, type MediaHasher } from "./hasher";
 import { backgroundCopy } from "./legacy-copy";
 import { MAX_LIBRARY_ENTRIES, MAX_MEDIA_BYTES } from "./model";
 import type { PresetClip } from "./preset";
+import { countHandleReads } from "../shared/handle-reads.fixture";
 import { createStager, presetEntry, STAGE_QUOTA, type StageOutcome, type StagerDeps } from "./stage";
 import { fetchStub, html, lookupStub, mp4, ok, png, redirect, webm, type RouteHandler } from "./test-helpers";
 
@@ -330,6 +331,23 @@ describe("stageClip: a packaged file", () => {
     const outcome = await t.stage(generation, file("./assets/clip.mp4"));
     expect(failed(outcome)).toBe(expected);
     expect(stageRows(t.db)).toEqual([]);
+  });
+
+  it("answers a second stage of an unchanged file from the memo, reading no bytes", async () => {
+    const t = setup();
+    writeFileSync(join(t.root, "assets/a.mp4"), mp4(3000));
+    const reads = await countHandleReads(t.root);
+    try {
+      const first = await t.stage(t.store.claim("acme:theme").generation, file("./assets/a.mp4"));
+      expect(first).toMatchObject({ ok: true, via: "fetched" });
+      const afterFirst = reads.count;
+      expect(afterFirst).toBeGreaterThan(0);
+      const second = await t.stage(t.store.claim("acme:theme").generation, file("./assets/a.mp4"));
+      expect(second).toMatchObject({ ok: true, content: assetIdentity(mp4(3000)), via: "stage" });
+      expect(reads.count - afterFirst, "the memo answered before any read").toBe(0);
+    } finally {
+      reads.restore();
+    }
   });
 
   it("re-reads a file edited in place under the same version, and keeps the earlier bytes' row", async () => {

@@ -810,6 +810,46 @@ describe("media content hashes (10–13)", () => {
   });
 });
 
+describe("font storage (18–21)", () => {
+  const db = (host: UpgradeHost) => host.bb.storage.database();
+
+  it("adds the font file, face and stage tables and the face identity index", async () => {
+    const host = await upgraded(await seeded());
+    expect(columns(host, "fonts_file")).toEqual(["content_hash", "format", "size", "bytes", "created_at"]);
+    expect(columns(host, "fonts_face")).toEqual([
+      "id",
+      "family",
+      "weight",
+      "style",
+      "content_hash",
+      "source",
+      "source_url",
+      "origin",
+      "created_at",
+    ]);
+    expect(columns(host, "fonts_stage")).toEqual(["source_key", "content_hash", "format", "size", "held", "generation", "staged_at"]);
+    const index = db(host).prepare("PRAGMA index_info(fonts_face_identity)").all() as Array<{ name: string }>;
+    expect(index.map((column) => column.name)).toEqual(["family", "weight", "style", "content_hash"]);
+    expect(
+      (db(host).prepare("PRAGMA index_list(fonts_face)").all() as Array<{ name: string; unique: number }>).find(
+        (entry) => entry.name === "fonts_face_identity",
+      )?.unique,
+    ).toBe(1);
+  });
+
+  it("upgrades a populated database twice with the font tables and keeps settings, the active id and ranged media bytes", async () => {
+    // upgraded() runs expectSeedIntact on each host: rows, appearance.get,
+    // background.get and a ranged read of the active clip, before and after a write tour.
+    const once = await upgraded(await seeded());
+    expect(appliedIds(once)).toEqual(MIGRATIONS.map((_, index) => index));
+    const twice = await upgraded(once);
+    expect(appliedIds(twice)).toEqual(MIGRATIONS.map((_, index) => index));
+    for (const table of ["fonts_file", "fonts_face", "fonts_stage"]) {
+      expect(db(twice).prepare(`SELECT count(*) FROM ${table}`).pluck().get(), table).toBe(0);
+    }
+  });
+});
+
 describe("media in pieces (14–17)", () => {
   const seed = BASELINE_SEED;
   const db = (host: UpgradeHost) => host.bb.storage.database();

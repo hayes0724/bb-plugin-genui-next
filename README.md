@@ -166,7 +166,8 @@ start at index 0. Append only; never edit, reorder, merge, or drop a statement.
 Today the background owns indexes 0–5, the appearance store owns indexes
 6–8 and genui owns index 9, and the background also owns indexes 10–13
 (content hashes and staged theme imports) and indexes 14–17 (media bytes in
-content-addressed chunks); the next free index is 18. The index
+content-addressed chunks); fonts own indexes 18–21 (font files, faces and
+staged imports); the next free index is 22. The index
 map at the top of `features/migrations.ts` and each feature's section header in
 the list record the same, and a test keeps all three in step with the list. A
 feature never calls `bb.storage.migrate` itself.
@@ -702,6 +703,54 @@ A BB upgrade that renames a hook makes its part silently stop appearing.
 Re-check the `CHAT_MARKERS` rows against the new markup; `test/browser/chat.js`
 counts every hook in a live BB.
 
+## The fonts feature
+
+Font files a person adds by URL, or a theme declares, kept in the plugin's
+SQLite database and served to BB's own pages. This build has the storage, the
+importers, the route and the seam theme sync uses; the settings, the CLI and
+the overlay that applies fonts arrive with the fonts settings.
+
+| File | Job |
+| --- | --- |
+| `features/fonts/format.ts` | The formats (WOFF2, WOFF, TTF, OTF), their signature checks, the limits, the face rules and `fontAlias`. Shared by server and app. |
+| `features/fonts/store.ts` | Font files and faces, and every change to who holds a file. The only writer of the `fonts_` tables. Server only. |
+| `features/fonts/library.ts` | Adding a face by URL or from bytes, and removing one. Server only. |
+| `features/fonts/stage.ts` | Staging a theme's font file under a claim: containment, guards, dedupe, quota. Server only. |
+| `features/fonts/promote.ts` | Turning staged fonts into library faces inside a publish. Server only. |
+| `features/fonts/route.ts` | The `/fonts/file` response. Server only. |
+| `features/fonts/server.ts` | Registers the route. |
+| `features/fonts/preset.ts` | The preset's `fonts` asset declaration, not yet registered. Shared by server and app. |
+| `features/shared/package-file.ts` | Opening a file inside a theme package: containment, the opened descriptor, size, and changed-while-read. Used by the clip's and the fonts' stagers. Server only. |
+
+**Storage.** Each unique file is one `fonts_file` row, its bytes in one BLOB:
+fonts are at most 8 MiB and always served whole, so there are no pieces (an
+8 MiB row reads in about 22 ms, and the route is cached by content). A face
+(`fonts_face`) is a family, a weight (`400`, or a variable range such as
+`100 900`), a style and a file; several faces may share one file. A file is
+deleted when no face and no held staged import names it. The fonts tables never
+touch the background's, and the background's hasher never touches them.
+
+**Limits.** Each file is checked by its signature and its whole header, never
+by its name or the server's type, and is at most 8 MiB. The library holds 24
+unique files and 256 faces. A face already in the library, or a new face over a
+file already there, is answered before the limits are counted, so it is never
+refused for capacity. A refused add writes nothing.
+
+**Route.** `GET` and `HEAD /fonts/file?content=sha256:<hex>`, with the default
+(local) authentication. It serves only a file a face holds; anything else is
+404. The response carries the font type, `ETag: "<address>"`, and
+`Cache-Control: private, max-age=31536000, immutable`; an `If-None-Match` that
+names the tag (weak or strong, alone or in a list) or is `*` answers 304. A
+`Range` header is ignored.
+
+**Theme presets.** `createFontStager(...).stageFont` and `promoteFonts` follow
+the clip's `stageClip` and `promoteStaged`, and `fontsAsset` declares the
+preset's `fonts` array. The asset is kept out of `presetAssets` until theme
+sync registers it with the fonts settings and the staging, so a theme's `fonts`
+is never accepted and then ignored. Each face is to be declared in CSS under
+`fontAlias(content)`, with the declared family only as its label, so a theme's
+font cannot shadow a family the page already uses.
+
 ## Develop
 
 ```
@@ -831,6 +880,8 @@ vitest.config.ts, vitest.limits.ts, vitest.setup.ts  test projects and their tim
 .nvmrc                        the Node version CI uses
 features/background/          the background feature (table above)
 features/chat/                the chat feature (table above)
+features/fonts/               the fonts feature (table above)
+features/shared/              helpers more than one feature uses: the packaged-file reader (server), the synced-read hook (app)
 features/theme-sync/          theme sync: the service, the `theme` RPCs and CLI (section above)
 features/genui/               reserved for generative UI
 components/ui/, lib/          the vendored button, input, and checkbox the editor uses

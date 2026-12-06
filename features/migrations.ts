@@ -20,7 +20,8 @@
 //        imports)
 //   14–17 background (content chunks, the chunked flag, stage holds, dropping
 //        staged BLOBs)
-//   next free index: 18
+//   18–21 fonts (unique files, faces, the face identity index, staged imports)
+//   next free index: 22
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 export const MIGRATIONS: readonly string[] = [
@@ -139,6 +140,38 @@ export const MIGRATIONS: readonly string[] = [
   `ALTER TABLE background_stage ADD COLUMN held INTEGER`,
   // Staged bytes are a cache of a theme's file or URL; see DESTRUCTIVE_MIGRATIONS.
   `UPDATE background_stage SET bytes = NULL WHERE bytes IS NOT NULL`,
+
+  // ---- fonts (18–21) ------------------------------------------------------
+  // One row per unique font file; the library's faces and a theme's staged
+  // imports hold them (features/fonts/store.ts, the only writer).
+  `CREATE TABLE fonts_file (
+    content_hash TEXT NOT NULL PRIMARY KEY,
+    format TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    bytes BLOB NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE fonts_face (
+    id TEXT NOT NULL PRIMARY KEY,
+    family TEXT NOT NULL,
+    weight TEXT NOT NULL,
+    style TEXT NOT NULL,
+    content_hash TEXT NOT NULL REFERENCES fonts_file (content_hash),
+    source TEXT NOT NULL,
+    source_url TEXT,
+    origin TEXT,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE UNIQUE INDEX fonts_face_identity ON fonts_face (family, weight, style, content_hash)`,
+  `CREATE TABLE fonts_stage (
+    source_key TEXT NOT NULL PRIMARY KEY,
+    content_hash TEXT NOT NULL,
+    format TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    held INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
+    staged_at INTEGER NOT NULL
+  )`,
 ];
 
 /** A reviewed reason to append a migration that drops a table or column or deletes rows. */
