@@ -275,21 +275,21 @@ describe("chains of revisions", () => {
   });
 
   it.each([false, true])("accepts a chain only when the direct update is accepted (reinstall between steps: %s)", (reinstall) => {
-    const start = (payload: Payload) => ok(apply(emptyCatalog(), [install(revision(payload, 1))], env));
+    const starts = variants.map((payload) => ok(apply(emptyCatalog(), [install(revision(payload, 1))], env)));
+    const direct = starts.map((from) => variants.map((c) => step(from, c, 3, reinstall).ok));
     const broken: string[] = [];
     let accepted = 0;
-    for (const a of variants) {
-      for (const b of variants) {
-        const middle = step(start(a), b, 2, reinstall);
-        if (!middle.ok) continue;
-        for (const c of variants) {
-          const chained = step(middle.snapshot, c, 3, reinstall).ok;
-          const direct = step(start(a), c, 3, reinstall).ok;
-          if (chained) accepted++;
-          if (chained && !direct) broken.push(JSON.stringify([a, b, c]));
-        }
-      }
-    }
+    variants.forEach((a, i) => {
+      variants.forEach((b) => {
+        const middle = step(starts[i]!, b, 2, reinstall);
+        if (!middle.ok) return;
+        variants.forEach((c, k) => {
+          if (!step(middle.snapshot, c, 3, reinstall).ok) return;
+          accepted++;
+          if (!direct[i]![k]) broken.push(JSON.stringify([a, b, c]));
+        });
+      });
+    });
     expect(broken).toEqual([]);
     expect(accepted).toBeGreaterThan(10);
   });
