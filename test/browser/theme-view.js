@@ -47,8 +47,10 @@
 //   restore      Puts the seeded setting back (PARAMS.originalGlass, from
 //                wide's result) and checks it. The seed must last across the
 //                phases for their screenshots, so it is put back here rather
-//                than in each phase's finally; the runner runs restore in its
-//                own finally.
+//                than in each phase's finally; the runner runs restore after
+//                the phases whatever happened, and skips it when wide never
+//                read the value. Without a number it writes nothing and
+//                reports `skipped`.
 //
 // Returns { probe, phase, path, pass, failures: [{ check, expected, actual }], ... }.
 // Writes only background glass, through the plugin's RPC, and restores it.
@@ -383,11 +385,16 @@ try {
     expect("the server holds the default", after.settings.glass === 0, 0, after.settings.glass);
   } else if (PHASE === "restore") {
     await page.setViewport({ width: 1400, height: 900 });
-    const original = PARAMS.originalGlass ?? 0;
-    await rpc("background.updateSettings", { glass: original });
-    const after = await rpc("background.get", null);
-    out.restoredGlass = after.settings.glass;
-    expect("glass restored", after.settings.glass === original, original, after.settings.glass);
+    const original = PARAMS.originalGlass;
+    if (typeof original !== "number") {
+      // wide never read it (it failed first), so there is nothing known to put back; writing a guess would be a change.
+      out.skipped = "the original glass was never read";
+    } else {
+      await rpc("background.updateSettings", { glass: original });
+      const after = await rpc("background.get", null);
+      out.restoredGlass = after.settings.glass;
+      expect("glass restored", after.settings.glass === original, original, after.settings.glass);
+    }
   } else {
     expect("a known phase", false, "wide|keyboard|edit-return|preview|narrow|rows-<width>|reset|restore", PHASE);
   }
