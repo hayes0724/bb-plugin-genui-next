@@ -52,6 +52,7 @@ export function themeStatus(
     leaves: {},
     memory: { phase: sync.phase, observedThemeId: sync.observed?.themeId ?? null, hold: sync.hold },
     revision: view.revision,
+    activationRev: view.activationRev,
     seq: view.seq,
     epoch: view.epoch,
   };

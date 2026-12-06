@@ -29,13 +29,16 @@ async function until(check: () => boolean | Promise<boolean>, what: string): Pro
 }
 
 /** The plugin on a fake host whose bb.sdk theme area, plugin list, callRpc and events are `bb`'s. */
-async function load(bb: FakeBb): Promise<Host> {
+async function load(bb: FakeBb, hooks: { beforeThemeGet?: () => Promise<void> } = {}): Promise<Host> {
   const { host: sync } = bb;
   const host = createFakePluginHost({
     pluginId: "genui-next",
     sdk: {
       theme: {
-        get: ({ signal }: { signal: AbortSignal }) => sync.themeGet(signal),
+        get: async ({ signal }: { signal: AbortSignal }) => {
+          await hooks.beforeThemeGet?.();
+          return sync.themeGet(signal);
+        },
         catalog: ({ signal }: { signal: AbortSignal }) => sync.themeCatalog(signal),
         set: () => {
           bb.counts.set += 1;
@@ -203,6 +206,129 @@ describe("theme status in each phase, over RPC and the CLI", () => {
     const seq = reply.status.seq;
     const channels = host.harness.inspection.realtimeSignals.filter((signal) => (signal.payload as { seq?: number } | null)?.seq === seq).map((signal) => signal.channel);
     expect([...new Set(channels)].sort()).toEqual(["appearance:changed", "background:changed", "chat:changed"]);
+  });
+});
+
+describe("Reset to theme against what the person reviewed", () => {
+  type Reviewed = { epoch: string; revision: number; identity: string; activationRev: number };
+  const reviewed = (s: ThemeStatus): Reviewed => ({ epoch: s.epoch, revision: s.revision, identity: s.identity!, activationRev: s.activationRev });
+  const reapply = (host: Host, expected: Reviewed) => rpc<ThemeRunReply>(host, "reapply", { expected });
+  const applied = async (host: Host, identity: string) => {
+    const s = await status(host);
+    return s.identity === identity && s.phase === "applied";
+  };
+  const set = (host: Host, key: string, value: string) => host.harness.behavior.runCli(["background", "set", key, value]);
+
+  async function onA(bb = world()) {
+    bb.answers.set("c", okAnswer("c", { background: { glass: 0.6 } }));
+    bb.select("plugin:acme:a", { silent: true });
+    const host = await load(bb);
+    await until(async () => (await status(host)).phase === "applied", "A applied");
+    return { bb, host };
+  }
+
+  it("status names the revision whose activation last retired the edits", async () => {
+    const { host } = await onA();
+    const before = await status(host);
+    expect(before.activationRev).toBeGreaterThan(0);
+    await set(host, "glass", "0.2");
+    expect((await status(host)).activationRev).toBe(before.activationRev);
+    await rpc<ThemeRunReply>(host, "reapply");
+    expect((await status(host)).activationRev).toBeGreaterThan(before.activationRev);
+  });
+
+  it("nothing changed since the review: it resets, and the reply is published", async () => {
+    const { host } = await onA();
+    await set(host, "glass", "0.2");
+    const answer = await reapply(host, reviewed(await status(host)));
+    expect(answer).toMatchObject({ outcome: "published", status: { leaves: { "background.glass": { value: 0.4, source: "preset" } } } });
+    expect(answer.conflict).toBeUndefined();
+  });
+
+  it("A→B with the same edits: refused as an activation conflict, and B's edits stay", async () => {
+    const { bb, host } = await onA();
+    await set(host, "glass", "0.2");
+    const onReview = reviewed(await status(host));
+    bb.select("plugin:other:c");
+    await until(async () => await applied(host, "other:plugin:other:c"), "C applied");
+    await set(host, "glass", "0.2");
+    const before = await status(host);
+    const answer = await reapply(host, onReview);
+    expect(answer).toMatchObject({ outcome: "conflict", conflict: { reason: "activation" } });
+    expect(answer.status.revision).toBe(before.revision);
+    expect(answer.status.leaves["background.glass"]).toMatchObject({ value: 0.2, source: "edit" });
+  });
+
+  it("A→B with no edits on either: refused as an activation conflict; nothing commits", async () => {
+    const { bb, host } = await onA();
+    const onReview = reviewed(await status(host));
+    bb.select("plugin:other:c");
+    await until(async () => await applied(host, "other:plugin:other:c"), "C applied");
+    const before = await status(host);
+    const answer = await reapply(host, onReview);
+    expect(answer).toMatchObject({ outcome: "conflict", conflict: { reason: "activation" } });
+    expect(answer.status.revision).toBe(before.revision);
+    expect(bb.presetCalls.filter((id) => id === "c")).toHaveLength(1);
+  });
+
+  it("A→B→A: the palette matches again but its activation does not, so it is refused", async () => {
+    const { bb, host } = await onA();
+    const onReview = reviewed(await status(host));
+    bb.select("plugin:other:c");
+    await until(async () => await applied(host, "other:plugin:other:c"), "C applied");
+    bb.select("plugin:acme:a");
+    await until(async () => await applied(host, "acme:plugin:acme:a"), "A again");
+    expect(await reapply(host, onReview)).toMatchObject({ outcome: "conflict", conflict: { reason: "activation" } });
+  });
+
+  it("an edit between the dialog opening and confirm: refused as a leaf conflict naming it; nothing resets", async () => {
+    const { host } = await onA();
+    await set(host, "glass", "0.2");
+    const onReview = reviewed(await status(host));
+    await set(host, "opacity", "0.5");
+    const answer = await reapply(host, onReview);
+    expect(answer).toMatchObject({ outcome: "conflict", conflict: { reason: "leaf", conflicts: [{ path: "background.opacity", current: 0.5 }] } });
+    expect(answer.status.leaves["background.glass"]).toMatchObject({ value: 0.2, source: "edit" });
+  });
+
+  it("another Reset to theme between opening and confirm: refused as an activation conflict", async () => {
+    const { host } = await onA();
+    await set(host, "glass", "0.2");
+    const onReview = reviewed(await status(host));
+    await rpc<ThemeRunReply>(host, "reapply");
+    expect(await reapply(host, onReview)).toMatchObject({ outcome: "conflict", conflict: { reason: "activation" } });
+  });
+
+  it("the theme's preset refreshed between opening and confirm: refused as an activation conflict", async () => {
+    const { bb, host } = await onA();
+    const onReview = reviewed(await status(host));
+    bb.answers.set("a", okAnswer("a", { background: { glass: 0.45 } }));
+    bb.setPlugin("acme", { version: "1.0.1" });
+    bb.emit("system:changed");
+    await until(async () => (await status(host)).leaves["background.glass"]?.value === 0.45, "A refreshed");
+    expect(await reapply(host, onReview)).toMatchObject({ outcome: "conflict", conflict: { reason: "activation" } });
+  });
+
+  it("another epoch: refused as an epoch conflict", async () => {
+    const { host } = await onA();
+    expect(await reapply(host, { ...reviewed(await status(host)), epoch: "elsewhere" })).toMatchObject({ outcome: "conflict", conflict: { reason: "epoch" } });
+  });
+
+  it("an edit that lands after the check but before the run claims survives the reset", async () => {
+    const bb = world();
+    bb.select("plugin:acme:a", { silent: true });
+    let during: (() => Promise<void>) | null = null;
+    const host = await load(bb, { beforeThemeGet: async () => { const once = during; during = null; await once?.(); } });
+    await until(async () => (await status(host)).phase === "applied", "A applied");
+    await set(host, "glass", "0.2");
+    const onReview = reviewed(await status(host));
+    during = async () => {
+      await set(host, "opacity", "0.5");
+    };
+    const answer = await reapply(host, onReview);
+    expect(answer.outcome).toBe("published");
+    expect(answer.status.leaves["background.glass"]).toMatchObject({ value: 0.4, source: "preset" });
+    expect(answer.status.leaves["background.opacity"]).toMatchObject({ value: 0.5, source: "edit" });
   });
 });
 

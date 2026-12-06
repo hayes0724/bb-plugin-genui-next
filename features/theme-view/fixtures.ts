@@ -19,6 +19,7 @@ function status(overrides: Partial<ThemeStatus>): ThemeStatus {
     leaves: {},
     memory: { phase: "idle", observedThemeId: null, hold: null },
     revision: 1,
+    activationRev: 1,
     seq: 1,
     epoch: "e1",
     ...overrides,
@@ -54,6 +55,7 @@ export const EDITED: ThemeStatus = status({
   appliedAt: APPLIED_AT,
   digest: "sha256:" + "a".repeat(64),
   revision: 12,
+  activationRev: 10,
   seq: 30,
   leaves: {
     "background.enabled": { value: true, source: "preset", preset: true },
@@ -86,6 +88,7 @@ export const FALLBACK: ThemeStatus = status({
   appliedAt: APPLIED_AT,
   digest: "sha256:" + "b".repeat(64),
   revision: 13,
+  activationRev: 13,
   seq: 31,
   assets: { clip: { outcome: "failed", requested: { name: "Rain", url: "https://example.com/rain.webm" } } },
   unsupported: ["chat.sparkles"],

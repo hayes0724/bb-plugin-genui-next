@@ -41,20 +41,31 @@ export const themeStatusSchema = z.strictObject({
     hold: z.strictObject({ supplierId: z.string(), since: z.number(), confirming: z.boolean() }).nullable(),
   }),
   revision: z.number().int(),
+  /** The revision whose activation last retired the edits: a switch, a return to a palette, or a Reset to theme. */
+  activationRev: z.number().int(),
   seq: z.number().int(),
   epoch: z.string(),
 });
 export type ThemeStatus = z.infer<typeof themeStatusSchema>;
 
-export const RUN_OUTCOMES = ["published", "unchanged", "failed", "superseded", "waiting_supplier", "holding", "not_running", "timeout"] as const;
+export const RUN_OUTCOMES = ["published", "unchanged", "failed", "superseded", "waiting_supplier", "holding", "not_running", "timeout", "conflict"] as const;
 
 export const themeRunReplySchema = z.strictObject({
   outcome: z.enum(RUN_OUTCOMES),
   reason: z.string().optional(),
   message: z.string().optional(),
+  /** With outcome `conflict`: what changed since the reviewed basis, as `theme.inherit` reports it. */
+  conflict: conflictSchema.optional(),
   status: themeStatusSchema,
 });
 export type ThemeRunReply = z.infer<typeof themeRunReplySchema>;
+
+/** What Reset to theme's confirmation showed: the status's epoch, revision, palette (`identity`) and `activationRev`. */
+export const reviewedThemeSchema = basisSchema.extend({ identity: z.string().min(1), activationRev: z.number().int() });
+export type ReviewedThemeInput = z.infer<typeof reviewedThemeSchema>;
+
+/** Omitted (or null), Reset to theme is blind, as the CLI's is. */
+export const themeReapplyInputSchema = z.union([z.null(), z.strictObject({ expected: reviewedThemeSchema })]);
 
 export const themeInheritInputSchema = z.strictObject({
   paths: z.array(z.string()).min(1),

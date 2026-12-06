@@ -43,6 +43,11 @@ export interface SyncDeps {
 
 export type Phase = "idle" | "observing" | "holding" | "waiting_supplier" | "running" | "waiting_retry" | "stopped";
 
+export interface RequestOptions {
+  /** Reset to theme against a reviewed revision: edits written after it survive the reset. */
+  keepEditsAfter?: number;
+}
+
 /** What a wake led to; a request waits for its run. */
 export type WakeResult =
   | { kind: "skipped" }
@@ -59,10 +64,15 @@ export const backoffFor = (attempt: number) => BACKOFF_MS[Math.min(attempt - 1, 
 
 const NO_INTENT: Intent = { reapply: false, refetch: "none" };
 const REFETCH_ORDER = { none: 0, failed: 1, all: 2 } as const;
-const mergeIntent = (a: Intent, b: Intent): Intent => ({
-  reapply: a.reapply || b.reapply,
-  refetch: REFETCH_ORDER[a.refetch] >= REFETCH_ORDER[b.refetch] ? a.refetch : b.refetch,
-});
+/** Merged requests keep every edit any of them would keep: the earliest reviewed revision wins. */
+const mergeIntent = (a: Intent, b: Intent): Intent => {
+  const keep = [a.keepEditsAfter, b.keepEditsAfter].filter((value): value is number => value !== undefined);
+  return {
+    reapply: a.reapply || b.reapply,
+    refetch: REFETCH_ORDER[a.refetch] >= REFETCH_ORDER[b.refetch] ? a.refetch : b.refetch,
+    ...(keep.length > 0 ? { keepEditsAfter: Math.min(...keep) } : {}),
+  };
+};
 
 interface Running {
   target: Target;
@@ -201,7 +211,7 @@ export function createThemeSync(deps: SyncDeps) {
     open(): void;
     close(reason: unknown): void;
     wake(cause: Cause, intent?: Intent, requestFor?: string | null): Promise<WakeResult>;
-    request(kind: "retry" | "reapply", waitMs: number): Promise<RequestResult>;
+    request(kind: "retry" | "reapply", waitMs: number, options?: RequestOptions): Promise<RequestResult>;
     snapshot(): SyncState;
   }
 
@@ -475,11 +485,12 @@ export function createThemeSync(deps: SyncDeps) {
       return null;
     }
 
-    async function request(kind: "retry" | "reapply", waitMs: number): Promise<RequestResult> {
+    async function request(kind: "retry" | "reapply", waitMs: number, options: RequestOptions = {}): Promise<RequestResult> {
       const view = head();
       const plain = view.claim === null || view.claim.startsWith("plain:");
+      const keep = options.keepEditsAfter === undefined ? {} : { keepEditsAfter: options.keepEditsAfter };
       // A plain palette has no theme to reset to.
-      const intent: Intent | null = kind === "reapply" ? (plain ? null : { reapply: true, refetch: "all" }) : retryIntent(view);
+      const intent: Intent | null = kind === "reapply" ? (plain ? null : { reapply: true, refetch: "all", ...keep }) : retryIntent(view);
       if (intent === null) return { kind: "nothing" };
       // Every wake settles: its reads and its run are bounded, and close() answers a request waiting for a follow-up run.
       let timer: unknown = null;
@@ -553,8 +564,8 @@ export function createThemeSync(deps: SyncDeps) {
     start,
     wake: (cause: Cause, intent?: Intent, requestFor?: string | null): Promise<WakeResult> =>
       current === null ? Promise.resolve({ kind: "skipped" }) : current.wake(cause, intent, requestFor),
-    request: (kind: "retry" | "reapply", waitMs = 30_000): Promise<RequestResult> =>
-      current === null ? Promise.resolve({ kind: "skipped" }) : current.request(kind, waitMs),
+    request: (kind: "retry" | "reapply", waitMs = 30_000, options: RequestOptions = {}): Promise<RequestResult> =>
+      current === null ? Promise.resolve({ kind: "skipped" }) : current.request(kind, waitMs, options),
     state: (): SyncState => (current === null ? { ...STOPPED } : current.snapshot()),
     edit,
   };
