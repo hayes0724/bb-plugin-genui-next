@@ -242,7 +242,10 @@ describe("the catalog validator", () => {
     ["bare hayes0724.github.io and getbb.app", (r) => describe_(r, "Screenshots on hayes0724.github.io; listed on getbb.app.")],
     ["a bare github.com path of the public owner", (r) => describe_(r, "Source: github.com/hayes0724/bb-plugin-genui-next.")],
     ["file names in the text", (r) => describe_(r, "Ships theme.css, a README.md and icon.svg; works with Node.js.")],
-    ["versions, times, ratios and scope operators", (r) => describe_(r, "Version 0.1.0 (since 0.0.12), at 10:30:00, in 16:9; like std::vector.")],
+    [
+      "versions, times, ratios, scope operators and CSS pseudo-elements",
+      (r) => describe_(r, "Version 0.1.0 (since 0.0.12), build 1.2.3.4.5 (or 2026.12.6.1), at 10:30:00, in 16:9; like std::vector, joined with :: ; styles ::before and ::after."),
+    ],
     // A known gap: a host whose last label is also a file extension passes as a file name (foo.sh, foo.md).
     ["a host whose last label is a file extension (known gap)", (r) => describe_(r, "Notes on example.sh.")],
     ["v1: a query after the icon's extension", (r) => {
@@ -261,6 +264,14 @@ describe("the catalog validator", () => {
     r.file("themes/theme-test/assets/still.png", "plain text");
     const [finding] = check(r);
     expect(finding?.message).toMatch(/assets\/still\.png/);
+  });
+
+  it("names each address whole, with its port and brackets", () => {
+    const r = repo();
+    describe_(r, "Served from 192.168.1.20:8080, localhost:3000 and [fd00::1]:8080.");
+    const messages = check(r).map((finding) => finding.message);
+    for (const address of ["192.168.1.20:8080", "localhost:3000", "[fd00::1]:8080"]) expect(messages.some((message) => message.includes(address)), address).toBe(true);
+    expect(messages).toHaveLength(3);
   });
 
   it("refuses a catalog that is not JSON", () => {
