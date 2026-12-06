@@ -29,6 +29,9 @@ export const BB_THEME_VARIABLES = [
   "--shadow-xs",
   "--shadow-lift",
   "--subtle-foreground",
+  "--shadow-md",
+  "--popover",
+  "--state-hover",
 ];
 
 interface Rule {
@@ -114,6 +117,16 @@ describe("the chat stylesheet", () => {
       expect(rule!.body).toMatch(/(^|;)\s*color: var\(--subtle-foreground\);/);
       expect(rule!.body).toMatch(/(^|;)\s*opacity: 1;/);
     }
+  });
+
+  it("with message actions on, fills a hovered action in BB's hover colour, and only an action", () => {
+    // jsdom cannot hover, so this reads the rule; the live check measures the
+    // fill on a hovered action in a browser.
+    const hovered = rules.filter((rule) => rule.body.includes("background-color: var(--state-hover)"));
+    expect(hovered).toHaveLength(1);
+    expect(hovered[0].within).toEqual([]);
+    expect(selectors(hovered[0])).toEqual([':root[data-gnx-chat~="messageActions"] [data-gnx-chat-actions] > button:hover']);
+    expect(hovered[0].body).toMatch(/(^|;)\s*background-color: var\(--state-hover\);/);
   });
 
   it("does not use :has()", () => {

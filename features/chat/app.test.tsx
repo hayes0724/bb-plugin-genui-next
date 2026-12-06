@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import plugin from "../../server";
 import { effectiveStyle } from "../contract/surface";
 import { CHAT_CODE_ATTRIBUTE, CHAT_ROOT_ATTRIBUTE, CHAT_STYLE_ATTRIBUTE } from "./markers";
-import { APPROVAL_CARD, BANNER_STACK, INLINE_CODE, PROMPT_BOX, SECOND_BANNER, renderChat } from "./settings.fixture";
+import { APPROVAL_CARD, BANNER_STACK, INLINE_CODE, MESSAGE_ACTION, PROMPT_BOX, SECOND_BANNER, SELECTION_BUTTON, renderChat } from "./settings.fixture";
 
 type Host = ReturnType<typeof createFakePluginHost>;
 const hosts: Host[] = [];
@@ -71,7 +71,7 @@ describe("chat overlay", () => {
     const mount = await renderChat(host);
     mounts.push(mount);
     await until(() => markedCount() === 1, "the inline code mark");
-    expect(document.documentElement.getAttribute(CHAT_ROOT_ATTRIBUTE)).toBe("promptBar mergedBanners approvalCard userBubbles codeChips");
+    expect(document.documentElement.getAttribute(CHAT_ROOT_ATTRIBUTE)).toBe("promptBar mergedBanners approvalCard userBubbles codeChips messageActions selectionPill");
     expect(effectiveStyle(document.querySelector(INLINE_CODE)!, "box-shadow")).toBe("inset 0 0 0 1px gray");
     // The merged banners: one card, a hairline between banners, none on the first.
     expect(effectiveStyle(document.querySelector(BANNER_STACK)!, "gap")).toBe("0px");
@@ -88,7 +88,7 @@ describe("chat overlay", () => {
     await cli(host, "set", "codeChips", "off");
     await mount.update();
     await until(() => markedCount() === 0, "the mark to go");
-    expect(document.documentElement.getAttribute(CHAT_ROOT_ATTRIBUTE)).toBe("promptBar approvalCard userBubbles");
+    expect(document.documentElement.getAttribute(CHAT_ROOT_ATTRIBUTE)).toBe("promptBar approvalCard userBubbles messageActions selectionPill");
     expect(effectiveStyle(document.querySelector(INLINE_CODE)!, "box-shadow")).toBe("");
 
     await cli(host, "disable");
@@ -131,6 +131,31 @@ describe("chat overlay", () => {
       }
     }
   });
+
+  // The action row clips its overflow with no clearance, so its ring is drawn
+  // inside the button; the pill has room for a ring outside.
+  for (const [what, selector, offset] of [
+    ["a message action", MESSAGE_ACTION, "-2px"],
+    ["a selection pill action", SELECTION_BUTTON, "1px"],
+  ] as const) {
+    it(`rings ${what} that has keyboard focus, and keeps it reachable`, async () => {
+      const host = await load();
+      const mount = await renderChat(host);
+      mounts.push(mount);
+      await until(() => document.querySelector("[data-gnx-chat-actions]") !== null && document.querySelector("[data-gnx-chat-selection]") !== null, "the marks");
+      const button = document.querySelector(selector) as HTMLButtonElement;
+      button.focus();
+      expect(document.activeElement).toBe(button);
+      expect(button.tabIndex).toBe(0);
+      expect(effectiveStyle(button, "outline-style")).toBe("solid");
+      expect(effectiveStyle(button, "outline-width")).toBe("2px");
+      expect(effectiveStyle(button, "outline-color")).toBe("black");
+      expect(effectiveStyle(button, "outline-offset")).toBe(offset);
+      for (const [property, hidden] of [["display", "none"], ["visibility", "hidden"], ["pointer-events", "none"]] as const) {
+        expect(effectiveStyle(button, property), property).not.toBe(hidden);
+      }
+    });
+  }
 
   it("leaves no mark, attribute, style, observer or frame when unmounted", async () => {
     const disconnect = vi.spyOn(MutationObserver.prototype, "disconnect");

@@ -121,6 +121,18 @@
               "title": "Code chips",
               "description": "Inline code in messages gets a hairline edge.",
               "default": true
+            },
+            "messageActions": {
+              "type": "boolean",
+              "title": "Message actions",
+              "description": "The actions under a message get a soft rounded hover, and a clear ring when focused.",
+              "default": true
+            },
+            "selectionPill": {
+              "type": "boolean",
+              "title": "Selection pill",
+              "description": "The menu over selected text becomes a rounded pill.",
+              "default": true
             }
           }
         },

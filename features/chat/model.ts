@@ -63,6 +63,18 @@ export const chatSettings = defineSettings({
       surface: "inline code in messages",
       default: true,
     }),
+    messageActions: booleanLeaf({
+      label: "Message actions",
+      hint: "The actions under a message get a soft rounded hover, and a clear ring when focused.",
+      surface: "message actions",
+      default: true,
+    }),
+    selectionPill: booleanLeaf({
+      label: "Selection pill",
+      hint: "The menu over selected text becomes a rounded pill.",
+      surface: "text selection menu",
+      default: true,
+    }),
   },
 });
 

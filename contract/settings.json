@@ -191,6 +191,32 @@
       "editor": "chat",
       "default": true,
       "cli": "bb genui-next chat set codeChips <value>"
+    },
+    {
+      "path": "chat.messageActions",
+      "owner": "chat",
+      "key": "messageActions",
+      "kind": "boolean",
+      "label": "Message actions",
+      "hint": "The actions under a message get a soft rounded hover, and a clear ring when focused.",
+      "scope": "app",
+      "surface": "message actions",
+      "editor": "chat",
+      "default": true,
+      "cli": "bb genui-next chat set messageActions <value>"
+    },
+    {
+      "path": "chat.selectionPill",
+      "owner": "chat",
+      "key": "selectionPill",
+      "kind": "boolean",
+      "label": "Selection pill",
+      "hint": "The menu over selected text becomes a rounded pill.",
+      "scope": "app",
+      "surface": "text selection menu",
+      "editor": "chat",
+      "default": true,
+      "cli": "bb genui-next chat set selectionPill <value>"
     }
   ],
   "assets": [

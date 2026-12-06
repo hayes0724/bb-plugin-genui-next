@@ -23,6 +23,8 @@ export const CHAT_BANNERS_ATTRIBUTE = "data-gnx-chat-banners";
 export const CHAT_PROMPT_ATTRIBUTE = "data-gnx-chat-prompt";
 export const CHAT_APPROVAL_ATTRIBUTE = "data-gnx-chat-approval";
 export const CHAT_USER_ATTRIBUTE = "data-gnx-chat-user";
+export const CHAT_ACTIONS_ATTRIBUTE = "data-gnx-chat-actions";
+export const CHAT_SELECTION_ATTRIBUTE = "data-gnx-chat-selection";
 
 /** The banner stack: BB's grid above the prompt box. */
 const BANNER_STACK = "[data-app-composer] > div.grid";
@@ -40,6 +42,8 @@ export interface ChatMarker {
    * this, and is re-checked whenever its children change (no :has()).
    */
   withChild?: string;
+  /** When set, the mark goes on the matching element's parent. */
+  markParent?: boolean;
 }
 
 /**
@@ -56,7 +60,11 @@ export interface ChatMarker {
  *   there, and a code block a <code> inside a <pre>. The same markdown
  *   renderer also draws file previews and plan-review cards, outside any
  *   message column, and those stay BB's. A user's message is the rounded box
- *   in a column aligned to the end, which an assistant's column never is.
+ *   in a column aligned to the end, which an assistant's column never is;
+ * - under a message, its actions are icon buttons in one row, which always
+ *   ends with the "Message actions" overflow button; the row is its parent;
+ * - the menu over selected text is a Radix popover in a portal at the end of
+ *   the body: role="group", labelled "Selection actions".
  */
 export const CHAT_MARKERS: readonly ChatMarker[] = [
   {
@@ -88,6 +96,17 @@ export const CHAT_MARKERS: readonly ChatMarker[] = [
     selector: "[data-message-column] [data-markdown-preview] code",
     exclude: "pre",
   },
+  {
+    part: "messageActions",
+    attribute: CHAT_ACTIONS_ATTRIBUTE,
+    selector: '[data-message-column] button[aria-label="Message actions"]',
+    markParent: true,
+  },
+  {
+    part: "selectionPill",
+    attribute: CHAT_SELECTION_ATTRIBUTE,
+    selector: '[role="group"][aria-label="Selection actions"]',
+  },
 ];
 
 export interface ChatMarkers {
@@ -104,8 +123,10 @@ function check(marker: ChatMarker, element: Element): void {
   const wanted =
     (marker.exclude === undefined || element.closest(marker.exclude) === null) &&
     (marker.withChild === undefined || element.querySelector(marker.withChild) !== null);
-  if (wanted) element.setAttribute(marker.attribute, "");
-  else element.removeAttribute(marker.attribute);
+  const target = marker.markParent ? element.parentElement : element;
+  if (target === null) return;
+  if (wanted) target.setAttribute(marker.attribute, "");
+  else target.removeAttribute(marker.attribute);
 }
 
 function markWithin(marker: ChatMarker, scope: Element): void {

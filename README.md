@@ -575,7 +575,9 @@ How it works:
 - **Prompt box, cards and bubbles.** The controller marks BB's prompt box
   (`data-gnx-chat-prompt`), each approval, question or plan-review card in the
   banner stack (`data-gnx-chat-approval`) and each user message bubble
-  (`data-gnx-chat-user`), so every BB selector stays in `CHAT_MARKERS`. An
+  (`data-gnx-chat-user`), each message's action row (`data-gnx-chat-actions`)
+  and the selection menu (`data-gnx-chat-selection`), so every BB selector
+  stays in `CHAT_MARKERS`. An
   approval card inside the merged card draws no ring of its own. BB's
   controls inside a card keep their order and keyboard handling; the part only
   adds a 2px focus ring in BB's `--ring` colour.
@@ -584,6 +586,8 @@ How it works:
 | --- | --- |
 | `[data-app-composer] form[data-promptbox]` | The prompt box, on New thread and in a thread: `promptBar`. Its empty hint is the `::before` of `.ProseMirror p.is-editor-empty:first-child` (a textarea's `::placeholder` in plain mode), which BB paints at 70% opacity; the part paints it at full opacity for 4.5:1. |
 | `[data-message-column] > .ml-auto > .items-end > .rounded-xl` | A user's message bubble: `userBubbles`. An assistant's message column is never aligned to the end. Seen in a running BB. |
+| `[data-message-column] button[aria-label="Message actions"]`, marked on its parent | A message's action row (copy, edit, the overflow menu): `messageActions`. Every row ends with this button; the other actions are its siblings. Seen in a running BB. |
+| `[role="group"][aria-label="Selection actions"]` | The menu over selected text, in a portal at the end of the body: `selectionPill`. From BB's client code; it opens only on a pointer selection. BB uses the same menu over file previews, code and diff line selections and the terminal, and the pill applies there too on purpose, so the menu looks the same wherever it opens. |
 | `[data-message-column] [data-markdown-preview] code`, not inside `pre` | Inline code in a user or assistant message: `codeChips`. File previews and plan-review cards render the same markdown outside any message column. |
 | `[data-app-composer] > div.grid`, with `section[aria-label]` children | The banner stack: `mergedBanners`. Seen in a running BB with the child-threads and background-commands banners. Approval, question and plan-review cards render as a `section[aria-label]` in the same grid according to BB's client code, each with a bottom margin that the merged card removes; not yet seen live. |
 | `[data-app-composer] > div.grid > section[data-testid="approval-banner"]`, `"user-question-banner"`, `"plan-review-banner"` | Approval, question and plan-review cards: `approvalCard`. From BB's client code; not yet seen live. The same cards drawn inline inside a child-threads banner, and a plugin's request card, stay BB's. |

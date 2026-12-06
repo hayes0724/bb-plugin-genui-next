@@ -7,8 +7,10 @@ import {
   CHAT_APPROVAL_ATTRIBUTE,
   CHAT_BANNERS_ATTRIBUTE,
   CHAT_CODE_ATTRIBUTE,
+  CHAT_ACTIONS_ATTRIBUTE,
   CHAT_PROMPT_ATTRIBUTE,
   CHAT_ROOT_ATTRIBUTE,
+  CHAT_SELECTION_ATTRIBUTE,
   CHAT_STYLE_ATTRIBUTE,
   CHAT_USER_ATTRIBUTE,
   createChatMarkers,
@@ -34,6 +36,12 @@ const MESSAGE = `
         ${SNIPPET}
         <pre class="bb-code-highlight"><code class="font-mono text-xs language-ts">const a = 1;</code></pre>
       </div>
+      <div class="relative w-full h-5"><div class="absolute top-0 flex w-max items-center gap-2 left-0 -ml-1">
+        <div id="actions-row" class="flex max-w-full items-center gap-2 overflow-hidden">
+          <button type="button" aria-label="Copy message"></button>
+          <button type="button" aria-label="Message actions" aria-haspopup="menu"></button>
+        </div>
+      </div></div>
     </div>
   </div>
   <div data-timeline-row-id="row-2">
@@ -77,8 +85,19 @@ const MESSAGE = `
 const STACK = "[data-app-composer] > div.grid";
 
 /** Every part's mark, by attribute. */
-const MARKS = [CHAT_CODE_ATTRIBUTE, CHAT_BANNERS_ATTRIBUTE, CHAT_PROMPT_ATTRIBUTE, CHAT_APPROVAL_ATTRIBUTE, CHAT_USER_ATTRIBUTE];
-const ALL_PARTS = "promptBar mergedBanners approvalCard userBubbles codeChips";
+const MARKS = [
+  CHAT_CODE_ATTRIBUTE,
+  CHAT_BANNERS_ATTRIBUTE,
+  CHAT_PROMPT_ATTRIBUTE,
+  CHAT_APPROVAL_ATTRIBUTE,
+  CHAT_USER_ATTRIBUTE,
+  CHAT_ACTIONS_ATTRIBUTE,
+  CHAT_SELECTION_ATTRIBUTE,
+];
+const ALL_PARTS = "promptBar mergedBanners approvalCard userBubbles codeChips messageActions selectionPill";
+/** BB's selection pill, which Radix renders in a portal at the end of the body. */
+const SELECTION_PILL =
+  '<div data-radix-popper-content-wrapper><div role="group" aria-label="Selection actions" data-touch-selection-passthrough class="rounded-md border bg-popover p-0.5 shadow-md"><div class="flex items-center"><button type="button">Add to chat</button></div></div></div>';
 
 const settings = (patch: Partial<ChatSettings> = {}): ChatSettings => ({ ...DEFAULT_CHAT_SETTINGS, ...patch });
 const marked = () => [...document.querySelectorAll(`[${CHAT_CODE_ATTRIBUTE}]`)].map((element) => element.textContent);
@@ -155,6 +174,22 @@ describe("createChatMarkers", () => {
     }
   });
 
+  it("marks a message's action row, not one outside a message, and the selection pill when it opens and while it stays", async () => {
+    document.body.insertAdjacentHTML("beforeend", '<div id="elsewhere"><div><button aria-label="Message actions"></button></div></div>');
+    markers = createChatMarkers();
+    markers.apply(settings());
+    expect([...document.querySelectorAll(`[${CHAT_ACTIONS_ATTRIBUTE}]`)].map((element) => element.id)).toEqual(["actions-row"]);
+    expect(carrying(CHAT_SELECTION_ATTRIBUTE)).toEqual([]);
+    document.body.insertAdjacentHTML("beforeend", SELECTION_PILL);
+    await nextFrame();
+    expect(carrying(CHAT_SELECTION_ATTRIBUTE)).toEqual(["div Selection actions"]);
+    // A reply that arrives later brings its own action row.
+    const row = addMessage("later");
+    row.querySelector("[data-message-column]")!.insertAdjacentHTML("beforeend", '<div><div id="later-row"><button aria-label="Message actions"></button></div></div>');
+    await nextFrame();
+    expect([...document.querySelectorAll(`[${CHAT_ACTIONS_ATTRIBUTE}]`)].map((element) => element.id)).toEqual(["actions-row", "later-row"]);
+  });
+
   it("marks question and plan-review cards that arrive in the banner stack, and a prompt box that mounts later", async () => {
     markers = createChatMarkers();
     markers.apply(settings());
@@ -210,7 +245,7 @@ describe("createChatMarkers", () => {
     markers.apply(settings());
     markers.apply(settings({ codeChips: false }));
     expect(marked()).toEqual([]);
-    expect(root()).toBe("promptBar mergedBanners approvalCard userBubbles");
+    expect(root()).toBe("promptBar mergedBanners approvalCard userBubbles messageActions selectionPill");
     addMessage("later");
     await nextFrame();
     expect(marked()).toEqual([]);
@@ -287,7 +322,16 @@ describe("createChatMarkers", () => {
 
   it("keeps each part's marks to its own switch", () => {
     markers = createChatMarkers();
-    const parts = { promptBar: CHAT_PROMPT_ATTRIBUTE, mergedBanners: CHAT_BANNERS_ATTRIBUTE, approvalCard: CHAT_APPROVAL_ATTRIBUTE, userBubbles: CHAT_USER_ATTRIBUTE, codeChips: CHAT_CODE_ATTRIBUTE };
+    document.body.insertAdjacentHTML("beforeend", SELECTION_PILL);
+    const parts = {
+      promptBar: CHAT_PROMPT_ATTRIBUTE,
+      mergedBanners: CHAT_BANNERS_ATTRIBUTE,
+      approvalCard: CHAT_APPROVAL_ATTRIBUTE,
+      userBubbles: CHAT_USER_ATTRIBUTE,
+      codeChips: CHAT_CODE_ATTRIBUTE,
+      messageActions: CHAT_ACTIONS_ATTRIBUTE,
+      selectionPill: CHAT_SELECTION_ATTRIBUTE,
+    };
     for (const [part, attribute] of Object.entries(parts)) {
       const only = Object.fromEntries(Object.keys(parts).map((key) => [key, key === part]));
       markers.apply(settings(only));
