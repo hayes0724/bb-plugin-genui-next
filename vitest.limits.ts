@@ -61,8 +61,22 @@ export const PROJECT_LIMITS: Readonly<Record<string, number>> = {
 };
 
 /**
- * Negative fixtures for features/test-limits.test.ts. They run in the unit
- * project only when FIXTURES_ENV is "1", and then alone.
+ * Why a test must fail before it runs: its effective limit is not its
+ * project's. The setup file runs this for every test, so a test cannot set
+ * its own limit; null when the limit is right.
+ */
+export function limitError(test: { name: string; project: string; timeout: number }): string | null {
+  const expected = PROJECT_LIMITS[test.project];
+  if (test.timeout === expected) return null;
+  return (
+    `"${test.name}" runs with a ${test.timeout} ms limit, but the ${test.project} project's is ${expected} ms. ` +
+    "Move the file between projects in vitest.limits.ts instead of setting a limit on the test."
+  );
+}
+
+/**
+ * Negative fixtures for features/test-limits.test.ts's membership check:
+ * files outside the integration project that meet a criterion. Never run.
  */
 export const LIMIT_FIXTURES: readonly string[] = [
   "features/test-limits-fixtures/commented.fixture.ts",
@@ -70,6 +84,4 @@ export const LIMIT_FIXTURES: readonly string[] = [
   "features/test-limits-fixtures/directory.fixture.ts",
   "features/test-limits-fixtures/js-specifier.fixture.ts",
   "features/test-limits-fixtures/mixed.fixture.ts",
-  "features/test-limits-fixtures/per-test-timeout.fixture.ts",
 ];
-export const FIXTURES_ENV = "GENUI_NEXT_LIMIT_FIXTURES";

@@ -5,7 +5,7 @@
 import { beforeEach } from "vitest";
 import { assertContentInvariant } from "./features/background/content-invariant.fixture";
 import { setContentCheck } from "./features/background/content-store";
-import { ASYNC_UTIL_TIMEOUT_MS, PROJECT_LIMITS } from "./vitest.limits";
+import { ASYNC_UTIL_TIMEOUT_MS, limitError } from "./vitest.limits";
 
 // The background's content store checks its invariants after every change to
 // who holds media bytes, in every test (features/background/content-store.ts).
@@ -26,11 +26,6 @@ beforeEach(async ({ task }) => {
     configure({ asyncUtilTimeout: ASYNC_UTIL_TIMEOUT_MS });
   }
   task.meta.timeLimit = task.timeout;
-  const expected = PROJECT_LIMITS[project];
-  if (task.timeout !== expected) {
-    throw new Error(
-      `"${task.name}" runs with a ${task.timeout} ms limit, but the ${project} project's is ${expected} ms. ` +
-        "Move the file between projects in vitest.limits.ts instead of setting a limit on the test.",
-    );
-  }
+  const error = limitError({ name: task.name, project, timeout: task.timeout });
+  if (error !== null) throw new Error(error);
 });
