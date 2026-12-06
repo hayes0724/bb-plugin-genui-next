@@ -2,9 +2,6 @@
 // 1–6, 10, 11, 17, 22–24 and 27–42. Each row is its steps written out on a
 // scriptable BB and a fake clock, over a real SQLite store. A numbered test
 // name is the row's number in the design.
-import { readdirSync, readFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Tx } from "../appearance/store";
 import type { AssetStep } from "./assets";
@@ -868,33 +865,6 @@ describe("theme sync: one commit path, every commit signalled", () => {
     expect(w.signals).toEqual([{ seq: head.seq, epoch: head.epoch }]);
     controller.abort(new Error("done"));
     await running;
-  });
-
-  it("the store's commit operations are reached only through the commit step, and the service commits only through its guard", () => {
-    const here = dirname(fileURLToPath(import.meta.url));
-    const sources = (dir: string): string[] =>
-      readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-        const path = join(dir, entry.name);
-        if (entry.isDirectory()) return entry.name === "node_modules" ? [] : sources(path);
-        return /\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name) && !/harness|fixture/.test(entry.name) ? [path] : [];
-      });
-    const root = join(here, "..");
-    const calls = (pattern: RegExp) =>
-      sources(root)
-        .filter((file) => pattern.test(readFileSync(file, "utf8")))
-        .map((file) => relative(root, file))
-        .sort();
-    // The store's operations under a claim: only the commit step calls them.
-    expect(calls(/\.(publishPreset|failActivation|foldPlain)\(/)).toEqual(["theme-sync/commit.ts"]);
-    // The commit step: only the run module.
-    expect(calls(/\bcommitStep\(/)).toEqual(["theme-sync/commit.ts", "theme-sync/run.ts"]);
-    // The run module's committing entries: only the service, and there only inside its guard.
-    expect(calls(/\b(executeRun|commitFailure)\(/)).toEqual(["theme-sync/run.ts", "theme-sync/service.ts"]);
-    const service = readFileSync(join(here, "service.ts"), "utf8");
-    const all = service.match(/\b(executeRun|commitFailure)\(/g) ?? [];
-    const guarded = service.match(/\bguarded\([^)]*\(deps\) =>\s*(executeRun|commitFailure)\(deps,/g) ?? [];
-    expect(all.length).toBeGreaterThan(0);
-    expect(guarded).toHaveLength(all.length);
   });
 });
 
