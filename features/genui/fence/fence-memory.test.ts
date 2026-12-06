@@ -255,6 +255,27 @@ describe("the flush", () => {
     expect(h.hide).toHaveLength(0);
   });
 
+  it("saves last use on hide, with nothing else pending, and only for records used since they were stored", () => {
+    const first = createFenceMemory(h.deps);
+    first.settle(key(1), CODE, 640, 74);
+    first.settle(key(2), CODE, 640, 74);
+    first.flush();
+    const stored = JSON.parse(h.storage.map.get(`${P}${key(1)}`)!).at;
+    h.clock.t += 10 * 60 * 1000; // within the lazy hour: a read alone writes nothing
+    const next = harness(h.storage, h.clock);
+    const session = createFenceMemory(next.deps);
+    session.attach();
+    session.read(key(1)); // key(2) is not used this session
+    const sets = h.storage.sets;
+    const hide = [...next.hide];
+    for (const fn of hide) fn();
+    expect(h.storage.sets).toBe(sets + 1);
+    expect(JSON.parse(h.storage.map.get(`${P}${key(1)}`)!).at).toBe(h.clock.t);
+    expect(JSON.parse(h.storage.map.get(`${P}${key(1)}`)!).at).not.toBe(stored);
+    for (const fn of hide) fn();
+    expect(h.storage.sets).toBe(sets + 1);
+  });
+
   it("listens for hide only while a fence is attached", () => {
     const memory = createFenceMemory(h.deps);
     expect(h.hide).toHaveLength(0);
@@ -517,6 +538,20 @@ describe("the session sweep", () => {
 });
 
 describe("clearAll", () => {
+  it("clears storage in memory-only mode too", () => {
+    h.storage.map.set("bb.other", "kept");
+    h.storage.map.set(`${P}${key(1)}`, "{}");
+    h.storage.blocked = true;
+    const memory = createFenceMemory(h.deps);
+    memory.read(key(2));
+    expect(memory.mode).toBe("memory");
+    h.storage.blocked = false;
+    memory.clearAll();
+    expect([...h.storage.map.keys()]).toEqual(["bb.other"]);
+    h.storage.blocked = true;
+    expect(() => memory.clearAll()).not.toThrow();
+  });
+
   it("removes every key of ours and nothing else, and empties pending writes", () => {
     h.storage.map.set("bb.other", "kept");
     const memory = createFenceMemory(h.deps);

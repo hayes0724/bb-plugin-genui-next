@@ -85,12 +85,21 @@ class FakeResizeObserver {
     observers.delete(this.entry);
   }
 }
-/** The frame takes this size, and every observer hears of it, as a browser would report it. */
+/**
+ * An element's content box: the frame has the layout's size (fractional, as a
+ * browser reports it); anything else, such as the state inside the frame,
+ * has a visibly different one, so measuring the wrong element shows.
+ */
+function boxOf(element: Element): { width: number; height: number } {
+  if (element.hasAttribute("data-gnx-fence-frame")) return { width: layout.width + 0.3, height: layout.height - 0.2 };
+  return { width: layout.width - 24, height: layout.height + 16 };
+}
+/** The frame takes this size; each observer hears of each element it observes, with that element's box. */
 function resize(height: number, width = layout.width) {
   Object.assign(layout, { width, height });
   act(() => {
     for (const o of [...observers]) {
-      const entries = o.targets.map((target) => ({ target, contentRect: { width: width + 0.3, height: height - 0.2 } }));
+      const entries = o.targets.map((target) => ({ target, contentRect: boxOf(target) }));
       if (entries.length > 0) o.callback(entries as never, o as never);
     }
   });
@@ -154,8 +163,7 @@ beforeEach(() => {
   observers.clear();
   vi.stubGlobal("ResizeObserver", FakeResizeObserver);
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    const framed = this.hasAttribute("data-gnx-fence-frame");
-    const [width, height] = framed ? [layout.width + 0.3, layout.height - 0.2] : [0, 0];
+    const { width, height } = boxOf(this);
     return { x: 0, y: 0, top: 0, left: 0, right: width, bottom: height, width, height, toJSON: () => ({}) } as DOMRect;
   });
   requests.length = 0;
@@ -206,6 +214,18 @@ describe("a fence's frame", () => {
 });
 
 describe("settling a rendered fence's height", () => {
+  it("measures the frame, and only the frame, not the state inside it", async () => {
+    const host = await load();
+    host.admit(coreAnswer());
+    const slot = host.fence(CARD);
+    const frame = frameOf(slot)!;
+    const observed = [...observers].flatMap((o) => o.targets);
+    expect(observed).toEqual([frame]);
+    resize(120);
+    quiet();
+    expect(stored()?.heights).toEqual([[640, 120]]);
+  });
+
   it("records nothing while streaming, then the quiet height once closed, under the normalized code", async () => {
     const host = await load();
     host.admit(coreAnswer());

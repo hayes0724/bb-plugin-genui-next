@@ -394,6 +394,12 @@ export function createFenceMemory(deps: FenceMemoryDeps): FenceMemory {
     }, undefined);
   }
 
+  /** Page hide: every record used since it was stored is written with its last use, then the flush. */
+  function flushOnHide() {
+    for (const [key, entry] of cache) if (entry.record !== null && entry.record.at !== entry.storedAt) dirty.add(key);
+    flush();
+  }
+
   // ---- Sweep --------------------------------------------------------------------------
   function sweepStep(names: string[]) {
     const step = (deadline: { timeRemaining(): number }) => {
@@ -486,14 +492,17 @@ export function createFenceMemory(deps: FenceMemoryDeps): FenceMemory {
       dirty.clear();
       cache.clear();
       volatile.clear();
-      guarded(() => {
-        const storage = store();
-        for (const name of ourKeys(storage)) storage.removeItem(name);
-      }, undefined);
+      // Straight to storage, whatever the mode: memory-only mode may have come from a passing refusal.
+      try {
+        const storage = deps.storage();
+        if (storage !== null) for (const name of ourKeys(storage)) storage.removeItem(name);
+      } catch {
+        // storage refused: nothing of ours can be read back either
+      }
     },
     attach() {
       attached++;
-      if (attached === 1) unlisten = deps.onHide(flush);
+      if (attached === 1) unlisten = deps.onHide(flushOnHide);
       let done = false;
       return () => {
         if (done) return;
