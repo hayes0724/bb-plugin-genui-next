@@ -384,11 +384,23 @@ How it works:
   `prefers-reduced-motion: no-preference`. `features/chat/styles.test.ts`
   checks the gating, the variables and the motion rule.
 
+- **Banner stack.** BB renders the grid above the prompt box even when it
+  holds no banner, so the controller marks it with `data-gnx-chat-banners` only
+  while it has a `section[aria-label]` child, and re-checks it when its
+  children change. `mergedBanners` then draws the stack as one card.
+
 | Hook (BB 0.51.0) | Used for |
 | --- | --- |
 | `[data-message-column] [data-markdown-preview] code`, not inside `pre` | Inline code in a user or assistant message: `codeChips`. File previews and plan-review cards render the same markdown outside any message column. |
+| `[data-app-composer] > div.grid`, with `section[aria-label]` children | The banner stack: `mergedBanners`. Seen in a running BB with the child-threads and background-commands banners. Approval and question banners render as a `section[aria-label]` in the same grid according to BB's client code; not yet seen live. |
 
-A BB upgrade that renames the hook makes the chip silently stop appearing.
+BB 0.51.0 marks no message as streaming in the page: the state is a React
+prop, and a running turn shows only as the prompt box's submit action reading
+"Stop run" and BB's "Working…" line. Claude Code replies also arrive whole, so
+there is no growing message to put a caret on yet. A streaming caret waits for
+a hook that names the streaming message.
+
+A BB upgrade that renames a hook makes its part silently stop appearing.
 Re-check the `CHAT_MARKERS` rows against the new markup; `test/browser/chat.js`
 counts every hook in a live BB.
 
