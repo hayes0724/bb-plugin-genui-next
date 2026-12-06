@@ -170,6 +170,53 @@ describe("content store", () => {
       expect(commit(db, (c) => c.removeLibrary("f".repeat(24)))).toBe(false);
     });
 
+    // In one ContentTx, library row L is removed and another holder of its
+    // content appears, in either order; after the change that holder is the
+    // only one. The set must be neither deleted nor rewritten. A removal that
+    // released at once, under a holder query that missed this kind of holder,
+    // fails here, apart from the ordering table's sample. Where the new holder
+    // needs it (a re-stage keeps K's hold; a promotion takes it), K holds the
+    // content before the change too.
+    const newHolders: Array<{ holder: string; needsK: boolean; hold: (c: ContentTx, bytes: Buffer) => void }> = [
+      { holder: "a new stage key (with bytes)", needsK: false, hold: (c, bytes) => c.upsertStage(stageRow("K2", bytes, 2), { bytes }) },
+      { holder: "K re-staged at generation 2", needsK: true, hold: (c, bytes) => c.upsertStage(stageRow("K", bytes, 2), "keep") },
+      {
+        holder: "a promoted library row",
+        needsK: true,
+        hold: (c, bytes) => c.promote({ id: nextId(), name: "promoted", content: address(bytes), source: "upload", sourceUrl: null, createdAt: 1, origin: "theme" }),
+      },
+    ];
+    for (const { holder, needsK, hold } of newHolders) {
+      for (const removeFirst of [false, true]) {
+        it(`removing a library row keeps the set when the same change gives it to ${holder} (${removeFirst ? "removed first" : "held first"})`, () => {
+          const db = database();
+          const bytes = mp4(C + 7);
+          const library = libraryRow(bytes);
+          commit(db, (c) => {
+            c.insertLibrary(library, { bytes });
+            if (needsK) c.upsertStage(stageRow("K", bytes), { bytes });
+          });
+          // Another set after H's, so a rewritten H would take new rowids (SQLite reuses the highest ones after a delete).
+          const other = libraryRow(mp4(100));
+          commit(db, (c) => c.insertLibrary(other, { bytes: mp4(100) }));
+          const before = db.prepare("SELECT rowid FROM background_chunk ORDER BY rowid").pluck().all();
+          commit(db, (c) => {
+            if (removeFirst) c.removeLibrary(library.id);
+            hold(c, bytes);
+            if (!removeFirst) c.removeLibrary(library.id);
+          });
+          // The new holder and the other row.
+          const holders =
+            (db.prepare("SELECT count(*) FROM background_media WHERE chunked = 1").pluck().get() as number) +
+            (db.prepare("SELECT count(*) FROM background_stage WHERE held = 1").pluck().get() as number);
+          expect(holders).toBe(2);
+          expect(pieces(db, library.content)).toBe(2);
+          expect(db.prepare("SELECT rowid FROM background_chunk ORDER BY rowid").pluck().all()).toEqual(before);
+          expectContentInvariant(db);
+        });
+      }
+    }
+
     it("writes a set once: a second writer of the same content adds and changes nothing", () => {
       const db = database();
       const bytes = mp4(C + 3);
