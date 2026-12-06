@@ -247,7 +247,9 @@ export interface AppearanceStore {
    * The switch to a plain palette: every themed path whose value comes from an
    * edit or the preset, and every personal path whose value is the theme's
    * suggestion, is written to the base as it resolved (a slot that fell back
-   * as null). Then the edits, preset and activation are cleared. With no
+   * as null) and marked changed, so a stale write of it conflicts. Then the
+   * edits, preset and activation are cleared. The revision's cause names the
+   * theme, the plain palette and the personal paths folded. With no
    * activation it only clears a pending switch.
    */
   foldPlain(input: FoldInput): FoldOutcome;
@@ -884,7 +886,7 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
       return {
         kind: "commit",
         value: { retired: true, folded },
-        cause: `fold ${JSON.stringify({ from: revision.activation.identity, personal: folded.personal })}`,
+        cause: `fold ${JSON.stringify({ from: revision.activation.identity, to: input.identity, personal: folded.personal })}`,
         next: { activation: null, base, preset: null, edits: {}, touched },
         retire: true,
       };

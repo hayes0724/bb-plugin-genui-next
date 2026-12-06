@@ -1122,7 +1122,9 @@ type ClaimStep =
   | { addMedia: string }
   | { removeMedia: string }
   /** Records the head's activation.appliedAt under a name. */
-  | { appliedAt: string };
+  | { appliedAt: string }
+  /** Asserts the head at this point. */
+  | { view: { switchPending?: boolean; edits?: Record<string, unknown>; values?: Record<string, unknown>; revision?: number } };
 
 interface ClaimRow {
   name: string;
@@ -1290,7 +1292,8 @@ const claimRows: ClaimRow[] = [
       { claim: "theme:b", as: "g2" },
       { claim: "theme:a", as: "g3" },
       { fail: "g3", identity: "theme:a", reason: "supplier_unreachable", expect: "unchanged" },
-      { look: "between" },
+      // Nothing committed: A's layers and edit stay on screen and the switch is still pending.
+      { view: { switchPending: true, edits: { "background.glass": 0.2 }, values: { "background.glass": 0.2 }, revision: 3 } },
       { claim: "theme:a", as: "g4" },
       { publish: "g4", identity: "theme:a", preset: { "background.glass": 0.4 }, digest: D1, expect: "changed" },
     ],
@@ -1354,6 +1357,19 @@ const claimRows: ClaimRow[] = [
       { write: { "background.glass": 0.9 }, basis: "editor", expect: { conflict: "activation", paths: { "background.glass": 0.4 } } },
     ],
     final: { base: { "background.glass": 0.4 } },
+  },
+  {
+    name: "fold: marks the folded paths changed, so a stale write of a folded personal suggestion conflicts (leaf)",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { [X]: true }, digest: D1, expect: "changed" },
+      { look: "editor" },
+      { claim: "plain:default", as: "g2" },
+      { fold: "g2", identity: "plain:default", expect: "changed", personal: [X] },
+      // A personal-only write skips the activation check; only the fold's touched mark refuses it.
+      { write: { [X]: false }, basis: "editor", expect: { conflict: "leaf", paths: { [X]: true } } },
+    ],
+    final: { base: { [X]: true }, values: { [X]: true } },
   },
   {
     name: "fold: a resolved clip folds as its library id; a content address with no entry folds as null",
@@ -1570,6 +1586,13 @@ function runClaimRow(row: ClaimRow) {
       removeMedia(s, db, step.removeMedia);
     } else if ("appliedAt" in step) {
       applied.set(step.appliedAt, s.read().activation?.appliedAt);
+    } else if ("view" in step) {
+      const view = s.read();
+      const { switchPending, edits, values, revision } = step.view;
+      if (switchPending !== undefined) expect(view.switchPending, at).toBe(switchPending);
+      if (edits !== undefined) expect(view.layers.edits, at).toEqual(edits);
+      if (values !== undefined) expect(view.values, at).toMatchObject(values);
+      if (revision !== undefined) expect(view.revision, at).toBe(revision);
     }
   });
   return { view: s.read(), db, applied };
@@ -1622,7 +1645,7 @@ describe("commits under a claim", () => {
     });
     const cause = db.prepare("SELECT cause FROM appearance_revision ORDER BY id DESC LIMIT 1").pluck().get() as string;
     expect(cause.startsWith("fold ")).toBe(true);
-    expect(JSON.parse(cause.slice("fold ".length))).toEqual({ from: "theme:a", personal: [X] });
+    expect(JSON.parse(cause.slice("fold ".length))).toEqual({ from: "theme:a", to: "plain:default", personal: [X] });
   });
 
   it.each(["publish", "reapply", "fail", "fold"] as const)("%s: a throw from the fault hook inside the transaction rolls everything back", (op) => {

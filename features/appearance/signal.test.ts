@@ -8,7 +8,21 @@ import { FEATURE_CHANNELS, signalAll } from "./signal";
 
 const FEATURES = join(__dirname, "..");
 
-/** Every `*_CHANGED_CHANNEL` a feature's model.ts exports, by value. */
+/**
+ * The channel values a model.ts exports, found by the export's name
+ * (`*_CHANGED_CHANNEL`). The value must be a string literal in any quote
+ * style; anything else throws, so a channel defined another way fails the
+ * test instead of being skipped.
+ */
+function channelsIn(text: string, where: string): string[] {
+  return [...text.matchAll(/export const (\w+_CHANGED_CHANNEL)\b([^;\n]*)/g)].map((match) => {
+    const value = /^\s*(?::[^=]*)?=\s*(["'`])([^"'`$]+)\1\s*(?:as const)?\s*$/.exec(match[2]!);
+    if (value === null) throw new Error(`${where}: ${match[1]} is not a plain string literal, so its channel cannot be checked.`);
+    return value[2]!;
+  });
+}
+
+/** Every feature's exported change channel, by value. */
 function exportedChannels(): string[] {
   const found: string[] = [];
   for (const feature of readdirSync(FEATURES, { withFileTypes: true })) {
@@ -19,7 +33,7 @@ function exportedChannels(): string[] {
     } catch {
       continue;
     }
-    for (const match of text.matchAll(/export const [A-Z_]+_CHANGED_CHANNEL\s*=\s*"([^"]+)"/g)) found.push(match[1]!);
+    found.push(...channelsIn(text, `${feature.name}/model.ts`));
   }
   return found.sort();
 }
@@ -28,6 +42,18 @@ describe("signalAll", () => {
   it("lists every feature's change channel, so a new feature cannot be missed", () => {
     expect(exportedChannels().length).toBeGreaterThanOrEqual(3);
     expect([...FEATURE_CHANNELS].sort()).toEqual(exportedChannels());
+  });
+
+  it("reads a channel in any quote style, and refuses one that is not a plain literal", () => {
+    const text = [
+      `export const A_CHANGED_CHANNEL = "a:changed";`,
+      `export const B_CHANGED_CHANNEL = 'b:changed';`,
+      "export const C_CHANGED_CHANNEL = `c:changed`;",
+      `export const D_CHANGED_CHANNEL: string = "d:changed" as const;`,
+    ].join("\n");
+    expect(channelsIn(text, "model.ts")).toEqual(["a:changed", "b:changed", "c:changed", "d:changed"]);
+    expect(() => channelsIn("export const E_CHANGED_CHANNEL = OTHER;", "model.ts")).toThrow(/E_CHANGED_CHANNEL/);
+    expect(() => channelsIn("export const F_CHANGED_CHANNEL = `f:${x}`;", "model.ts")).toThrow(/F_CHANGED_CHANNEL/);
   });
 
   it("publishes the commit's {seq, epoch} once on every channel", () => {

@@ -325,10 +325,12 @@ every write goes through one boundary.
     theme's later publish.
   - *Plain fold.* Every themed value that came from an edit or the preset, and
     every personal value that came from the preset (a suggestion), is written to
-    the base as it resolved; a slot that fell back is written as `null`. Then
-    the edits, preset and activation are cleared. The revision's cause records
-    the theme and the personal paths it folded. With no activation it only
-    clears a pending switch.
+    the base as it resolved; a slot that fell back is written as `null`. Each
+    folded path is marked changed by the fold, so an editor's stale write of it
+    conflicts; a personal-only write skips the theme check, so this is what
+    refuses it. Then the edits, preset and activation are cleared. The
+    revision's cause records the theme, the plain palette and the personal
+    paths it folded. With no activation it only clears a pending switch.
   - *Signal.* A commit that changed something is followed by `signalAll`, the
     commit's `{seq, epoch}` on every feature channel, since a theme changes
     leaves across features.

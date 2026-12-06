@@ -139,7 +139,7 @@ describe("the commit step", () => {
         throw new Error(`crash at ${at}`);
       };
       const run = () => commitStep({ store, signal, fault }, op(claim));
-      if (point === "before-signal") run();
+      if (point === "before-signal") expect(run()).toMatchObject({ ok: true, changed: true, signalled: false });
       else expect(run).toThrow(`crash at ${point}`);
       expect(signal).not.toHaveBeenCalled();
       db.close();
@@ -165,11 +165,9 @@ describe("the commit step", () => {
         if (point === "before-signal") return "drop" as const;
         throw new Error(`crash at ${at}`);
       };
-      try {
-        commitStep({ store, signal: () => {}, fault }, op(claim));
-      } catch {
-        // the run died
-      }
+      const run = () => commitStep({ store, signal: () => {}, fault }, op(claim));
+      if (point === "before-signal") expect(run()).toMatchObject({ ok: true, changed: true, signalled: false });
+      else expect(run).toThrow(`crash at ${point}`);
       // The store stays open; the new service reads through a fresh store object.
       const again = createAppearanceStore(db, { paths: appearancePaths, families: appearanceFamilies, copy: backgroundCopy, catalog: genuiCatalog, now: () => 5_000 });
       expect(snapshot(again.read())).toEqual(which === "old" ? claimed : expectedNew(name));
