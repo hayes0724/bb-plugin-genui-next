@@ -124,6 +124,12 @@ export function createThemeSync(deps: SyncDeps) {
     let running: Running | null = null;
     let pollTimer: unknown = null;
     let retryTimer: unknown = null;
+    /**
+     * Consecutive retryable failures of one target. Kept apart from the pending
+     * retry, which a retry wake clears before it observes (idle clause 1 would
+     * otherwise find it waiting); reset by a success, a new target or a request.
+     */
+    let backoff: { identity: string; attempt: number } | null = null;
     const unsubscribes: Array<() => void> = [];
     const state: Omit<SyncState, "phase"> = { observed: null, last: null, hold: null, waitingSupplier: null, retry: null, lastError: null };
     /** The last {seq, epoch} this session signalled, the start signal included. */
@@ -205,7 +211,8 @@ export function createThemeSync(deps: SyncDeps) {
     }
 
     function scheduleRetry(target: Target, reason: string): void {
-      const attempt = state.retry !== null && state.retry.identity === target.identity ? state.retry.attempt + 1 : 1;
+      const attempt = backoff !== null && backoff.identity === target.identity ? backoff.attempt + 1 : 1;
+      backoff = { identity: target.identity, attempt };
       if (retryTimer !== null) timers.clearTimeout(retryTimer);
       const delay = backoffFor(attempt);
       state.retry = { identity: target.identity, fingerprint: target.fingerprint, at: now() + delay, attempt, reason };
@@ -242,6 +249,7 @@ export function createThemeSync(deps: SyncDeps) {
       state.last = { identity: target.identity, fingerprint: target.fingerprint, outcome: outcome.kind, retryable: false };
       state.lastError = null;
       clearRetry();
+      backoff = null;
     }
 
     function startRun(target: Target, obs: Observation, intent: Intent): Running {
@@ -301,7 +309,10 @@ export function createThemeSync(deps: SyncDeps) {
       if (stopped) return { kind: "skipped" };
       const ticket = (tickets += 1);
       if (cause === "retry") clearRetry();
-      if (cause === "request") clearRetry();
+      if (cause === "request") {
+        clearRetry();
+        backoff = null;
+      }
       observing += 1;
       let obs: Observation | null;
       try {

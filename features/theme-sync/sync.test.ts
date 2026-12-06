@@ -924,6 +924,64 @@ describe("theme sync: requests and status", () => {
   });
 });
 
+describe("theme sync: retry backoff (§7)", () => {
+  /** B fails retryably on every fetch; returns the delays between B's fetches, in seconds. */
+  async function delays(w: World, count: number): Promise<number[]> {
+    const times: number[] = [];
+    w.bb.onPreset = (localId) => {
+      if (localId === "b") times.push(w.clock.t);
+    };
+    for (let step = 0; step < 2_000 && times.length < count + 1; step += 1) await w.clock.advance(1_000);
+    w.bb.onPreset = null;
+    return times.slice(1).map((t, index) => (t - times[index]!) / 1_000);
+  }
+
+  it("a retryable failure is retried after 2, 4, 8, 16, 32, then every 60 s", async () => {
+    const w = await appliedA();
+    w.bb.answers.set("b", { error: "plugin_not_running" });
+    w.bb.select("plugin:acme:b");
+    await settle();
+    expect(w.sync.state().retry).toMatchObject({ attempt: 1, at: w.clock.t + 2_000 });
+    // From the first retry on: 4, 8, 16, 32, then 60 s each time.
+    expect(await delays(w, 7)).toEqual([4, 8, 16, 32, 60, 60, 60]);
+  });
+
+  it("a success resets the backoff: the next failure waits 2 s again", async () => {
+    const w = await appliedA();
+    w.bb.answers.set("b", { error: "plugin_not_running" });
+    w.bb.select("plugin:acme:b");
+    await settle();
+    await w.clock.advance(2_000 + 4_000 + 8_000);
+    expect(w.sync.state().retry?.attempt).toBe(4);
+    w.bb.answers.set("b", okAnswer("b", GLASS(0.7)));
+    await w.clock.advance(16_000);
+    expect(w.sync.state().retry).toBeNull();
+    expect(w.head().activation).toMatchObject({ identity: B });
+    w.bb.answers.set("b", { error: "plugin_not_running" });
+    w.bb.setPlugin("acme", { version: "1.0.1" });
+    w.bb.emit("system:changed");
+    await settle();
+    expect(w.sync.state().retry).toMatchObject({ attempt: 1, at: w.clock.t + 2_000 });
+  });
+
+  it("a new target and a manual request each reset the backoff", async () => {
+    const w = await appliedA();
+    w.bb.answers.set("b", { error: "plugin_not_running" });
+    w.bb.answers.set("c", { error: "plugin_not_running" });
+    w.bb.select("plugin:acme:b");
+    await settle();
+    await w.clock.advance(2_000 + 4_000);
+    expect(w.sync.state().retry).toMatchObject({ identity: B, attempt: 3 });
+    w.bb.select("plugin:other:c");
+    await settle();
+    expect(w.sync.state().retry).toMatchObject({ identity: C, attempt: 1, at: w.clock.t + 2_000 });
+    await w.clock.advance(2_000 + 4_000);
+    expect(w.sync.state().retry?.attempt).toBe(3);
+    await w.sync.request("retry");
+    expect(w.sync.state().retry).toMatchObject({ identity: C, attempt: 1, at: w.clock.t + 2_000 });
+  });
+});
+
 describe("theme sync: the service's lifecycle", () => {
   /** Brings a fresh world into one phase; returns it started. */
   const PHASES: Record<string, () => Promise<World>> = {
