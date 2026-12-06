@@ -782,8 +782,9 @@ waits with deadlines rather than fixed sleeps, and puts back anything it
 changes in `finally`. A runner toggles the plugin and seeds media and
 settings, and `policy.js` and `perf.js` write settings too, so run them
 against a disposable BB instance, never one people are using.
-`roundtrip.test.ts` runs the roundtrip probe's `enabled` step against a
-stub page in jsdom, as part of `npm test`.
+`roundtrip.test.ts` runs the roundtrip probe's `enabled` step, and
+`fence.test.ts` the fence probe, against a stub page in jsdom, as part of
+`npm test`.
 
 | Script | `PARAMS` | Checks |
 | --- | --- | --- |
@@ -791,6 +792,7 @@ stub page in jsdom, as part of `npm test`.
 | `columns.js` | `path` (a thread), `modes` | The reading column in light and dark mode, switched with `prefers-color-scheme` emulation. The column alpha matches the CSS formula for the saved glass. At glass 0 the column and footer equal `--background` and text contrast equals the theme's own `--foreground` on `--background`. |
 | `policy.js` | `path` | The play policy in real Chromium. Reduced motion is real. Focus and blur are real only when Chromium actually unfocuses the page; a lone headless page usually stays focused, so the probe then simulates blur and reports `focusSignal: "simulated"`. The hidden state is always simulated (headless Chrome cannot hide itself). Puts `pauseOnBlur` back. |
 | `perf.js` | `phase` (`typing`, `scrolling`), `path`, `timeoutMs` | A V8 CPU profile over real typing or scrolling, attributed to the plugin bundle by content, with a positive control. Fails when a run of plugin code exceeds `maxPluginRunMs` (50). Puts `opacity` back. |
+| `fence.js` | `path` (a thread whose reply holds the two fences in its header), `quietMs`, `timeoutMs` | A hand-written `openui-lang` card fence renders inside the message as the core card, with only the allowed elements and attributes; a fence naming an unknown component stays BB's source with its note. From the poll that first sees the card, `quietMs` of the page's requests: any request other than the host daemon's status poll fails it (data and blob URLs included). WebSocket frames and WebRTC UDP are the runner's to guard. |
 | `chat.js` | see its header | For the upcoming chat feature: the count of every BB hook it relies on, its markers and root attributes, surface opacity and worst-case contrast, and with `TIMING = 1` thread-switch time. |
 
 A runner supplies the fixtures: playable media as the active background, a
@@ -827,5 +829,5 @@ components/ui/, lib/          the vendored button, input, and checkbox the edito
 skills/genui-next/SKILL.md    what an agent needs to drive the CLI
 PLUGIN_OVERVIEW.md            what the plugin does, for users
 assets/icon.svg               plugin icon (monochrome glyph)
-test/browser/                 live-browser check scripts, and a stub-page test of roundtrip
+test/browser/                 live-browser check scripts, and stub-page tests of roundtrip and fence
 ```
