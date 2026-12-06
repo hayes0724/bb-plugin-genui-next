@@ -10,7 +10,9 @@ import { appearanceFamilies, appearancePaths } from "../appearance/paths";
 import { createAppearanceStore, type AppearanceStore, type AppearanceView } from "../appearance/store";
 import { backgroundCopy } from "../background/legacy-copy";
 import { MIGRATIONS } from "../migrations";
-import type { AssetStep } from "./assets";
+import { commitRow, startMediaHasher } from "../background/hasher";
+import { createStager } from "../background/stage";
+import { createAssetStep, type AssetStep } from "./assets";
 import type { Fault } from "./commit";
 import type { PluginRow, Timers } from "./observe";
 import { createThemeSync, type SyncEvent, type SyncHost, type ThemeSync } from "./service";
@@ -96,6 +98,8 @@ export class FakeBb {
   };
   plugins: PluginRow[] = [plugin("acme"), plugin("other")];
   answers = new Map<string, Answer>();
+  /** Suppliers served by a real package (see loadFixture), by plugin id; they answer before `answers`. */
+  suppliers = new Map<string, (localId: string, signal: AbortSignal) => Promise<unknown>>();
   /** When set, the next preset.get calls wait for release(). */
   gate: Deferred | null = null;
   /** Called on each preset.get, before it answers (tests change the world here). */
@@ -156,7 +160,7 @@ export class FakeBb {
       }
       return { plugins: this.plugins.map((row) => ({ ...row })) };
     },
-    callPreset: async ({ localId, signal }) => {
+    callPreset: async ({ pluginId, localId, signal }) => {
       this.counts.preset += 1;
       this.presetCalls.push(localId);
       if (this.gate !== null) {
@@ -164,6 +168,8 @@ export class FakeBb {
         await gate.promise;
       }
       this.onPreset?.(localId);
+      const served = this.suppliers.get(pluginId);
+      if (served !== undefined) return served(localId, signal);
       const answer = this.answers.get(localId);
       if (answer === undefined) throw Object.assign(new Error("unknown method"), { code: "unknown_method" });
       if (answer === "hang") {
@@ -212,6 +218,8 @@ export interface World {
    */
   restartService(options?: { fault?: Fault }): Promise<void>;
   head(): AppearanceView;
+  /** With `stage`: each clip stage's result, `via` for staged bytes (library, stage, fetched) or the failure code. */
+  stageLog: string[];
   edit(set: Record<string, unknown>): void;
   generation(): number;
   close(): void;
@@ -228,7 +236,19 @@ export function openStore(db: Database.Database, now: () => number): AppearanceS
   return store;
 }
 
-export function world(options: { file?: string; bb?: FakeBb; clock?: FakeClock; fault?: Fault; assets?: AssetStep } = {}): World {
+export interface WorldOptions {
+  file?: string;
+  bb?: FakeBb;
+  clock?: FakeClock;
+  fault?: Fault;
+  assets?: AssetStep;
+  /** Stage the presets' clips for real (the 29.3 stager over this world's store) instead of `noAssets`. */
+  stage?: boolean;
+  /** Wraps the asset step (a test reaching into the publish's promoter). */
+  wrapAssets?: (step: AssetStep) => AssetStep;
+}
+
+export function world(options: WorldOptions = {}): World {
   let file = options.file;
   if (file === undefined) {
     const dir = mkdtempSync(join(tmpdir(), "theme-sync-"));
@@ -244,13 +264,38 @@ export function world(options: { file?: string; bb?: FakeBb; clock?: FakeClock; 
   const bb = options.bb ?? new FakeBb();
   const store = openStore(db, clock.now);
   const signals: ChangeSignal[] = [];
+  let assets = options.assets ?? noAssets;
+  const stageLog: string[] = [];
+  if (options.stage === true) {
+    const hasherStop = new AbortController();
+    cleanups.push(() => hasherStop.abort(new Error("cleanup")));
+    const hasher = startMediaHasher({
+      db,
+      signal: hasherStop.signal,
+      log: () => {},
+      // As the background feature commits a hashed row, without its signal.
+      commit: (input) => {
+        store.transact((tx) => commitRow(db, tx, { ...input, path: "background.media" }));
+      },
+    });
+    const stager = createStager({ db, store, hasher, now: clock.now });
+    assets = createAssetStep({
+      stageClip: async (request) => {
+        const outcome = await stager.stageClip(request);
+        stageLog.push(outcome.ok ? outcome.via : outcome.code);
+        return outcome;
+      },
+      now: clock.now,
+    });
+  }
+  if (options.wrapAssets !== undefined) assets = options.wrapAssets(assets);
   let controller = new AbortController();
   let running: Promise<void> = Promise.resolve();
   let fault = options.fault;
   const sync = createThemeSync({
     host: bb.host,
     store,
-    assets: options.assets ?? noAssets,
+    assets,
     signal: (view) => {
       if (w.failSignals > 0) {
         w.failSignals -= 1;
@@ -288,6 +333,7 @@ export function world(options: { file?: string; bb?: FakeBb; clock?: FakeClock; 
       await w.start();
     },
     head: () => store.read(),
+    stageLog,
     edit(set) {
       store.transact((tx) => tx.write({ expected: null, set, cause: "edit" }));
     },
@@ -303,3 +349,4 @@ export function world(options: { file?: string; bb?: FakeBb; clock?: FakeClock; 
 export const A = "acme:plugin:acme:a";
 export const B = "acme:plugin:acme:b";
 export const C = "other:plugin:other:c";
+
