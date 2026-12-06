@@ -11,24 +11,13 @@
 //   and the preset claim state (`generation`, `claim`, `switch_pending`).
 //
 // Every write runs in one BEGIN IMMEDIATE transaction that re-reads the head,
-// so writers on any connection are serialized. Resolution (edit > preset >
-// base > default, per path) runs on read, never at write time.
+// so writers on any connection are serialized. Resolution runs on read, never
+// at write time, per path by its kind (lookup.ts): a themed path resolves
+// edit > preset > base > default, a personal path base > preset > default.
 import type Database from "better-sqlite3";
-import type { z } from "zod";
+import { createPathLookup, type PathFamily, type PathSpec, type ResolvedPath } from "./lookup";
 
-/** One path a layer may hold: a settings leaf or a reference slot. */
-export interface PathSpec {
-  path: string;
-  schema: z.ZodType;
-  default: unknown;
-  /**
-   * Set for a reference slot (selected media, a font asset, the catalog
-   * revision). A non-null value names something in another table; `exists`
-   * checks it inside the reading or writing transaction. A slot whose asset is
-   * missing resolves to `null`, its plain fallback, and never to a lower layer.
-   */
-  slot?: { exists(db: Database.Database, value: unknown): boolean };
-}
+export type { PathFamily, PathKind, PathSpec } from "./lookup";
 
 /**
  * A legacy copy of part of the resolved appearance, kept for builds that
@@ -89,7 +78,11 @@ export interface AppearanceChange {
   /** What the writer based this on; null for a blind write (CLI, legacy RPC, a Use click, reset). */
   expected: Basis | null;
   set?: Record<string, unknown>;
-  /** Paths whose entry in the target layer is removed, revealing the layer below. */
+  /**
+   * Paths whose entry in the target layer is removed, revealing the layer
+   * below. For a personal path that is the base entry, revealing the theme's
+   * suggestion.
+   */
   inherit?: readonly string[];
   cause: "edit" | "reset" | "media" | "import";
 }
@@ -106,7 +99,11 @@ export type WriteOutcome =
   | { ok: false; code: "invalid"; issues: Array<{ path: string; message: string }> };
 
 export interface Tx {
-  /** Writes one change into the target layer (edits under an activation, else base); commits with the transaction. */
+  /**
+   * Writes one change; commits with the transaction. Each path goes to its
+   * kind's layer: a themed path to edits under an activation, else base; a
+   * personal path always to base.
+   */
   write(change: AppearanceChange): WriteOutcome;
   /** Marks an inventory change (a rename, an add or removal) that clients render. */
   bumpSeq(): void;
@@ -153,6 +150,7 @@ export interface AppearanceStore {
 
 export interface StoreOptions {
   paths: readonly PathSpec[];
+  families?: readonly PathFamily[];
   copy?: LegacyCopy;
   now?: () => number;
   newEpoch?: () => string;
@@ -200,7 +198,7 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
   const now = options.now ?? Date.now;
   const newEpoch = options.newEpoch ?? randomEpoch;
   const keep = options.keep ?? 50;
-  const byPath = new Map(paths.map((spec) => [spec.path, spec]));
+  const { specFor, fixed } = createPathLookup(paths, options.families ?? []);
 
   const loadHead = (): HeadRow | undefined =>
     db
@@ -233,19 +231,38 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
     };
   };
 
-  /** Per path, the first layer holding a valid entry; a missing slot asset resolves to its fallback. */
+  /**
+   * Per path, the first layer holding a valid entry, in its kind's order; a
+   * missing slot asset resolves to its fallback. Fixed paths resolve to their
+   * default; a family path no layer holds is left out.
+   */
   function resolve(revision: Revision) {
     const values: Record<string, unknown> = {};
     const sources: Record<string, Source> = {};
     const issues: Issue[] = [];
-    const layers: Array<[LayerName, Source, Layer | null]> = [
-      ...(revision.activation === null ? [] : [["edits", "edit", revision.edits] as [LayerName, Source, Layer]]),
-      ["preset", "preset", revision.preset],
-      ["base", "base", revision.base],
-    ];
-    for (const spec of paths) {
+    const edits: [LayerName, Source, Layer | null] = ["edits", "edit", revision.activation === null ? null : revision.edits];
+    const preset: [LayerName, Source, Layer | null] = ["preset", "preset", revision.preset];
+    const base: [LayerName, Source, Layer | null] = ["base", "base", revision.base];
+    const order = { themed: [edits, preset, base], personal: [base, preset] } as const;
+
+    const familyPaths = new Set<string>();
+    for (const layer of [revision.base, revision.preset ?? {}, revision.edits]) {
+      for (const path of Object.keys(layer)) if (specFor(path)?.family !== undefined) familyPaths.add(path);
+    }
+    const specs: ResolvedPath[] = [...fixed, ...[...familyPaths].sort().map((path) => specFor(path)!)];
+
+    for (const spec of specs) {
+      if (spec.kind === "personal" && Object.hasOwn(revision.edits, spec.path)) {
+        issues.push({
+          path: spec.path,
+          layer: "edits",
+          kind: "invalid",
+          requested: revision.edits[spec.path],
+          message: "A personal setting is never an edit; this entry is ignored.",
+        });
+      }
       let found = false;
-      for (const [layer, source, entries] of layers) {
+      for (const [layer, source, entries] of order[spec.kind]) {
         if (entries === null || !Object.hasOwn(entries, spec.path)) continue;
         const value = entries[spec.path];
         const parsed = spec.schema.safeParse(value);
@@ -264,7 +281,7 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
         found = true;
         break;
       }
-      if (!found) {
+      if (!found && spec.hasDefault) {
         values[spec.path] = spec.default;
         sources[spec.path] = "default";
       }
@@ -333,7 +350,7 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
   function validate(set: Record<string, unknown>, inherit: readonly string[]): Array<{ path: string; message: string }> {
     const issues: Array<{ path: string; message: string }> = [];
     for (const [path, value] of Object.entries(set)) {
-      const spec = byPath.get(path);
+      const spec = specFor(path);
       if (spec === undefined) {
         issues.push({ path, message: `Unknown appearance path ${path}.` });
         continue;
@@ -346,7 +363,7 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
       }
     }
     for (const path of inherit) {
-      if (!byPath.has(path)) issues.push({ path, message: `Unknown appearance path ${path}.` });
+      if (specFor(path) === undefined) issues.push({ path, message: `Unknown appearance path ${path}.` });
     }
     return issues;
   }
@@ -355,8 +372,12 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
    * One change, inside the caller's transaction. A checked write (non-null
    * `expected`) is refused, in this order: another epoch → conflict; a basis
    * this store never committed → invalid; any bad path or value → invalid; a
-   * basis older than the last activation → conflict; any written path touched
-   * after the basis → conflict. Any refusal rejects the change whole.
+   * basis older than the last activation, when the change writes a themed
+   * path → conflict; any written path touched after the basis → conflict. Any
+   * refusal rejects the change whole.
+   *
+   * A change of personal paths only skips the activation check: a theme switch
+   * retires edits, and personal paths are never edits.
    */
   function write(change: AppearanceChange): WriteOutcome {
     const head = requireHead();
@@ -384,21 +405,28 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
     const issues = validate(set, inherit);
     if (issues.length > 0) return { ok: false, code: "invalid", issues };
     if (expected !== null) {
-      if (expected.revision < head.activation_rev) return conflict("activation", written);
+      const themed = written.some((path) => specFor(path)!.kind === "themed");
+      if (themed && expected.revision < head.activation_rev) return conflict("activation", written);
       const stale = written.filter((path) => (revision.touched[path] ?? 0) > expected.revision);
       if (stale.length > 0) return conflict("leaf", stale);
     }
 
-    const target: "edits" | "base" = revision.activation === null ? "base" : "edits";
-    const layer: Layer = { ...revision[target] };
+    // Each path's layer by its kind. The no-op test compares that layer's
+    // entry, not the resolved value, so a choice equal to a theme's suggestion
+    // is still stored.
+    const layers: { base: Layer; edits: Layer } = { base: { ...revision.base }, edits: { ...revision.edits } };
+    const targetOf = (path: string): Layer =>
+      specFor(path)!.kind === "personal" || revision.activation === null ? layers.base : layers.edits;
     const changed: string[] = [];
     for (const [path, value] of Object.entries(set)) {
+      const layer = targetOf(path);
       if (!Object.hasOwn(layer, path) || !same(layer[path], value)) {
         layer[path] = value;
         changed.push(path);
       }
     }
     for (const path of inherit) {
+      const layer = targetOf(path);
       if (Object.hasOwn(layer, path)) {
         delete layer[path];
         changed.push(path);
@@ -409,7 +437,7 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
     const id = revision.id + 1;
     const touched = { ...revision.touched };
     for (const path of changed) touched[path] = id;
-    insertRevision(id, revision.id, change.cause, { ...revision, [target]: layer, touched });
+    insertRevision(id, revision.id, change.cause, { ...revision, ...layers, touched });
     movePointer(revision.id, id);
     return { ok: true, changed: true };
   }
@@ -450,9 +478,11 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
         const base: Layer = {};
         const text = copy?.read(db) ?? null;
         if (copy !== undefined && text !== null) {
+          // Personal settings are never seeded: their defaults stay defaults,
+          // so a theme's suggestions apply until the person chooses.
           for (const [path, value] of Object.entries(copy.parse(text))) {
-            const spec = byPath.get(path);
-            if (spec !== undefined && spec.schema.safeParse(value).success) base[path] = value;
+            const spec = specFor(path);
+            if (spec !== undefined && spec.kind === "themed" && spec.schema.safeParse(value).success) base[path] = value;
           }
         }
         const touched = Object.fromEntries(Object.keys(base).map((path) => [path, 1]));
@@ -478,7 +508,7 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
         const ours = head.mirror === "" ? {} : copy.parse(head.mirror);
         const imported: Record<string, unknown> = {};
         for (const [path, value] of Object.entries(theirs)) {
-          if (same(value, ours[path])) continue;
+          if (same(value, ours[path]) || specFor(path)?.kind !== "themed") continue;
           if (validate({ [path]: value }, []).length === 0) imported[path] = value;
         }
         if (Object.keys(imported).length > 0) {
@@ -522,7 +552,7 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
         const preset: Layer = {};
         const dropped: Array<{ path: string; message: string }> = [];
         for (const [path, value] of Object.entries(input.preset)) {
-          const spec = byPath.get(path);
+          const spec = specFor(path);
           const parsed = spec?.schema.safeParse(value);
           if (spec === undefined) dropped.push({ path, message: `Unknown appearance path ${path}.` });
           else if (!parsed!.success) dropped.push({ path, message: parsed!.error.issues[0]?.message ?? "Not accepted." });

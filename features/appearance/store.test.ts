@@ -16,6 +16,8 @@ import {
   type AppearanceStore,
   type AppearanceView,
   type Basis,
+  type LegacyCopy,
+  type PathFamily,
   type PathSpec,
   type WriteOutcome,
 } from "./store";
@@ -41,8 +43,13 @@ function migrate(db: Database.Database): void {
 }
 
 let epochs = 0;
-function store(db: Database.Database, paths: readonly PathSpec[] = appearancePaths): AppearanceStore {
-  return createAppearanceStore(db, { paths, copy: backgroundCopy, newEpoch: () => `epoch-${(epochs += 1)}`, keep: 50 });
+function store(
+  db: Database.Database,
+  paths: readonly PathSpec[] = appearancePaths,
+  families: readonly PathFamily[] = [],
+  copy: LegacyCopy = backgroundCopy,
+): AppearanceStore {
+  return createAppearanceStore(db, { paths, families, copy, newEpoch: () => `epoch-${(epochs += 1)}`, keep: 50 });
 }
 
 function addMedia(s: AppearanceStore, db: Database.Database, id: string): void {
@@ -78,12 +85,15 @@ type Step =
   | { addMedia: string }
   | { removeMedia: string }
   /** A server start: a fresh epoch, the startup import. */
-  | { restart: true; paths?: readonly PathSpec[] }
+  | { restart: true; paths?: readonly PathSpec[]; families?: readonly PathFamily[] }
   /** An older build writing background_state directly. */
   | { legacy: { settings: Record<string, unknown>; activeId: string | null } };
 
 interface Row {
   name: string;
+  /** The registry, when not the shipped one. */
+  paths?: readonly PathSpec[];
+  families?: readonly PathFamily[];
   /** background_state as an older build left it, before the first start. */
   legacy?: { settings: Record<string, unknown>; activeId: string | null };
   media?: string[];
@@ -98,6 +108,8 @@ interface Row {
     edits?: Record<string, unknown>;
     base?: Record<string, unknown>;
     legacyRow?: { settings: Record<string, unknown>; activeId: string | null };
+    /** Paths with neither a value nor a source. */
+    absent?: string[];
   };
 }
 
@@ -382,6 +394,147 @@ const rows: Row[] = [
   },
 ];
 
+// ---- Path families and kinds --------------------------------------------------
+//
+// A test registry beside the shipped one: a personal list, a personal family
+// keyed by a dotted ID, and a themed family split at its last dot.
+
+const ID = /^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)*\/[a-z][A-Za-z0-9]*@(?:0|[1-9][0-9]*)$/;
+const kindPaths: PathSpec[] = [
+  ...appearancePaths,
+  { path: "t.list", schema: z.array(z.string()), default: ["core"], kind: "personal" },
+];
+const kindFamilies: PathFamily[] = [
+  { prefix: "t.on.", key: z.string().regex(ID), value: () => z.boolean(), kind: "personal" },
+  {
+    prefix: "t.look.",
+    key: z.string().refine((key) => ID.test(key.slice(0, key.lastIndexOf("."))) && key.endsWith(".size")),
+    value: () => z.enum(["small", "large"]),
+  },
+];
+const X = "t.on.acme.reports/table@1";
+const Y = "t.on.core/card@1";
+const LOOK = "t.look.acme.reports/table@1.size";
+
+const kindRowsInRegistry: Row[] = [
+  {
+    name: "family: a path of a known family is written, resolved and listed; an absent one has no value",
+    steps: [{ write: { [X]: false, [LOOK]: "large" }, expect: { ok: true, changed: true } }],
+    final: {
+      values: { [X]: false, [LOOK]: "large", "t.list": ["core"] },
+      sources: { [X]: "base", [LOOK]: "base", "t.list": "default" },
+      base: { [X]: false, [LOOK]: "large" },
+    },
+  },
+  {
+    name: "family: a malformed key or value is refused whole",
+    steps: [
+      { write: { "t.on.Not An Id": true }, expect: { invalid: ["t.on.Not An Id"] } },
+      { write: { [X]: "yes" }, expect: { invalid: [X] } },
+      { write: { "t.look.acme.reports/table@1.colour": "small" }, expect: { invalid: ["t.look.acme.reports/table@1.colour"] } },
+      { write: {}, inherit: ["t.on.Not An Id"], expect: { invalid: ["t.on.Not An Id"] } },
+    ],
+    final: { revision: 1 },
+  },
+  {
+    name: "personal: a write under a theme goes to base and outranks the theme's suggestion",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { [X]: false, [Y]: false, "t.list": ["core", "reports"] }, expect: "ok" },
+      { write: { [X]: true, "background.glass": 0.3 }, expect: { ok: true, changed: true } },
+    ],
+    final: {
+      base: { [X]: true },
+      edits: { "background.glass": 0.3 },
+      values: { [X]: true, [Y]: false, "t.list": ["core", "reports"] },
+      sources: { [X]: "base", [Y]: "preset", "t.list": "preset", "background.glass": "edit" },
+    },
+  },
+  {
+    name: "personal: a choice equal to the theme's suggestion is stored and survives a switch to the opposite one",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { [X]: true }, expect: "ok" },
+      { write: { [X]: true }, expect: { ok: true, changed: true } },
+      { claim: "theme:b", as: "g2" },
+      { publish: "g2", identity: "theme:b", preset: { [X]: false }, expect: "ok" },
+    ],
+    final: { base: { [X]: true }, values: { [X]: true }, sources: { [X]: "base" } },
+  },
+  {
+    name: "personal: a choice made under A survives A→B→A",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: {}, expect: "ok" },
+      { write: { [X]: false, "background.glass": 0.3 }, expect: { ok: true, changed: true } },
+      { claim: "theme:b", as: "g2" },
+      { publish: "g2", identity: "theme:b", preset: { [X]: true }, expect: "ok" },
+      { claim: "theme:a", as: "g3" },
+      { publish: "g3", identity: "theme:a", preset: {}, expect: "ok" },
+    ],
+    final: { base: { [X]: false }, edits: {}, values: { [X]: false, "background.glass": 0 } },
+  },
+  {
+    name: "personal: inherit removes the base entry and reveals the theme's suggestion",
+    steps: [
+      { write: { [X]: true, "t.list": [] }, expect: { ok: true, changed: true } },
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { [X]: false, "t.list": ["core", "custom"] }, expect: "ok" },
+      { write: {}, inherit: [X, "t.list"], expect: { ok: true, changed: true } },
+    ],
+    final: { base: {}, values: { [X]: false, "t.list": ["core", "custom"] }, sources: { [X]: "preset", "t.list": "preset" } },
+  },
+  {
+    name: "personal: a stale checked inherit conflicts with a newer choice",
+    steps: [
+      { write: { [X]: true }, expect: { ok: true, changed: true } },
+      { look: "window1" },
+      { write: { [X]: false }, expect: { ok: true, changed: true } },
+      { write: {}, inherit: [X], basis: "window1", expect: { conflict: "leaf", paths: { [X]: false } } },
+    ],
+    final: { base: { [X]: false } },
+  },
+  {
+    name: "personal: a personal-only checked write based before a theme switch commits; a mixed one conflicts",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: {}, expect: "ok" },
+      { look: "editor" },
+      { claim: "theme:b", as: "g2" },
+      { publish: "g2", identity: "theme:b", preset: {}, expect: "ok" },
+      { write: { [X]: false, "background.glass": 0.2 }, basis: "editor", expect: { conflict: "activation", paths: { [X]: undefined, "background.glass": 0 } } },
+      { write: { [X]: false }, basis: "editor", expect: { ok: true, changed: true } },
+    ],
+    final: { base: { [X]: false }, edits: {} },
+  },
+  {
+    name: "personal: an entry found in the edits layer is ignored, with an issue",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: {}, expect: "ok" },
+      // Themed in this build, so it lands in edits; personal in the next.
+      { restart: true, families: [{ ...kindFamilies[0]!, kind: "themed" }, kindFamilies[1]!] },
+      { write: { [X]: true }, expect: { ok: true, changed: true } },
+      { restart: true, families: kindFamilies },
+    ],
+    final: {
+      edits: { [X]: true },
+      base: {},
+      absent: [X],
+      issues: [{ path: X, layer: "edits", kind: "invalid" }],
+    },
+  },
+  {
+    name: "publish: family suggestions are kept, malformed keys dropped",
+    steps: [
+      { claim: "theme:a", as: "g1" },
+      { publish: "g1", identity: "theme:a", preset: { [X]: false, [LOOK]: "small", "t.on.Bad": true, "t.look.x": "small" }, expect: "ok" },
+    ],
+    final: { values: { [X]: false, [LOOK]: "small" }, sources: { [X]: "preset", [LOOK]: "preset" } },
+  },
+];
+const kindRows: Row[] = kindRowsInRegistry.map((row) => ({ ...row, paths: kindPaths, families: kindFamilies }));
+
 /** The registry with one number leaf's maximum lowered, as a later build might ship it. */
 function withMax(path: string, max: number): PathSpec[] {
   return appearancePaths.map((spec) => (spec.path === path ? { ...spec, schema: z.number().min(0.1).max(max) } : spec));
@@ -416,7 +569,7 @@ function run(row: Row): { view: AppearanceView; db: Database.Database } {
       row.legacy.activeId,
     );
   }
-  let s = store(db);
+  let s = store(db, row.paths, row.families);
   for (const id of row.media ?? []) {
     db.prepare(
       `INSERT INTO background_media (id, name, kind, mime, size, bytes, source, source_url, created_at)
@@ -458,7 +611,7 @@ function run(row: Row): { view: AppearanceView; db: Database.Database } {
     } else if ("removeMedia" in step) {
       removeMedia(s, db, step.removeMedia);
     } else if ("restart" in step) {
-      s = store(db, step.paths);
+      s = store(db, step.paths ?? row.paths, step.families ?? row.families);
       s.start();
     } else if ("legacy" in step) {
       db.prepare("UPDATE background_state SET settings = ?, active_id = ? WHERE id = 1").run(
@@ -471,7 +624,7 @@ function run(row: Row): { view: AppearanceView; db: Database.Database } {
 }
 
 describe("appearance store", () => {
-  it.each(rows.map((row) => [row.name, row] as const))("%s", (_name, row) => {
+  it.each([...rows, ...kindRows].map((row) => [row.name, row] as const))("%s", (_name, row) => {
     const { view, db } = run(row);
     const { final } = row;
     if (final.values) expect(view.values).toMatchObject(final.values);
@@ -483,6 +636,28 @@ describe("appearance store", () => {
     if (final.edits) expect(view.layers.edits).toEqual(final.edits);
     if (final.base) expect(view.layers.base).toEqual(final.base);
     if (final.legacyRow) expect(legacyRow(db)).toEqual(final.legacyRow);
+    for (const path of final.absent ?? []) {
+      expect(Object.hasOwn(view.values, path), path).toBe(false);
+      expect(Object.hasOwn(view.sources, path), path).toBe(false);
+    }
+  });
+
+  it("never seeds or imports a personal path from the legacy copy", () => {
+    const db = database();
+    migrate(db);
+    let text: string | null = JSON.stringify({ [X]: true, "t.list": [], "background.glass": 0.4 });
+    const copy: LegacyCopy = {
+      read: () => text,
+      parse: (value) => JSON.parse(value) as Record<string, unknown>,
+      write: (_db, values) => JSON.stringify(values),
+    };
+    store(db, kindPaths, kindFamilies, copy).start();
+    expect(store(db, kindPaths, kindFamilies, copy).read().layers.base).toEqual({ "background.glass": 0.4 });
+    // An older build changes the copy again: only the themed path is imported.
+    text = JSON.stringify({ [X]: false, "t.list": ["x"], "background.glass": 0.6 });
+    const s = store(db, kindPaths, kindFamilies, copy);
+    s.start();
+    expect(s.read().layers.base).toEqual({ "background.glass": 0.6 });
   });
 
   it("writes a fresh epoch on every start and keeps seq", () => {
