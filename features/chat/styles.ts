@@ -97,4 +97,42 @@ export const CHAT_CSS = `
 :root[data-gnx-chat~="codeChips"] [data-gnx-chat-code] {
   box-shadow: inset 0 0 0 1px var(--border);
 }
+
+/* messageActions, from components/primitives/StreamingText.tsx (the reply's
+   action row: small square buttons with a rounded hover fill): BB's buttons
+   keep their size, icons and reveal on hover or focus, and gain a rounded
+   hover fill and a 2px focus ring in BB's focus colour. */
+:root[data-gnx-chat~="messageActions"] [data-gnx-chat-actions] > button {
+  border-radius: calc(var(--radius) - 2px);
+}
+:root[data-gnx-chat~="messageActions"] [data-gnx-chat-actions] > button:hover {
+  background-color: var(--state-hover);
+}
+:root[data-gnx-chat~="messageActions"] [data-gnx-chat-actions] > button:focus-visible {
+  outline-width: 2px;
+  outline-style: solid;
+  outline-color: var(--ring);
+  outline-offset: 1px;
+}
+
+/* selectionPill, from components/primitives/SelectionActions.tsx (a full
+   pill on the surface with a hairline ring and an overlay shadow, round
+   buttons): BB's selection menu keeps its actions and placement. */
+:root[data-gnx-chat~="selectionPill"] [data-gnx-chat-selection] {
+  border-color: transparent;
+  border-radius: 9999px;
+  padding: 0.25rem;
+  background-color: var(--popover);
+  box-shadow: 0 0 0 1px var(--border), var(--shadow-md);
+}
+:root[data-gnx-chat~="selectionPill"] [data-gnx-chat-selection] button {
+  border-radius: 9999px;
+  padding: 0.25rem 0.625rem;
+}
+:root[data-gnx-chat~="selectionPill"] [data-gnx-chat-selection] button:focus-visible {
+  outline-width: 2px;
+  outline-style: solid;
+  outline-color: var(--ring);
+  outline-offset: 1px;
+}
 `;

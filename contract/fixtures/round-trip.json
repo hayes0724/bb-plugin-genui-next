@@ -17,7 +17,9 @@
       "mergedBanners": false,
       "approvalCard": false,
       "userBubbles": false,
-      "codeChips": false
+      "codeChips": false,
+      "messageActions": false,
+      "selectionPill": false
     },
     "genui": {
       "libraries": [

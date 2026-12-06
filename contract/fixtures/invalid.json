@@ -585,6 +585,84 @@
     }
   },
   {
+    "path": "chat.messageActions",
+    "value": "true",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "messageActions": "true"
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.messageActions",
+    "value": 1,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "messageActions": 1
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.messageActions",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "messageActions": null
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.selectionPill",
+    "value": "true",
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "selectionPill": "true"
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.selectionPill",
+    "value": 1,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "selectionPill": 1
+        }
+      }
+    }
+  },
+  {
+    "path": "chat.selectionPill",
+    "value": null,
+    "preset": {
+      "version": 2,
+      "themeId": "invalid",
+      "settings": {
+        "chat": {
+          "selectionPill": null
+        }
+      }
+    }
+  },
+  {
     "path": "genui.libraries",
     "value": [
       "core",

@@ -29,6 +29,9 @@ export const BB_THEME_VARIABLES = [
   "--shadow-xs",
   "--shadow-lift",
   "--subtle-foreground",
+  "--shadow-md",
+  "--popover",
+  "--state-hover",
 ];
 
 interface Rule {

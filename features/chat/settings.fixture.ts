@@ -10,8 +10,9 @@ const call = (host: SettingsHost, method: string, input?: unknown) => host.harne
  * A message as BB 0.51 renders it (inline code in a paragraph, and a code
  * block), the same snippet in a plan-review card and a file preview, which
  * BB draws with the same markdown renderer outside any message, a user's
- * message, and the prompt box under its banner stack holding two banners and
- * an approval card.
+ * message, the prompt box under its banner stack holding two banners and
+ * an approval card, an assistant message's action row, and the selection pill
+ * BB opens over selected text.
  */
 export const MESSAGE_MARKUP = `
   <div data-timeline-row-id="row-1">
@@ -20,6 +21,12 @@ export const MESSAGE_MARKUP = `
         <p>Run <code class="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-xs">npm test</code> first.</p>
         <pre class="bb-code-highlight"><code class="font-mono text-xs language-ts">const a = 1;</code></pre>
       </div>
+      <div class="relative w-full h-5"><div class="absolute top-0 flex w-max items-center gap-2 left-0 -ml-1">
+        <div class="flex max-w-full items-center gap-2 overflow-hidden">
+          <button type="button" aria-label="Copy message" class="inline-flex size-5"></button>
+          <button type="button" aria-label="Message actions" aria-haspopup="menu" class="inline-flex size-5"></button>
+        </div>
+      </div></div>
     </div>
   </div>
   <div data-timeline-row-id="row-2">
@@ -65,12 +72,18 @@ export const MESSAGE_MARKUP = `
         </div>
       </div>
     </div>
+  </div>
+  <div data-radix-popper-content-wrapper>
+    <div role="group" aria-label="Selection actions" data-touch-selection-passthrough class="rounded-md border bg-popover p-0.5 shadow-md">
+      <div class="flex items-center"><button type="button" class="rounded px-1.5 py-0.5 text-xs">Add to chat</button></div>
+    </div>
   </div>`;
 
 /** A theme's variables, as BB's theme CSS defines them on the root. */
 export const THEME_CSS = `:root {
   --radius: 0.5rem; --muted: ivory; --border: gray; --card: white; --secondary: whitesmoke;
   --input: darkgray; --ring: black; --shadow-xs: 0 2px 0 0 silver; --shadow-lift: 0 4px 12px silver;
+  --shadow-md: 0 2px 4px silver; --popover: white; --state-hover: whitesmoke;
 }`;
 /** BB's utility classes on the markup above, so a part that is off reads as BB draws it. */
 export const BB_UTILITIES_CSS = `
@@ -84,6 +97,9 @@ export const BB_UTILITIES_CSS = `
   .rounded-lg { border-radius: 0.5rem; }
   .rounded-xl { border-radius: 0.75rem; }
   .px-4 { padding-left: 1rem; padding-right: 1rem; }
+  .rounded-md { border-radius: 0.375rem; }
+  .rounded { border-radius: 0.25rem; }
+  .shadow-md { box-shadow: 0 1px 3px silver; }
 `;
 
 export const INLINE_CODE = "[data-message-column] [data-markdown-preview] p > code";
@@ -96,6 +112,9 @@ export const SECOND_BANNER = `${BANNER_STACK} > section + section`;
 export const APPROVAL_CARD = `${BANNER_STACK} > section[data-testid="approval-banner"]`;
 export const PROMPT_BOX = "[data-app-composer] form[data-promptbox]";
 export const USER_BUBBLE = '[data-timeline-row-id="row-3"] .rounded-xl';
+export const MESSAGE_ACTION = '[data-timeline-row-id="row-1"] button[aria-label="Copy message"]';
+export const SELECTION_PILL = '[role="group"][aria-label="Selection actions"]';
+export const SELECTION_BUTTON = `${SELECTION_PILL} button`;
 
 /** The code chip's inset hairline, as the rule draws it with the theme above. */
 const RING = "inset 0 0 0 1px gray";
@@ -112,6 +131,11 @@ const BB_SEAM = "rgb(192, 192, 192)";
 const CLEAR = "rgba(0, 0, 0, 0)";
 /** An approval card on its own: a hairline ring with the same ledge. */
 const APPROVAL_RING = "0 0 0 1px gray, 0 2px 0 0 silver";
+/** The selection pill's ring and shadow, and BB's shadow on it. */
+const PILL_SHADOW = "0 0 0 1px gray, 0 2px 4px silver";
+const BB_PILL_SHADOW = "0 1px 3px silver";
+/** A message action's hover corner. */
+const ACTION_CORNER = "calc(0.5rem - 2px)";
 /** jsdom's reading of a property no rule sets. */
 const UNSET = "";
 
@@ -152,7 +176,16 @@ export async function renderChat(host: SettingsHost): Promise<SurfaceMount> {
 
 export const chatFixture = defineSettingsFixture({
   group: chatSettings,
-  samples: { enabled: false, promptBar: false, mergedBanners: false, approvalCard: false, userBubbles: false, codeChips: false },
+  samples: {
+    enabled: false,
+    promptBar: false,
+    mergedBanners: false,
+    approvalCard: false,
+    userBubbles: false,
+    codeChips: false,
+    messageActions: false,
+    selectionPill: false,
+  },
   read: async (host) => ((await call(host, "get")) as ChatSnapshot).settings,
   readCli: async (host) => {
     const result = await host.harness.behavior.runCli(["chat", "status", "--json"]);
@@ -172,6 +205,8 @@ export const chatFixture = defineSettingsFixture({
         { consumer: APPROVAL_CARD, read: { css: "background-color" }, atDefault: "white", atSample: BB_RECESSED },
         { consumer: USER_BUBBLE, read: { css: "background-color" }, atDefault: "whitesmoke", atSample: BB_RECESSED },
         { consumer: INLINE_CODE, read: { css: "box-shadow" }, atDefault: RING, atSample: UNSET },
+        { consumer: MESSAGE_ACTION, read: { css: "border-radius" }, atDefault: ACTION_CORNER, atSample: UNSET },
+        { consumer: SELECTION_PILL, read: { css: "box-shadow" }, atDefault: PILL_SHADOW, atSample: BB_PILL_SHADOW },
       ],
       // prompt box
       promptBar: [
@@ -207,6 +242,18 @@ export const chatFixture = defineSettingsFixture({
         { consumer: BLOCK_CODE, read: { css: "box-shadow" }, atDefault: UNSET, atSample: UNSET },
         { consumer: PLAN_CODE, read: { css: "box-shadow" }, atDefault: UNSET, atSample: UNSET },
         { consumer: FILE_CODE, read: { css: "box-shadow" }, atDefault: UNSET, atSample: UNSET },
+      ],
+      // message actions
+      messageActions: [
+        { consumer: MESSAGE_ACTION, read: { css: "border-radius" }, atDefault: ACTION_CORNER, atSample: UNSET },
+        { consumer: SELECTION_PILL, read: { css: "box-shadow" }, atDefault: PILL_SHADOW, atSample: PILL_SHADOW },
+      ],
+      // text selection menu
+      selectionPill: [
+        { consumer: SELECTION_PILL, read: { css: "box-shadow" }, atDefault: PILL_SHADOW, atSample: BB_PILL_SHADOW },
+        { consumer: SELECTION_PILL, read: { css: "border-radius" }, atDefault: "9999px", atSample: "0.375rem" },
+        { consumer: SELECTION_BUTTON, read: { css: "border-radius" }, atDefault: "9999px", atSample: "0.25rem" },
+        { consumer: MESSAGE_ACTION, read: { css: "border-radius" }, atDefault: ACTION_CORNER, atSample: ACTION_CORNER },
       ],
     },
   },

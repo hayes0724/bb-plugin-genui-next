@@ -137,6 +137,8 @@ nothing showing, the restyle leaves BB's page exactly as it is.
 | `approvalCard` | boolean | `true` | Approvals and questions sit on a card surface, with a clear ring on the focused button. Plan-review cards too; inside merged banners the merged card draws their edge. |
 | `userBubbles` | boolean | `true` | Your messages show as a soft filled bubble without an outline. |
 | `codeChips` | boolean | `true` | Inline code in messages gets a hairline edge. The edge is drawn inside BB's own chip; code blocks, file previews and plan cards are unchanged. |
+| `messageActions` | boolean | `true` | The actions under a message get a soft rounded hover, and a clear ring when focused. They still appear on hover or focus, as in BB. |
+| `selectionPill` | boolean | `true` | The menu over selected text becomes a rounded pill. It holds the same actions, such as Add to chat. |
 
 More parts arrive as BB elements for them are confirmed; `status` lists the
 parts this build has.

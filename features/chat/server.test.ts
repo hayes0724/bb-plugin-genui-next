@@ -46,6 +46,8 @@ describe("chat server", () => {
       "chat.approvalCard": true,
       "chat.userBubbles": true,
       "chat.codeChips": true,
+      "chat.messageActions": true,
+      "chat.selectionPill": true,
     });
     expect({ revision: view.revision, seq: view.seq, epoch: view.epoch }).toEqual({
       revision: snapshot.revision,
@@ -75,7 +77,7 @@ describe("chat server", () => {
 
   it("prints the parts that show in status, and plain text without --json", async () => {
     const host = await load();
-    expect((await cliJson(host, "status")).parts).toEqual(["promptBar", "mergedBanners", "approvalCard", "userBubbles", "codeChips"]);
+    expect((await cliJson(host, "status")).parts).toEqual(["promptBar", "mergedBanners", "approvalCard", "userBubbles", "codeChips", "messageActions", "selectionPill"]);
     await run(host, "disable");
     expect((await cliJson(host, "status")).parts).toEqual([]);
     const text = await run(host, "status");
@@ -109,6 +111,8 @@ describe("chat server", () => {
       approvalCard: true,
       userBubbles: true,
       codeChips: false,
+      messageActions: true,
+      selectionPill: true,
     });
   });
 
