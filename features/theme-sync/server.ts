@@ -1,0 +1,204 @@
+// Theme sync, server side: the background service that keeps the appearance
+// layers reconciled with BB's palette selection, the `theme.*` RPCs and the
+// `bb genui-next theme` CLI. Server only.
+import {
+  PluginCliError,
+  cliCommand,
+  defineRpcContract,
+  experimental_PluginRpcRefusal,
+  type BbPluginApi,
+  type PluginCliCommand,
+} from "@get-bb/plugin-sdk";
+import { z } from "zod";
+import type { ServerFeatureRegistration, SharedServices } from "../server";
+import { openAppearanceStore } from "../appearance/server";
+import { signalAll } from "../appearance/signal";
+import { createStager } from "../background/stage";
+import { presetAnswerSchema } from "../contract/envelope";
+import { createAssetStep } from "./assets";
+import {
+  themeInheritInputSchema,
+  themeInheritReplySchema,
+  themeRunReplySchema,
+  themeStatusSchema,
+  type ThemeInheritReply,
+  type ThemeRunReply,
+  type ThemeStatus,
+} from "./model";
+import { supplierState } from "./observe";
+import { createThemeSync, type SyncDeps, type SyncEvent, type SyncHost } from "./service";
+import { themeStatus } from "./status";
+
+export const rpcContract = defineRpcContract({
+  "theme.status": { input: z.null(), output: themeStatusSchema },
+  "theme.inherit": { input: themeInheritInputSchema, output: themeInheritReplySchema },
+  "theme.retry": { input: z.null(), output: themeRunReplySchema },
+  "theme.reapply": { input: z.null(), output: themeRunReplySchema },
+});
+
+export const THEME_SYNC_SERVICE = "theme-sync";
+
+/** The service's view of BB, over bb.sdk. It has no way to write the palette selection (invariant 1). */
+export function syncHostOf(bb: BbPluginApi): SyncHost {
+  return {
+    themeGet: (signal) => bb.sdk.theme.get({ signal }),
+    themeCatalog: (signal) => bb.sdk.theme.catalog({ signal }),
+    pluginsList: (signal) => bb.sdk.plugins.list({ signal }),
+    callPreset: ({ pluginId, localId, signal }) =>
+      bb.sdk.plugins.callRpc({ pluginId, method: "preset.get", input: { themeId: localId }, outputSchema: presetAnswerSchema, signal }),
+    subscribe: (event: SyncEvent, callback) => bb.sdk.subscribe({ event, callback } as Parameters<typeof bb.sdk.subscribe>[0]),
+  };
+}
+
+const jsonOption = { json: { type: "boolean" as const, description: "Emit machine-readable JSON" } };
+
+export function registerThemeServer(
+  bb: BbPluginApi,
+  shared: SharedServices,
+  options: Partial<Pick<SyncDeps, "now" | "timers" | "pollMs" | "holdMs" | "fault" | "fetchTimeoutMs" | "readTimeoutMs">> = {},
+): ServerFeatureRegistration & { sync: ReturnType<typeof createThemeSync> } {
+  if (shared.mediaHasher === undefined) throw new Error("Theme sync registers after the background feature, which provides the media hasher.");
+  const db = bb.storage.database();
+  const store = openAppearanceStore(bb, db);
+  const host = syncHostOf(bb);
+  const stager = createStager({ db, store, hasher: shared.mediaHasher });
+  const sync = createThemeSync({
+    host,
+    store,
+    assets: createAssetStep({ stageClip: (request) => stager.stageClip(request), ...(options.now === undefined ? {} : { now: options.now }) }),
+    signal: (view) => signalAll(bb, view),
+    log: (message) => bb.log.warn(message),
+    ...options,
+  });
+  bb.background.service(THEME_SYNC_SERVICE, { start: (signal) => sync.start(signal) });
+
+  async function status(): Promise<ThemeStatus> {
+    const view = store.read();
+    const pluginId = view.activation?.supplier?.pluginId ?? store.lastFold()?.from.split(":")[0] ?? null;
+    let supplier = null;
+    if (pluginId !== null) {
+      try {
+        supplier = supplierState(await host.pluginsList(AbortSignal.timeout(10_000)), pluginId);
+      } catch {
+        supplier = null;
+      }
+    }
+    return themeStatus(view, sync.state(), { fold: store.lastFold(), supplier });
+  }
+
+  async function runRequest(kind: "retry" | "reapply"): Promise<ThemeRunReply> {
+    const result = await sync.request(kind);
+    const reply = (outcome: ThemeRunReply["outcome"], detail: { reason?: string; message?: string } = {}) => async (): Promise<ThemeRunReply> => ({
+      outcome,
+      ...detail,
+      status: await status(),
+    });
+    const map: Record<string, () => Promise<ThemeRunReply>> = {
+      nothing: reply("unchanged", { message: "Nothing to retry." }),
+      idle: reply("unchanged"),
+      skipped: reply("not_running", { message: "Theme sync is not running." }),
+      stale: reply("superseded"),
+      superseded: reply("superseded", { message: "The palette selection changed; the new one is applied instead." }),
+      holding: reply("holding"),
+      waiting_supplier: reply("waiting_supplier", { message: "The theme's plugin is not running." }),
+      timeout: reply("timeout", { message: "The run did not finish within 30 s; it continues in the background." }),
+    };
+    if (result.kind !== "ran") return map[result.kind]!();
+    const outcome = result.outcome;
+    if (outcome.kind === "failed") return reply("failed", { reason: outcome.reason, message: outcome.message })();
+    return reply(outcome.kind)();
+  }
+
+  type InheritAnswer = { refused: Array<{ path: string; message: string }> } | ThemeInheritReply;
+  async function inherit(paths: readonly string[], expected?: { epoch: string; revision: number }): Promise<InheritAnswer> {
+    const result = store.transact((tx) => tx.write({ expected: expected ?? null, inherit: paths, cause: "edit" }));
+    if (result.changed) signalAll(bb, result.view);
+    const outcome = result.value;
+    if (!outcome.ok && outcome.code === "invalid") return { refused: outcome.issues };
+    return {
+      changed: outcome.ok && outcome.changed,
+      ...(!outcome.ok && outcome.code === "conflict" ? { conflict: { reason: outcome.reason, conflicts: outcome.conflicts } } : {}),
+      status: await status(),
+    };
+  }
+
+  bb.rpc.register(rpcContract, {
+    "theme.status": () => status(),
+    "theme.inherit": async ({ paths, expected }) => {
+      const answer = await inherit(paths, expected);
+      if ("refused" in answer) {
+        const issue = answer.refused[0];
+        throw new experimental_PluginRpcRefusal({ code: "invalid", message: issue === undefined ? "Not accepted." : `${issue.path}: ${issue.message}`, issues: [] });
+      }
+      return answer;
+    },
+    "theme.retry": () => runRequest("retry"),
+    "theme.reapply": () => runRequest("reapply"),
+  });
+
+  // ---- CLI ------------------------------------------------------------------
+
+  const describe = (s: ThemeStatus) =>
+    [
+      `Theme: ${s.themeId ?? "none"} (${s.identity ?? "no claim"})`,
+      `Phase: ${s.phase}${s.reason === undefined ? "" : ` (${s.reason})`}`,
+      ...(s.message === undefined ? [] : [s.message]),
+      ...(s.supplier === null ? [] : [`Supplier: ${s.supplier.pluginId} ${s.supplier.version} (${s.supplier.status ?? "unknown"})`]),
+      ...Object.entries(s.assets).map(([key, asset]) => `Asset ${key}: ${asset.outcome}`),
+      ...(s.retry === null ? [] : [`Retry: attempt ${s.retry.attempt} at ${new Date(s.retry.at).toISOString()}`]),
+      `Revision ${s.revision}, seq ${s.seq}`,
+    ].join("\n");
+
+  const runCommand = (kind: "retry" | "reapply", summary: string): PluginCliCommand =>
+    cliCommand({
+      summary,
+      options: { ...jsonOption },
+      run: async (input) => {
+        const answer = await runRequest(kind);
+        return {
+          exitCode: answer.outcome === "failed" ? 1 : 0,
+          stdout: input.options.json ? JSON.stringify(answer) : `${answer.outcome}${answer.message === undefined ? "" : `: ${answer.message}`}\n${describe(answer.status)}`,
+        };
+      },
+    });
+
+  const commands: Record<string, PluginCliCommand> = {
+    "theme status": cliCommand({
+      summary: "Show the theme the appearance is reconciled for, its phase and each setting's source",
+      options: { ...jsonOption },
+      run: async (input) => {
+        const s = await status();
+        return { exitCode: 0, stdout: input.options.json ? JSON.stringify(s) : describe(s) };
+      },
+    }),
+    "theme inherit": cliCommand({
+      summary: "Give settings back to the layer below: a theme edit, a personal choice, or a plain palette's value",
+      positionals: [{ name: "paths", description: "Setting paths, comma-separated (for example background.glass)", required: true }],
+      options: {
+        ...jsonOption,
+        expected: { type: "string" as const, description: "The revision this is based on; refused if those settings changed since" },
+      },
+      run: async (input) => {
+        const paths = input.positionals.paths.split(",").map((path) => path.trim()).filter((path) => path !== "");
+        const raw = input.options.expected;
+        let expected: { epoch: string; revision: number } | undefined;
+        if (raw !== undefined && raw !== "") {
+          const revision = Number(raw);
+          if (!Number.isInteger(revision)) throw new PluginCliError(`--expected must be a revision number, not "${raw}".`, { code: "invalid" });
+          expected = { epoch: store.read().epoch, revision };
+        }
+        const answer = await inherit(paths, expected);
+        if ("refused" in answer) {
+          const issue = answer.refused[0];
+          throw new PluginCliError(issue === undefined ? "Not accepted." : `${issue.path}: ${issue.message}`, { code: "invalid" });
+        }
+        const text = answer.conflict !== undefined ? `Conflict (${answer.conflict.reason}): ${answer.conflict.conflicts.map((c) => c.path).join(", ")}` : answer.changed ? "Inherited." : "Nothing to inherit.";
+        return { exitCode: answer.conflict === undefined ? 0 : 1, stdout: input.options.json ? JSON.stringify(answer) : text };
+      },
+    }),
+    "theme retry": runCommand("retry", "Retry what failed for the current theme: its failed assets, or the whole theme"),
+    "theme reapply": runCommand("reapply", "Reset to theme: fetch it again and clear your edits to it on success; personal choices stay"),
+  };
+
+  return { commands, sync };
+}

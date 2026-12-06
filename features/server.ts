@@ -8,8 +8,10 @@
 // every feature's server code into dist/app.js and fail the build.
 import type { BbPluginApi, PluginCliCommand } from "@get-bb/plugin-sdk";
 import { registerAppearanceServer } from "./appearance/server";
-import { registerBackgroundServer } from "./background/server";
+import { registerBackgroundServer as registerBackground } from "./background/server";
 import { registerChatServer } from "./chat/server";
+import type { MediaHasher } from "./background/hasher";
+import { registerThemeServer as registerTheme } from "./theme-sync/server";
 
 /** What a feature's server registration hands back to `server.ts`. */
 export interface ServerFeatureRegistration {
@@ -21,12 +23,27 @@ export interface ServerFeatureRegistration {
   commands: Record<string, PluginCliCommand>;
 }
 
+/** What an earlier feature provides to a later one, filled in registration order. */
+export interface SharedServices {
+  /** The background feature's content hasher; theme sync's staging waits on it. */
+  mediaHasher?: MediaHasher;
+}
+
 export type ServerFeature = (
   bb: BbPluginApi,
+  shared: SharedServices,
 ) => ServerFeatureRegistration | Promise<ServerFeatureRegistration>;
 
 export const serverFeatures: readonly ServerFeature[] = [
   registerAppearanceServer,
-  registerBackgroundServer,
+  function registerBackgroundServer(bb, shared) {
+    const registration = registerBackground(bb);
+    shared.mediaHasher = registration.hasher;
+    return registration;
+  },
   registerChatServer,
+  // Theme sync, under `theme`; after background, since it stages through the background's hasher.
+  function registerThemeServer(bb, shared) {
+    return registerTheme(bb, shared);
+  },
 ];

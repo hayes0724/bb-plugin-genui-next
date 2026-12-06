@@ -261,6 +261,16 @@ export interface AppearanceStore {
    * publishes (staged imports), which no client sees.
    */
   underClaim<T>(generation: number, body: (db: Database.Database) => T): ClaimedOutcome<T>;
+  /** The newest plain fold still kept: the theme it folded, the plain palette and the personal paths it folded. */
+  lastFold(): FoldRecord | null;
+}
+
+/** What a plain fold's revision records in its cause. */
+export interface FoldRecord {
+  revision: number;
+  from: string;
+  to?: string;
+  personal: string[];
 }
 
 /** The component catalog the revisions name; its tables belong to features/genui. */
@@ -905,5 +915,20 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
       .immediate();
   }
 
-  return { start, read, transact, claim, publishPreset, failActivation, foldPlain, underClaim } as AppearanceStore;
+  function lastFold(): FoldRecord | null {
+    const row = db
+      .prepare("SELECT id, cause FROM appearance_revision WHERE cause LIKE 'fold %' ORDER BY id DESC LIMIT 1")
+      .get() as { id: number; cause: string } | undefined;
+    if (row === undefined) return null;
+    const detail = parseJson<{ from?: unknown; to?: unknown; personal?: unknown } | null>(row.cause.slice("fold ".length), null);
+    if (detail === null || typeof detail.from !== "string") return null;
+    return {
+      revision: row.id,
+      from: detail.from,
+      ...(typeof detail.to === "string" ? { to: detail.to } : {}),
+      personal: Array.isArray(detail.personal) ? detail.personal.filter((path): path is string => typeof path === "string") : [],
+    };
+  }
+
+  return { start, read, transact, claim, publishPreset, failActivation, foldPlain, underClaim, lastFold } as AppearanceStore;
 }

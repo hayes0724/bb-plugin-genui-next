@@ -62,4 +62,12 @@ describe("signalAll", () => {
     expect(publish.mock.calls.map(([channel]) => channel).sort()).toEqual([...FEATURE_CHANNELS].sort());
     for (const [, payload] of publish.mock.calls) expect(payload).toEqual({ seq: 7, epoch: "e1" });
   });
+
+  it("still publishes on every other channel when one publish throws, then throws", () => {
+    const publish = vi.fn((channel: string) => {
+      if (channel === FEATURE_CHANNELS[0]) throw new Error("publish failed");
+    });
+    expect(() => signalAll({ realtime: { publish } }, { seq: 7, epoch: "e1" })).toThrow("publish failed");
+    expect(publish.mock.calls.map(([channel]) => channel).sort()).toEqual([...FEATURE_CHANNELS].sort());
+  });
 });

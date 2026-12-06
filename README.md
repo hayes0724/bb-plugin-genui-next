@@ -541,6 +541,66 @@ A BB upgrade that changes them makes the background silently stop appearing, or
 look slightly off at an edge. Nothing else breaks. Re-check the selectors in
 `features/background/backdrop.ts` against the new markup.
 
+## Theme sync
+
+GenUI Next follows the palette chosen in BB's Appearance settings. When that
+palette comes from a theme plugin that answers `preset.get`, the preset is
+published into the appearance store's preset layer; edits made meanwhile are
+kept as edits to that theme. A plain palette (BB's own, a custom file, or a
+theme without presets) folds what the theme left behind into the base. The
+plugin never changes the palette selection itself.
+
+| File | Job |
+| --- | --- |
+| `features/theme-sync/observe.ts` | One observation: BB's theme, the theme catalog and, for a plugin palette, the plugin list. Classifies the selection, names its target and the supplier's fingerprint (`version\|updatedAt`). A failed or timed-out read skips the tick. |
+| `features/theme-sync/decide.ts` | What an observation leads to: hold, idle, waiting for the supplier, not ready, run again after the current run, or run. Pure. |
+| `features/theme-sync/run.ts` | One run under its claim: fetch through the shared `presetContract` (10 s), re-check the plugin list when the theme has no `preset.get`, stage assets, re-read the theme before committing, commit, signal. |
+| `features/theme-sync/assets.ts` | The run's asset step: stages each clip a preset names and turns the outcome into its preset entry. |
+| `features/theme-sync/commit.ts` | The commit step (see the appearance store above). |
+| `features/theme-sync/service.ts` | The background service: wakes, the in-memory state, backoff, the hold timer and requests. |
+| `features/theme-sync/status.ts`, `model.ts` | `theme.status` and the replies of the other `theme.*` RPCs. |
+| `features/theme-sync/server.ts` | Registers the `theme-sync` service, the RPCs and `bb genui-next theme …`. |
+
+- **Wakes.** Startup, `system:config-changed` (a palette selection),
+  `system:changed` (a supplier changed), a realtime reconnect, a 10 s poll,
+  a retry timer, a request and a superseded run. Each wake takes a ticket, so
+  an observation that finishes after a newer one is dropped. A wake during a
+  run records what it saw and runs once more after it; requests merge.
+- **Idle.** Nothing runs while the head already answers the observation: it
+  claims the same target, no switch is pending, and the supplier's fingerprint
+  is the one its last activation or check recorded. A failure that is not
+  retried, or a retry already scheduled for the same target and fingerprint,
+  also stays idle until something changes. Startup and requests always run.
+  Re-enabling a supplier stays idle unless its fingerprint changed.
+- **The hold.** BB names its default palette for a moment while a theme's
+  plugin reloads or updates. While the supplier is away, a plain observation
+  of the default does not fold; the theme is held until the supplier runs
+  again (confirmed one poll later) or 60 s pass. Selecting another plugin
+  palette ends the hold.
+- **Not ready.** A plugin palette whose supplier is not listed, enabled and
+  running is never fetched and never fails: the service waits for the supplier
+  (`waiting_supplier` when the head already claims that palette).
+- **Bounds.** Every wait in a run has a limit: `preset.get` and the host
+  reads 10 s each, the asset step 120 s (a download may take 60 s). A
+  timed-out re-check of the selection counts as moved, so nothing commits for
+  the old theme.
+- **Failures.** `supplier_unreachable` and `timeout` (the theme or its assets)
+  are retried after 2, 4, 8, 16, 32 and then every 60 s; other failures stay
+  until something changes or `theme retry`. `internal` is an error in GenUI
+  Next itself, not the theme's; it is retried only when nothing was
+  committed. A failed activation keeps the previous preset only when the
+  theme is the same one.
+- **Signals.** Every commit the service makes goes through one guard that
+  classifies errors and, when it ends, signals every panel if the head has
+  moved past the last signal that went out. Each poll tick checks the same, so
+  a signal that failed (the start signal included) goes out within 10 s.
+- **State.** The service's memory (phase, hold, retry) is rebuilt by one run
+  at startup; the start signal tells every panel to read again first. The
+  store is the record: `theme status` shows the head and the memory apart.
+
+The commands are in the skill's Theme section
+(`skills/genui-next/SKILL.md`).
+
 ## The chat feature
 
 | File | Job |
@@ -728,6 +788,7 @@ vitest.config.ts, vitest.limits.ts, vitest.setup.ts  test projects and their tim
 .nvmrc                        the Node version CI uses
 features/background/          the background feature (table above)
 features/chat/                the chat feature (table above)
+features/theme-sync/          theme sync: the service, the `theme` RPCs and CLI (section above)
 features/genui/               reserved for generative UI
 components/ui/, lib/          the vendored button, input, and checkbox the editor uses
 skills/genui-next/SKILL.md    what an agent needs to drive the CLI

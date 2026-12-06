@@ -17,8 +17,9 @@ export default async function plugin(bb: BbPluginApi) {
   ensureAppearanceHead(bb);
 
   const commands: Record<string, PluginCliCommand> = {};
+  const shared = {};
   for (const registerFeature of serverFeatures) {
-    const registration = await registerFeature(bb);
+    const registration = await registerFeature(bb, shared);
     for (const [path, command] of Object.entries(registration.commands)) {
       if (path in commands) {
         throw new Error(`Two genui-next features declare the command "${path}".`);

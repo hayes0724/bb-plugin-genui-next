@@ -13,8 +13,17 @@ export const FEATURE_CHANNELS = [APPEARANCE_CHANGED_CHANNEL, BACKGROUND_CHANGED_
 /**
  * Publishes the commit's `{seq, epoch}` on every feature channel. A panel
  * already showing that `seq` skips the re-read, so an extra signal costs one
- * comparison.
+ * comparison. A channel whose publish throws does not stop the others; the
+ * first error is thrown once every channel was tried.
  */
 export function signalAll(bb: { realtime: { publish(channel: string, payload: ChangeSignal): unknown } }, view: ChangeSignal): void {
-  for (const channel of FEATURE_CHANNELS) bb.realtime.publish(channel, { seq: view.seq, epoch: view.epoch });
+  const errors: unknown[] = [];
+  for (const channel of FEATURE_CHANNELS) {
+    try {
+      bb.realtime.publish(channel, { seq: view.seq, epoch: view.epoch });
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length > 0) throw errors[0];
 }

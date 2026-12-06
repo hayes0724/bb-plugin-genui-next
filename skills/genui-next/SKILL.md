@@ -1,6 +1,6 @@
 ---
 name: genui-next
-description: Drive the GenUI Next plugin's customizations from the `bb genui-next` CLI. Use when the user asks to set, change, check, or troubleshoot the animated background behind New thread and thread screens, to add, switch, rename, or remove a background video or image, or to turn the chat restyle or one of its parts (such as the prompt bar, user bubbles or code chips) on or off.
+description: Drive the GenUI Next plugin's customizations from the `bb genui-next` CLI. Use when the user asks to set, change, check, or troubleshoot the animated background behind New thread and thread screens, to add, switch, rename, or remove a background video or image, to turn the chat restyle or one of its parts (such as the prompt bar, user bubbles or code chips) on or off, or to check, retry or reset how a theme plugin's preset is applied.
 ---
 
 # GenUI Next
@@ -8,7 +8,8 @@ description: Drive the GenUI Next plugin's customizations from the `bb genui-nex
 GenUI Next is a BB plugin for UI customizations. Each customization is a
 feature with its own `bb genui-next <feature>` command group and its own section
 on the GenUI Next settings page (Settings → Installed plugins → GenUI Next). Two
-features ship today: **background** and **chat**.
+features ship today: **background** and **chat**. The **theme** commands show
+and steer how a theme plugin's preset is applied to them.
 
 ```
 bb genui-next <feature> <command> [options]
@@ -142,6 +143,36 @@ nothing showing, the restyle leaves BB's page exactly as it is.
 
 More parts arrive as BB elements for them are confirmed; `status` lists the
 parts this build has.
+
+## Theme
+
+When the selected palette comes from a theme plugin that ships a preset, GenUI
+Next applies the preset's settings (background, chat, generative UI) on top of
+the person's own. It follows the palette chosen in BB's Appearance settings and
+never changes that choice itself. Changes made while a theme is active are kept
+as edits to that theme, survive its updates, and are cleared by a switch to
+another theme. A plain palette keeps the look the theme left behind.
+
+### Commands
+
+| Command | Effect |
+| --- | --- |
+| `bb genui-next theme status` | The theme the settings are applied for, its phase (applied, failed, plain, switching, running, waiting_retry, holding, waiting_supplier), the reason when something went wrong, and where each setting's value comes from. |
+| `bb genui-next theme inherit <path,…> [--expected <rev>]` | Give settings back to the layer below: an edit to the theme's value, a personal choice to the theme's suggestion, a plain palette's value to the default. |
+| `bb genui-next theme retry` | Try again what failed: only the theme's failed assets when the rest applied, or the whole theme. Waits up to 30 s. |
+| `bb genui-next theme reapply` | Reset to theme: fetch the theme again and, if that works, clear the edits made to it. Personal choices stay. |
+
+`inherit` takes setting paths such as `background.glass`; with `--expected`
+it is refused (exit 1) if those settings changed after that revision. `retry`
+and `reapply` print an outcome: `published`, `unchanged`, `failed` (with a
+reason), `superseded` (the palette changed meanwhile), `waiting_supplier` (the
+theme's plugin is not running) or `timeout` (still running after 30 s). A
+`failed` reason is the theme's own (such as `invalid_preset`), `timeout` (the
+theme or its assets took too long; retried), `supplier_unreachable` (the
+theme's plugin did not answer; retried) or `internal` (an error in GenUI Next
+itself; see the server log). `holding` in `status` means BB
+briefly reports a plain palette while the theme's plugin reloads; the theme is
+kept for up to 60 s.
 
 ## Procedure
 
