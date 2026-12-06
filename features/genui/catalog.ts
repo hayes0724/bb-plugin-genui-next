@@ -66,6 +66,8 @@ export interface ImplementationEntry {
   readonly version: string;
   /** The descriptor's own implementation, as opposed to a binding. */
   readonly canonical: boolean;
+  /** Whether this engine can render it: its contract is available and, for a binding, its renderer ships. */
+  readonly available: boolean;
 }
 
 export interface ContractEntry {
@@ -76,6 +78,13 @@ export interface ContractEntry {
   readonly signature: ContractSignature;
   /** The canonical implementation first, then bindings in pack order. */
   readonly implementations: readonly ImplementationEntry[];
+  /**
+   * Whether this engine can serve the contract: its pack is available and so is
+   * every contract it depends on. An unavailable contract stays installed (its
+   * ID and alias stay reserved) but cannot be called.
+   */
+  readonly available: boolean;
+  readonly unavailableReason?: string;
 }
 
 /**
@@ -91,6 +100,11 @@ export interface CatalogSnapshot {
   /** Alias → contract ID for installed contracts. */
   readonly aliases: ReadonlyMap<string, string>;
   readonly ledger: ReadonlyMap<string, LedgerEntry>;
+  /**
+   * Installed packs this engine cannot serve, with the reason: a canonical
+   * renderer it does not ship, or a newer engine version required.
+   */
+  readonly unavailablePacks: ReadonlyMap<string, string>;
 }
 
 /** A frozen map view with no way to change it. */
@@ -141,7 +155,7 @@ export interface ApplyOptions {
   env: CatalogEnvironment;
 }
 
-const EMPTY = buildSnapshot(0, [], new Map());
+const EMPTY = buildSnapshot(0, [], new Map(), { engineVersion: "0.0.0", nativeRenderers: new Set() });
 
 export function emptyCatalog(): CatalogSnapshot {
   return EMPTY;
@@ -219,9 +233,13 @@ export function applyCatalogChanges(
   }
 
   const ledger = new Map(current.state.ledger.map((r) => [r.contractId, r]));
-  const catalogIssues = validateCatalog(packs, ledger, env, touched);
+  const catalogIssues = validateCatalog(packs, ledger, touched);
   if (catalogIssues.length) return fail(catalogIssues);
-  return { ok: true, snapshot: buildSnapshot(current.revision + 1, packs, ledger), changed: true };
+  // The engine's limits refuse only what this change brings in; packs already
+  // installed that it cannot serve become unavailable instead.
+  const engineIssues = environmentIssues(packs, env).filter((issue) => touched.has(issue.packId!));
+  if (engineIssues.length) return fail(engineIssues);
+  return { ok: true, snapshot: buildSnapshot(current.revision + 1, packs, ledger, env), changed: true };
 }
 
 const stateSchema = z.strictObject({
@@ -238,11 +256,12 @@ const stateSchema = z.strictObject({
 });
 
 /**
- * Rebuilds a snapshot from saved state, validating it in full against this
- * engine. Fails when the state no longer holds, for example after an engine
- * update dropped a renderer that an installed pack names. There is no earlier
- * snapshot to keep, so a failed result carries the empty catalog; the caller
- * decides how to recover.
+ * Rebuilds a snapshot from saved state and validates its structure in full.
+ * What this engine cannot serve (a renderer it does not ship, a newer engine
+ * required) does not fail the restore: those packs are marked unavailable,
+ * stay installed and become available again under an engine that serves them.
+ * A structural failure carries the empty catalog; the caller decides how to
+ * recover.
  */
 export function restoreCatalog(input: unknown, env: CatalogEnvironment): CatalogResult {
   const fail = (issues: CatalogIssue[]): CatalogResult => ({ ok: false, snapshot: EMPTY, issues });
@@ -294,8 +313,6 @@ export function restoreCatalog(input: unknown, env: CatalogEnvironment): Catalog
       for (const issue of result.issues) issues.push({ ...issue, path: `packs[${i}]${issue.path ? `.${issue.path}` : ""}` });
       return;
     }
-    const engineIssue = checkEngine(result.pack, env, `packs[${i}].minEngineVersion`);
-    if (engineIssue) issues.push(engineIssue);
     if (packs.some((p) => p.id === result.pack.id)) {
       issues.push({ code: "invalid-state", packId: result.pack.id, message: `${result.pack.id} appears twice` });
     }
@@ -304,9 +321,9 @@ export function restoreCatalog(input: unknown, env: CatalogEnvironment): Catalog
   if (issues.length) return fail(issues);
   packs.sort((a, b) => compare(a.id, b.id));
   const ledger = new Map(parsed.data.ledger.map((r) => [r.contractId, canonicalJson(r)]));
-  const catalogIssues = validateCatalog(packs, ledger, env, new Set(packs.map((p) => p.id)));
+  const catalogIssues = validateCatalog(packs, ledger, new Set(packs.map((p) => p.id)));
   if (catalogIssues.length) return fail(catalogIssues);
-  return { ok: true, snapshot: buildSnapshot(parsed.data.revision, packs, ledger), changed: false };
+  return { ok: true, snapshot: buildSnapshot(parsed.data.revision, packs, ledger, env), changed: false };
 }
 
 export interface CatalogStore {
@@ -339,16 +356,56 @@ function checkEngine(pack: Pack, env: CatalogEnvironment, path: string): Catalog
   };
 }
 
+/**
+ * What this engine cannot serve: a pack that needs a newer engine, a canonical
+ * renderer or a binding's renderer it does not ship. Each issue names the pack
+ * that declares the problem.
+ */
+function environmentIssues(packs: readonly Pack[], env: CatalogEnvironment): CatalogIssue[] {
+  const issues: CatalogIssue[] = [];
+  for (const pack of packs) {
+    const engine = checkEngine(pack, env, `${pack.id}.minEngineVersion`);
+    if (engine) issues.push(engine);
+    pack.components.forEach((descriptor, i) => {
+      const impl = descriptor.implementation;
+      if (impl.kind === "native" && !env.nativeRenderers.has(impl.rendererKey)) {
+        issues.push({
+          code: "unknown-native-key",
+          packId: pack.id,
+          contractId: descriptor.id,
+          path: `${pack.id}.components[${i}].implementation.rendererKey`,
+          message: `Renderer ${impl.rendererKey} is not part of this engine`,
+        });
+      }
+    });
+    pack.bindings.forEach((binding, j) => {
+      if (!env.nativeRenderers.has(binding.rendererKey)) {
+        issues.push({
+          code: "unknown-native-key",
+          packId: pack.id,
+          contractId: binding.contractId,
+          path: `${pack.id}.bindings[${j}]`,
+          message: `Renderer ${binding.rendererKey} is not part of this engine`,
+        });
+      }
+    });
+  }
+  return issues;
+}
+
 interface Located {
   descriptor: Descriptor;
   packId: string;
   path: string;
 }
 
+/**
+ * Structural checks across packs. They hold under any engine; what an engine
+ * can serve is `environmentIssues`.
+ */
 function validateCatalog(
   packs: readonly Pack[],
   ledger: ReadonlyMap<string, LedgerRecord>,
-  env: CatalogEnvironment,
   touched: ReadonlySet<string>,
 ): CatalogIssue[] {
   const issues: CatalogIssue[] = [];
@@ -385,9 +442,6 @@ function validateCatalog(
       }
 
       const impl = descriptor.implementation;
-      if (impl.kind === "native" && !env.nativeRenderers.has(impl.rendererKey)) {
-        add("unknown-native-key", `Renderer ${impl.rendererKey} is not part of this engine`, ".implementation.rendererKey");
-      }
       implementations.set(descriptor.id, new Set([impl.implementationId]));
     });
   }
@@ -403,9 +457,6 @@ function validateCatalog(
         add("duplicate-implementation", `${binding.contractId} already has an implementation ${binding.implementationId}`);
       }
       ids.add(binding.implementationId);
-      if (!env.nativeRenderers.has(binding.rendererKey)) {
-        add("unknown-native-key", `Renderer ${binding.rendererKey} is not part of this engine`);
-      }
     });
   }
 
@@ -661,15 +712,50 @@ function buildSnapshot(
   revision: number,
   packs: readonly Pack[],
   previousLedger: ReadonlyMap<string, LedgerRecord>,
+  env: CatalogEnvironment,
 ): CatalogSnapshot {
   const ledgerRecords = new Map(previousLedger);
-  const contracts = new Map<string, ContractEntry>();
   const aliases = new Map<string, string>();
 
+  // A pack is unavailable when it needs a newer engine or names a canonical
+  // renderer this engine does not ship; a binding's renderer affects only that binding.
+  const unavailablePacks = new Map<string, string>();
+  for (const pack of packs) {
+    const missing = pack.components.flatMap((d) =>
+      d.implementation.kind === "native" && !env.nativeRenderers.has(d.implementation.rendererKey)
+        ? [d.implementation.rendererKey]
+        : [],
+    );
+    if (compareVersions(pack.minEngineVersion, env.engineVersion) > 0) {
+      unavailablePacks.set(pack.id, `needs engine ${pack.minEngineVersion} or later; this is ${env.engineVersion}`);
+    } else if (missing.length) {
+      unavailablePacks.set(pack.id, `this engine does not ship renderer ${missing.join(", ")}`);
+    }
+  }
+
+  const located = new Map<string, { descriptor: Descriptor; packId: string }>();
+  for (const pack of packs) for (const descriptor of pack.components) located.set(descriptor.id, { descriptor, packId: pack.id });
+
+  // Unavailable when the pack is, or when any dependency is (the graph is acyclic).
+  const reasons = new Map<string, string | null>();
+  const reasonFor = (id: string): string | null => {
+    if (reasons.has(id)) return reasons.get(id)!;
+    const { descriptor, packId } = located.get(id)!;
+    let reason: string | null = unavailablePacks.has(packId) ? `pack ${packId} ${unavailablePacks.get(packId)}` : null;
+    for (const dep of descriptor.dependencies) {
+      if (reason) break;
+      if (located.has(dep) && reasonFor(dep) !== null) reason = `depends on ${dep}, which is unavailable`;
+    }
+    reasons.set(id, reason);
+    return reason;
+  };
+
+  const contracts = new Map<string, ContractEntry>();
   for (const pack of packs) {
     for (const descriptor of pack.components) {
       ledgerRecords.set(descriptor.id, { contractId: descriptor.id, alias: descriptor.alias, packId: pack.id, descriptor });
       const impl = descriptor.implementation;
+      const reason = reasonFor(descriptor.id);
       contracts.set(descriptor.id, {
         id: descriptor.id,
         alias: descriptor.alias,
@@ -685,15 +771,19 @@ function buildSnapshot(
             ...(impl.kind === "native" ? { rendererKey: impl.rendererKey } : {}),
             version: impl.version,
             canonical: true,
+            available: reason === null,
           },
         ],
+        available: reason === null,
+        ...(reason === null ? {} : { unavailableReason: reason }),
       });
       aliases.set(descriptor.alias, descriptor.id);
     }
   }
   for (const pack of packs) {
     for (const binding of pack.bindings) {
-      (contracts.get(binding.contractId)!.implementations as ImplementationEntry[]).push({
+      const contract = contracts.get(binding.contractId)!;
+      (contract.implementations as ImplementationEntry[]).push({
         contractId: binding.contractId,
         implementationId: binding.implementationId,
         packId: pack.id,
@@ -701,6 +791,7 @@ function buildSnapshot(
         rendererKey: binding.rendererKey,
         version: binding.version,
         canonical: false,
+        available: contract.available && !unavailablePacks.has(pack.id) && env.nativeRenderers.has(binding.rendererKey),
       });
     }
   }
@@ -718,6 +809,7 @@ function buildSnapshot(
     ledger: new ReadonlyIndex(
       ledgerList.map((r) => [r.contractId, Object.freeze({ ...r, installed: contracts.has(r.contractId) })] as const),
     ),
+    unavailablePacks: new ReadonlyIndex(unavailablePacks),
   });
 }
 
