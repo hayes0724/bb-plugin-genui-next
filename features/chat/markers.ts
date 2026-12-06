@@ -29,11 +29,19 @@ export interface ChatMarker {
 }
 
 /**
- * One row per marker. BB 0.51 renders inline code in a message as a <code> in
- * the markdown preview, and a code block as a <code> inside a <pre>.
+ * One row per marker. BB 0.51 renders a message body (a user's or an
+ * assistant's, streaming or not) as a markdown preview inside the row's
+ * message column; inline code is a <code> there, and a code block a <code>
+ * inside a <pre>. The same markdown renderer also draws file previews and
+ * plan-review cards, outside any message column, and those stay BB's.
  */
 export const CHAT_MARKERS: readonly ChatMarker[] = [
-  { part: "codeChips", attribute: CHAT_CODE_ATTRIBUTE, selector: "[data-markdown-preview] code", exclude: "pre" },
+  {
+    part: "codeChips",
+    attribute: CHAT_CODE_ATTRIBUTE,
+    selector: "[data-message-column] [data-markdown-preview] code",
+    exclude: "pre",
+  },
 ];
 
 export interface ChatMarkers {

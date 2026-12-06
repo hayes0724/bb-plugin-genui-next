@@ -131,7 +131,7 @@ fails with `unknown_key`, a value that is not a switch with `invalid`. With
 | Key | Values | Default | Effect |
 | --- | --- | --- | --- |
 | `enabled` | boolean | `true` | The whole restyle. Off shows BB's chat unchanged; each part keeps its setting. |
-| `codeChips` | boolean | `true` | Inline code in messages gets a rounded chip with a hairline edge. Code blocks are unchanged. |
+| `codeChips` | boolean | `true` | Inline code in messages gets a hairline edge inside BB's own chip. Code blocks, file previews and plan cards are unchanged. |
 
 More parts arrive as BB elements for them are confirmed; `status` lists the
 parts this build has.

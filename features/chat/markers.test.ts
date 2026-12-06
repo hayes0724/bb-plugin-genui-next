@@ -6,16 +6,28 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CHAT_CODE_ATTRIBUTE, CHAT_ROOT_ATTRIBUTE, CHAT_STYLE_ATTRIBUTE, createChatMarkers, type ChatMarkers } from "./markers";
 import { DEFAULT_CHAT_SETTINGS, type ChatSettings } from "./model";
 
-/** A message as BB 0.51 renders it: inline code in a paragraph, a code block in a pre. */
+/**
+ * The same snippet three ways, as BB 0.51 renders each: a message body in a
+ * timeline row's message column (with a code block), a Markdown file preview
+ * in the side panel, and a plan-review card (in a timeline row, outside any
+ * message column). Only the message is chat.
+ */
+const SNIPPET = '<p>Run <code class="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-xs">npm test</code> first.</p>';
 const MESSAGE = `
   <div data-timeline-row-id="row-1">
     <div data-message-column>
       <div data-markdown-preview>
-        <p>Run <code class="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-xs">npm test</code> first.</p>
+        ${SNIPPET}
         <pre class="bb-code-highlight"><code class="font-mono text-xs language-ts">const a = 1;</code></pre>
       </div>
     </div>
-  </div>`;
+  </div>
+  <div data-timeline-row-id="row-2">
+    <div data-testid="plan-review-request" class="overflow-hidden rounded-lg border border-border bg-card">
+      <div class="overflow-auto px-3 py-2"><div data-markdown-preview class="text-xs">${SNIPPET}</div></div>
+    </div>
+  </div>
+  <aside id="file-panel"><div class="file-preview"><div data-markdown-preview>${SNIPPET}</div></div></aside>`;
 
 const settings = (patch: Partial<ChatSettings> = {}): ChatSettings => ({ ...DEFAULT_CHAT_SETTINGS, ...patch });
 const marked = () => [...document.querySelectorAll(`[${CHAT_CODE_ATTRIBUTE}]`)].map((element) => element.textContent);
@@ -29,9 +41,20 @@ const nextFrame = async () => {
 
 function addMessage(text: string): HTMLElement {
   const row = document.createElement("div");
-  row.innerHTML = `<div data-markdown-preview><p><code>${text}</code></p></div>`;
+  row.setAttribute("data-timeline-row-id", text);
+  row.innerHTML = `<div data-message-column><div data-markdown-preview><p><code>${text}</code></p></div></div>`;
   document.body.append(row);
   return row;
+}
+
+/** Markdown that is not a message: a file preview's or a plan card's. */
+function addNonMessage(text: string, kind: "file" | "plan"): void {
+  const host = document.createElement("div");
+  host.innerHTML =
+    kind === "file"
+      ? `<div class="file-preview"><div data-markdown-preview><p><code>${text}</code></p></div></div>`
+      : `<div data-timeline-row-id="${text}"><div data-testid="plan-review-request"><div data-markdown-preview><p><code>${text}</code></p></div></div></div>`;
+  document.body.append(host);
 }
 
 let markers: ChatMarkers | null = null;
@@ -46,7 +69,7 @@ afterEach(() => {
 });
 
 describe("createChatMarkers", () => {
-  it("marks inline code in messages, not code blocks or code outside a message, and sets the root and its style", () => {
+  it("marks inline code in message bodies only: not a code block, a file preview or a plan card with the same snippet", () => {
     const outside = document.createElement("code");
     outside.textContent = "elsewhere";
     document.body.append(outside);
@@ -55,6 +78,18 @@ describe("createChatMarkers", () => {
     expect(marked()).toEqual(["npm test"]);
     expect(root()).toBe("codeChips");
     expect(style()).toBe(1);
+  });
+
+  it("marks only message code among new content: not code arriving in a file preview or a plan card", async () => {
+    markers = createChatMarkers();
+    markers.apply(settings());
+    addNonMessage("file", "file");
+    addMessage("reply");
+    addNonMessage("plan", "plan");
+    document.querySelector("#file-panel [data-markdown-preview] p")!.insertAdjacentHTML("beforeend", " <code>more</code>");
+    document.querySelector('[data-testid="plan-review-request"] p')!.insertAdjacentHTML("beforeend", " <code>more</code>");
+    await nextFrame();
+    expect(marked()).toEqual(["npm test", "reply"]);
   });
 
   it("marks code that arrives later on the next frame, in one pass for many mutations", async () => {

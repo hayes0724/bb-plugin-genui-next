@@ -35,7 +35,7 @@ export const chatSettings = defineSettings({
     }),
     codeChips: booleanLeaf({
       label: "Code chips",
-      hint: "Inline code in messages gets a rounded chip with a hairline edge.",
+      hint: "Inline code in messages gets a hairline edge.",
       surface: "inline code in messages",
       default: true,
     }),

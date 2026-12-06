@@ -371,7 +371,9 @@ How it works:
   rule starts with `:root[data-gnx-chat~="<part>"]`. Turning the feature off
   removes the attribute, the stylesheet, every marker and the observer.
 - **Markers.** A rule cannot tell inline code from a code block without
-  `:has()`, so the controller marks inline code with `data-gnx-chat-code`. One
+  `:has()`, so the controller marks inline code with `data-gnx-chat-code`,
+  and only in message bodies: BB's markdown renderer also draws file previews
+  and plan-review cards, and those keep BB's look. One
   `MutationObserver` runs while a part that needs markers shows; its callback
   only queues added elements, and one animation frame marks everything queued,
   so streaming costs one pass per frame at most.
@@ -384,7 +386,7 @@ How it works:
 
 | Hook (BB 0.51.0) | Used for |
 | --- | --- |
-| `[data-markdown-preview] code`, not inside `pre` | Inline code in a message: `codeChips`. |
+| `[data-message-column] [data-markdown-preview] code`, not inside `pre` | Inline code in a user or assistant message: `codeChips`. File previews and plan-review cards render the same markdown outside any message column. |
 
 A BB upgrade that renames the hook makes the chip silently stop appearing.
 Re-check the `CHAT_MARKERS` rows against the new markup; `test/browser/chat.js`

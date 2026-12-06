@@ -93,7 +93,7 @@
             "codeChips": {
               "type": "boolean",
               "title": "Code chips",
-              "description": "Inline code in messages gets a rounded chip with a hairline edge.",
+              "description": "Inline code in messages gets a hairline edge.",
               "default": true
             }
           }

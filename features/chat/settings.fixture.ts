@@ -6,7 +6,11 @@ import { chatSettings, type ChatSnapshot } from "./model";
 
 const call = (host: SettingsHost, method: string, input?: unknown) => host.harness.behavior.callRpc(`chat.${method}`, input);
 
-/** A message as BB 0.51 renders it: inline code in a paragraph, and a code block. */
+/**
+ * A message as BB 0.51 renders it (inline code in a paragraph, and a code
+ * block), and the same snippet in a plan-review card and a file preview,
+ * which BB draws with the same markdown renderer outside any message.
+ */
 export const MESSAGE_MARKUP = `
   <div data-timeline-row-id="row-1">
     <div data-message-column>
@@ -15,18 +19,25 @@ export const MESSAGE_MARKUP = `
         <pre class="bb-code-highlight"><code class="font-mono text-xs language-ts">const a = 1;</code></pre>
       </div>
     </div>
-  </div>`;
+  </div>
+  <div data-timeline-row-id="row-2">
+    <div data-testid="plan-review-request" class="overflow-hidden rounded-lg border border-border bg-card">
+      <div class="overflow-auto px-3 py-2"><div data-markdown-preview class="text-xs"><p>Run <code>npm test</code> first.</p></div></div>
+    </div>
+  </div>
+  <div class="file-preview"><div data-markdown-preview><p>Run <code>npm test</code> first.</p></div></div>`;
 
 /** A theme's variables, as BB's theme CSS defines them on the root. */
 export const THEME_CSS = ":root { --radius: 0.5rem; --muted: ivory; --border: gray; }";
 
-export const INLINE_CODE = "[data-markdown-preview] p > code";
-export const BLOCK_CODE = "[data-markdown-preview] pre > code";
+export const INLINE_CODE = "[data-message-column] [data-markdown-preview] p > code";
+export const BLOCK_CODE = "[data-message-column] [data-markdown-preview] pre > code";
+export const PLAN_CODE = '[data-testid="plan-review-request"] p > code';
+export const FILE_CODE = ".file-preview p > code";
 export const CHAT_ROOT = ":root[data-gnx-chat]";
 
-/** The code chip's ring and corner, as the rule draws them with the theme above. */
-const RING = "0 0 0 1px gray";
-const CORNER = "calc(0.5rem - 2px)";
+/** The code chip's inset hairline, as the rule draws it with the theme above. */
+const RING = "inset 0 0 0 1px gray";
 /** jsdom's reading of a property no rule sets. */
 const UNSET = "";
 
@@ -87,8 +98,9 @@ export const chatFixture = defineSettingsFixture({
       // inline code in messages
       codeChips: [
         { consumer: INLINE_CODE, read: { css: "box-shadow" }, atDefault: RING, atSample: UNSET },
-        { consumer: INLINE_CODE, read: { css: "border-radius" }, atDefault: CORNER, atSample: UNSET },
         { consumer: BLOCK_CODE, read: { css: "box-shadow" }, atDefault: UNSET, atSample: UNSET },
+        { consumer: PLAN_CODE, read: { css: "box-shadow" }, atDefault: UNSET, atSample: UNSET },
+        { consumer: FILE_CODE, read: { css: "box-shadow" }, atDefault: UNSET, atSample: UNSET },
       ],
     },
   },

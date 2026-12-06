@@ -7,13 +7,10 @@ export const CHAT_CSS = `
    (MIT, github.com/slev12397/beautiful-ui, commit 44a274e) onto BB's theme
    variables; its notice is in features/chat/LICENSE-beautiful-ui. */
 
-/* codeChips, from components/atoms/Chip.tsx (the neutral chip) with the
-   hairline ring Beautiful UI puts around inline code. */
+/* codeChips, from components/atoms/Chip.tsx: Beautiful UI's hairline edge,
+   drawn inside BB's own chip so its fill, corner, baseline and line pitch
+   stay as BB draws them. */
 :root[data-gnx-chat~="codeChips"] [data-gnx-chat-code] {
-  border-radius: calc(var(--radius) - 2px);
-  background-color: var(--muted);
-  box-shadow: 0 0 0 1px var(--border);
-  line-height: 1;
-  vertical-align: -1px;
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 `;

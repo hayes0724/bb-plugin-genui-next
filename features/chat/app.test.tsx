@@ -72,7 +72,7 @@ describe("chat overlay", () => {
     mounts.push(mount);
     await until(() => markedCount() === 1, "the inline code mark");
     expect(document.documentElement.getAttribute(CHAT_ROOT_ATTRIBUTE)).toBe("codeChips");
-    expect(effectiveStyle(document.querySelector(INLINE_CODE)!, "box-shadow")).toBe("0 0 0 1px gray");
+    expect(effectiveStyle(document.querySelector(INLINE_CODE)!, "box-shadow")).toBe("inset 0 0 0 1px gray");
 
     await cli(host, "set", "codeChips", "off");
     await mount.update();
