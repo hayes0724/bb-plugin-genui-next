@@ -5,12 +5,16 @@ import {
   type BbPluginApi,
   type PluginCliCommand,
 } from "@get-bb/plugin-sdk";
+import { ensureAppearanceHead } from "./features/appearance/server";
 import { runMigrations } from "./features/migrations";
 import { serverFeatures } from "./features/server";
 
 export default async function plugin(bb: BbPluginApi) {
   // One shared migration list for every feature; see features/migrations.ts.
   runMigrations(bb);
+  // The appearance head: seeded once, a fresh epoch on every start, and an
+  // import of what an older build wrote; see features/appearance/store.ts.
+  ensureAppearanceHead(bb);
 
   const commands: Record<string, PluginCliCommand> = {};
   for (const registerFeature of serverFeatures) {

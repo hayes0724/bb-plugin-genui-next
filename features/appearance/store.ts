@@ -461,8 +461,11 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
       }
       db.prepare("UPDATE appearance_head SET epoch = ? WHERE id = 1").run(newEpoch());
       if (copy === undefined) return;
-      // Anything an older build wrote to the copy since this code
-      // last wrote it is imported once, as one blind write.
+      // Anything an older build wrote to the copy since this code last wrote
+      // it is imported once, as one blind write. An older build saves its full
+      // settings, its own defaults included, so a leaf whose default differs
+      // between the two builds comes back as an explicit value. That is
+      // accepted: nothing the person set is lost.
       const current = copy.read(db);
       if (current !== null && current !== head.mirror) {
         const theirs = copy.parse(current);
