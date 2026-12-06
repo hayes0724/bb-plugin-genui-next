@@ -9,7 +9,7 @@
 // a restart begins with empty memory (rebuilt by one startup run), and an
 // older session's teardown cannot touch a newer one.
 import type { ChangeSignal } from "../appearance/model";
-import type { AppearanceStore, AppearanceView } from "../appearance/store";
+import type { AppearanceStore, AppearanceView, Tx } from "../appearance/store";
 import type { AssetStep } from "./assets";
 import type { Fault } from "./commit";
 import { decide, type Cause, type Hold, type Last } from "./decide";
@@ -105,10 +105,99 @@ export function createThemeSync(deps: SyncDeps) {
   const log = deps.log ?? (() => {});
   const describeError = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+  /** Everything a commit needs except its signal and callback; only guarded() completes it. */
+  const baseDeps: Omit<RunDeps, "onCommitted" | "signal"> = {
+    store: deps.store,
+    host: deps.host,
+    assets: deps.assets,
+    timers,
+    fetchTimeoutMs: deps.fetchTimeoutMs ?? 10_000,
+    readTimeoutMs,
+    assetTimeoutMs: deps.assetTimeoutMs ?? ASSET_TIMEOUT_MS,
+    ...(deps.fault === undefined ? {} : { fault: deps.fault }),
+  };
+
+  /**
+   * How a guarded commit is signalled. A session sends through its own
+   * signal, which records what it sent, and when the commit ends signals a
+   * head past the last signal once. Without a session (the service is
+   * stopped) a commit signals through the host and nothing catches up: the
+   * next start signals the head (T5).
+   */
+  interface Signals {
+    send(view: ChangeSignal): void;
+    catchUp(): void;
+  }
+  const detached: Signals = { send: (view) => deps.signal({ seq: view.seq, epoch: view.epoch }), catchUp: () => {} };
+
+  /**
+   * The one way the service commits: a run, the failure it commits when the
+   * selected theme's plugin is not running, and an edit (commit-paths.test.ts
+   * holds every committing call to this form, on the syntax tree). `work`
+   * gets the deps; an exception it throws goes to `failed`, told whether one
+   * of its commits had changed the head. Whatever happens, when it ends a
+   * head past the last signal is signalled once.
+   */
+  async function guarded<T>(
+    signals: Signals,
+    work: (deps: RunDeps) => Promise<T> | T,
+    failed: (error: unknown, committed: boolean) => T,
+  ): Promise<T> {
+    let committed = false;
+    try {
+      return await work({ ...baseDeps, signal: signals.send, onCommitted: () => (committed = true) });
+    } catch (error) {
+      return failed(error, committed);
+    } finally {
+      signals.catchUp();
+    }
+  }
+
+  /**
+   * A run's failure handler: it never throws, so a run's guard never rejects.
+   * An exception the run did not expect is `internal`, committed if one of its
+   * commits changed the head, retried only if none did.
+   */
+  const runFailed =
+    (abort: AbortSignal | null) =>
+    (error: unknown, committed: boolean): RunOutcome => {
+      if (abort?.aborted === true) return { kind: "superseded", wake: false };
+      log(`theme sync: ${committed ? "after a commit" : "before any commit"}: ${describeError(error)}`);
+      return { kind: "failed", reason: "internal", message: describeError(error), retryable: !committed, committed };
+    };
+
+  /**
+   * An edit (one store transaction), committed and signalled through the
+   * guard. It rejects only when nothing committed; once the transaction has
+   * committed, a signal that throws is logged and the edit answers with its
+   * value (the guard, or the next poll tick, signals the head).
+   */
+  async function edit<T>(body: (tx: Tx) => T): Promise<T> {
+    const done: { value?: T } = {};
+    return guarded(
+      current?.signals ?? detached,
+      (deps) => {
+        const result = deps.store.transact(body);
+        done.value = result.value;
+        if (result.changed) {
+          deps.onCommitted();
+          deps.signal(result.view);
+        }
+        return result.value;
+      },
+      (error, committed) => {
+        if (!committed) throw error;
+        log(`theme sync: an edit's signal: ${describeError(error)}`);
+        return done.value as T;
+      },
+    );
+  }
+
   /** The newest start's session; null while stopped. */
   let current: Session | null = null;
 
   interface Session {
+    signals: Signals;
     open(): void;
     close(reason: unknown): void;
     wake(cause: Cause, intent?: Intent, requestFor?: string | null): Promise<WakeResult>;
@@ -161,39 +250,13 @@ export function createThemeSync(deps: SyncDeps) {
       }
     }
 
-    /** Everything a commit needs except its callback; only guarded() completes it. */
-    const baseDeps: Omit<RunDeps, "onCommitted"> = {
-      store: deps.store,
-      host: deps.host,
-      assets: deps.assets,
-      signal,
-      timers,
-      fetchTimeoutMs: deps.fetchTimeoutMs ?? 10_000,
-      readTimeoutMs,
-      assetTimeoutMs: deps.assetTimeoutMs ?? ASSET_TIMEOUT_MS,
-      ...(deps.fault === undefined ? {} : { fault: deps.fault }),
-    };
-
-    /**
-     * The one way this session commits (a run, or the failure it commits when
-     * the selected theme's plugin is not running; a source scan in
-     * sync.test.ts holds every call to this form). Whatever `work` does, it
-     * never rejects: an exception it did not expect is `internal`, committed
-     * if one of its commits changed the head, retried only if none did; and
-     * when it ends, a head past the last signal is signalled once.
-     */
-    async function guarded(abort: AbortSignal | null, work: (deps: RunDeps) => Promise<RunOutcome> | RunOutcome): Promise<RunOutcome> {
-      let committed = false;
-      try {
-        return await work({ ...baseDeps, onCommitted: () => (committed = true) });
-      } catch (error) {
-        if (abort?.aborted === true) return { kind: "superseded", wake: false };
-        log(`theme sync: ${committed ? "after a commit" : "before any commit"}: ${describeError(error)}`);
-        return { kind: "failed", reason: "internal", message: describeError(error), retryable: !committed, committed };
-      } finally {
+    /** This session's commits signal through it; once stopped, nothing catches up. */
+    const signals: Signals = {
+      send: signal,
+      catchUp: () => {
         if (!stopped) signalIfBehind();
-      }
-    }
+      },
+    };
 
     /** Starts a wake nobody awaits; whatever goes wrong in it is logged, never left unhandled. */
     function fire(cause: Cause): void {
@@ -276,7 +339,7 @@ export function createThemeSync(deps: SyncDeps) {
         done: Promise.resolve({ kind: "idle" }),
       };
       running = run;
-      run.done = guarded(abort.signal, (deps) => executeRun(deps, { target, obs, intent, generation, expected, signal: abort.signal }))
+      run.done = guarded(signals, (deps) => executeRun(deps, { target, obs, intent, generation, expected, signal: abort.signal }), runFailed(abort.signal))
         .then((outcome) => {
           stopSignal.removeEventListener("abort", onStop);
           return finish(run, outcome);
@@ -374,8 +437,10 @@ export function createThemeSync(deps: SyncDeps) {
           if (state.retry !== null) clearRetry();
           const target = decision.target;
           const status = obs.supplier?.status ?? "missing";
-          const outcome = await guarded(null, (deps) =>
-            commitFailure(deps, { target, obs, generation, expected }, { reason: "supplier_unreachable", message: `The theme's plugin is ${status}.` }),
+          const outcome = await guarded(
+            signals,
+            (deps) => commitFailure(deps, { target, obs, generation, expected }, { reason: "supplier_unreachable", message: `The theme's plugin is ${status}.` }),
+            runFailed(null),
           );
           // No timer: every poll re-observes without fetching (§7).
           if (outcome.kind === "failed") {
@@ -466,7 +531,7 @@ export function createThemeSync(deps: SyncDeps) {
       state.waitingSupplier = null;
     }
 
-    return { open, close, wake, request, snapshot: () => ({ phase: phase(), ...state }) };
+    return { signals, open, close, wake, request, snapshot: () => ({ phase: phase(), ...state }) };
   }
 
   async function start(signal: AbortSignal): Promise<void> {
@@ -491,6 +556,7 @@ export function createThemeSync(deps: SyncDeps) {
     request: (kind: "retry" | "reapply", waitMs = 30_000): Promise<RequestResult> =>
       current === null ? Promise.resolve({ kind: "skipped" }) : current.request(kind, waitMs),
     state: (): SyncState => (current === null ? { ...STOPPED } : current.snapshot()),
+    edit,
   };
 }
 

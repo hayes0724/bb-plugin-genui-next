@@ -173,6 +173,37 @@ describe("theme status in each phase, over RPC and the CLI", () => {
     const plain = await cli<ThemeInheritReply>(host, "inherit", "background.opacity");
     expect(plain.json).toMatchObject({ changed: true, status: { leaves: { "background.opacity": { value: 1, source: "default" } } } });
   });
+
+  it("inherit: a signal that throws after the edit committed is logged, and the RPC answers with the committed change", async () => {
+    const bb = world();
+    bb.select("plugin:acme:a", { silent: true });
+    const host = await load(bb);
+    await until(async () => (await status(host)).phase === "applied", "A applied");
+    await host.harness.behavior.runCli(["background", "set", "glass", "0.2"]);
+    const publish = host.bb.realtime.publish.bind(host.bb.realtime);
+    let failures = 1;
+    host.bb.realtime.publish = ((channel: string, payload: unknown) => {
+      if (failures > 0) {
+        failures -= 1;
+        throw new Error("realtime is down");
+      }
+      return publish(channel, payload as never);
+    }) as typeof host.bb.realtime.publish;
+    const warnings: string[] = [];
+    const warn = host.bb.log.warn.bind(host.bb.log);
+    host.bb.log.warn = ((message: string, ...rest: unknown[]) => {
+      warnings.push(message);
+      return warn(message, ...(rest as []));
+    }) as typeof host.bb.log.warn;
+    const reply = await rpc<ThemeInheritReply>(host, "inherit", { paths: ["background.glass"] });
+    expect(reply).toMatchObject({ changed: true, status: { leaves: { "background.glass": { value: 0.4, source: "preset" } } } });
+    expect(failures).toBe(0);
+    expect(warnings.some((message) => message.includes("realtime is down"))).toBe(true);
+    // The first channel's publish threw (signalAll still tried the others); the guard signalled the head again as the edit ended, so every channel has it.
+    const seq = reply.status.seq;
+    const channels = host.harness.inspection.realtimeSignals.filter((signal) => (signal.payload as { seq?: number } | null)?.seq === seq).map((signal) => signal.channel);
+    expect([...new Set(channels)].sort()).toEqual(["appearance:changed", "background:changed", "chat:changed"]);
+  });
 });
 
 describe("the contract and the palette selection", () => {

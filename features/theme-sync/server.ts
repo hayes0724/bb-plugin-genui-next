@@ -111,9 +111,8 @@ export function registerThemeServer(
 
   type InheritAnswer = { refused: Array<{ path: string; message: string }> } | ThemeInheritReply;
   async function inherit(paths: readonly string[], expected?: { epoch: string; revision: number }): Promise<InheritAnswer> {
-    const result = store.transact((tx) => tx.write({ expected: expected ?? null, inherit: paths, cause: "edit" }));
-    if (result.changed) signalAll(bb, result.view);
-    const outcome = result.value;
+    // Through the service's commit guard: a signal that throws after the commit is logged, not answered as an error.
+    const outcome = await sync.edit((tx) => tx.write({ expected: expected ?? null, inherit: paths, cause: "edit" }));
     if (!outcome.ok && outcome.code === "invalid") return { refused: outcome.issues };
     return {
       changed: outcome.ok && outcome.changed,

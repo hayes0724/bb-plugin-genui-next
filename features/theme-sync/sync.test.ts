@@ -2,10 +2,8 @@
 // 1–6, 10, 11, 17, 22–24 and 27–42. Each row is its steps written out on a
 // scriptable BB and a fake clock, over a real SQLite store. A numbered test
 // name is the row's number in the design.
-import { readdirSync, readFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import type { Tx } from "../appearance/store";
 import type { AssetStep } from "./assets";
 import { A, B, C, cleanupWorlds, FakeBb, FakeClock, noAssets, okAnswer, settle, world, type World } from "./harness";
 import { themeStatus } from "./status";
@@ -796,6 +794,8 @@ describe("theme sync: one commit path, every commit signalled", () => {
       if (point !== "before-commit") expect(changed).toBe(true);
       // A fault is never blamed on a supplier that is running.
       if (site !== "not running") expect(w.sync.state().lastError?.reason).not.toBe("supplier_unreachable");
+      // The guard answers the failure it caught (it never rejects), so the not-running site records it.
+      if (site === "not running" && point === "after-commit") expect(w.sync.state().lastError?.reason).toBe("internal");
       expect(rejections).toEqual([]);
     } finally {
       process.off("unhandledRejection", onRejection);
@@ -866,32 +866,104 @@ describe("theme sync: one commit path, every commit signalled", () => {
     controller.abort(new Error("done"));
     await running;
   });
+});
 
-  it("the store's commit operations are reached only through the commit step, and the service commits only through its guard", () => {
-    const here = dirname(fileURLToPath(import.meta.url));
-    const sources = (dir: string): string[] =>
-      readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-        const path = join(dir, entry.name);
-        if (entry.isDirectory()) return entry.name === "node_modules" ? [] : sources(path);
-        return /\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name) && !/harness|fixture/.test(entry.name) ? [path] : [];
-      });
-    const root = join(here, "..");
-    const calls = (pattern: RegExp) =>
-      sources(root)
-        .filter((file) => pattern.test(readFileSync(file, "utf8")))
-        .map((file) => relative(root, file))
-        .sort();
-    // The store's operations under a claim: only the commit step calls them.
-    expect(calls(/\.(publishPreset|failActivation|foldPlain)\(/)).toEqual(["theme-sync/commit.ts"]);
-    // The commit step: only the run module.
-    expect(calls(/\bcommitStep\(/)).toEqual(["theme-sync/commit.ts", "theme-sync/run.ts"]);
-    // The run module's committing entries: only the service, and there only inside its guard.
-    expect(calls(/\b(executeRun|commitFailure)\(/)).toEqual(["theme-sync/run.ts", "theme-sync/service.ts"]);
-    const service = readFileSync(join(here, "service.ts"), "utf8");
-    const all = service.match(/\b(executeRun|commitFailure)\(/g) ?? [];
-    const guarded = service.match(/\bguarded\([^)]*\(deps\) =>\s*(executeRun|commitFailure)\(deps,/g) ?? [];
-    expect(all.length).toBeGreaterThan(0);
-    expect(guarded).toHaveLength(all.length);
+describe("theme sync: edits commit through the same guard", () => {
+  const setGlass = (value: number) => (tx: Tx) => tx.write({ expected: null, set: { "background.glass": value }, cause: "edit" });
+
+  it("an edit is signalled once, through the service's own signal, so the next tick sends nothing more", async () => {
+    const w = await appliedA();
+    const sent = w.signals.length;
+    expect(await w.sync.edit(setGlass(0.2))).toEqual({ ok: true, changed: true });
+    const head = w.head();
+    expect(head.values["background.glass"]).toBe(0.2);
+    expect(w.signals.slice(sent)).toEqual([{ seq: head.seq, epoch: head.epoch }]);
+    await w.clock.ticks(2);
+    expect(w.signals.slice(sent)).toEqual([{ seq: head.seq, epoch: head.epoch }]);
+  });
+
+  it("an edit that changes nothing sends no signal", async () => {
+    const w = await appliedA();
+    await w.sync.edit(setGlass(0.2));
+    const sent = w.signals.length;
+    expect(await w.sync.edit(setGlass(0.2))).toEqual({ ok: true, changed: false });
+    await w.clock.ticks(1);
+    expect(w.signals.slice(sent)).toEqual([]);
+  });
+
+  it("an edit whose signal throws answers with what it committed, logs the throw, and is signalled once as the edit ends", async () => {
+    const w = await appliedA();
+    const sent = w.signals.length;
+    w.failSignals = 1;
+    expect(await w.sync.edit(setGlass(0.2))).toEqual({ ok: true, changed: true });
+    const head = w.head();
+    expect(head.values["background.glass"]).toBe(0.2);
+    expect(w.logs.some((line) => line.includes("publish failed"))).toBe(true);
+    expect(w.signals.slice(sent)).toEqual([{ seq: head.seq, epoch: head.epoch }]);
+    await w.clock.ticks(1);
+    expect(w.signals.slice(sent)).toHaveLength(1);
+  });
+
+  it("an edit whose signal throws twice still answers, and the next poll tick signals it", async () => {
+    const w = await appliedA();
+    const sent = w.signals.length;
+    w.failSignals = 2;
+    expect(await w.sync.edit(setGlass(0.2))).toEqual({ ok: true, changed: true });
+    expect(w.signals.slice(sent)).toEqual([]);
+    await w.clock.ticks(1);
+    const head = w.head();
+    expect(w.signals.slice(sent)).toEqual([{ seq: head.seq, epoch: head.epoch }]);
+  });
+
+  it("an edit that throws before it commits rejects with that error, changes nothing and signals nothing", async () => {
+    const w = await appliedA();
+    const before = w.head();
+    const sent = w.signals.length;
+    await expect(
+      w.sync.edit(() => {
+        throw new Error("refused inside the transaction");
+      }),
+    ).rejects.toThrow("refused inside the transaction");
+    expect(w.head().seq).toBe(before.seq);
+    await w.clock.ticks(1);
+    expect(w.signals.slice(sent)).toEqual([]);
+  });
+
+  it("an edit while the service is stopped commits and signals through the host; a signal that throws is logged and the edit still answers", async () => {
+    const w = await appliedA();
+    await w.stop();
+    const sent = w.signals.length;
+    expect(await w.sync.edit(setGlass(0.2))).toEqual({ ok: true, changed: true });
+    let head = w.head();
+    expect(w.signals.slice(sent)).toEqual([{ seq: head.seq, epoch: head.epoch }]);
+    w.failSignals = 1;
+    expect(await w.sync.edit(setGlass(0.3))).toEqual({ ok: true, changed: true });
+    head = w.head();
+    expect(head.values["background.glass"]).toBe(0.3);
+    expect(w.logs.some((line) => line.includes("publish failed"))).toBe(true);
+    // The next start signals the head (T5).
+    await w.start();
+    expect(w.signals.at(-1)).toEqual({ seq: head.seq, epoch: head.epoch });
+  });
+
+  it("an edit during a run: the run's publish and the edit are each signalled once, and the head's last change is the last signal", async () => {
+    const w = await appliedA();
+    const held = w.bb.hold();
+    w.bb.select("plugin:acme:b");
+    await settle();
+    const sent = w.signals.length;
+    expect(await w.sync.edit(setGlass(0.2))).toEqual({ ok: true, changed: true });
+    const edited = w.head();
+    held.release();
+    await settle();
+    const head = w.head();
+    expect(head.activation).toMatchObject({ identity: B });
+    expect(w.signals.slice(sent)).toEqual([
+      { seq: edited.seq, epoch: edited.epoch },
+      { seq: head.seq, epoch: head.epoch },
+    ]);
+    await w.clock.ticks(1);
+    expect(w.signals.slice(sent)).toHaveLength(2);
   });
 });
 
@@ -906,6 +978,31 @@ describe("theme sync: requests and status", () => {
     await w.stop();
     expect(await reply).toEqual({ kind: "skipped" });
     expect(w.clock.pending).toBe(0);
+  });
+
+  it("a request merged into the follow-up of a run answers skipped at once when the follow-up wake throws", async () => {
+    const w = await appliedA();
+    const held = w.bb.hold();
+    w.bb.select("plugin:acme:b");
+    await settle();
+    // B is running: the request joins its follow-up.
+    const reply = w.sync.request("reapply");
+    await settle();
+    const claim = w.store.claim.bind(w.store);
+    let failOnce = true;
+    w.store.claim = (identity) => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error("database is locked");
+      }
+      return claim(identity);
+    };
+    held.release();
+    await settle();
+    expect(failOnce).toBe(false);
+    // No clock advance: the request's own 30 s timeout cannot be what answers it.
+    expect(await Promise.race([reply, settle().then(() => "still waiting")])).toEqual({ kind: "skipped" });
+    expect(w.logs.some((line) => line.includes("follow-up wake") && line.includes("database is locked"))).toBe(true);
   });
 
   it("Retry on a failed activation after a restart, before any run, waits for the theme rather than finding nothing", async () => {
