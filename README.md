@@ -574,9 +574,29 @@ How it works:
   `:has()`, so the controller marks inline code with `data-gnx-chat-code`,
   and only in message bodies: BB's markdown renderer also draws file previews
   and plan-review cards, and those keep BB's look. One
-  `MutationObserver` runs while a part that needs markers shows; its callback
-  only queues added elements, and one animation frame marks everything queued,
-  so streaming costs one pass per frame at most.
+  `MutationObserver` runs while any part shows; its callback only queues,
+  and one animation frame marks everything queued, so a burst of rows or
+  streaming costs one pass per frame at most. Added elements are scanned for
+  every marker. A work row whose own marks may have changed (its id changed,
+  a child changed inside it, or BB's shimmer came or went) has only its own
+  marks re-read, from its id and header, never its subtree, so output
+  streaming into a command costs the same whatever its length. A message row
+  is never queued for its own text.
+- **Work rows.** While a part that reads them shows (`WORK_PARTS` in
+  `features/chat/markers.ts`; none yet), the controller also marks each work
+  row (a command, read, search, tool call, file change or delegated agent, and
+  the summary row BB folds a run of them into) with its kind in
+  `data-gnx-chat-work`, a delegated agent's rows with how many agents deep
+  they are in `data-gnx-chat-nested`, and a row whose own header shows BB's
+  running shimmer with `data-gnx-chat-running`. Only then does the observer
+  watch attributes: a row's id, and class changes, of which only the shimmer
+  coming or going is acted on (a string test, before any DOM walk). With no
+  such part showing there are no work marks and no attribute is watched. A
+  thread switch remounts
+  BB's rows, and the next frame marks the new ones. Loaders the restyle
+  animates (named `gnx-chat-…`) are put on one phase when a row starts
+  running, so they move together; BB's own animations are left alone, and
+  under reduced motion nothing is touched.
 - **Look.** Each part's rule is ported from Beautiful UI (MIT,
   github.com/slev12397/beautiful-ui, commit `44a274e`; notice in
   `features/chat/LICENSE-beautiful-ui`) onto BB's theme variables only: no
@@ -604,6 +624,8 @@ How it works:
 | `[data-message-column] > .ml-auto > .items-end > .rounded-xl` | A user's message bubble: `userBubbles`. An assistant's message column is never aligned to the end. Seen in a running BB. |
 | `[data-message-column] button[aria-label="Message actions"]`, marked on its parent | A message's action row (copy, edit, the overflow menu): `messageActions`. Every row ends with this button; the other actions are its siblings. Seen in a running BB. |
 | `[role="group"][aria-label="Selection actions"]` | The menu over selected text, in a portal at the end of the body: `selectionPill`. From BB's client code; it opens only on a pointer selection. BB uses the same menu over file previews, code and diff line selections and the terminal, and the pill applies there too on purpose, so the menu looks the same wherever it opens. |
+| `[data-timeline-row-id]`, kind read from the id | A timeline row. BB 0.51's ids are `<thread>:<kind>:<item>` (`command`, `file-read`, `delegation`, …), `<thread>:<turn>:work-summary:<first row id>` for a summary, and `<thread>:delegation:<item>:child:<row id>` for a delegated agent's rows. Seen in a running BB. |
+| `.group/timeline-row` as a row's first grandchild, then `.animate-shine` in it | A row's own header (its body, holding nested rows, is a sibling), found by walking down rather than by a subtree scan, and BB's running shimmer on its verb ("Running"): `data-gnx-chat-running`. BB draws the shimmer with an animated mask image, not a CSS animation. Seen in a running BB. |
 | `[data-message-column] [data-markdown-preview] code`, not inside `pre` | Inline code in a user or assistant message: `codeChips`. File previews and plan-review cards render the same markdown outside any message column. |
 | `[data-app-composer] > div.grid`, with `section[aria-label]` children | The banner stack: `mergedBanners`. Seen in a running BB with the child-threads and background-commands banners. Approval, question and plan-review cards render as a `section[aria-label]` in the same grid according to BB's client code, each with a bottom margin that the merged card removes; not yet seen live. |
 | `[data-app-composer] > div.grid > section[data-testid="approval-banner"]`, `"user-question-banner"`, `"plan-review-banner"` | Approval, question and plan-review cards: `approvalCard`. From BB's client code; not yet seen live. The same cards drawn inline inside a child-threads banner, and a plugin's request card, stay BB's. |
