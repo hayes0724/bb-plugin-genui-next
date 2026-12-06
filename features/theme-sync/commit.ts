@@ -25,6 +25,8 @@ export interface CommitDeps {
   /** signalAll bound to the host; called with the commit's `{seq, epoch}`. */
   signal: (view: ChangeSignal) => void;
   fault?: Fault;
+  /** Called as soon as the transaction has committed a change, before anything that can throw after it. */
+  committed?: () => void;
 }
 
 export function commitStep(deps: CommitDeps, op: CommitOp): CommitResult {
@@ -36,6 +38,7 @@ export function commitStep(deps: CommitDeps, op: CommitOp): CommitResult {
   else if (op.kind === "fail") outcome = store.failActivation({ ...op.input, ...inside }, project);
   else outcome = store.foldPlain({ ...op.input, ...inside }, project);
   if (!outcome.ok) return { ok: false, code: "superseded" };
+  if (outcome.changed) deps.committed?.();
   fault?.("after-commit");
   if (!outcome.changed) return { ok: true, changed: false, signalled: false };
   if (fault?.("before-signal") === "drop") return { ok: true, changed: true, signalled: false };

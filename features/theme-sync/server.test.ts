@@ -110,6 +110,27 @@ describe("theme status in each phase, over RPC and the CLI", () => {
     expect(bb.counts.set).toBe(0);
   });
 
+  it("BB restarts the service on the one registered object: one set of subscriptions, and status carries no failure from before", async () => {
+    const bb = world();
+    bb.answers.set("b", { error: "plugin_not_running" });
+    bb.select("plugin:acme:b", { silent: true });
+    const host = await load(bb);
+    await until(async () => (await status(host)).phase === "waiting_retry", "B's retry");
+    expect(await status(host)).toMatchObject({ reason: "supplier_unreachable" });
+    services.pop()!.abort(new Error("restart"));
+    await until(() => bb.listenerCount === 0, "the stop");
+    bb.answers.set("b", okAnswer("b", { background: { glass: 0.7 } }));
+    const gate = bb.hold();
+    services.push(host.harness.behavior.runService(THEME_SYNC_SERVICE).controller);
+    await until(async () => (await status(host)).phase === "running", "the startup run");
+    const restarted = await status(host);
+    expect(restarted.reason).toBeUndefined();
+    expect(bb.listenerCount).toBe(3);
+    gate.release();
+    bb.gate = null;
+    await until(async () => (await status(host)).phase === "applied", "B applied");
+  });
+
   it("a reapply over RPC, then CLI status; a reapply over the CLI, then RPC status: the entry points agree", async () => {
     const bb = world();
     bb.select("plugin:acme:a", { silent: true });

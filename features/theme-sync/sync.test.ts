@@ -3,7 +3,9 @@
 // scriptable BB and a fake clock, over a real SQLite store. A numbered test
 // name is the row's number in the design.
 import { afterEach, describe, expect, it } from "vitest";
-import { A, B, C, cleanupWorlds, FakeBb, FakeClock, okAnswer, settle, world, type World } from "./harness";
+import type { AssetStep } from "./assets";
+import { A, B, C, cleanupWorlds, FakeBb, FakeClock, noAssets, okAnswer, settle, world, type World } from "./harness";
+import { themeStatus } from "./status";
 
 afterEach(() => cleanupWorlds());
 
@@ -332,6 +334,33 @@ describe("theme sync: suppliers away, holds and failures", () => {
     expect(w.sync.state()).toMatchObject({ phase: "waiting_retry", lastError: { reason: "supplier_unreachable" } });
   });
 
+  it("34 (T3, other fingerprint): A re-read as running at a different updatedAt after unknown_method: supplier_unreachable, nothing folded, a retry", async () => {
+    const w = await appliedA();
+    const before = w.head();
+    w.bb.answers.delete("a");
+    w.bb.onPreset = () => w.bb.setPlugin("acme", { updatedAt: "2026-12-03T00:00:00.000Z" });
+    await w.sync.request("reapply");
+    expect(w.head().revision).toBe(before.revision);
+    expect(w.head().activation).toMatchObject({ identity: A, digest: before.activation?.digest });
+    expect(w.sync.state()).toMatchObject({ phase: "waiting_retry", lastError: { reason: "supplier_unreachable" } });
+  });
+
+  it("34 (T3, hung re-read): the plugins.list re-read after unknown_method never answers: supplier_unreachable within the read bound, a retry", async () => {
+    const w = await appliedA();
+    const before = w.head();
+    w.bb.answers.delete("a");
+    w.bb.onPreset = () => {
+      const from = w.bb.counts.list;
+      w.bb.onList = (count) => (count === from + 1 ? "hang" : undefined);
+    };
+    const reply = w.sync.request("reapply");
+    await settle();
+    await w.clock.advance(10_000);
+    expect(await reply).toMatchObject({ kind: "ran", outcome: { kind: "failed", reason: "supplier_unreachable" } });
+    expect(w.head().revision).toBe(before.revision);
+    expect(w.sync.state().phase).toBe("waiting_retry");
+  });
+
   it("34 (T3, confirmed): unknown_method with the same running supplier before and after: plain, the fold", async () => {
     const w = await appliedA();
     w.bb.answers.delete("a");
@@ -359,9 +388,13 @@ describe("theme sync: suppliers away, holds and failures", () => {
     "20: a crash after the commit, before its signal, then a %s restart: the new snapshot, and exactly one signal (the start signal, at the head's seq)",
     async (restart) => {
       let crash = false;
-      const w = await appliedA({
+      // The process dies right after the commit: the service is stopped there, so nothing after it runs.
+      const w: World = await appliedA({
         fault: (point) => {
-          if (crash && point === "after-commit") throw new Error("crash after commit");
+          if (crash && point === "after-commit") {
+            w.close();
+            throw new Error("crash after commit");
+          }
         },
       });
       crash = true;
@@ -390,14 +423,26 @@ describe("theme sync: suppliers away, holds and failures", () => {
     },
   );
 
-  it("36 (T5): the run's signal is lost; a service restart in the same process sends the head's seq once", async () => {
+  it("a signal the commit step skips (before-signal) is sent when the run ends, once", async () => {
     const w = await appliedA({ fault: (point) => (point === "before-signal" ? "drop" : undefined) });
-    // appliedA's own publish lost its signal too: only the first start signal was sent.
-    expect(w.signals).toHaveLength(1);
-    await w.restartService();
     const head = w.head();
     expect(w.signals).toEqual([w.signals[0], { seq: head.seq, epoch: head.epoch }]);
-    expect(w.signals[1]!.seq).toBeGreaterThan(w.signals[0]!.seq);
+  });
+
+  it("36 (T5): the run's signal is lost on the way; a service restart in the same process sends the head's seq once", async () => {
+    const w = await appliedA();
+    w.signals.splice(0);
+    // B's publish signal is lost in transport: the publish returned, so the service cannot know.
+    w.loseSignals = true;
+    w.bb.select("plugin:acme:b");
+    await settle();
+    w.loseSignals = false;
+    const head = w.head();
+    expect(head.activation).toMatchObject({ identity: B });
+    await w.clock.ticks(3);
+    expect(w.signals).toEqual([]);
+    await w.restartService();
+    expect(w.signals).toEqual([{ seq: head.seq, epoch: head.epoch }]);
   });
 
   it("37 (N1): A disabled while theme.get names A: waiting, no fetch, no fold over ticks; re-enabled: idle, or a refresh if the fingerprint changed", async () => {
@@ -520,6 +565,189 @@ describe("theme sync: suppliers away, holds and failures", () => {
   });
 });
 
+describe("theme sync: bounded runs and lost signals", () => {
+  it("39 (in a run): a re-check theme.get that never answers ends the run within the read bound: B applies, then a lost-event C", async () => {
+    const w = await appliedA();
+    // B selected, its event lost; the poll's run reaches its re-check, which hangs once.
+    w.bb.onPreset = (localId) => {
+      if (localId !== "b") return;
+      w.bb.onPreset = null;
+      const from = w.bb.counts.themeGet;
+      w.bb.onThemeGet = (count) => (count === from + 1 ? "hang" : undefined);
+    };
+    w.bb.select("plugin:acme:b", { silent: true });
+    await w.clock.ticks(1);
+    expect(w.sync.state().phase).toBe("running");
+    // B stays selected: polls only find B running, so only the bound can end the run.
+    await w.clock.advance(10_000);
+    expect(w.head().activation).toMatchObject({ identity: B });
+    // Then C is selected, its event lost too, and its run's re-check hangs as well.
+    w.bb.onPreset = (localId) => {
+      if (localId !== "c") return;
+      w.bb.onPreset = null;
+      const from = w.bb.counts.themeGet;
+      w.bb.onThemeGet = (count) => (count === from + 1 ? "hang" : undefined);
+    };
+    w.bb.answers.set("c", okAnswer("c", GLASS(0.9)));
+    w.bb.select("plugin:other:c", { silent: true });
+    await w.clock.advance(10_000);
+    await w.clock.ticks(1);
+    expect(w.head().activation).toMatchObject({ identity: C });
+    expect(w.head().values["background.glass"]).toBe(0.9);
+  });
+
+  it("invariant 2: a lost-event switch to C while B's run is slow is claimed within one poll", async () => {
+    let release!: () => void;
+    const slow: AssetStep = {
+      prepare: (input) =>
+        input.identity !== B
+          ? noAssets.prepare(input)
+          : new Promise((resolve, reject) => {
+              release = () => resolve({ ok: true, layer: {}, identities: {}, assets: {} });
+              input.signal.addEventListener("abort", () => reject(input.signal.reason), { once: true });
+            }),
+    };
+    const w = await appliedA({ assets: slow });
+    // B's event is lost too: the poll's own wake starts B's run.
+    w.bb.select("plugin:acme:b", { silent: true });
+    await w.clock.ticks(1);
+    expect(w.sync.state().phase).toBe("running");
+    w.bb.answers.set("c", okAnswer("c", GLASS(0.9)));
+    w.bb.select("plugin:other:c", { silent: true });
+    await w.clock.ticks(1);
+    expect(w.head().claim).toBe(C);
+    expect(w.head().activation).toMatchObject({ identity: C });
+    release();
+  });
+
+  it("the asset step never finishes: the run fails with timeout at the asset bound, the snapshot kept, a retry", async () => {
+    const stuck: AssetStep = {
+      prepare: (input) => (input.identity !== B ? noAssets.prepare(input) : new Promise(() => {})),
+    };
+    const w = await appliedA({ assets: stuck });
+    const before = w.head();
+    w.bb.select("plugin:acme:b");
+    await settle();
+    expect(w.sync.state().phase).toBe("running");
+    await w.clock.advance(120_000);
+    expect(w.sync.state()).toMatchObject({ phase: "waiting_retry", lastError: { reason: "timeout" } });
+    expect(w.head().activation).toMatchObject({ identity: B, failure: { reason: "timeout" } });
+    expect(w.head().revision).toBeGreaterThan(before.revision);
+  });
+
+  it("20 (in process): a throw between the commit and its signal: the head's seq is signalled once, no retry, and status does not blame the supplier", async () => {
+    let throwOnce = false;
+    const w = await appliedA({
+      fault: (point) => {
+        if (throwOnce && point === "after-commit") {
+          throwOnce = false;
+          throw new Error("publish failed");
+        }
+      },
+    });
+    throwOnce = true;
+    const sent = w.signals.length;
+    w.bb.select("plugin:acme:b");
+    await settle();
+    const head = w.head();
+    expect(head.activation).toMatchObject({ identity: B });
+    expect(w.signals.slice(sent)).toEqual([{ seq: head.seq, epoch: head.epoch }]);
+    const state = w.sync.state();
+    expect(state.lastError?.reason).not.toBe("supplier_unreachable");
+    expect(state.retry).toBeNull();
+    const status = themeStatus(head, state, { fold: null, supplier: null });
+    expect(status.reason).not.toBe("supplier_unreachable");
+    const fetched = fetches(w);
+    await w.clock.ticks(12);
+    expect(fetches(w)).toBe(fetched);
+    expect(w.signals.slice(sent)).toHaveLength(1);
+  });
+});
+
+describe("theme sync: one service object across restarts", () => {
+  it("a restart carries no failure from before into status: the startup run's memory starts empty", async () => {
+    const w = await appliedA();
+    w.bb.answers.set("b", { error: "plugin_not_running" });
+    w.bb.select("plugin:acme:b");
+    await settle();
+    expect(w.sync.state().lastError).toMatchObject({ reason: "supplier_unreachable" });
+    w.bb.answers.set("b", okAnswer("b", GLASS(0.7)));
+    w.bb.hold();
+    await w.restartService();
+    const state = w.sync.state();
+    expect(state.phase).toBe("running");
+    expect([state.lastError, state.last, state.retry]).toEqual([null, null, null]);
+  });
+
+  it("a start whose setup throws leaves no subscription; the next start subscribes once", async () => {
+    const w = await appliedA();
+    await w.stop();
+    w.bb.onSubscribe = (event) => {
+      if (event === "system:changed") throw new Error("subscribe failed");
+    };
+    await expect(w.sync.start(new AbortController().signal)).rejects.toThrow("subscribe failed");
+    expect(w.bb.listenerCount).toBe(0);
+    expect(w.clock.pending).toBe(0);
+    w.bb.onSubscribe = null;
+    await w.start();
+    expect(w.bb.listenerCount).toBe(3);
+    const reads = w.bb.counts.themeGet;
+    w.bb.emit("system:config-changed");
+    await settle();
+    expect(w.bb.counts.themeGet).toBe(reads + 1);
+  });
+
+  it("an older start's stop does not tear down a newer start begun in the same turn", async () => {
+    const w = await appliedA();
+    await w.stop();
+    const first = new AbortController();
+    const firstRun = w.sync.start(first.signal);
+    await settle();
+    first.abort(new Error("restart"));
+    const second = new AbortController();
+    const secondRun = w.sync.start(second.signal);
+    await firstRun;
+    await settle();
+    expect(w.sync.state().phase).not.toBe("stopped");
+    expect(w.bb.listenerCount).toBe(3);
+    w.bb.select("plugin:acme:b");
+    await settle();
+    expect(w.head().activation).toMatchObject({ identity: B });
+    second.abort(new Error("done"));
+    await secondRun;
+    expect(w.bb.listenerCount).toBe(0);
+  });
+});
+
+describe("theme sync: requests and status", () => {
+  it("a request waiting for the follow-up of a run answers skipped at stop, and leaves no timer", async () => {
+    const w = await appliedA();
+    w.bb.hold();
+    w.bb.select("plugin:acme:b");
+    await settle();
+    const reply = w.sync.request("reapply");
+    await settle();
+    await w.stop();
+    expect(await reply).toEqual({ kind: "skipped" });
+    expect(w.clock.pending).toBe(0);
+  });
+
+  it("reapply under a plain palette has nothing to do", async () => {
+    const w = world();
+    await w.start();
+    expect(await w.sync.request("reapply")).toEqual({ kind: "nothing" });
+  });
+
+  it("while switching, status names the claimed theme, not the one still shown", async () => {
+    const w = await appliedA();
+    w.bb.hold();
+    w.bb.select("plugin:acme:b");
+    await settle();
+    const status = themeStatus(w.head(), w.sync.state(), { fold: null, supplier: null });
+    expect([status.identity, status.themeId]).toEqual([B, "plugin:acme:b"]);
+  });
+});
+
 describe("theme sync: the service's lifecycle", () => {
   /** Brings a fresh world into one phase; returns it started. */
   const PHASES: Record<string, () => Promise<World>> = {
@@ -552,6 +780,13 @@ describe("theme sync: the service's lifecycle", () => {
       await settle();
       return w;
     },
+    "running (a poll's run)": async () => {
+      const w = await appliedA();
+      w.bb.hold();
+      w.bb.select("plugin:acme:b", { silent: true });
+      await w.clock.ticks(1);
+      return w;
+    },
     waiting_retry: async () => {
       const w = await appliedA();
       w.bb.answers.set("b", { error: "plugin_not_running" });
@@ -563,7 +798,7 @@ describe("theme sync: the service's lifecycle", () => {
 
   it.each(Object.keys(PHASES))("aborted while %s: stopped, with no listener, timer or run left, and nothing written after", async (phase) => {
     const w = await PHASES[phase]!();
-    expect(w.sync.state().phase).toBe(phase);
+    expect(w.sync.state().phase).toBe(phase.split(" ")[0]);
     expect(w.bb.listenerCount).toBe(3);
     const before = w.head();
     await w.stop();

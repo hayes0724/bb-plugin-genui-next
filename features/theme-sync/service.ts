@@ -1,8 +1,13 @@
 // The theme sync service (design §1.2–§2, §7, §8): keeps the appearance
 // layers reconciled with BB's palette selection. Wakes start an observation;
 // an observation decides (decide.ts); a run claims, fetches, stages and
-// commits (run.ts). Its state is in memory only and is rebuilt by one startup
-// run. It never writes the palette selection (invariant 1). Server only.
+// commits (run.ts). It never writes the palette selection (invariant 1).
+// Server only.
+//
+// BB keeps one service object and calls start() again after each stop. Each
+// start is a session with its own memory, subscriptions, timers and run, so
+// a restart begins with empty memory (rebuilt by one startup run), and an
+// older session's teardown cannot touch a newer one.
 import type { ChangeSignal } from "../appearance/model";
 import type { AppearanceStore, AppearanceView } from "../appearance/store";
 import type { AssetStep } from "./assets";
@@ -28,6 +33,7 @@ export interface SyncDeps {
   pollMs?: number;
   readTimeoutMs?: number;
   fetchTimeoutMs?: number;
+  assetTimeoutMs?: number;
   holdMs?: number;
   /** Tests only: the run's commit fault points. */
   fault?: Fault;
@@ -60,8 +66,8 @@ interface Running {
   target: Target;
   generation: number;
   abort: AbortController;
-  intent: Intent;
-  fetched: boolean;
+  /** Set as soon as one of this run's commits changed the head. */
+  committed: boolean;
   again: boolean;
   againIntent: Intent;
   /** Requests merged into the follow-up observation, resolved with its result. */
@@ -79,6 +85,13 @@ export interface SyncState {
   lastError: { reason: string; path?: string; message: string; at: number } | null;
 }
 
+/** Staging may download for up to 60 s (the download limit) and wait for the hasher. */
+export const ASSET_TIMEOUT_MS = 120_000;
+
+const STOPPED: SyncState = { phase: "stopped", observed: null, last: null, hold: null, waitingSupplier: null, retry: null, lastError: null };
+
+type RequestResult = WakeResult | { kind: "nothing" } | { kind: "timeout" };
+
 export function createThemeSync(deps: SyncDeps) {
   const now = deps.now ?? Date.now;
   const timers: Timers = deps.timers ?? {
@@ -88,296 +101,359 @@ export function createThemeSync(deps: SyncDeps) {
   const pollMs = deps.pollMs ?? 10_000;
   const readTimeoutMs = deps.readTimeoutMs ?? 10_000;
   const holdMs = deps.holdMs ?? 60_000;
-  const runDeps: RunDeps = {
-    store: deps.store,
-    host: deps.host,
-    assets: deps.assets,
-    signal: deps.signal,
-    timers,
-    fetchTimeoutMs: deps.fetchTimeoutMs ?? 10_000,
-    ...(deps.fault === undefined ? {} : { fault: deps.fault }),
-  };
-
-  let stopped = true;
-  let stopSignal: AbortSignal = AbortSignal.abort();
-  let tickets = 0;
-  let acted = 0;
-  let observing = 0;
-  let running: Running | null = null;
-  let pollTimer: unknown = null;
-  let retryTimer: unknown = null;
-  const unsubscribes: Array<() => void> = [];
-  const state: Omit<SyncState, "phase"> = { observed: null, last: null, hold: null, waitingSupplier: null, retry: null, lastError: null };
-
   const head = () => deps.store.read();
 
-  function phase(): Phase {
-    if (stopped) return "stopped";
-    if (running !== null) return "running";
-    if (state.hold !== null) return "holding";
-    if (state.waitingSupplier !== null) return "waiting_supplier";
-    if (state.retry !== null) return "waiting_retry";
-    if (observing > 0) return "observing";
-    return "idle";
+  /** The newest start's session; null while stopped. */
+  let current: Session | null = null;
+
+  interface Session {
+    open(): void;
+    close(reason: unknown): void;
+    wake(cause: Cause, intent?: Intent, requestFor?: string | null): Promise<WakeResult>;
+    request(kind: "retry" | "reapply", waitMs: number): Promise<RequestResult>;
+    snapshot(): SyncState;
   }
 
-  function clearRetry(): void {
-    if (retryTimer !== null) timers.clearTimeout(retryTimer);
-    retryTimer = null;
-    state.retry = null;
-  }
+  function session(stopSignal: AbortSignal): Session {
+    let stopped = false;
+    let tickets = 0;
+    let acted = 0;
+    let observing = 0;
+    let running: Running | null = null;
+    let pollTimer: unknown = null;
+    let retryTimer: unknown = null;
+    const unsubscribes: Array<() => void> = [];
+    const state: Omit<SyncState, "phase"> = { observed: null, last: null, hold: null, waitingSupplier: null, retry: null, lastError: null };
+    /** The last {seq, epoch} this session signalled, the start signal included. */
+    let signalled: ChangeSignal | null = null;
 
-  function scheduleRetry(target: Target, reason: string): void {
-    const attempt = state.retry !== null && state.retry.identity === target.identity ? state.retry.attempt + 1 : 1;
-    if (retryTimer !== null) timers.clearTimeout(retryTimer);
-    const delay = backoffFor(attempt);
-    state.retry = { identity: target.identity, fingerprint: target.fingerprint, at: now() + delay, attempt, reason };
-    retryTimer = timers.setTimeout(() => {
-      retryTimer = null;
-      void wake("retry");
-    }, delay);
-  }
-
-  function schedulePoll(): void {
-    if (stopped) return;
-    pollTimer = timers.setTimeout(() => {
-      pollTimer = null;
-      void wake("poll").finally(schedulePoll);
-    }, pollMs);
-  }
-
-  function record(target: Target, outcome: RunOutcome): void {
-    if (outcome.kind === "superseded") return;
-    if (outcome.kind === "failed") {
-      state.last = { identity: target.identity, fingerprint: target.fingerprint, outcome: "failed", retryable: outcome.retryable };
-      state.lastError = { reason: outcome.reason, ...(outcome.path === undefined ? {} : { path: outcome.path }), message: outcome.message, at: now() };
-      if (outcome.retryable) scheduleRetry(target, outcome.reason);
-      else clearRetry();
-      return;
+    function signal(view: ChangeSignal): void {
+      deps.signal({ seq: view.seq, epoch: view.epoch });
+      signalled = { seq: view.seq, epoch: view.epoch };
     }
-    state.last = { identity: target.identity, fingerprint: target.fingerprint, outcome: outcome.kind, retryable: false };
-    state.lastError = null;
-    clearRetry();
-  }
 
-  function startRun(target: Target, obs: Observation, intent: Intent): Running {
-    const { generation, expected } = deps.store.claim(target.identity);
-    running?.abort.abort(new Error("superseded"));
-    const abort = new AbortController();
-    const onStop = () => abort.abort(stopSignal.reason);
-    stopSignal.addEventListener("abort", onStop, { once: true });
-    state.waitingSupplier = null;
-    if (state.retry !== null && state.retry.identity !== target.identity) clearRetry();
-    const run: Running = {
-      target,
-      generation,
-      abort,
-      intent,
-      fetched: false,
-      again: false,
-      againIntent: NO_INTENT,
-      againWaiters: [],
-      done: Promise.resolve({ kind: "idle" }),
+    /**
+     * When a run ends, however it ends: a head past the last signal (a commit
+     * whose signal threw or was skipped) is signalled once. Panels already at
+     * that seq skip the re-read.
+     */
+    function signalIfBehind(): void {
+      const view = head();
+      if (signalled !== null && signalled.epoch === view.epoch && signalled.seq >= view.seq) return;
+      try {
+        signal(view);
+      } catch {
+        // Tried again when the next run ends.
+      }
+    }
+
+    const runDeps: RunDeps = {
+      store: deps.store,
+      host: deps.host,
+      assets: deps.assets,
+      signal,
+      timers,
+      fetchTimeoutMs: deps.fetchTimeoutMs ?? 10_000,
+      readTimeoutMs,
+      assetTimeoutMs: deps.assetTimeoutMs ?? ASSET_TIMEOUT_MS,
+      ...(deps.fault === undefined ? {} : { fault: deps.fault }),
     };
-    running = run;
-    run.done = executeRun(runDeps, {
-      target,
-      obs,
-      intent,
-      generation,
-      expected,
-      signal: abort.signal,
-      onFetch: () => {
-        run.fetched = true;
-      },
-    })
-      .catch((error: unknown): RunOutcome => {
-        if (abort.signal.aborted) return { kind: "superseded", wake: false };
-        return { kind: "failed", reason: "supplier_unreachable", message: error instanceof Error ? error.message : String(error), retryable: true, committed: false };
+
+    function phase(): Phase {
+      if (stopped) return "stopped";
+      if (running !== null) return "running";
+      if (state.hold !== null) return "holding";
+      if (state.waitingSupplier !== null) return "waiting_supplier";
+      if (state.retry !== null) return "waiting_retry";
+      if (observing > 0) return "observing";
+      return "idle";
+    }
+
+    function clearRetry(): void {
+      if (retryTimer !== null) timers.clearTimeout(retryTimer);
+      retryTimer = null;
+      state.retry = null;
+    }
+
+    function scheduleRetry(target: Target, reason: string): void {
+      const attempt = state.retry !== null && state.retry.identity === target.identity ? state.retry.attempt + 1 : 1;
+      if (retryTimer !== null) timers.clearTimeout(retryTimer);
+      const delay = backoffFor(attempt);
+      state.retry = { identity: target.identity, fingerprint: target.fingerprint, at: now() + delay, attempt, reason };
+      retryTimer = timers.setTimeout(() => {
+        retryTimer = null;
+        void wake("retry");
+      }, delay);
+    }
+
+    /**
+     * The poll re-arms when it fires, so a long run never stops the polling
+     * (invariant 2). Only its own timer re-arms it, and close() clears that.
+     */
+    function schedulePoll(): void {
+      pollTimer = timers.setTimeout(() => {
+        pollTimer = null;
+        schedulePoll();
+        void wake("poll");
+      }, pollMs);
+    }
+
+    function record(target: Target, outcome: RunOutcome): void {
+      if (outcome.kind === "superseded") return;
+      if (outcome.kind === "failed") {
+        state.last = { identity: target.identity, fingerprint: target.fingerprint, outcome: "failed", retryable: outcome.retryable };
+        state.lastError = { reason: outcome.reason, ...(outcome.path === undefined ? {} : { path: outcome.path }), message: outcome.message, at: now() };
+        if (outcome.retryable) scheduleRetry(target, outcome.reason);
+        else clearRetry();
+        return;
+      }
+      state.last = { identity: target.identity, fingerprint: target.fingerprint, outcome: outcome.kind, retryable: false };
+      state.lastError = null;
+      clearRetry();
+    }
+
+    function startRun(target: Target, obs: Observation, intent: Intent): Running {
+      const { generation, expected } = deps.store.claim(target.identity);
+      running?.abort.abort(new Error("superseded"));
+      const abort = new AbortController();
+      const onStop = () => abort.abort(stopSignal.reason);
+      stopSignal.addEventListener("abort", onStop, { once: true });
+      state.waitingSupplier = null;
+      if (state.retry !== null && state.retry.identity !== target.identity) clearRetry();
+      const run: Running = {
+        target,
+        generation,
+        abort,
+        committed: false,
+        again: false,
+        againIntent: NO_INTENT,
+        againWaiters: [],
+        done: Promise.resolve({ kind: "idle" }),
+      };
+      running = run;
+      run.done = executeRun(runDeps, {
+        target,
+        obs,
+        intent,
+        generation,
+        expected,
+        signal: abort.signal,
+        onCommitted: () => {
+          run.committed = true;
+        },
       })
-      .then((outcome) => {
-        stopSignal.removeEventListener("abort", onStop);
-        return finish(run, outcome);
-      });
-    return run;
-  }
-
-  function finish(run: Running, outcome: RunOutcome): WakeResult {
-    const newest = running === run;
-    if (newest) running = null;
-    if (!stopped) {
-      record(run.target, outcome);
-      if (run.again) {
-        const waiters = run.againWaiters.splice(0);
-        const requested = waiters.length > 0;
-        void wake(requested ? "request" : "again", requested ? run.againIntent : undefined).then((result) => waiters.forEach((resolve) => resolve(result)));
-      } else if (outcome.kind === "superseded" && (outcome.wake || newest) && running === null) {
-        // Superseded by another process, or the selection moved after the last await (N2, §3 step 6.1).
-        void wake("superseded");
-      }
-    }
-    return { kind: "ran", outcome };
-  }
-
-  /**
-   * One wake: observe, then decide. A request carries its intent and the
-   * identity it was made for; it waits for the run it starts or joins.
-   */
-  async function wake(cause: Cause, intent?: Intent, requestFor?: string | null): Promise<WakeResult> {
-    if (stopped) return { kind: "skipped" };
-    const ticket = (tickets += 1);
-    if (cause === "retry") clearRetry();
-    if (cause === "request") clearRetry();
-    observing += 1;
-    let obs: Observation | null;
-    try {
-      obs = await observe(deps.host, {
-        ticket,
-        activePluginId: head().activation?.supplier?.pluginId ?? null,
-        signal: stopSignal,
-        timeoutMs: readTimeoutMs,
-        timers,
-      });
-    } finally {
-      observing -= 1;
-    }
-    if (stopped) return { kind: "skipped" };
-    if (obs === null) return { kind: "skipped" };
-    if (ticket < acted) return { kind: "stale" };
-    acted = ticket;
-    state.observed = obs;
-    const view = head();
-    const decision = decide({
-      obs,
-      head: { claim: view.claim, switchPending: view.switchPending, activation: view.activation },
-      last: state.last,
-      retry: state.retry === null ? null : { identity: state.retry.identity, fingerprint: state.retry.fingerprint },
-      hold: state.hold,
-      running: running === null ? null : { identity: running.target.identity, fingerprint: running.target.fingerprint },
-      cause,
-      now: now(),
-      holdMs,
-    });
-    if (decision.kind === "hold") {
-      state.hold = decision.hold;
-      return { kind: "holding" };
-    }
-    state.hold = null;
-    if (decision.kind !== "waiting_supplier" && decision.kind !== "not_ready") state.waitingSupplier = null;
-    if (decision.kind !== "idle" && requestFor !== undefined && requestFor !== decision.target.identity) {
-      // The selection moved while the request was made: it is dropped, and the observation decides as usual.
-      void wake("config");
-      return { kind: "superseded" };
-    }
-    switch (decision.kind) {
-      case "idle":
-        return { kind: "idle" };
-      case "waiting_supplier":
-        state.waitingSupplier = { identity: decision.target.identity, status: obs.supplier?.status ?? "missing" };
-        return { kind: "waiting_supplier" };
-      case "not_ready": {
-        // The selection moved to a supplier that is not running: claim (superseding older runs), then the failure path.
-        const { generation, expected } = deps.store.claim(decision.target.identity);
-        running?.abort.abort(new Error("superseded"));
-        state.waitingSupplier = { identity: decision.target.identity, status: obs.supplier?.status ?? "missing" };
-        if (state.retry !== null) clearRetry();
-        const outcome = commitFailure(runDeps, { target: decision.target, obs, generation, expected }, {
-          reason: "supplier_unreachable",
-          message: `The theme's plugin is ${obs.supplier?.status ?? "missing"}.`,
+        .catch((error: unknown): RunOutcome => {
+          if (abort.signal.aborted && !run.committed) return { kind: "superseded", wake: false };
+          // Not the supplier's doing: its own reason. Retried only if nothing was committed.
+          return {
+            kind: "failed",
+            reason: "internal",
+            message: error instanceof Error ? error.message : String(error),
+            retryable: !run.committed,
+            committed: run.committed,
+          };
+        })
+        .then((outcome) => {
+          stopSignal.removeEventListener("abort", onStop);
+          return finish(run, outcome);
         });
-        if (outcome.kind === "failed") {
-          state.last = { identity: decision.target.identity, fingerprint: decision.target.fingerprint, outcome: "failed", retryable: true };
-          state.lastError = { reason: outcome.reason, message: outcome.message, at: now() };
-        }
-        return { kind: "waiting_supplier" };
-      }
-      case "again": {
-        const current = running!;
-        const merged = intent ?? NO_INTENT;
-        if (!current.fetched) {
-          current.intent = mergeIntent(current.intent, merged);
-          if (intent !== undefined) return current.done;
-          current.again = true;
-          return { kind: "idle" };
-        }
-        current.again = true;
-        current.againIntent = mergeIntent(current.againIntent, merged);
-        if (intent === undefined) return { kind: "idle" };
-        return new Promise<WakeResult>((resolve) => current.againWaiters.push(resolve));
-      }
-      case "run":
-        state.waitingSupplier = null;
-        return startRun(decision.target, obs, intent ?? NO_INTENT).done;
+      return run;
     }
-  }
 
-  async function start(signal: AbortSignal): Promise<void> {
-    stopped = false;
-    stopSignal = signal;
-    const onEvent = (cause: Cause) => () => void wake(cause);
-    unsubscribes.push(
-      deps.host.subscribe("system:config-changed", onEvent("config")),
-      deps.host.subscribe("system:changed", onEvent("supplier")),
-      deps.host.subscribe("realtime:connection", (payload) => {
-        if ((payload as { reconnected?: boolean } | null)?.reconnected === true) void wake("reconnect");
-      }),
-    );
-    // T5: a service restart in the same process makes no client reconnect, so
-    // a commit whose signal was lost would stay unseen. Panels already at this
-    // seq skip the re-read.
-    const view = head();
-    deps.signal({ seq: view.seq, epoch: view.epoch });
-    const stop = () => {
+    function finish(run: Running, outcome: RunOutcome): WakeResult {
+      const newest = running === run;
+      if (newest) running = null;
+      if (!stopped) {
+        signalIfBehind();
+        record(run.target, outcome);
+        if (run.again) {
+          const waiters = run.againWaiters.splice(0);
+          const requested = waiters.length > 0;
+          void wake(requested ? "request" : "again", requested ? run.againIntent : undefined).then((result) => waiters.forEach((resolve) => resolve(result)));
+        } else if (outcome.kind === "superseded" && (outcome.wake || newest) && running === null) {
+          // Superseded by another process, or the selection moved after the last await (N2, §3 step 6.1).
+          void wake("superseded");
+        }
+      }
+      return { kind: "ran", outcome };
+    }
+
+    /**
+     * One wake: observe, then decide. A request carries its intent and the
+     * identity it was made for; it waits for the run it starts or joins.
+     */
+    async function wake(cause: Cause, intent?: Intent, requestFor?: string | null): Promise<WakeResult> {
+      if (stopped) return { kind: "skipped" };
+      const ticket = (tickets += 1);
+      if (cause === "retry") clearRetry();
+      if (cause === "request") clearRetry();
+      observing += 1;
+      let obs: Observation | null;
+      try {
+        obs = await observe(deps.host, {
+          ticket,
+          activePluginId: head().activation?.supplier?.pluginId ?? null,
+          signal: stopSignal,
+          timeoutMs: readTimeoutMs,
+          timers,
+        });
+      } finally {
+        observing -= 1;
+      }
+      if (stopped) return { kind: "skipped" };
+      if (obs === null) return { kind: "skipped" };
+      if (ticket < acted) return { kind: "stale" };
+      acted = ticket;
+      state.observed = obs;
+      const view = head();
+      const decision = decide({
+        obs,
+        head: { claim: view.claim, switchPending: view.switchPending, activation: view.activation },
+        last: state.last,
+        retry: state.retry === null ? null : { identity: state.retry.identity, fingerprint: state.retry.fingerprint },
+        hold: state.hold,
+        running: running === null ? null : { identity: running.target.identity, fingerprint: running.target.fingerprint },
+        cause,
+        now: now(),
+        holdMs,
+      });
+      if (decision.kind === "hold") {
+        state.hold = decision.hold;
+        return { kind: "holding" };
+      }
+      state.hold = null;
+      if (decision.kind !== "waiting_supplier" && decision.kind !== "not_ready") state.waitingSupplier = null;
+      if (decision.kind !== "idle" && requestFor !== undefined && requestFor !== decision.target.identity) {
+        // The selection moved while the request was made: it is dropped, and the observation decides as usual.
+        void wake("config");
+        return { kind: "superseded" };
+      }
+      switch (decision.kind) {
+        case "idle":
+          return { kind: "idle" };
+        case "waiting_supplier":
+          state.waitingSupplier = { identity: decision.target.identity, status: obs.supplier?.status ?? "missing" };
+          return { kind: "waiting_supplier" };
+        case "not_ready": {
+          // The selection moved to a supplier that is not running: claim (superseding older runs), then the failure path.
+          const { generation, expected } = deps.store.claim(decision.target.identity);
+          running?.abort.abort(new Error("superseded"));
+          state.waitingSupplier = { identity: decision.target.identity, status: obs.supplier?.status ?? "missing" };
+          if (state.retry !== null) clearRetry();
+          const outcome = commitFailure(runDeps, { target: decision.target, obs, generation, expected }, {
+            reason: "supplier_unreachable",
+            message: `The theme's plugin is ${obs.supplier?.status ?? "missing"}.`,
+          });
+          if (outcome.kind === "failed") {
+            state.last = { identity: decision.target.identity, fingerprint: decision.target.fingerprint, outcome: "failed", retryable: true };
+            state.lastError = { reason: outcome.reason, message: outcome.message, at: now() };
+          }
+          return { kind: "waiting_supplier" };
+        }
+        case "again": {
+          // The same target is running: observe once more after it, with the merged intent.
+          const current = running!;
+          current.again = true;
+          current.againIntent = mergeIntent(current.againIntent, intent ?? NO_INTENT);
+          if (intent === undefined) return { kind: "idle" };
+          return new Promise<WakeResult>((resolve) => current.againWaiters.push(resolve));
+        }
+        case "run":
+          state.waitingSupplier = null;
+          return startRun(decision.target, obs, intent ?? NO_INTENT).done;
+      }
+    }
+
+    /** The targeted intent (§7), or null when there is nothing to retry. */
+    function retryIntent(view: AppearanceView): Intent | null {
+      const activation = view.activation;
+      if (activation?.failure !== undefined) return NO_INTENT;
+      if (state.last !== null && state.last.identity === view.claim && state.last.outcome === "failed") return NO_INTENT;
+      const assets = Object.values(activation?.assets ?? {});
+      if (activation !== null && assets.some((asset) => asset.outcome !== "promoted" && asset.outcome !== "reused")) {
+        return { reapply: false, refetch: "failed" };
+      }
+      return null;
+    }
+
+    async function request(kind: "retry" | "reapply", waitMs: number): Promise<RequestResult> {
+      const view = head();
+      const plain = view.claim === null || view.claim.startsWith("plain:");
+      // A plain palette has no theme to reset to.
+      const intent: Intent | null = kind === "reapply" ? (plain ? null : { reapply: true, refetch: "all" }) : retryIntent(view);
+      if (intent === null) return { kind: "nothing" };
+      // Every wake settles: its reads and its run are bounded, and close() answers a request waiting for a follow-up run.
+      let timer: unknown = null;
+      const timeout = new Promise<{ kind: "timeout" }>((resolve) => {
+        timer = timers.setTimeout(() => resolve({ kind: "timeout" }), waitMs);
+      });
+      try {
+        return await Promise.race([wake("request", intent, view.claim), timeout]);
+      } finally {
+        timers.clearTimeout(timer);
+      }
+    }
+
+    function open(): void {
+      const onEvent = (cause: Cause) => () => void wake(cause);
+      unsubscribes.push(deps.host.subscribe("system:config-changed", onEvent("config")));
+      unsubscribes.push(deps.host.subscribe("system:changed", onEvent("supplier")));
+      unsubscribes.push(
+        deps.host.subscribe("realtime:connection", (payload) => {
+          if ((payload as { reconnected?: boolean } | null)?.reconnected === true) void wake("reconnect");
+        }),
+      );
+      // T5: a service restart in the same process makes no client reconnect, so
+      // a commit whose signal was lost would stay unseen. Panels already at this
+      // seq skip the re-read.
+      signal(head());
+      if (stopSignal.aborted) return;
+      void wake("startup");
+      schedulePoll();
+    }
+
+    function close(reason: unknown): void {
+      if (stopped) return;
       stopped = true;
       unsubscribes.splice(0).forEach((unsubscribe) => unsubscribe());
       if (pollTimer !== null) timers.clearTimeout(pollTimer);
       pollTimer = null;
       clearRetry();
-      running?.abort.abort(signal.reason);
+      if (running !== null) {
+        running.abort.abort(reason);
+        running.againWaiters.splice(0).forEach((resolve) => resolve({ kind: "skipped" }));
+      }
       running = null;
       state.hold = null;
       state.waitingSupplier = null;
-    };
-    if (signal.aborted) return stop();
-    const ended = new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
-    void wake("startup");
-    schedulePoll();
-    await ended;
-    stop();
-  }
-
-  /** The targeted intent (§7), or null when there is nothing to retry. */
-  function retryIntent(view: AppearanceView): Intent | null {
-    const activation = view.activation;
-    if (activation?.failure !== undefined) return NO_INTENT;
-    if (state.last !== null && state.last.identity === view.claim && state.last.outcome === "failed") return NO_INTENT;
-    const assets = Object.values(activation?.assets ?? {});
-    if (activation !== null && assets.some((asset) => asset.outcome !== "promoted" && asset.outcome !== "reused")) {
-      return { reapply: false, refetch: "failed" };
     }
-    return null;
+
+    return { open, close, wake, request, snapshot: () => ({ phase: phase(), ...state }) };
   }
 
-  async function request(kind: "retry" | "reapply", waitMs = 30_000): Promise<WakeResult | { kind: "nothing" } | { kind: "timeout" }> {
-    const view = head();
-    const intent: Intent | null = kind === "reapply" ? { reapply: true, refetch: "all" } : retryIntent(view);
-    if (intent === null) return { kind: "nothing" };
-    let timer: unknown = null;
-    const timeout = new Promise<{ kind: "timeout" }>((resolve) => {
-      timer = timers.setTimeout(() => resolve({ kind: "timeout" }), waitMs);
-    });
+  async function start(signal: AbortSignal): Promise<void> {
+    const mine = session(signal);
+    current = mine;
     try {
-      return await Promise.race([wake("request", intent, view.claim), timeout]);
-    } finally {
-      if (timer !== null) timers.clearTimeout(timer);
+      mine.open();
+    } catch (error) {
+      mine.close(error);
+      if (current === mine) current = null;
+      throw error;
     }
+    if (!signal.aborted) await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+    mine.close(signal.reason);
+    if (current === mine) current = null;
   }
 
-  function snapshot(): SyncState {
-    return { phase: phase(), ...state };
-  }
-
-  return { start, wake, request, state: snapshot };
+  return {
+    start,
+    wake: (cause: Cause, intent?: Intent, requestFor?: string | null): Promise<WakeResult> =>
+      current === null ? Promise.resolve({ kind: "skipped" }) : current.wake(cause, intent, requestFor),
+    request: (kind: "retry" | "reapply", waitMs = 30_000): Promise<RequestResult> =>
+      current === null ? Promise.resolve({ kind: "skipped" }) : current.request(kind, waitMs),
+    state: (): SyncState => (current === null ? { ...STOPPED } : current.snapshot()),
+  };
 }
 
 export type ThemeSync = ReturnType<typeof createThemeSync>;

@@ -15,7 +15,15 @@ export function themeStatus(
   const activation = view.activation;
   const identity = view.claim;
   const plain = identity === null || identity.startsWith("plain:");
-  const themeId = identity === null ? null : plain ? identity.slice("plain:".length) : (activation?.themeId ?? sync.observed?.themeId ?? null);
+  // The claim names the theme: while switching, the activation is still the previous one.
+  const themeId =
+    identity === null
+      ? null
+      : plain
+        ? identity.slice("plain:".length)
+        : activation?.identity === identity && activation.themeId !== undefined
+          ? activation.themeId
+          : identity.slice(identity.indexOf(":") + 1);
   const kind = sync.observed?.kind ?? (identity === null ? null : plain ? "builtin" : "plugin");
 
   let phase: ThemeStatus["phase"];
@@ -49,7 +57,8 @@ export function themeStatus(
   };
   if (activation?.appliedAt !== undefined) status.appliedAt = activation.appliedAt;
   if (activation?.digest !== undefined) status.digest = activation.digest;
-  if (phase !== "applied" && phase !== "plain" && failure !== null) {
+  // While a run is in flight it decides the outcome: no earlier failure is reported beside it (§8).
+  if (phase !== "applied" && phase !== "plain" && phase !== "running" && failure !== null) {
     status.reason = failure.reason;
     status.message = failure.message;
     if (failure.path !== undefined) status.path = failure.path;

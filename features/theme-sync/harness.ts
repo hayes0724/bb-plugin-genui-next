@@ -102,6 +102,10 @@ export class FakeBb {
   onPreset: ((localId: string) => void) | null = null;
   /** Called on each theme.get; may return a different theme id for this read only. */
   onThemeGet: ((count: number) => string | "hang" | "fail" | void) | null = null;
+  /** Called on each plugins.list; "hang" makes this read wait until it is aborted. */
+  onList: ((count: number) => "hang" | void) | null = null;
+  /** Called on each subscribe; a throw is what a failing bb.sdk.subscribe does. */
+  onSubscribe: ((event: SyncEvent) => void) | null = null;
   counts = { themeGet: 0, catalog: 0, list: 0, preset: 0, set: 0 };
   presetCalls: string[] = [];
   listeners = new Map<string, Set<(payload: unknown) => void>>();
@@ -142,8 +146,14 @@ export class FakeBb {
       this.counts.catalog += 1;
       return this.catalog;
     },
-    pluginsList: async () => {
+    pluginsList: async (signal) => {
       this.counts.list += 1;
+      if (this.onList?.(this.counts.list) === "hang") {
+        await new Promise((_, reject) => {
+          if (signal.aborted) reject(signal.reason);
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      }
       return { plugins: this.plugins.map((row) => ({ ...row })) };
     },
     callPreset: async ({ localId, signal }) => {
@@ -163,6 +173,7 @@ export class FakeBb {
       return answer;
     },
     subscribe: (event, callback) => {
+      this.onSubscribe?.(event);
       let set = this.listeners.get(event);
       if (set === undefined) this.listeners.set(event, (set = new Set()));
       set.add(callback);
@@ -186,11 +197,17 @@ export interface World {
   bb: FakeBb;
   clock: FakeClock;
   signals: ChangeSignal[];
+  /** While set, a signal the service sends is lost on the way: the publish returns, nothing arrives. */
+  loseSignals: boolean;
   /** Claims the store saw (generation numbers in order). */
   sync: ThemeSync;
   start(): Promise<void>;
   stop(): Promise<void>;
-  /** A new service instance on the same store (a service restart in the same process). */
+  /**
+   * A service restart in the same process: BB stops the service and starts it
+   * again on the same object, as production's registration does. `fault`
+   * replaces the commit fault from then on.
+   */
   restartService(options?: { fault?: Fault }): Promise<void>;
   head(): AppearanceView;
   edit(set: Record<string, unknown>): void;
@@ -227,16 +244,18 @@ export function world(options: { file?: string; bb?: FakeBb; clock?: FakeClock; 
   const signals: ChangeSignal[] = [];
   let controller = new AbortController();
   let running: Promise<void> = Promise.resolve();
-  const make = (fault?: Fault) =>
-    createThemeSync({
-      host: bb.host,
-      store,
-      assets: options.assets ?? noAssets,
-      signal: (view) => signals.push(view),
-      now: clock.now,
-      timers: clock,
-      ...(fault === undefined ? {} : { fault }),
-    });
+  let fault = options.fault;
+  const sync = createThemeSync({
+    host: bb.host,
+    store,
+    assets: options.assets ?? noAssets,
+    signal: (view) => {
+      if (!w.loseSignals) signals.push(view);
+    },
+    now: clock.now,
+    timers: clock,
+    fault: (point) => fault?.(point),
+  });
   const w: World = {
     db,
     file,
@@ -244,7 +263,8 @@ export function world(options: { file?: string; bb?: FakeBb; clock?: FakeClock; 
     bb,
     clock,
     signals,
-    sync: make(options.fault),
+    loseSignals: false,
+    sync,
     async start() {
       controller = new AbortController();
       running = w.sync.start(controller.signal);
@@ -257,7 +277,7 @@ export function world(options: { file?: string; bb?: FakeBb; clock?: FakeClock; 
     },
     async restartService(restart = {}) {
       await w.stop();
-      w.sync = make(restart.fault);
+      if ("fault" in restart) fault = restart.fault;
       await w.start();
     },
     head: () => store.read(),

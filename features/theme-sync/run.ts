@@ -4,6 +4,11 @@
 //
 // Every preset read and digest goes through the shared presetContract
 // (invariant 12): this module never builds a contract or calls a validator.
+//
+// Every await is bounded: the fetch by fetchTimeoutMs, the host reads (the
+// re-check of the selection, the plugin list after no_preset_method) by
+// readTimeoutMs, and the asset step by assetTimeoutMs. A run never waits
+// on the host for good.
 import type { ChangeSignal } from "../appearance/model";
 import type { Activation, AppearanceStore } from "../appearance/store";
 import { presetDigest } from "../contract/digest";
@@ -18,7 +23,8 @@ export interface RunHost extends ObservationHost {
   callPreset(args: { pluginId: string; localId: string; signal: AbortSignal }): Promise<unknown>;
 }
 
-export type FailureReason = UnavailableReason | "timeout";
+/** `internal`: an exception the run did not expect (a bug, or a host call that threw). */
+export type FailureReason = UnavailableReason | "timeout" | "internal";
 
 export interface Intent {
   /** Reset to theme: retire the edits on success. */
@@ -39,6 +45,8 @@ export interface RunDeps {
   signal: (view: ChangeSignal) => void;
   timers: Timers;
   fetchTimeoutMs: number;
+  readTimeoutMs: number;
+  assetTimeoutMs: number;
   fault?: Fault;
 }
 
@@ -49,8 +57,8 @@ export interface RunInput {
   generation: number;
   expected: number;
   signal: AbortSignal;
-  /** Called once the fetch starts: a request's intent merges into the next run from here on. */
-  onFetch?: () => void;
+  /** Called as soon as a commit of this run has changed the head (before its signal). */
+  onCommitted?: () => void;
 }
 
 /** Only these say nothing about the theme itself, so only they are retried. */
@@ -58,8 +66,16 @@ export const RETRYABLE: ReadonlySet<FailureReason> = new Set(["supplier_unreacha
 
 const PRESENT_OUTCOMES = new Set(["promoted", "reused"]);
 
-function commit(deps: RunDeps, op: CommitOp) {
-  return commitStep({ store: deps.store, signal: deps.signal, ...(deps.fault === undefined ? {} : { fault: deps.fault }) }, op);
+function commit(deps: RunDeps, input: Pick<RunInput, "onCommitted">, op: CommitOp) {
+  return commitStep(
+    {
+      store: deps.store,
+      signal: deps.signal,
+      ...(deps.fault === undefined ? {} : { fault: deps.fault }),
+      ...(input.onCommitted === undefined ? {} : { committed: input.onCommitted }),
+    },
+    op,
+  );
 }
 
 function supplierOf(obs: Observation) {
@@ -73,7 +89,7 @@ function supplierOf(obs: Observation) {
  */
 export function commitFailure(
   deps: RunDeps,
-  input: Pick<RunInput, "target" | "obs" | "generation" | "expected">,
+  input: Pick<RunInput, "target" | "obs" | "generation" | "expected" | "onCommitted">,
   failure: { reason: FailureReason; path?: string; message: string },
 ): RunOutcome {
   const activation: Activation & { failure: NonNullable<Activation["failure"]> } = {
@@ -82,13 +98,13 @@ export function commitFailure(
     supplier: supplierOf(input.obs),
     failure: { reason: failure.reason, message: failure.message, ...(failure.path === undefined ? {} : { path: failure.path }) },
   };
-  const result = commit(deps, { kind: "fail", input: { generation: input.generation, expected: input.expected, activation } });
+  const result = commit(deps, input, { kind: "fail", input: { generation: input.generation, expected: input.expected, activation } });
   if (!result.ok) return { kind: "superseded", wake: false };
   return { kind: "failed", ...failure, retryable: RETRYABLE.has(failure.reason), committed: result.changed };
 }
 
 function fold(deps: RunDeps, input: RunInput): RunOutcome {
-  const result = commit(deps, { kind: "fold", input: { generation: input.generation, expected: input.expected, identity: input.target.identity } });
+  const result = commit(deps, input, { kind: "fold", input: { generation: input.generation, expected: input.expected, identity: input.target.identity } });
   if (!result.ok) return { kind: "superseded", wake: false };
   return { kind: result.changed ? "published" : "unchanged" };
 }
@@ -101,6 +117,30 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
     signal.addEventListener("abort", stop, { once: true });
     promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
   });
+}
+
+/**
+ * Runs `work` with a signal that aborts with the run's or after `ms`, and
+ * rejects as soon as that signal aborts, whether or not `work` honours it.
+ */
+async function bounded<T>(
+  deps: RunDeps,
+  input: RunInput,
+  ms: number,
+  what: string,
+  work: (signal: AbortSignal) => Promise<T>,
+): Promise<{ value: T; timedOut: false } | { timedOut: true }> {
+  const timeout = new AbortController();
+  const timer = deps.timers.setTimeout(() => timeout.abort(new Error(`${what} timed out.`)), ms);
+  const signal = AbortSignal.any([input.signal, timeout.signal]);
+  try {
+    return { value: await untilAborted(work(signal), signal), timedOut: false };
+  } catch (error) {
+    if (timeout.signal.aborted && !input.signal.aborted) return { timedOut: true };
+    throw error;
+  } finally {
+    deps.timers.clearTimeout(timer);
+  }
 }
 
 async function fetchPreset(deps: RunDeps, input: RunInput): Promise<{ reading: PresetReading; timedOut: boolean }> {
@@ -118,11 +158,15 @@ async function fetchPreset(deps: RunDeps, input: RunInput): Promise<{ reading: P
   }
 }
 
-/** §3 step 6.1: the selection must still name the target after the last await. */
+/**
+ * §3 step 6.1: the selection must still name the target after the last
+ * await. A read that fails or outlasts readTimeoutMs counts as moved: the run
+ * ends superseded and the service observes again.
+ */
 async function stillSelected(deps: RunDeps, input: RunInput): Promise<boolean> {
   try {
-    const theme = await untilAborted(deps.host.themeGet(input.signal), input.signal);
-    return theme.themeId === input.target.themeId;
+    const read = await bounded(deps, input, deps.readTimeoutMs, "theme.get", (signal) => deps.host.themeGet(signal));
+    return !read.timedOut && read.value.themeId === input.target.themeId;
   } catch {
     return false;
   }
@@ -137,7 +181,6 @@ export async function executeRun(deps: RunDeps, input: RunInput): Promise<RunOut
     return fold(deps, input);
   }
 
-  input.onFetch?.();
   const { reading, timedOut } = await fetchPreset(deps, input);
   if (input.signal.aborted) return superseded();
 
@@ -152,9 +195,11 @@ export async function executeRun(deps: RunDeps, input: RunInput): Promise<RunOut
       // T3: plain only if the owner is still the supplier that was observed, running.
       let confirmed = false;
       try {
-        const list = await untilAborted(deps.host.pluginsList(input.signal), input.signal);
-        const now = supplierState(list, target.pluginId!);
-        confirmed = isRunning(now) && now.fingerprint === target.fingerprint;
+        const read = await bounded(deps, input, deps.readTimeoutMs, "plugins.list", (signal) => deps.host.pluginsList(signal));
+        if (!read.timedOut) {
+          const now = supplierState(read.value, target.pluginId!);
+          confirmed = isRunning(now) && now.fingerprint === target.fingerprint;
+        }
       } catch {
         if (input.signal.aborted) return superseded();
       }
@@ -177,17 +222,24 @@ export async function executeRun(deps: RunDeps, input: RunInput): Promise<RunOut
   // ok: stage the assets, then publish.
   const supplier = input.obs.supplier!;
   const headAssets = deps.store.read().activation?.assets ?? {};
-  const prepared = await deps.assets.prepare({
-    reading,
-    generation: input.generation,
-    identity: target.identity,
-    supplier: { pluginId: supplier.pluginId, version: supplier.version, rootDir: supplier.rootDir },
-    refetch: (key) =>
-      input.intent.refetch === "all" ||
-      (input.intent.refetch === "failed" && headAssets[key] !== undefined && !PRESENT_OUTCOMES.has(headAssets[key]!.outcome)),
-    signal: input.signal,
-  });
-  if (!prepared.ok || input.signal.aborted) return superseded();
+  const staged = await bounded(deps, input, deps.assetTimeoutMs, "Staging the theme's assets", (signal) =>
+    deps.assets.prepare({
+      reading,
+      generation: input.generation,
+      identity: target.identity,
+      supplier: { pluginId: supplier.pluginId, version: supplier.version, rootDir: supplier.rootDir },
+      refetch: (key) =>
+        input.intent.refetch === "all" ||
+        (input.intent.refetch === "failed" && headAssets[key] !== undefined && !PRESENT_OUTCOMES.has(headAssets[key]!.outcome)),
+      signal,
+    }),
+  );
+  if (input.signal.aborted) return superseded();
+  if (staged.timedOut) {
+    return commitFailure(deps, input, { reason: "timeout", message: `The theme's assets did not finish staging within ${Math.round(deps.assetTimeoutMs / 1000)} s.` });
+  }
+  const prepared = staged.value;
+  if (!prepared.ok) return superseded();
   const digest = presetDigest(presetContract, {
     supplier: { pluginId: supplier.pluginId, version: supplier.version },
     preset: reading.preset,
@@ -202,7 +254,7 @@ export async function executeRun(deps: RunDeps, input: RunInput): Promise<RunOut
     ...(Object.keys(prepared.assets).length > 0 ? { assets: prepared.assets } : {}),
     ...(reading.unsupported.length > 0 ? { unsupported: reading.unsupported.map((entry) => entry.path) } : {}),
   };
-  const result = commit(deps, {
+  const result = commit(deps, input, {
     kind: "publish",
     input: {
       generation: input.generation,

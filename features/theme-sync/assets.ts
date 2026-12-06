@@ -9,7 +9,12 @@ import type { PresetClip } from "../background/preset";
 import { promoteStaged, type PromotionRef } from "../background/promote";
 import { presetEntry, type StageOutcome, type StageRequest } from "../background/stage";
 
-/** Each preset asset key and the appearance path its entry is written to. */
+/**
+ * Each preset asset key and the appearance path its entry is written to.
+ * assets.test.ts fails when the preset contract declares an asset this lacks,
+ * and `prepare` refuses one, so a new asset cannot vanish from the preset
+ * layer and the digest.
+ */
 export const ASSET_PATHS: Readonly<Record<string, string>> = { clip: "background.media" };
 
 export interface AssetInput {
@@ -47,8 +52,8 @@ export function createAssetStep(deps: { stageClip(request: StageRequest): Promis
       const assets: Record<string, ActivationAsset> = {};
       const refs: PromotionRef[] = [];
       for (const [key, value] of Object.entries(input.reading.assets)) {
-        const path = ASSET_PATHS[key];
-        if (path === undefined) continue;
+        const path = Object.hasOwn(ASSET_PATHS, key) ? ASSET_PATHS[key] : undefined;
+        if (path === undefined) throw new Error(`The preset asset "${key}" has no appearance path; add it to ASSET_PATHS.`);
         if (value === null) {
           layer[path] = null;
           continue;
