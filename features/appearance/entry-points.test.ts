@@ -3,12 +3,12 @@
 // dots. A family key is the whole rest of the path; an entry point that looks
 // paths up any other way than the shared lookup (specFor, treeSegments) drops
 // these paths, or splits `acme.reports/table@1` at its dots, and its row fails.
+import { readFileSync } from "node:fs";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { backgroundCopy } from "../background/legacy-copy";
 import {
-  contractFiles,
   ENVELOPE_VERSION,
   presetFromValues,
   presetJsonSchema,
@@ -25,8 +25,6 @@ import { createGenuiService } from "../genui/service";
 import { component, envFor, pack } from "../genui/test-fixtures";
 import { MIGRATIONS } from "../migrations";
 import { presetAssets, presetSections, settingsGroups } from "../settings";
-import { samplesByPath } from "../contract/round-trip";
-import { settingsFixtures } from "../settings.fixtures";
 import { appearanceFamilies, appearancePaths } from "./paths";
 import { createAppearanceStore, type AppearanceStore, type LegacyCopy } from "./store";
 
@@ -174,9 +172,10 @@ describe("every entry point takes family paths through the shared lookup", () =>
         expect(settingsInventory(settingsGroups, presetAssets, presetSections).sections).toContainEqual(
           expect.objectContaining({ path: "genui.components.<id>", kind: "personal", family: true }),
         );
-        const files = contractFiles(settingsGroups, samplesByPath(settingsFixtures), presetAssets, presetSections);
-        const genui = JSON.parse(files["contract/fixtures/round-trip.json"]!).settings.genui;
-        expect(Object.keys(genui.components)).toContain("acme.reports/test-summary@1");
+        // The vendored fixture; features/settings.test.tsx keeps it equal to what contractFiles generates.
+        const fixture = JSON.parse(readFileSync(new URL("../../contract/fixtures/round-trip.json", import.meta.url), "utf8"));
+        expect(Object.keys(fixture.settings.genui.components)).toContain("acme.reports/test-summary@1");
+        expect(Object.keys(fixture.settings.genui.componentStyle)).toEqual(["acme.reports/test-summary@1"]);
       },
     ],
     [

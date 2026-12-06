@@ -23,6 +23,7 @@ import { diffActiveSets, resolveActiveSet, type ActiveSet } from "./active-set";
 import { applyCatalogChanges, type CatalogChange, type CatalogSnapshot } from "./catalog";
 import type { CatalogIssue } from "./issues";
 import type { CatalogTable } from "./persist";
+import { BINDINGS_PREFIX, COMPONENTS_PREFIX, LIBRARIES_PATH } from "./paths";
 import { selectionFromValues } from "./selection";
 
 /** A selection write's effect on the callable set; each list is sorted. */
@@ -99,8 +100,27 @@ export function createGenuiService(db: Database.Database, store: AppearanceStore
     return { gained: sorted(diff.gained), lost: sorted(diff.lost), broken: sorted(diff.broken), rebound: sorted(diff.rebound) };
   };
 
-  const selectionPaths = (view: AppearanceView) =>
-    Object.keys(view.layers.base).filter((path) => path.startsWith("genui.") && !path.startsWith("genui.style."));
+  /** The person's choices: the libraries list, component choices and bindings, not style. */
+  const isSelectionPath = (path: string) =>
+    path === LIBRARIES_PATH || path.startsWith(COMPONENTS_PREFIX) || path.startsWith(BINDINGS_PREFIX);
+  const selectionPaths = (view: AppearanceView) => Object.keys(view.layers.base).filter(isSelectionPath);
+
+  /** Refuses paths outside generative UI (or, for a reset, outside the selection) before anything runs. */
+  const outside = (paths: readonly string[], allowed: (path: string) => boolean, what: string): SelectionOutcome | null => {
+    const refused = paths.filter((path) => !allowed(path));
+    if (refused.length === 0) return null;
+    return {
+      ok: false,
+      code: "invalid",
+      broken: [],
+      issues: refused.map((path) => ({ path, message: `${path} is not ${what}.` })),
+    };
+  };
+  const isGenuiPath = (path: string) => path.startsWith("genui.");
+  const written = (change: { set?: Record<string, unknown>; inherit?: readonly string[] }) => [
+    ...Object.keys(change.set ?? {}),
+    ...(change.inherit ?? []),
+  ];
 
   /**
    * Runs one checked write and judges its effect: `judge` returns null to
@@ -176,16 +196,20 @@ export function createGenuiService(db: Database.Database, store: AppearanceStore
     },
 
     preview(change) {
+      const refused = outside(written(change), isGenuiPath, "a generative UI setting");
+      if (refused) return refused;
       // Judged as a write that never commits: the transaction always rolls back.
       const { outcome, preview } = attempt(change, () => ({ ok: true, changed: false }));
       return outcome.ok && preview !== undefined ? { ok: true, preview } : outcome;
     },
 
     write({ preview, ...change }) {
-      return attempt(change, checkPreview(preview)).outcome;
+      return outside(written(change), isGenuiPath, "a generative UI setting") ?? attempt(change, checkPreview(preview)).outcome;
     },
 
     reset({ expected, paths, preview }) {
+      const refused = outside(paths, isSelectionPath, "a generative UI choice (libraries, components or bindings)");
+      if (refused) return refused;
       const listed = new Set(paths);
       return attempt({ expected, inherit: paths }, checkPreview(preview), (view) => {
         const unseen = selectionPaths(view).filter((path) => !listed.has(path));

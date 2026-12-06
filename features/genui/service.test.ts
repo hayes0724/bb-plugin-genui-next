@@ -332,6 +332,28 @@ describe("selection writes", () => {
     expect(genui.read().appearance.layers.base).toEqual({ [stylePath("density")]: "roomy" });
   });
 
+  it("take only generative-UI paths, and a reset only the selection: style stays and cannot be listed", () => {
+    const db = database();
+    const { genui } = start(db);
+    expect(genui.preview({ expected: basis(genui), set: { "background.glass": 0.5 } })).toMatchObject({
+      ok: false,
+      code: "invalid",
+      issues: [{ path: "background.glass" }],
+    });
+    const styled = componentStylePath(CARD, "surface");
+    confirm(genui, { set: { [componentPath(CARD)]: true, [styled]: "raised", [stylePath("accent")]: "neutral" } });
+    const now = basis(genui);
+    const fresh = previewOf(genui.preview({ expected: now, inherit: [componentPath(CARD)] }));
+    expect(genui.reset({ expected: now, paths: [componentPath(CARD), styled], preview: fresh })).toMatchObject({
+      ok: false,
+      code: "invalid",
+      issues: [{ path: styled }],
+    });
+    // The selection is Card's choice alone; the style entries are not listed and stay.
+    expect(genui.reset({ expected: now, paths: [componentPath(CARD)], preview: fresh })).toEqual({ ok: true, changed: true });
+    expect(genui.read().appearance.layers.base).toEqual({ [styled]: "raised", [stylePath("accent")]: "neutral" });
+  });
+
   it("never seed a selection: a fresh install's libraries are the default, so a theme's suggestion applies", () => {
     const db = database();
     const { store, genui } = start(db);
