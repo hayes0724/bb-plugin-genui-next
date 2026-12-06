@@ -1,7 +1,7 @@
 # GenUI Next
 
 A BB plugin for UI customizations. Each customization is a feature with its own
-settings section and `bb genui-next <feature>` commands. One feature ships
+view in the plugin's settings area and `bb genui-next <feature>` commands. One feature ships
 today:
 
 - **Background**: a muted, looping video or a still image behind the New
@@ -33,8 +33,8 @@ Every customization is a feature under `features/<name>/`. A feature exports
 
 - `registerXServer(bb)` from `features/<name>/server.ts`: its storage, RPC
   methods, HTTP routes, and CLI commands. It returns `{ commands }`.
-- `registerXApp(app)` from `features/<name>/app.tsx`: its overlay, settings
-  section, and any other slots.
+- `registerXApp(app)` from `features/<name>/app.tsx`: its overlay and any
+  other slots, and its settings detail view (a `DetailView`), if it has one.
 
 The bundler needs static imports, so each feature is listed explicitly in two
 small registries: `features/server.ts` holds `serverFeatures` and
@@ -47,10 +47,13 @@ module that imports Node builtins, and esbuild resolves every import before it
 can drop an unused one, so a single file holding both lists would pull each
 feature's server code into `dist/app.js` and fail the build.
 
-Each feature registers its own settings section, so the GenUI Next settings
-page lists one section per feature. A feature may also return optional preset
-hooks (defined with the theme feature) so the theme feature can apply, reset
-and read it.
+The plugin registers one settings section, the settings area
+(`features/shell/`): Theme first, then one detail view per feature, listed in
+`settingsViews` in `features/app.ts`. A view's id is the `editor` its
+settings groups name, so a Theme row opens the view that edits it; adding a
+feature's settings is one entry there. A feature may also return optional
+preset hooks (defined with the theme feature) so the theme feature can apply,
+reset and read it.
 
 ### Settings descriptors and the contract
 
@@ -59,7 +62,7 @@ browser-safe model module, with `defineSettings` and the `booleanLeaf`,
 `choiceLeaf` and `numberLeaf` builders from `features/contract/descriptor.ts`.
 A leaf has a typed value, a default, its owner (the feature), a scope (always
 `app`: every appearance choice is app-wide), the surface it changes, the
-settings section that edits it, and the label, hint and choice labels that
+detail view that edits it, and the label, hint and choice labels that
 section shows. The background's leaves are `backgroundSettings` in
 `features/background/model.ts`; its storage schema, defaults, the CLI's
 parsing of `background set` and the editor's labels and slider bounds all come
@@ -380,8 +383,8 @@ every write goes through one boundary.
 | `features/background/download.ts` | Server-side URL fetch: size cap while streaming, redirect limit, private-network guard. |
 | `features/background/media.ts` | Magic-byte sniffing and the `Range` response. |
 | `features/background/backdrop.ts` | The framework-free DOM controller and its CSS. No React, no SDK. |
-| `features/background/app.tsx` | `BackgroundSync` (the overlay) and the registration. |
-| `features/background/editor.tsx` | The settings section: library, add by URL, upload, controls. |
+| `features/background/app.tsx` | `BackgroundSync` (the overlay), the registration and the Background detail view. |
+| `features/background/editor.tsx` | The Background detail view: library, add by URL, upload, controls. |
 | `features/background/order.ts` | Which RPC answer the overlay and the editor show (commit order), and which signals need a re-read. |
 | `features/background/legacy-copy.ts` | `background_state` as the appearance store's copy for older builds. |
 | `features/background/content.ts` | What a theme's preset holds for the media: a content address, a failure marker, or null. Shared by server and app. |
@@ -604,6 +607,61 @@ plugin never changes the palette selection itself.
 The commands are in the skill's Theme section
 (`skills/genui-next/SKILL.md`).
 
+### The Theme view and the settings area
+
+Settings → Installed plugins → GenUI Next opens the settings area on Theme.
+Background and Chat are the other views; a tab list switches them, and a
+select labelled "Settings section" replaces it when the tabs do not fit the
+width the area has.
+
+| File | Job |
+| --- | --- |
+| `features/shell/shell.tsx` | The settings area: the tab list (one Tab stop; arrows, Home and End move and activate), the narrow picker, the view panel, opening a view at a setting and Back to Theme. |
+| `features/shell/app.tsx`, `context.ts` | The one `settingsSection` registration, the `DetailView` type and what the area shares with its views. |
+| `features/theme-view/rows.ts` | The view's model from `theme.status`: one row per path, grouped by feature in registry order, with the theme's value, the value in use, its source, filters with counts and the paths each reset scope sends. Browser-safe. |
+| `features/theme-view/view.tsx` | The Theme view: header, filters, search, rows, resets, conflicts. |
+| `features/theme-view/preview.tsx` | The local New thread, Chat and Component samples and their mode switch. |
+| `features/theme-view/fixtures.ts` | Test-only: plain, applying, edited and fallback status answers. |
+
+- **Rows.** Each row shows the theme's value (a dash where the preset omits
+  it), the value in use and where that comes from: your edit, the theme, your
+  setting, the default or a fallback. A fallback row's details show what was
+  requested, what is in use and why. The colour row links to BB Appearance,
+  which owns the palette; the view never writes it. Below 40rem of the
+  view's own width (a narrow window, 200% zoom, BB's rail open: a container
+  query, apart from the tab/picker switch) each setting stacks: its name,
+  its values with their labels, then its actions on a line of their own.
+- **Problems.** Settings the theme sent that this version does not support,
+  or that it dropped as invalid, are listed under All and Needs attention,
+  and search finds them by path or message. "No settings match" shows only
+  when neither a row nor a problem does.
+- **Resets.** Use theme value (one row), a group's Use theme values (its
+  edits only; personal choices stay) and, without a preset, a group's reset
+  to defaults are `theme.inherit` writes checked against the revision on
+  screen. A setting changed elsewhere since is refused, and the view offers
+  Keep current or Apply mine. Reset to theme names the palette and is
+  `theme.reapply` with `expected`: the epoch, revision, palette and
+  activation its confirmation showed. Confirm re-reads the status first
+  (Confirm is disabled meanwhile, and Cancel or Escape then sends nothing)
+  and asks again if the palette or the edits it would clear have changed.
+  The server refuses a reset whose basis moved after that, as a `conflict`
+  like `theme.inherit`'s: `epoch`; `activation` when the head claims another
+  palette, the edits were retired since (a switch, a return, another reset)
+  or the theme was published, failed or folded since; `leaf` for a themed
+  setting written since. The view then asks again. An edit written after the
+  reviewed revision while the reset runs is kept. The CLI's `theme reapply`
+  sends no basis. A failed reset puts the confirmed value back and says why.
+- **Focus.** A reset that takes its row out of the current filter moves focus
+  to the next row shown, else the previous, else the filter. Edit opens the
+  owning view at the setting's control; Back to Theme restores the filter,
+  the open groups and the row.
+- **Preview.** The samples use BB's colour variables and the settings in use.
+  The mode switch puts BB's `light` or `dark` class on the sample alone, so
+  the theme's palette for that mode shows there and nothing is saved. That
+  needs the theme to declare both blocks, as the theme template requires; a
+  palette with its colours only on `:root` previews BB's default light
+  colours under Light on a dark page.
+
 ## The chat feature
 
 | File | Job |
@@ -612,8 +670,8 @@ The commands are in the skill's Theme section
 | `features/chat/server.ts` | The RPC contract (`chat.get`, `chat.updateSettings`, `chat.reset`) and the `bb genui-next chat` CLI, over the appearance store. |
 | `features/chat/markers.ts` | The framework-free DOM controller: the root attribute, the stylesheet, one observer and the markers. No React, no SDK. |
 | `features/chat/styles.ts` | The chat stylesheet. |
-| `features/chat/app.tsx` | `ChatSync` (the overlay) and the registration. |
-| `features/chat/editor.tsx` | The Chat settings section: one checkbox per leaf, from the descriptors. |
+| `features/chat/app.tsx` | `ChatSync` (the overlay), the registration and the Chat detail view. |
+| `features/chat/editor.tsx` | The Chat detail view: one checkbox per leaf, from the descriptors. |
 | `features/chat/settings.fixture.ts` | Test-only: the settings round-trip fixture and its surface table. |
 | `features/chat/LICENSE-beautiful-ui` | The MIT notice of Beautiful UI, whose look the chat parts port. |
 
@@ -935,6 +993,7 @@ against a disposable BB instance, never one people are using.
 | `policy.js` | `path` | The play policy in real Chromium. Reduced motion is real. Focus and blur are real only when Chromium actually unfocuses the page; a lone headless page usually stays focused, so the probe then simulates blur and reports `focusSignal: "simulated"`. The hidden state is always simulated (headless Chrome cannot hide itself). Puts `pauseOnBlur` back. |
 | `perf.js` | `phase` (`typing`, `scrolling`), `path`, `timeoutMs` | A V8 CPU profile over real typing or scrolling, attributed to the plugin bundle by content, with a positive control. Fails when a run of plugin code exceeds `maxPluginRunMs` (50). Puts `opacity` back. |
 | `fence.js` | `path` (a thread whose reply holds the two fences in its header), `quietMs`, `timeoutMs` | A hand-written `openui-lang` card fence renders inside the message as the core card, with only the allowed elements and attributes; a fence naming an unknown component stays BB's source with its note. From the poll that first sees the card, `quietMs` of the page's requests: any request other than the host daemon's status poll fails it (data and blob URLs included). WebSocket frames and WebRTC UDP are the runner's to guard. |
+| `theme-view.js` | `phase` (`wide`, `keyboard`, `edit-return`, `preview`, `narrow`, `rows-<width>`, `reset`, `restore`), `path` (the plugin's settings page), `timeoutMs` | The settings area and its Theme view on one page, a phase at a time: Theme first with one Tab stop, arrows, Home and End; Edit opening the owner at the control and Back to Theme restoring filter and row; the preview's mode on the sample only; exactly one navigation control and unclipped tabs from 1400 px down to the width where the tabs no longer fit, where the picker replaces them and reaches every view; at a given width (700 is 1400 at 200% zoom), every row's actions inside the row and clear of its values, stacked under labelled values below 40rem of view width, with no sideways scroll (the Glass row is given Details and a long reset label in the DOM, which a plain palette lacks); a checked reset moving focus to the next row shown, else the previous, else the filter. `wide` seeds background glass and `restore` puts it back (the seed must last across phases for their screenshots), so a runner runs `restore` last whatever failed, unless `wide` never read the original (then `restore` writes nothing and reports `skipped`). |
 | `chat.js` | see its header | For the upcoming chat feature: the count of every BB hook it relies on, its markers and root attributes, surface opacity and worst-case contrast, and with `TIMING = 1` thread-switch time. |
 
 A runner supplies the fixtures: playable media as the active background, a

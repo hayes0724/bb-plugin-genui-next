@@ -81,7 +81,7 @@ export type Leaf<L extends LeafSpec = LeafSpec> = L & {
   readonly key: string;
   /** `owner.key`, the leaf's address everywhere outside the feature. */
   readonly path: string;
-  /** The id of the settings section that edits this leaf. */
+  /** The id of the settings detail view that edits this leaf (`settingsViews` in features/app.ts). */
   readonly editor: string;
   readonly scope: LeafScope;
   readonly schema: z.ZodType<LeafValue<L>>;
@@ -94,7 +94,7 @@ export interface SettingsGroupSpec<Leaves extends LeafRecord> {
   owner: string;
   /** The group heading in the author schema and in Theme. */
   title: string;
-  /** The id of the settings section that edits these leaves. */
+  /** The id of the settings detail view that edits these leaves (`settingsViews` in features/app.ts). */
   editor: string;
   /** The leaves in display order. */
   leaves: Leaves;

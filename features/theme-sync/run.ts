@@ -31,6 +31,8 @@ export interface Intent {
   reapply: boolean;
   /** Which assets are read again: none, those whose head outcome failed, or all. */
   refetch: "none" | "failed" | "all";
+  /** With reapply: edits written after this revision (the one the person reviewed) are kept. */
+  keepEditsAfter?: number;
 }
 
 export type RunOutcome =
@@ -262,6 +264,7 @@ export async function executeRun(deps: RunDeps, input: RunInput): Promise<RunOut
       preset: { ...reading.values, ...prepared.layer },
       ...(prepared.beforeCommit === undefined ? {} : { beforeCommit: prepared.beforeCommit }),
       ...(input.intent.reapply ? { reapply: true } : {}),
+      ...(input.intent.reapply && input.intent.keepEditsAfter !== undefined ? { keepEditsAfter: input.intent.keepEditsAfter } : {}),
     },
   });
   if (!result.ok) return superseded();

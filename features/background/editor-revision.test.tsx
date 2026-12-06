@@ -12,6 +12,7 @@ import { openAppearanceStore } from "../appearance/server";
 import { CONFLICT_NOTE, SLIDER_DEBOUNCE_MS } from "./editor";
 import type { Snapshot, UpdateSettingsReply } from "./model";
 import { mp4 } from "./test-helpers";
+import { detailSection } from "../app";
 
 type Host = ReturnType<typeof createFakePluginHost>;
 type Forward = () => Promise<unknown>;
@@ -64,7 +65,7 @@ function gate() {
 
 async function editor(server: Backend) {
   const app = await loadPluginApp(() => import("../../app"));
-  const section = app.settingsSections.find((registration) => registration.id === "background")!;
+  const section = detailSection("background")!;
   const slot = renderSlot(section, {}, { rpc: server.handlers as never, realtimeConnectionState: "connected" });
   await slot.findByText(/Library/);
   return slot;
@@ -123,7 +124,7 @@ describe("editor: checked saves", () => {
       return forward();
     };
     const app = await loadPluginApp(() => import("../../app"));
-    const section = app.settingsSections.find((registration) => registration.id === "background")!;
+    const section = detailSection("background")!;
     const slot = renderSlot(section, {}, { rpc: server.handlers as never, realtimeConnectionState: "connected" });
     await settle();
     expect(slot.queryAllByRole("slider")).toEqual([]);

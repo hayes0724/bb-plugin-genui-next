@@ -1,7 +1,7 @@
 // Test-only: the settings round-trip harness. A feature registers a fixture
 // for its settings group (features/settings.fixtures.ts); features/settings.test.tsx
 // then drives every leaf through the whole plugin on a fake host and through
-// the feature's real settings section. Not imported by the plugin bundles.
+// the feature's real settings detail view. Not imported by the plugin bundles.
 //
 // Editors meet one convention so this harness can drive any of them. Each leaf
 // has one field marked `data-gnx-leaf="<path>"` that shows the descriptor's
@@ -22,6 +22,7 @@ import { expect } from "vitest";
 import plugin from "../../server";
 import type { AnySettingsGroup, Leaf, SettingsValues } from "./descriptor";
 import { describeReading, readSurface, type SurfaceReading } from "./surface";
+import { detailSection } from "../app";
 
 export type SettingsHost = ReturnType<typeof createFakePluginHost>;
 export type SettingsSlot = ReturnType<typeof renderSlot>;
@@ -114,11 +115,11 @@ export function reloadSettingsHost(host: SettingsHost): Promise<SettingsHost> {
   return host.harness.lifecycle.reload(plugin);
 }
 
-/** Renders the group's settings section, backed by the host's real RPC handlers, once its controls show. */
+/** Renders the group's settings detail view, backed by the host's real RPC handlers, once its controls show. */
 export async function renderSettingsEditor(host: SettingsHost, group: AnySettingsGroup): Promise<SettingsSlot> {
   const app = await loadPluginApp(() => import("../../app"));
-  const section = app.settingsSections.find((registration) => registration.id === group.editor);
-  expect(section, `a settings section with id "${group.editor}"`).toBeDefined();
+  const section = detailSection(group.editor);
+  expect(section, `a settings detail view with id "${group.editor}"`).toBeDefined();
   const rpc = Object.fromEntries(
     host.harness.registrations.rpcMethods.map((method) => [
       method,

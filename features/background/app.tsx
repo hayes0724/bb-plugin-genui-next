@@ -7,6 +7,7 @@
 import { useEffect, useRef } from "react";
 import { useRpc, type PluginAppBuilder } from "@get-bb/plugin-sdk/app";
 import { createSyncedSource, useSyncedRead } from "../shared/synced-read";
+import type { DetailView } from "../shell/context";
 import { createBackdrop } from "./backdrop";
 import { BackgroundEditor } from "./editor";
 import { BACKGROUND_CHANGED_CHANNEL, type Snapshot } from "./model";
@@ -48,10 +49,12 @@ export function registerBackgroundApp(app: PluginAppBuilder): void {
     id: "background-sync",
     component: BackgroundSync,
   });
-  app.slots.settingsSection({
-    id: "background",
-    title: "Background",
-    description: "A looping video or still image behind New thread and every thread.",
-    component: BackgroundEditor,
-  });
 }
+
+/** The Background settings, as a detail view of the plugin's settings area (features/shell). */
+export const backgroundView: DetailView = {
+  id: "background",
+  label: "Background",
+  description: "A looping video or still image behind New thread and every thread.",
+  component: BackgroundEditor,
+};

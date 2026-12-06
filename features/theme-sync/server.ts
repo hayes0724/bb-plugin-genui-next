@@ -12,6 +12,7 @@ import {
 import { z } from "zod";
 import type { ServerFeatureRegistration, SharedServices } from "../server";
 import { openAppearanceStore } from "../appearance/server";
+import type { ReviewedTheme } from "../appearance/store";
 import { signalAll } from "../appearance/signal";
 import { createStager } from "../background/stage";
 import { presetAnswerSchema } from "../contract/envelope";
@@ -19,6 +20,7 @@ import { createAssetStep } from "./assets";
 import {
   themeInheritInputSchema,
   themeInheritReplySchema,
+  themeReapplyInputSchema,
   themeRunReplySchema,
   themeStatusSchema,
   type ThemeInheritReply,
@@ -33,7 +35,7 @@ export const rpcContract = defineRpcContract({
   "theme.status": { input: z.null(), output: themeStatusSchema },
   "theme.inherit": { input: themeInheritInputSchema, output: themeInheritReplySchema },
   "theme.retry": { input: z.null(), output: themeRunReplySchema },
-  "theme.reapply": { input: z.null(), output: themeRunReplySchema },
+  "theme.reapply": { input: themeReapplyInputSchema, output: themeRunReplySchema },
 });
 
 export const THEME_SYNC_SERVICE = "theme-sync";
@@ -86,8 +88,23 @@ export function registerThemeServer(
     return themeStatus(view, sync.state(), { fold: store.lastFold(), supplier });
   }
 
-  async function runRequest(kind: "retry" | "reapply"): Promise<ThemeRunReply> {
-    const result = await sync.request(kind);
+  async function runRequest(kind: "retry" | "reapply", reviewed?: ReviewedTheme): Promise<ThemeRunReply> {
+    // Checked before the request, with nothing awaited in between: a change
+    // after this is handled by the run (another palette supersedes it; an
+    // edit after the reviewed revision is kept).
+    if (reviewed !== undefined) {
+      const check = store.checkReview(reviewed);
+      if (!check.ok && check.code === "invalid") throw new experimental_PluginRpcRefusal({ code: "invalid", message: check.message, issues: [] });
+      if (!check.ok) {
+        return {
+          outcome: "conflict",
+          message: "The theme or your settings changed since this was reviewed.",
+          conflict: { reason: check.reason, conflicts: check.conflicts },
+          status: await status(),
+        };
+      }
+    }
+    const result = await sync.request(kind, undefined, reviewed === undefined ? {} : { keepEditsAfter: reviewed.revision });
     const reply = (outcome: ThemeRunReply["outcome"], detail: { reason?: string; message?: string } = {}) => async (): Promise<ThemeRunReply> => ({
       outcome,
       ...detail,
@@ -132,7 +149,7 @@ export function registerThemeServer(
       return answer;
     },
     "theme.retry": () => runRequest("retry"),
-    "theme.reapply": () => runRequest("reapply"),
+    "theme.reapply": (input) => runRequest("reapply", input?.expected),
   });
 
   // ---- CLI ------------------------------------------------------------------

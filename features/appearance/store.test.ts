@@ -1673,3 +1673,91 @@ describe("commits under a claim", () => {
     expect(after.layers).toEqual(before.layers);
   });
 });
+
+describe("checking what a Reset to theme confirmation showed", () => {
+  function applied() {
+    const db = database();
+    migrate(db);
+    const s = createAppearanceStore(db, { paths: kindPaths, families: kindFamilies, copy: backgroundCopy });
+    s.start();
+    const a = s.claim("theme:a");
+    s.publishPreset({ ...a, activation: { identity: "theme:a", digest: D1 }, preset: { "background.glass": 0.4 } });
+    s.transact((tx) => tx.write({ expected: null, set: { "background.glass": 0.2 }, cause: "edit" }));
+    const view = s.read();
+    const reviewed = { epoch: view.epoch, revision: view.revision, identity: "theme:a", activationRev: view.activationRev };
+    return { s, reviewed };
+  }
+  const edit = (s: AppearanceStore, set: Record<string, unknown>) => s.transact((tx) => tx.write({ expected: null, set, cause: "edit" }));
+
+  it("nothing since: it holds", () => {
+    const { s, reviewed } = applied();
+    expect(s.checkReview(reviewed)).toEqual({ ok: true });
+  });
+
+  it("a personal choice since: it holds, since Reset to theme keeps personal choices", () => {
+    const { s, reviewed } = applied();
+    edit(s, { [X]: true });
+    expect(s.checkReview(reviewed)).toEqual({ ok: true });
+  });
+
+  it("a themed edit since: leaf, naming it with its current value", () => {
+    const { s, reviewed } = applied();
+    edit(s, { "background.opacity": 0.5 });
+    expect(s.checkReview(reviewed)).toEqual({ ok: false, code: "conflict", reason: "leaf", conflicts: [{ path: "background.opacity", current: 0.5 }] });
+  });
+
+  it("a claim for another palette, not yet committed: activation", () => {
+    const { s, reviewed } = applied();
+    s.claim("theme:b");
+    expect(s.checkReview(reviewed)).toMatchObject({ ok: false, reason: "activation", conflicts: [{ path: "background.glass", current: 0.2 }] });
+  });
+
+  it("the reviewed activation is not the head's: activation", () => {
+    const { s, reviewed } = applied();
+    expect(s.checkReview({ ...reviewed, activationRev: reviewed.activationRev - 1 })).toMatchObject({ ok: false, reason: "activation" });
+  });
+
+  it("a publish of the same palette since, retiring nothing: activation", () => {
+    const { s, reviewed } = applied();
+    const again = s.claim("theme:a");
+    s.publishPreset({ ...again, activation: { identity: "theme:a", digest: D2 }, preset: { "background.glass": 0.45 } });
+    expect(s.read().activationRev).toBe(reviewed.activationRev);
+    expect(s.checkReview(reviewed)).toMatchObject({ ok: false, reason: "activation" });
+  });
+
+  it("another epoch: epoch", () => {
+    const { s, reviewed } = applied();
+    expect(s.checkReview({ ...reviewed, epoch: "elsewhere" })).toMatchObject({ ok: false, reason: "epoch" });
+  });
+
+  it("a revision the store never committed: invalid", () => {
+    const { s, reviewed } = applied();
+    expect(s.checkReview({ ...reviewed, revision: reviewed.revision + 5 })).toMatchObject({ ok: false, code: "invalid" });
+    expect(s.checkReview({ ...reviewed, revision: -1 })).toMatchObject({ ok: false, code: "invalid" });
+  });
+
+  it("A→B→A with B never published: the head is as reviewed, so it holds, and the reset clears exactly the reviewed edits", () => {
+    const { s, reviewed } = applied();
+    edit(s, { [X]: true });
+    const shown = { ...reviewed, revision: s.read().revision };
+    s.claim("theme:b");
+    s.claim("theme:a");
+    expect(s.read()).toMatchObject({ claim: "theme:a", switchPending: true, activationRev: reviewed.activationRev });
+    expect(s.checkReview(shown)).toEqual({ ok: true });
+    const claim = s.claim("theme:a");
+    s.publishPreset({ ...claim, activation: { identity: "theme:a", digest: D1 }, preset: { "background.glass": 0.4 }, reapply: true, keepEditsAfter: shown.revision });
+    const after = s.read();
+    expect(after.layers.edits).toEqual({});
+    expect(after.layers.base[X]).toBe(true);
+    expect(after.values["background.glass"]).toBe(0.4);
+    expect(after.switchPending).toBe(false);
+  });
+
+  it("a reset against the reviewed revision keeps edits made after it, even ones before its claim", () => {
+    const { s, reviewed } = applied();
+    edit(s, { "background.opacity": 0.5 });
+    const claim = s.claim("theme:a");
+    s.publishPreset({ ...claim, activation: { identity: "theme:a", digest: D1 }, preset: { "background.glass": 0.4 }, reapply: true, keepEditsAfter: reviewed.revision });
+    expect(s.read().layers.edits).toEqual({ "background.opacity": 0.5 });
+  });
+});

@@ -8,6 +8,7 @@ import type { Snapshot } from "./features/background/model";
 import { SLIDER_DEBOUNCE_MS } from "./features/background/editor";
 import { mp4 } from "./features/background/test-helpers";
 import { effectiveStyle } from "./features/contract/surface";
+import { detailSection } from "./features/app";
 
 describe("plugin shell", () => {
   it("loads the server entry and registers the genui-next CLI", async () => {
@@ -57,7 +58,7 @@ async function fakeBb() {
       return slot;
     },
     settings(): Slot {
-      const registration = app.settingsSections.find((section) => section.id === "background")!;
+      const registration = detailSection("background")!;
       const slot = renderSlot(registration, {}, { rpc, pluginId: "genui-next" });
       slots.push(slot);
       return slot;

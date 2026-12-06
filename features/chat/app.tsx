@@ -11,6 +11,7 @@ import {
   type PluginAppBuilder,
 } from "@get-bb/plugin-sdk/app";
 import { createSnapshotOrder } from "../background/order";
+import type { DetailView } from "../shell/context";
 import { ChatEditor } from "./editor";
 import { createChatMarkers } from "./markers";
 import { CHAT_CHANGED_CHANNEL } from "./model";
@@ -66,10 +67,12 @@ export function registerChatApp(app: PluginAppBuilder): void {
     id: "chat-sync",
     component: ChatSync,
   });
-  app.slots.settingsSection({
-    id: "chat",
-    title: "Chat",
-    description: "Small touches to messages in threads, drawn with your theme's colours.",
-    component: ChatEditor,
-  });
 }
+
+/** The Chat settings, as a detail view of the plugin's settings area (features/shell). */
+export const chatView: DetailView = {
+  id: "chat",
+  label: "Chat",
+  description: "Small touches to messages in threads, drawn with your theme's colours.",
+  component: ChatEditor,
+};

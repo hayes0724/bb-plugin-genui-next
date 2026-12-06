@@ -8,6 +8,7 @@ import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { afterEach, describe, expect, it } from "vitest";
 import plugin from "../../server";
 import { chatSettings } from "./model";
+import { detailSection } from "../app";
 
 type Host = ReturnType<typeof createFakePluginHost>;
 const hosts: Host[] = [];
@@ -48,7 +49,7 @@ function holdSaves(host: Host) {
 
 async function renderEditor(rpc: Record<string, (input: unknown) => Promise<unknown>>) {
   const app = await loadPluginApp(() => import("../../app"));
-  const section = app.settingsSections.find((registration) => registration.id === "chat")!;
+  const section = detailSection("chat")!;
   const slot = renderSlot(section, {}, { rpc: rpc as never });
   await screen.findByRole("checkbox", { name: (name) => name.startsWith(chatSettings.leaves.codeChips.label) });
   return slot;

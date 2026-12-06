@@ -177,6 +177,12 @@ export interface PublishInput extends ClaimInput {
   beforeCommit?: (db: Database.Database) => Record<string, ActivationAsset> | void;
   /** Reset to theme: a switch with the same identity, retiring the edits. */
   reapply?: boolean;
+  /**
+   * Reset to theme against a reviewed revision: edits written after it are
+   * kept as well as those after the claim, so a change the person never saw
+   * in the confirmation is not cleared.
+   */
+  keepEditsAfter?: number;
 }
 
 export interface FailInput extends ClaimInput {
@@ -263,7 +269,27 @@ export interface AppearanceStore {
   underClaim<T>(generation: number, body: (db: Database.Database) => T): ClaimedOutcome<T>;
   /** The newest plain fold still kept: the theme it folded, the plain palette and the personal paths it folded. */
   lastFold(): FoldRecord | null;
+  /**
+   * Whether what a person reviewed for Reset to theme still holds at the head.
+   * `epoch` when the store was replaced; `activation` when the claim names
+   * another palette, the edits were retired since (a switch, a return, another
+   * reset), or any theme revision (a publish, a failure, a fold) committed
+   * after the reviewed revision; `leaf` naming the themed paths written after
+   * it. Each conflict lists the current values, as a checked write does.
+   */
+  checkReview(reviewed: ReviewedTheme): ReviewCheck;
 }
+
+/** What Reset to theme's confirmation showed: the head it was built from, and the palette and activation. */
+export interface ReviewedTheme extends Basis {
+  identity: string;
+  activationRev: number;
+}
+
+export type ReviewCheck =
+  | { ok: true }
+  | { ok: false; code: "conflict"; reason: "leaf" | "activation" | "epoch"; conflicts: Array<{ path: string; current: unknown }> }
+  | { ok: false; code: "invalid"; message: string };
 
 /** What a plain fold's revision records in its cause. */
 export interface FoldRecord {
@@ -843,7 +869,7 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
           kind: "commit",
           value: { retired: retire, dropped },
           cause: input.reapply === true ? "reapply" : "preset",
-          next: { ...revision, activation, preset, edits: retire ? keptEdits(revision, input.expected) : revision.edits },
+          next: { ...revision, activation, preset, edits: retire ? keptEdits(revision, Math.min(input.expected, input.keepEditsAfter ?? input.expected)) : revision.edits },
           retire,
         };
       },
@@ -930,5 +956,37 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
     };
   }
 
-  return { start, read, transact, claim, publishPreset, failActivation, foldPlain, underClaim, lastFold } as AppearanceStore;
+  function checkReview(reviewed: ReviewedTheme): ReviewCheck {
+    return db.transaction((): ReviewCheck => {
+      const head = requireHead();
+      const revision = loadRevision(head.revision_id);
+      const { values } = resolve(revision);
+      const conflict = (reason: "leaf" | "activation" | "epoch", paths: readonly string[]): ReviewCheck => ({
+        ok: false,
+        code: "conflict",
+        reason,
+        conflicts: paths.map((path) => ({ path, current: values[path] })),
+      });
+      const edited = Object.keys(revision.edits);
+      if (reviewed.epoch !== head.epoch) return conflict("epoch", edited);
+      if (!Number.isInteger(reviewed.revision) || reviewed.revision < 0 || reviewed.revision > head.revision_id) {
+        return { ok: false, code: "invalid", message: "The reviewed revision is not one this store has committed." };
+      }
+      const themeSince = db
+        .prepare(
+          "SELECT 1 FROM appearance_revision WHERE id > ? AND (cause IN ('preset', 'reapply', 'failed') OR cause LIKE 'fold %') LIMIT 1",
+        )
+        .get(reviewed.revision);
+      if (head.claim !== reviewed.identity || head.activation_rev !== reviewed.activationRev || themeSince !== undefined) {
+        return conflict("activation", edited);
+      }
+      const stale = Object.entries(revision.touched)
+        .filter(([path, at]) => at > reviewed.revision && specFor(path)?.kind === "themed")
+        .map(([path]) => path)
+        .sort();
+      return stale.length > 0 ? conflict("leaf", stale) : { ok: true };
+    })();
+  }
+
+  return { start, read, transact, claim, publishPreset, failActivation, foldPlain, underClaim, lastFold, checkReview } as AppearanceStore;
 }

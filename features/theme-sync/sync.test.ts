@@ -980,6 +980,57 @@ describe("theme sync: requests and status", () => {
     expect(w.clock.pending).toBe(0);
   });
 
+  it("resets merged into a follow-up keep every edit any of them would keep: a reviewed one and a blind one", async () => {
+    const w = await appliedA();
+    w.edit({ "background.glass": 0.2 });
+    const reviewed = w.head().revision;
+    const held = w.bb.hold();
+    // The first reset runs; the next two join its follow-up.
+    const first = w.sync.request("reapply");
+    await settle();
+    const joined = [w.sync.request("reapply", 30_000, { keepEditsAfter: reviewed }), w.sync.request("reapply")];
+    await settle();
+    // Once the first has retired the glass edit, an edit lands before the follow-up claims.
+    let edited = false;
+    w.bb.onThemeGet = () => {
+      if (edited || w.head().layers.edits["background.glass"] !== undefined) return;
+      edited = true;
+      w.edit({ "background.opacity": 0.5 });
+    };
+    w.bb.gate = null;
+    held.release();
+    expect(await first).toMatchObject({ kind: "ran", outcome: { kind: "published" } });
+    for (const reply of joined) expect(await reply).toMatchObject({ kind: "ran", outcome: { kind: "published" } });
+    expect(edited).toBe(true);
+    expect(w.head().layers.edits).toEqual({ "background.opacity": 0.5 });
+  });
+
+  it("two reviewed resets merged into one follow-up keep edits after the earlier reviewed revision", async () => {
+    const w = await appliedA();
+    w.edit({ "background.glass": 0.2 });
+    const held = w.bb.hold();
+    const first = w.sync.request("reapply");
+    await settle();
+    // While the first runs: one person reviews, an edit lands, another person reviews after it.
+    const earlier = w.head().revision;
+    w.edit({ "background.opacity": 0.5 });
+    const later = w.head().revision;
+    expect(later).toBeGreaterThan(earlier);
+    const joined = [
+      w.sync.request("reapply", 30_000, { keepEditsAfter: later }),
+      w.sync.request("reapply", 30_000, { keepEditsAfter: earlier }),
+    ];
+    await settle();
+    w.bb.gate = null;
+    held.release();
+    expect(await first).toMatchObject({ kind: "ran", outcome: { kind: "published" } });
+    // The first run kept the opacity edit (made after its claim); the follow-up claims after it,
+    // so only the earlier reviewed revision keeps it.
+    expect(w.head().layers.edits).toEqual({ "background.opacity": 0.5 });
+    for (const reply of joined) expect(await reply).toMatchObject({ kind: "ran", outcome: { kind: "published" } });
+    expect(w.head().layers.edits).toEqual({ "background.opacity": 0.5 });
+  });
+
   it("a request merged into the follow-up of a run answers skipped at once when the follow-up wake throws", async () => {
     const w = await appliedA();
     const held = w.bb.hold();
