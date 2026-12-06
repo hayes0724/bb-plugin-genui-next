@@ -1,14 +1,14 @@
 ---
 name: genui-next
-description: Drive the GenUI Next plugin's customizations from the `bb genui-next` CLI. Use when the user asks to set, change, check, or troubleshoot the animated background behind New thread and thread screens, or to add, switch, rename, or remove a background video or image.
+description: Drive the GenUI Next plugin's customizations from the `bb genui-next` CLI. Use when the user asks to set, change, check, or troubleshoot the animated background behind New thread and thread screens, to add, switch, rename, or remove a background video or image, or to turn the chat restyle or one of its parts (such as code chips) on or off.
 ---
 
 # GenUI Next
 
 GenUI Next is a BB plugin for UI customizations. Each customization is a
 feature with its own `bb genui-next <feature>` command group and its own section
-on the GenUI Next settings page (Settings → Installed plugins → GenUI Next). One
-feature ships today: **background**.
+on the GenUI Next settings page (Settings → Installed plugins → GenUI Next). Two
+features ship today: **background** and **chat**.
 
 ```
 bb genui-next <feature> <command> [options]
@@ -104,6 +104,37 @@ A command applies at once and wins over a value the user is still changing in
 the Background settings at the same moment: the control there switches to the
 new value and says "Changed elsewhere, showing the current value". That is
 expected, not an error.
+
+## Chat
+
+Small touches to the messages in a thread, drawn only with the theme's own
+colours. One switch turns the whole restyle on or off, and each part has its
+own switch. With the restyle off, BB's chat looks exactly as stock.
+
+### Commands
+
+| Command | Effect |
+| --- | --- |
+| `bb genui-next chat status` | The settings and the parts that show. |
+| `bb genui-next chat set <part> <on\|off>` | Turn one part on or off; `enabled` is the whole restyle. |
+| `bb genui-next chat enable` | Turn the restyle on. Each part keeps its own setting. |
+| `bb genui-next chat disable` | Turn it off. Each part's setting is kept. |
+| `bb genui-next chat reset` | Restore every chat setting to its default. |
+
+`set` takes `on`/`off`, `true`/`false`, `yes`/`no` or `1`/`0`. An unknown part
+fails with `unknown_key`, a value that is not a switch with `invalid`. With
+`--json`, `status` and every change print `{"settings":{…},"parts":[…]}`, where
+`parts` lists the parts that show (none while the restyle is off).
+
+### Settings
+
+| Key | Values | Default | Effect |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `true` | The whole restyle. Off shows BB's chat unchanged; each part keeps its setting. |
+| `codeChips` | boolean | `true` | Inline code in messages gets a rounded chip with a hairline edge. Code blocks are unchanged. |
+
+More parts arrive as BB elements for them are confirmed; `status` lists the
+parts this build has.
 
 ## Procedure
 

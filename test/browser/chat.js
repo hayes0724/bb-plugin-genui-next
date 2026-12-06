@@ -7,7 +7,7 @@
 //     --script "const TIMING = 1; const LABEL = 'chat on'; $(cat test/browser/chat.js)"
 //
 // Without TIMING, on THREAD_ID it reports:
-//   - hooks: the count of each BB hook chat.css and markers.ts rely on, so a BB
+//   - hooks: the count of each BB hook styles.ts and markers.ts rely on, so a BB
 //     upgrade that renames one shows up as a zero.
 //   - markers and root: the data-gnx-chat* markers and <html> attributes.
 //   - surfaces: the reading column, the prompt bar and the merged banner card.

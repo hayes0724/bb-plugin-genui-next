@@ -343,6 +343,53 @@ A BB upgrade that changes them makes the background silently stop appearing, or
 look slightly off at an edge. Nothing else breaks. Re-check the selectors in
 `features/background/backdrop.ts` against the new markup.
 
+## The chat feature
+
+| File | Job |
+| --- | --- |
+| `features/chat/model.ts` | The chat settings descriptors (the feature switch and one switch per part) and the RPC schemas. Shared by server and app. |
+| `features/chat/server.ts` | The RPC contract (`chat.get`, `chat.updateSettings`, `chat.reset`) and the `bb genui-next chat` CLI, over the appearance store. |
+| `features/chat/markers.ts` | The framework-free DOM controller: the root attribute, the stylesheet, one observer and the markers. No React, no SDK. |
+| `features/chat/styles.ts` | The chat stylesheet. |
+| `features/chat/app.tsx` | `ChatSync` (the overlay) and the registration. |
+| `features/chat/editor.tsx` | The Chat settings section: one checkbox per leaf, from the descriptors. |
+| `features/chat/settings.fixture.ts` | Test-only: the settings round-trip fixture and its surface table. |
+| `features/chat/LICENSE-beautiful-ui` | The MIT notice of Beautiful UI, whose look the chat parts port. |
+
+How it works:
+
+- **One schema.** A chat part exists only once it changes a BB element that
+  exists, so the registry never holds a setting that does nothing. Adding a
+  part is a `booleanLeaf` in `model.ts`, a `CHAT_MARKERS` row in `markers.ts`
+  when it needs BB elements marked, its rule in `styles.ts`, and its rows in
+  the surface table. Storage, RPC, the CLI, the editor and the contract follow
+  from the descriptor. The settings live in the appearance store, so each
+  change is one revision, published on `chat:changed` and `appearance:changed`
+  after it commits.
+- **Gating.** While the feature is on, `<html>` carries `data-gnx-chat` with
+  the tokens of the parts that show (`data-gnx-chat="codeChips"`), and every
+  rule starts with `:root[data-gnx-chat~="<part>"]`. Turning the feature off
+  removes the attribute, the stylesheet, every marker and the observer.
+- **Markers.** A rule cannot tell inline code from a code block without
+  `:has()`, so the controller marks inline code with `data-gnx-chat-code`. One
+  `MutationObserver` runs while a part that needs markers shows; its callback
+  only queues added elements, and one animation frame marks everything queued,
+  so streaming costs one pass per frame at most.
+- **Look.** Each part's rule is ported from Beautiful UI (MIT,
+  github.com/slev12397/beautiful-ui, commit `44a274e`; notice in
+  `features/chat/LICENSE-beautiful-ui`) onto BB's theme variables only: no
+  literal colours. Motion, when a part has any, runs only under
+  `prefers-reduced-motion: no-preference`. `features/chat/styles.test.ts`
+  checks the gating, the variables and the motion rule.
+
+| Hook (BB 0.51.0) | Used for |
+| --- | --- |
+| `[data-markdown-preview] code`, not inside `pre` | Inline code in a message: `codeChips`. |
+
+A BB upgrade that renames the hook makes the chip silently stop appearing.
+Re-check the `CHAT_MARKERS` rows against the new markup; `test/browser/chat.js`
+counts every hook in a live BB.
+
 ## Develop
 
 ```
@@ -410,6 +457,7 @@ vitest.config.ts, vitest.limits.ts, vitest.setup.ts  test projects and their tim
 .gitea/workflows/ci.yml       pull request checks: npm ci, npm test, tsc --noEmit
 .nvmrc                        the Node version CI uses
 features/background/          the background feature (table above)
+features/chat/                the chat feature (table above)
 features/genui/               reserved for generative UI
 components/ui/, lib/          the vendored button, input, and checkbox the editor uses
 skills/genui-next/SKILL.md    what an agent needs to drive the CLI
