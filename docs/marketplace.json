@@ -29,6 +29,33 @@
           "range": "^0.1.0"
         }
       }
+    },
+    {
+      "id": "genui-theme-default",
+      "displayName": "GenUI Theme Template",
+      "description": "A teal BB palette for light and dark mode. First install selects Sample. Colours work on their own. Install GenUI Next for the optional background, or choose Sample Plain for colours only.",
+      "icon": {
+        "url": "./icons/genui-theme-default.svg"
+      },
+      "category": "themes-and-appearance",
+      "tags": [
+        "themes",
+        "appearance",
+        "palette"
+      ],
+      "author": {
+        "name": "hayes0724",
+        "github": "hayes0724",
+        "url": "https://github.com/hayes0724"
+      },
+      "source": {
+        "git": {
+          "url": "https://github.com/hayes0724/bb-plugin-genui-next.git",
+          "subdir": "themes/theme-default",
+          "range": "^0.1.0",
+          "tagPrefix": "theme-default/"
+        }
+      }
     }
   ]
 }

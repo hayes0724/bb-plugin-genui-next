@@ -282,4 +282,11 @@ describe("the public catalog under docs/", () => {
     const catalog = JSON.parse(readFileSync(join(root, "docs/marketplace.json"), "utf8")) as { plugins: Array<{ id: string; source: unknown }> };
     expect(catalog.plugins.map((plugin) => plugin.id)).toContain("genui-next");
   });
+
+  it("lists the theme template from the engine's repository, by its own tag prefix", () => {
+    const catalog = JSON.parse(readFileSync(join(root, "docs/marketplace.json"), "utf8")) as { plugins: Array<{ id: string; source: unknown }> };
+    expect(catalog.plugins.find((plugin) => plugin.id === "genui-theme-default")?.source).toEqual({
+      git: { url: `${PUBLIC_REPO}.git`, subdir: "themes/theme-default", range: "^0.1.0", tagPrefix: "theme-default/" },
+    });
+  });
 });

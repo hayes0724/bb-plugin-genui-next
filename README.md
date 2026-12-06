@@ -790,8 +790,9 @@ font cannot shadow a family the page already uses.
 ## Catalog
 
 `docs/marketplace.json` is the public catalog: a BB marketplace (schema
-version 2) that lists this plugin and, as they are released, the themes made
-for it. Its icons live under `docs/icons/` and its screenshots under
+version 2) that lists this plugin and the themes made for it: so far the theme
+template (`themes/theme-default`, from this repository's `theme-default/`
+tags). Its icons live under `docs/icons/` and its screenshots under
 `docs/screenshots/<id>/`. Users add it with `bb marketplace add`; every entry
 installs from a release range on the public GitHub repository.
 
