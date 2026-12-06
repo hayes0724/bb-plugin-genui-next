@@ -11,14 +11,17 @@
 // radio per choice label in order, and a number is a slider named by the label
 // with the descriptor's min, max and step.
 //
-// Each fixture also names how to observe every leaf on the surface that
-// consumes it, so a write that is stored but never reaches its surface fails.
+// Each fixture also gives a surface table: for every leaf, the elements that
+// consume it and what each shows at the default and at the sample, read from
+// the effective result (features/contract/surface.ts), so a write that is
+// stored but never reaches its surface fails.
 import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { expect } from "vitest";
 import plugin from "../../server";
 import type { AnySettingsGroup, Leaf, SettingsValues } from "./descriptor";
+import { describeReading, readSurface, type SurfaceReading } from "./surface";
 
 export type SettingsHost = ReturnType<typeof createFakePluginHost>;
 export type SettingsSlot = ReturnType<typeof renderSlot>;
@@ -38,10 +41,51 @@ export interface SettingsFixture<G extends AnySettingsGroup = AnySettingsGroup> 
 }
 
 export interface SettingsSurface<G extends AnySettingsGroup = AnySettingsGroup> {
-  /** Renders whatever consumes the group's settings over the host's RPC, once it has applied them; returns a disposer. */
-  render(host: SettingsHost): Promise<() => void | Promise<void>>;
-  /** Per leaf: the value the rendered surface shows for it, read from the DOM. */
-  probes: { readonly [K in keyof SettingsValues<G>]: () => unknown };
+  /**
+   * Renders whatever consumes the group's settings (the real consuming
+   * elements, over the host's RPC) and waits until it has applied them. The
+   * mount stays up across writes, so a test sees a write reach a surface that
+   * is already on screen.
+   */
+  render(host: SettingsHost): Promise<SurfaceMount>;
+  /**
+   * The surface table: per leaf, the consuming elements and what each shows at
+   * the default and at the sample. Every reading is taken by readSurface
+   * (features/contract/surface.ts) from the consumer's effective result.
+   */
+  readings: { readonly [K in keyof SettingsValues<G>]: readonly SurfaceReading[] };
+}
+
+export interface SurfaceMount {
+  /** Delivers the server's realtime signals published since the last update, as BB would. */
+  update(): Promise<void>;
+  dispose(): Promise<void>;
+}
+
+/**
+ * Delivers to `slot` each realtime signal the host has published and the slot
+ * has not had yet, in order. The fake host records what the server publishes;
+ * a rendered slot only sees what is emitted to it.
+ */
+export function realtimeBridge(host: SettingsHost, slot: SettingsSlot): () => Promise<void> {
+  let delivered = host.harness.inspection.realtimeSignals.length;
+  return async () => {
+    const signals = host.harness.inspection.realtimeSignals.slice(delivered);
+    delivered += signals.length;
+    for (const signal of signals) await slot.behavior.emitRealtime(signal.channel, signal.payload);
+  };
+}
+
+/** Waits until every reading shows its value for `state`, then asserts them all at once. */
+export async function expectReadings(readings: readonly SurfaceReading[], state: "atDefault" | "atSample"): Promise<void> {
+  const actual = () => readings.map((reading) => [describeReading(reading), readSurface(reading)]);
+  const expected = readings.map((reading) => [describeReading(reading), reading[state]]);
+  try {
+    await waitFor(() => expect(actual()).toEqual(expected), { timeout: 5000 });
+  } catch {
+    const rows = actual().map(([name, value], index) => `  ${name}: ${JSON.stringify(value)}, expected ${JSON.stringify(expected[index]![1])}`);
+    throw new Error(`the surface does not show ${state}:\n${rows.join("\n")}`);
+  }
 }
 
 /** Types a fixture against its group, so a leaf without a sample is a compile error. */
@@ -130,16 +174,6 @@ export function expectLeafControl(slot: SettingsSlot, leaf: Leaf): void {
       ]);
       break;
     }
-  }
-}
-
-/** Renders the group's surface over the host, reads one leaf's probe, then disposes. */
-export async function observeSurface(fixture: SettingsFixture, host: SettingsHost, key: string): Promise<unknown> {
-  const dispose = await fixture.surface.render(host);
-  try {
-    return (fixture.surface.probes as Record<string, () => unknown>)[key]!();
-  } finally {
-    await dispose();
   }
 }
 

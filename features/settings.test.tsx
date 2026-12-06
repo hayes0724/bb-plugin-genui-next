@@ -23,8 +23,8 @@ import {
 import { defineSettings, invalidTexts, numberLeaf, type Leaf } from "./contract/descriptor";
 import {
   expectLeafControl,
+  expectReadings,
   loadSettingsHost,
-  observeSurface,
   readLeafInEditor,
   reloadSettingsHost,
   renderSettingsEditor,
@@ -32,6 +32,7 @@ import {
   type SettingsHost,
   writeLeafInEditor,
 } from "./contract/round-trip";
+import { describeReading, neutralize, readSurface, type SurfaceReading } from "./contract/surface";
 import { settingsGroups } from "./settings";
 import { settingsFixtures } from "./settings.fixtures";
 import { serverFeatures } from "./server";
@@ -91,9 +92,14 @@ describe("the settings registry", () => {
     }
   });
 
-  it("names a surface probe for every leaf and nothing else", () => {
+  it("has a surface table row for every leaf and nothing else, and each leaf changes at least one reading", () => {
     for (const fixture of settingsFixtures) {
-      expect(Object.keys(fixture.surface.probes).sort(), fixture.group.owner).toEqual([...fixture.group.keys].sort());
+      const table = fixture.surface.readings as Record<string, readonly SurfaceReading[]>;
+      expect(Object.keys(table).sort(), fixture.group.owner).toEqual([...fixture.group.keys].sort());
+      for (const leaf of fixture.group.list) {
+        const changed = table[leaf.key]!.filter((reading) => !Object.is(reading.atDefault, reading.atSample));
+        expect(changed.length, `${leaf.path}: a reading that differs between the default and the sample`).toBeGreaterThan(0);
+      }
     }
   });
 
@@ -169,11 +175,29 @@ for (const fixture of settingsFixtures) {
         expectLeafControl(await renderSettingsEditor(host, group), leaf);
       });
 
-      it(`changes its surface (${leaf.surface}) from the default to the sample`, async () => {
+      it(`changes its surface live (${leaf.surface}): the default, then the sample, and not with its rule disabled`, async () => {
         const host = track(await loadSettingsHost());
-        expect(await observeSurface(fixture, host, leaf.key)).toEqual(leaf.default);
-        await fixture.apply(host, { [leaf.key]: sample });
-        expect(await observeSurface(fixture, host, leaf.key)).toEqual(sample);
+        const readings = (fixture.surface.readings as Record<string, readonly SurfaceReading[]>)[leaf.key]!;
+        const mount = await fixture.surface.render(host);
+        try {
+          await expectReadings(readings, "atDefault");
+          await fixture.apply(host, { [leaf.key]: sample });
+          await mount.update();
+          await expectReadings(readings, "atSample");
+          // With the consuming rule disabled the surface no longer shows the
+          // sample, so these readings come from the effect, not from an input.
+          for (const reading of readings.filter((row) => "css" in row.read && !Object.is(row.atDefault, row.atSample))) {
+            const restore = neutralize(reading);
+            try {
+              expect(readSurface(reading), describeReading(reading)).not.toEqual(reading.atSample);
+            } finally {
+              restore();
+            }
+          }
+          await expectReadings(readings, "atSample");
+        } finally {
+          await mount.dispose();
+        }
       });
 
       it("refuses invalid input from a preset, the settings RPC and the CLI, and keeps the stored value", async () => {

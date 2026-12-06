@@ -77,15 +77,24 @@ its default, refusal of invalid values from a preset, the settings RPC and the
 CLI, a CLI write and an editor write that each survive a reload and read back
 through another entry point, a preset round trip, that its editor control shows
 the descriptor's label, hint, choices or bounds, and that a write changes the
-surface it consumes. Each group needs a round-trip fixture in
-`features/settings.fixtures.ts` (the background's is
+surface it consumes while that surface is on screen. Each group needs a
+round-trip fixture in `features/settings.fixtures.ts` (the background's is
 `features/background/settings.fixture.ts`) with one non-default sample per leaf
-and a surface probe per leaf: the fixture renders what consumes the settings
-(for the background, the real overlay and backdrop) and each probe reads its
-leaf's value back from the DOM, so a leaf without a probe fails. Its editor
-wraps each leaf's control in an element marked `data-gnx-leaf="<path>"` that
-shows the label and, when the descriptor has a hint, shows it in an element
-marked `data-gnx-leaf-hint`; the control is a checkbox for a boolean, a
+and a surface table. The fixture renders the real consuming elements (for the
+background, the overlay and backdrop over two BB panels with BB's reading and
+footer columns and a theme's variables), and the table names, per leaf, each
+consuming element by selector, what to read (a CSS property, presence, or a DOM
+property such as a video's `paused`) and the value it shows at the default and
+at the sample. Every reading goes through `readSurface` in
+`features/contract/surface.ts`, which reads the consumer's computed style with
+`var()` resolved, never a stored value, a variable's text, a marker attribute
+or the generated CSS. The test mounts the surface once, checks the default,
+writes the sample and checks it live, then disables each changed CSS reading's
+rule and expects the surface to stop showing the sample. A leaf with no table
+row, or whose readings are the same at the default and the sample, fails. Its
+editor wraps each leaf's control in an element marked `data-gnx-leaf="<path>"`
+that shows the label and, when the descriptor has a hint, shows it in an
+element marked `data-gnx-leaf-hint`; the control is a checkbox for a boolean, a
 radiogroup of choice labels for a choice, and a slider with the descriptor's
 min, max and step for a number. The same test fails when the files under
 `contract/` are stale.

@@ -2,7 +2,7 @@
 import { act, waitFor } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { vi } from "vitest";
-import { defineSettingsFixture, type SettingsHost } from "../contract/round-trip";
+import { defineSettingsFixture, realtimeBridge, type SettingsHost, type SurfaceMount } from "../contract/round-trip";
 import { backgroundSettings, type Snapshot } from "./model";
 import { mp4 } from "./test-helpers";
 
@@ -23,21 +23,39 @@ async function ensureActiveVideo(host: SettingsHost): Promise<void> {
   await call(host, "finishUpload", { uploadId });
 }
 
-const panel = (id: string) => document.getElementById(id);
-const layerOf = (id: string) => panel(id)?.querySelector<HTMLElement>(":scope > .gnx-bg-layer") ?? null;
-const backdropCss = () => document.querySelector("style[data-gnx-background]")?.textContent ?? "";
+const ROOT_LAYER = `#${ROOT_PANEL} > .gnx-bg-layer`;
+const TIMELINE_LAYER = `#${TIMELINE_PANEL} > .gnx-bg-layer`;
+const ROOT_VIDEO = `${ROOT_LAYER} > video`;
+const TIMELINE_VIDEO = `${TIMELINE_LAYER} > video`;
+/** BB's reading column and footer column, as BB renders them inside the timeline panel. */
+const COLUMN = `#${TIMELINE_PANEL} .thread-scrollbar > div > .mx-auto`;
+const FOOTER_COLUMN = `#${TIMELINE_PANEL} [data-scroll-footer] > .bg-background > .mx-auto`;
 
-/** A CSS variable as the backdrop's style element sets it on the host panels. */
-function cssVariable(name: string): string | undefined {
-  return new RegExp(`${name}: ([^;]+);`).exec(backdropCss())?.[1];
-}
+/** The timeline panel's content as BB renders it: the scroll area with the reading column, and the sticky footer. */
+const TIMELINE_MARKUP = `
+  <div class="thread-scrollbar"><div><div class="mx-auto">reply</div></div></div>
+  <div data-scroll-footer><div class="relative shrink-0 bg-background"><div class="mx-auto">composer</div></div></div>`;
+
+/** A theme's variables, as BB's theme CSS defines them on the root. */
+const THEME_CSS = ":root { --background: ivory; --border: gray; }";
+
+/** The reading columns' fill at a glass value. */
+const fill = (glass: number) => `color-mix(in oklab, ivory calc(100% - ${glass} * 45%), transparent)`;
+/** A column the backdrop does not style: no fill, no blur. */
+const STOCK_FILL = "";
+const NO_BLUR = "none";
+const NO_MASK = "none";
+/** jsdom has no initial value for the prefixed property, so an undeclared one reads as "". */
+const NO_WEBKIT_MASK = "";
+const HALF_MASK = "linear-gradient(black 0%, black 35%, transparent 55%)";
 
 /**
  * The real overlay (BackgroundSync and its backdrop) over the host's RPC, with
- * a New thread panel and a timeline panel in the page, the page visible and
- * the window blurred, so the play policy shows `pauseOnBlur`.
+ * a New thread panel and a timeline panel holding BB's reading and footer
+ * columns, a theme's variables, the page visible and the window blurred, so
+ * the play policy shows `pauseOnBlur`.
  */
-async function renderBackdrop(host: SettingsHost): Promise<() => Promise<void>> {
+async function renderBackdrop(host: SettingsHost): Promise<SurfaceMount> {
   await ensureActiveVideo(host);
   const paused = new WeakMap<HTMLMediaElement, boolean>();
   const pausedDescriptor = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "paused");
@@ -59,11 +77,16 @@ async function renderBackdrop(host: SettingsHost): Promise<() => Promise<void>> 
     vi.spyOn(document, "hasFocus").mockImplementation(() => false),
   ];
   Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
-  for (const id of [ROOT_PANEL, TIMELINE_PANEL]) {
+  const theme = document.createElement("style");
+  theme.textContent = THEME_CSS;
+  document.head.append(theme);
+  const panels = [ROOT_PANEL, TIMELINE_PANEL].map((id) => {
     const element = document.createElement("div");
     element.id = id;
+    if (id === TIMELINE_PANEL) element.innerHTML = TIMELINE_MARKUP;
     document.body.append(element);
-  }
+    return element;
+  });
 
   const app = await loadPluginApp(() => import("../../app"));
   const sync = app.appOverlays.find((registration) => registration.id === "background-sync")!;
@@ -74,17 +97,24 @@ async function renderBackdrop(host: SettingsHost): Promise<() => Promise<void>> 
     ]),
   );
   const slot = renderSlot(sync, {}, { rpc: rpc as never });
+  const update = realtimeBridge(host, slot);
   await waitFor(() => {
-    if (cssVariable("--gnx-bg-opacity") === undefined) throw new Error("the backdrop has not applied a snapshot");
+    if (document.querySelector("style[data-gnx-background]")?.textContent?.includes("--gnx-bg-opacity") !== true) {
+      throw new Error("the backdrop has not applied a snapshot");
+    }
   });
 
-  return async () => {
-    await act(async () => slot.lifecycle.unmount());
-    for (const id of [ROOT_PANEL, TIMELINE_PANEL]) panel(id)?.remove();
-    for (const spy of spies) spy.mockRestore();
-    delete (document as { visibilityState?: unknown }).visibilityState;
-    if (pausedDescriptor === undefined) delete (HTMLMediaElement.prototype as { paused?: unknown }).paused;
-    else Object.defineProperty(HTMLMediaElement.prototype, "paused", pausedDescriptor);
+  return {
+    update,
+    dispose: async () => {
+      await act(async () => slot.lifecycle.unmount());
+      for (const element of panels) element.remove();
+      theme.remove();
+      for (const spy of spies) spy.mockRestore();
+      delete (document as { visibilityState?: unknown }).visibilityState;
+      if (pausedDescriptor === undefined) delete (HTMLMediaElement.prototype as { paused?: unknown }).paused;
+      else Object.defineProperty(HTMLMediaElement.prototype, "paused", pausedDescriptor);
+    },
   };
 }
 
@@ -107,28 +137,52 @@ export const backgroundFixture = defineSettingsFixture({
   apply: async (host, patch) => {
     await call(host, "updateSettings", patch);
   },
-  // Each probe reads its leaf back from the surface its descriptor names.
+  // The surface table: each leaf's consuming elements and what they show at
+  // the default and at the sample above, read from the effective result.
   surface: {
     render: renderBackdrop,
-    probes: {
-      // backdrop layer: the New thread panel carries one.
-      enabled: () => layerOf(ROOT_PANEL) !== null,
-      // eligible thread panels: the timeline panel carries one only for "all".
-      scope: () => (layerOf(TIMELINE_PANEL) !== null ? "all" : "new-thread"),
-      // half-height fade on New thread.
-      halfOnNewThread: () => layerOf(ROOT_PANEL)?.hasAttribute("data-gnx-half") ?? null,
-      // media layer.
-      opacity: () => Number(cssVariable("--gnx-bg-opacity")),
-      // reading column and footer surface: the variable, and the blur that exists only above 0.
-      glass: () => {
-        const glass = Number(cssVariable("--gnx-bg-glass"));
-        const blurred = backdropCss().includes("backdrop-filter");
-        return blurred === glass > 0 ? glass : `blur ${blurred} at glass ${glass}`;
-      },
-      // media object fit.
-      fit: () => cssVariable("--gnx-bg-fit"),
-      // visible, unfocused video playback: the window is blurred, so the video pauses only with pauseOnBlur on.
-      pauseOnBlur: () => layerOf(ROOT_PANEL)?.querySelector("video")?.paused ?? null,
+    readings: {
+      // backdrop layer
+      enabled: [
+        { consumer: ROOT_LAYER, read: { present: true }, atDefault: true, atSample: false },
+        { consumer: TIMELINE_LAYER, read: { present: true }, atDefault: true, atSample: false },
+        { consumer: COLUMN, read: { css: "background" }, atDefault: fill(0), atSample: STOCK_FILL },
+      ],
+      // eligible thread panels
+      scope: [
+        { consumer: ROOT_LAYER, read: { present: true }, atDefault: true, atSample: true },
+        { consumer: TIMELINE_LAYER, read: { present: true }, atDefault: true, atSample: false },
+        { consumer: COLUMN, read: { css: "background" }, atDefault: fill(0), atSample: STOCK_FILL },
+        { consumer: FOOTER_COLUMN, read: { css: "background" }, atDefault: fill(0), atSample: STOCK_FILL },
+      ],
+      // half-height fade on New thread
+      halfOnNewThread: [
+        { consumer: ROOT_LAYER, read: { css: "mask-image" }, atDefault: NO_MASK, atSample: HALF_MASK },
+        { consumer: ROOT_LAYER, read: { css: "-webkit-mask-image" }, atDefault: NO_WEBKIT_MASK, atSample: HALF_MASK },
+        { consumer: TIMELINE_LAYER, read: { css: "mask-image" }, atDefault: NO_MASK, atSample: NO_MASK },
+      ],
+      // media layer
+      opacity: [
+        { consumer: ROOT_LAYER, read: { css: "opacity" }, atDefault: "1", atSample: "0.4" },
+        { consumer: TIMELINE_LAYER, read: { css: "opacity" }, atDefault: "1", atSample: "0.4" },
+      ],
+      // reading column and footer surface
+      glass: [
+        { consumer: COLUMN, read: { css: "background" }, atDefault: fill(0), atSample: fill(0.5) },
+        { consumer: FOOTER_COLUMN, read: { css: "background" }, atDefault: fill(0), atSample: fill(0.5) },
+        { consumer: COLUMN, read: { css: "backdrop-filter" }, atDefault: NO_BLUR, atSample: "blur(calc(0.5 * 16px))" },
+        { consumer: FOOTER_COLUMN, read: { css: "backdrop-filter" }, atDefault: NO_BLUR, atSample: "blur(calc(0.5 * 16px))" },
+      ],
+      // media object fit
+      fit: [
+        { consumer: ROOT_VIDEO, read: { css: "object-fit" }, atDefault: "cover", atSample: "contain" },
+        { consumer: TIMELINE_VIDEO, read: { css: "object-fit" }, atDefault: "cover", atSample: "contain" },
+      ],
+      // visible, unfocused video playback: the window is blurred
+      pauseOnBlur: [
+        { consumer: ROOT_VIDEO, read: { dom: "paused" }, atDefault: true, atSample: false },
+        { consumer: TIMELINE_VIDEO, read: { dom: "paused" }, atDefault: true, atSample: false },
+      ],
     },
   },
 });
