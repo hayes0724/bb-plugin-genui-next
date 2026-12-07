@@ -60,6 +60,7 @@ export const INTEGRATION_FILES: readonly string[] = [
   "features/genui/fence/fence-replay.test.tsx",
   "features/contract/surface.test.ts",
   "features/fonts/editor.test.tsx",
+  "features/fonts/local-file.test.ts",
   "features/fonts/server.test.ts",
   "features/fonts/stage.test.ts",
   "features/theme-sync/fonts.test.ts",

@@ -63,6 +63,19 @@ describe("openPackageFile", () => {
     expect(await failure(openPackageFile(join(t.base, "missing"), "./a.bin", { maxBytes: 4000 }))).toBe("not_found");
   });
 
+  it("names its root in messages: the theme package by default, or the place given", async () => {
+    const t = setup();
+    symlinkSync(join(t.outside), join(t.root, "assets/out"));
+    writeFileSync(join(t.outside, "a.bin"), bytesOf(10));
+    await expect(openPackageFile(t.root, "./assets/out/a.bin", { maxBytes: 4000 })).rejects.toThrow("./assets/out/a.bin resolves outside the theme package.");
+    await expect(openPackageFile(t.root, "../outside/a.bin", { maxBytes: 4000, place: "the working directory" })).rejects.toThrow(
+      "../outside/a.bin resolves outside the working directory.",
+    );
+    await expect(openPackageFile(join(t.base, "missing"), "./a.bin", { maxBytes: 4000, place: "the working directory" })).rejects.toThrow(
+      "The working directory cannot be found.",
+    );
+  });
+
   it("names the size cap from maxBytes", async () => {
     const t = setup();
     writeFileSync(join(t.root, "assets/big.bin"), bytesOf(10));
