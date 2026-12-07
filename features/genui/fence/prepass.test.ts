@@ -125,6 +125,17 @@ describe("the pre-pass on real parses", () => {
       expect(messages(run('root = CoreCardV1("t", [CoreStackV1([CoreTextV1("a")]), CoreTextV1("b")])', "closed", several))).toEqual(["Item 1 in CoreCardV1.children is CoreStackV1. Use CoreTextV1 or AcmeGaugeV1 here."]);
     });
 
+    it("refuses every slot problem in a fence, in order, not only the first", () => {
+      const decision = run(lines('root = CoreStackV1([BoxBoxV1([CoreTextV1("ok"), CoreCardV1("no")]), b])', 'b = BoxBoxV1([CoreTextV1("ok")], CoreTextV1("no"))'), "closed", boxed());
+      expect(messages(decision)).toEqual(["Item 2 in BoxBoxV1.body is CoreCardV1. Use CoreTextV1 here.", "BoxBoxV1.aside is CoreTextV1. Use CoreCardV1 here."]);
+    });
+
+    it("has no slot rules for a parent whose renderer is missing: it is a stand-in, and its children are not checked", () => {
+      const missing = buildFenceLibrary(coreAnswer({}, [BOX_PACK]), "kc");
+      expect(missing.slots.size).toBe(0);
+      expect(run('root = CoreStackV1([BoxBoxV1([CoreCardV1("no")])])', "closed", missing).kind).toBe("render");
+    });
+
     it("renders children the slots take", () => {
       expect(run('root = BoxBoxV1([CoreTextV1("a"), CoreTextV1("b")], CoreCardV1("c"))', "closed", boxed()).kind).toBe("render");
     });
