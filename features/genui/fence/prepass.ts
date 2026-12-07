@@ -21,8 +21,9 @@ import type { FenceVocabulary } from "./vocabulary";
 /**
  * A refusal. Past the scanner, `line` and `column` stay 1: the fence shows
  * these above the source without a position. `name` (a component name) and
- * `statement` (a statement name) say what the refusal is about, so the agent
- * checker can place it; the fence ignores them.
+ * `statement` (a statement name) say what the refusal is about (with both:
+ * that component as called in that statement), so the agent checker can
+ * place it; the fence ignores them.
  */
 export interface PrepassDiagnostic extends FenceDiagnostic {
   name?: string;
@@ -106,7 +107,14 @@ export function prepass(code: string, status: FenceStatus, fence: FenceVocabular
     const blocking = errors.filter((e) => e.severity !== "warning" && e.code !== "no-root");
     if (blocking.length > 0) {
       const message = (e: (typeof blocking)[number]) => `${e.component}${e.path ? ` ${e.path}` : ""}: ${e.message}`;
-      return { kind: "refused", diagnostics: blocking.map((e) => ({ ...at(message(e)), ...(e.statementId === undefined ? {} : { statement: e.statementId }) })) };
+      return {
+        kind: "refused",
+        diagnostics: blocking.map((e) => ({
+          ...at(message(e)),
+          ...(e.component === undefined ? {} : { name: e.component }),
+          ...(e.statementId === undefined ? {} : { statement: e.statementId }),
+        })),
+      };
     }
     if (errors.some((e) => e.code === "no-root") || !scan.statements.some((s) => s.name === "root")) {
       return { kind: "refused", diagnostics: [at("The block has no root: name the top component's statement `root`.")] };

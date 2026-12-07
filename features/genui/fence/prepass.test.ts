@@ -87,7 +87,7 @@ describe("the pre-pass on real parses", () => {
       { line: 1, column: 1, message: "UnknownWidget is not a known component.", name: "UnknownWidget" },
     ]);
     const typed = run('t = CoreTextV1("a")\nroot = CoreCardV1(5, [t])');
-    expect(typed.kind === "refused" && typed.diagnostics[0]).toMatchObject({ line: 1, column: 1, statement: "root" });
+    expect(typed.kind === "refused" && typed.diagnostics[0]).toMatchObject({ line: 1, column: 1, name: "CoreCardV1", statement: "root" });
     const off = buildFenceLibrary(coreAnswer({ [componentPath("core/card@1")]: false }), "k2");
     const standIn = run('root = CoreCardV1("t")', "closed", off);
     expect(standIn.kind === "refused" && standIn.diagnostics).toEqual([
