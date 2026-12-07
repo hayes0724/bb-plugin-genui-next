@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { moduleRefs, runtimeLocals } from "./imports";
+import { ROOT, moduleRefs, resolveLocal, runtimeLocals } from "./imports";
 
 const DIR = mkdtempSync(join(tmpdir(), "imports-"));
 afterAll(() => rmSync(DIR, { recursive: true, force: true }));
@@ -28,6 +28,7 @@ const FILES: Record<string, string> = {
   ].join("\n"),
   ...Object.fromEntries(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "m"].map((name) => [`${name}.ts`, `export const ${name} = 1;`])),
   "dir/index.ts": "export {};",
+  "required.ts": 'const m = require("./m");\nexport { m };',
 };
 for (const [name, text] of Object.entries(FILES)) {
   mkdirSync(join(DIR, name, ".."), { recursive: true });
@@ -48,5 +49,15 @@ describe("the shared import reader", () => {
 
   it("follows what a bundle keeps: static, re-exported, required and dynamically imported modules, not type-only ones", () => {
     expect([...runtimeLocals(ENTRY)].sort()).toEqual(["a.ts", "d.ts", "dir/index.ts", "f.ts", "g.ts", "m.ts"].map(local).sort());
+  });
+
+  it("follows a require() call in a file with no import() call", () => {
+    expect(runtimeLocals(local("required.ts"))).toEqual([local("m.ts")]);
+  });
+
+  it("resolves an installed package to null, not to its file under node_modules", () => {
+    const from = join(ROOT, "test/imports.ts");
+    expect(resolveLocal(from, "typescript")).toBeNull();
+    expect(resolveLocal(from, "./imports")).toBe(join(ROOT, "test/imports.ts"));
   });
 });
