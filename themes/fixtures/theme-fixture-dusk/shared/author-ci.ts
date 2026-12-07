@@ -318,8 +318,9 @@ export function presetAssets(preset: Record<string, unknown>): { files: string[]
 
 /**
  * Every problem with the assets the presets name (palette id → preset), skipping the palettes in
- * `knownInvalid`: a file must be inside the package (symlinks resolved) and exist, and every file
- * and URL must have a licence row in the README (assetNotices).
+ * `knownInvalid`: a file must be inside the package (symlinks resolved), exist and sit under assets/
+ * (the only files the README's table lists), and every file and URL must have a licence row in the
+ * README (assetNotices).
  */
 export function assetProblems(packageDir: string, readme: string, presets: Record<string, Record<string, unknown>>, knownInvalid: readonly string[] = []): string[] {
   const root = realpathSync(packageDir);
@@ -334,6 +335,7 @@ export function assetProblems(packageDir: string, readme: string, presets: Recor
       const rel = relative(root, existsSync(path) ? realpathSync(path) : path);
       if (rel.startsWith("..") || isAbsolute(rel)) problems.push(`${where}: ${file} leaves the package`);
       else if (!existsSync(path) || !statSync(path).isFile()) problems.push(`${where}: ${file} names no file in the package`);
+      else if (!relative(root, path).split(sep).join("/").startsWith("assets/")) problems.push(`${where}: ${file} is not under assets/, so the README's table cannot list it`);
       else if (!notices.get(file.replace(/^\.\//, ""))) problems.push(`${where}: ${file} has no licence in the README`);
     }
     for (const url of urls) if (!notices.get(url)) problems.push(`${where}: ${url} has no licence in the README`);

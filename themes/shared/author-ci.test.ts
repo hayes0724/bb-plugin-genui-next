@@ -226,6 +226,14 @@ describe("a preset's assets against the package and its README", () => {
     ]);
   });
 
+  it("says a file outside assets/ is not where the README's table can list it", () => {
+    const pkg = temp();
+    write(pkg, { "fonts/block.ttf": "font" });
+    expect(assetProblems(pkg, readme([row("assets/fonts/block.ttf")]), { a: font({ file: "./fonts/block.ttf" }) })).toEqual([
+      "presets/a.json: ./fonts/block.ttf is not under assets/, so the README's table cannot list it",
+    ]);
+  });
+
   it("judges a symlinked font file by where it leads", () => {
     const outer = temp();
     write(outer, { "elsewhere.ttf": "font" });
