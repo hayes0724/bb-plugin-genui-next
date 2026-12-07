@@ -175,14 +175,14 @@ describe("after a swap", () => {
     expect(checks(await run(stub.browser, "after", "core.table-stacked"))).toContain("the Table shows through core.table-stacked");
   });
 
-  it("counts requests: exactly one activeSet read, at most one catch-up read per feature panel, and none other to the plugin, its assets or another origin; the empty orphan chunk is allowed", async () => {
+  it("counts requests: exactly one activeSet read, and none other to the plugin (no feature panel re-reads), its assets or another origin; the empty orphan chunk is allowed", async () => {
     const cases: Array<[string[], string[]]> = [
       [[], ["one genui.activeSet read"]],
       [[ACTIVE_SET, ACTIVE_SET], ["one genui.activeSet read"]],
       [[ACTIVE_SET, `${BASE}/api/v1/plugins/genui-next/rpc/genui.import.preview`], ["no plugin request"]],
-      // theme-sync's catch-up: one re-read per feature panel of the seq the swap's write made.
-      [[ACTIVE_SET, ...["background.get", "chat.get", "fonts.get"].map((m) => `${BASE}/api/v1/plugins/genui-next/rpc/${m}`)], []],
-      [[ACTIVE_SET, `${BASE}/api/v1/plugins/genui-next/rpc/fonts.get`, `${BASE}/api/v1/plugins/genui-next/rpc/fonts.get`], ["at most one catch-up read per panel"]],
+      // theme-sync's catch-up signals only the channels a write touched; the swap's write touches
+      // appearance alone, so the background, chat and fonts panels do not re-read.
+      ...["background.get", "chat.get", "fonts.get"].map((m): [string[], string[]] => [[ACTIVE_SET, `${BASE}/api/v1/plugins/genui-next/rpc/${m}`], ["no plugin request"]]),
       [[ACTIVE_SET, `${BASE}/api/v1/plugins/genui-next/rpc/background.updateSettings`], ["no plugin request"]],
       [[ACTIVE_SET, `${BASE}/api/v1/plugins/genui-next/rpc/genui.get`], ["no plugin request"]],
       [[ACTIVE_SET, `${BASE}/api/v1/plugins/genui-next/rpc/theme.get`], ["no plugin request"]],
@@ -225,5 +225,169 @@ describe("look", () => {
     await expect(run(stub.browser, "look", "core.table", { scheme: "dim", width: 600 })).rejects.toThrow(/look needs/);
     await expect(run(stub.browser, "after", "core.grid")).rejects.toThrow(/PARAMS.expect/);
     await expect(run(stub.browser, "swap", "core.table")).rejects.toThrow(/PARAMS.step/);
+  });
+});
+
+// ---- keyboard: the wide grid in a message card, narrow. ----------------------
+const WIDE_COLUMNS = ["Service", "Region", "Owner", "Status", "Last deploy", "Notes"];
+const wide = ({ focusable = true } = {}) =>
+  `<div data-gnx-fence="" data-gnx-fence-state="rendered"><section data-gnx-fence-view="core.card"><header><h3>Release status</h3></header><div>` +
+  `<div data-gnx-fence-view="core.table"><div role="group" aria-label="Scrollable table"${focusable ? ' tabindex="0"' : ""}><table><caption>Deployments</caption>` +
+  `<thead><tr>${WIDE_COLUMNS.map((c) => `<th scope="col">${c}</th>`).join("")}</tr></thead>` +
+  `<tbody><tr>${WIDE_COLUMNS.map((c) => `<td>${c} 1</td>`).join("")}</tr><tr>${WIDE_COLUMNS.map((c) => `<td>${c} 2</td>`).join("")}</tr></tbody></table></div></div>` +
+  `</div></section><p id="_r_0_" role="status" aria-live="polite" data-gnx-answer-status=""></p></div>`;
+const WIDE_THREAD = (options?: { focusable?: boolean }) =>
+  `<div data-message-column=""><div data-gnx-fence-frame="">${wide(options)}</div></div>` +
+  `<div data-follow-up-composer=""><div contenteditable="true" tabindex="0"></div></div>`;
+const box = (left: number, right: number) => ({ left, right, top: 0, bottom: 20, width: right - left, height: 20, x: left, y: 0, toJSON: () => ({}) }) as DOMRect;
+
+/**
+ * Lays the wide grid out as Chrome would at a narrow width: the scroller shows
+ * 300 of the table's `scrollWidth` px, its last column is the table's last 100
+ * px, and ArrowRight on the focused scroller scrolls 40 px. Tab moves from the
+ * focused element to the next one in the tab order.
+ * The message column is the thread's scroller, 390 px wide showing `threadWidth`.
+ * `threadShift` also moves it sideways on each ArrowRight; `blurAtEnd` moves
+ * focus to the composer when the grid reaches its end. `mouseFocus` focuses
+ * without a keyboard focus ring; `pastEdge` keeps the last header or cell past
+ * the scroller's edge.
+ */
+function layOut(page: Record<string, unknown>, { scrollWidth = 700, arrows = true, card = 330, pageWidth = 0, threadShift = false, threadWidth = 390, blurAtEnd = false, mouseFocus = false, pastEdge = "" } = {}) {
+  const scroller = document.querySelector<HTMLElement>('[role="group"]')!;
+  Object.defineProperty(scroller, "clientWidth", { configurable: true, get: () => 300 });
+  Object.defineProperty(scroller, "scrollWidth", { configurable: true, get: () => scrollWidth });
+  scroller.getBoundingClientRect = () => box(10, 310);
+  const lastAt = () => 10 + scrollWidth - 100 - scroller.scrollLeft;
+  for (const last of [scroller.querySelector("thead th:last-child")!, scroller.querySelector("tbody tr:last-child td:last-child")!]) {
+    last.getBoundingClientRect = () => box(lastAt(), lastAt() + 100);
+  }
+  // A last header or cell that always runs past the scroller's right edge.
+  if (pastEdge === "header") scroller.querySelector("thead th:last-child")!.getBoundingClientRect = () => box(lastAt(), 400);
+  if (pastEdge === "cell") scroller.querySelector("tbody tr:last-child td:last-child")!.getBoundingClientRect = () => box(lastAt(), 400);
+  document.querySelector('[data-gnx-fence-view="core.card"]')!.getBoundingClientRect = () => box(0, card);
+  // The thread: the message column scrolls, 390 px wide.
+  const thread = document.querySelector<HTMLElement>("[data-message-column]")!;
+  thread.style.overflowY = "auto";
+  thread.getBoundingClientRect = () => box(0, 390);
+  Object.defineProperty(thread, "clientWidth", { configurable: true, get: () => 390 });
+  Object.defineProperty(thread, "scrollWidth", { configurable: true, get: () => threadWidth });
+  Object.defineProperty(document.documentElement, "scrollWidth", { configurable: true, get: () => pageWidth });
+  let keyboard = false;
+  scroller.matches = (selector: string) => (selector === ":focus-visible" ? document.activeElement === scroller && keyboard : Element.prototype.matches.call(scroller, selector));
+  page.keyboard = {
+    type: async () => {},
+    press: async (key: string) => {
+      if (key === "Tab") {
+        const from = document.activeElement;
+        const order = [...document.querySelectorAll<HTMLElement>("[tabindex]")].filter((el) => el.tabIndex >= 0);
+        const next = from === null || from === document.body ? order[0] : order.find((el) => from.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+        keyboard = !mouseFocus;
+        next?.focus();
+      } else if (key === "ArrowRight" && arrows && document.activeElement === scroller) {
+        scroller.scrollLeft = Math.min(scroller.scrollLeft + 40, scrollWidth - 300);
+        // A page that also scrolls the message column sideways under the keys.
+        if (threadShift) document.querySelector<HTMLElement>("[data-message-column]")!.scrollLeft += 8;
+        // A page that takes focus away once the grid reaches its end.
+        if (blurAtEnd && scroller.scrollLeft === scrollWidth - 300) document.querySelector<HTMLElement>("[contenteditable]")!.focus();
+      }
+    },
+  };
+}
+
+type KeyboardRun = Parameters<typeof layOut>[1] & {
+  focusable?: boolean;
+  /** Draws the page instead of the wide thread. */
+  draw?: () => void;
+  /** Runs after the page loads, before the layout. */
+  loaded?: () => void;
+  params?: Record<string, unknown>;
+};
+/** The keyboard step on the wide thread (or what `draw` draws), laid out by `layOut` once the page loads. */
+async function keyboardRun({ focusable = true, draw, loaded, params = { scheme: "light", width: 320 }, ...layout }: KeyboardRun = {}) {
+  const stub = stubBrowser(draw ?? (() => void (document.body.innerHTML = WIDE_THREAD({ focusable }))));
+  const page = await (stub.browser as unknown as { getPage: () => Promise<Record<string, unknown>> }).getPage();
+  const goto = page.goto as () => Promise<void>;
+  page.goto = async () => {
+    await goto();
+    loaded?.();
+    layOut(page, layout);
+  };
+  return run(stub.browser, "keyboard", "core.table", params);
+}
+
+describe("keyboard", () => {
+  afterEach(() => void delete (document.documentElement as { scrollWidth?: number }).scrollWidth);
+
+  it("Tabs to the overflowing grid's scroller and scrolls it with ArrowRight until the last column shows, the page and thread staying put", async () => {
+    const result = await keyboardRun();
+    expect(checks(result)).toEqual([]);
+    const keys = result.keyboard as Record<"before" | "after", Record<string, unknown>> & { presses: number };
+    expect(keys.before).toMatchObject({ focused: "scroller", focusVisible: true, scroller: { scrollLeft: 0, scrollWidth: 700, clientWidth: 300 }, lastVisible: false });
+    expect(keys.after).toMatchObject({ focused: "scroller", scroller: { scrollLeft: 400 }, lastVisible: true });
+    // The last column's bounds against the scroller's, as recorded for review.
+    expect(keys.after.lastCell).toMatchObject({ left: 210, right: 310 });
+    expect(keys.after.scroller).toMatchObject({ bounds: { left: 10, right: 310 } });
+    expect(keys.presses).toBe(10);
+  });
+
+  it("fails a grid that does not overflow, a scroller Tab cannot reach, and keys that do not scroll it", async () => {
+    expect(checks(await keyboardRun({ scrollWidth: 300 }))).toContain("the grid overflows its scroller");
+    const unreachable = checks(await keyboardRun({ focusable: false }));
+    expect(unreachable).toContain("Tab reaches the grid's scroller, with a keyboard focus ring");
+    const stuck = await keyboardRun({ arrows: false });
+    expect(checks(stuck)).toEqual(["ArrowRight scrolls the grid", "the last column shows inside the scroller"]);
+    // It gives up after three presses that leave the scroller where it was.
+    expect((stuck.keyboard as { presses: number }).presses).toBe(3);
+  });
+
+  it("fails when the page scrolls sideways or the card leaves the pane", async () => {
+    expect(checks(await keyboardRun({ pageWidth: 2000 }))).toEqual(["the page does not scroll sideways"]);
+    expect(checks(await keyboardRun({ card: 2000 }))).toEqual(["the card stays within the pane"]);
+  });
+
+  it("fails when Tab or the keys scroll the thread sideways", async () => {
+    expect(checks(await keyboardRun({ threadShift: true }))).toEqual(["the thread keeps its own sideways scroll position"]);
+    expect(checks(await keyboardRun({ threadWidth: 500 }))).toEqual(["the thread keeps its own sideways scroll position"]);
+  });
+
+  it("fails without a keyboard focus ring, and when the last header or cell never fits", async () => {
+    expect(checks(await keyboardRun({ mouseFocus: true }))).toEqual(["Tab reaches the grid's scroller, with a keyboard focus ring"]);
+    expect(checks(await keyboardRun({ pastEdge: "header" }))).toEqual(["the last column shows inside the scroller"]);
+    expect(checks(await keyboardRun({ pastEdge: "cell" }))).toEqual(["the last column shows inside the scroller"]);
+  });
+
+  it("starts Tab from the card's title and leaves the title as it was", async () => {
+    const result = await keyboardRun();
+    expect(checks(result)).toEqual([]);
+    expect(document.querySelector('[data-gnx-fence-view="core.card"] h3')!.hasAttribute("tabindex")).toBe(false);
+    // No title to start from: nothing is pressed.
+    const late = await keyboardRun({ loaded: () => document.querySelector('[data-gnx-fence-view="core.card"] h3')!.remove() });
+    expect(checks(late)).toEqual(["the card has a title to start from"]);
+    expect(late.keyboard).toBeNull();
+    // A title that does not take focus: nothing is pressed either.
+    const refused = await keyboardRun({ loaded: () => void (document.querySelector<HTMLElement>('[data-gnx-fence-view="core.card"] h3')!.focus = () => {}) });
+    expect(checks(refused)).toEqual(["the card has a title to start from"]);
+    expect(refused.keyboard).toBeNull();
+  });
+
+  it("fails when the page is not in the scheme asked for", async () => {
+    const light = () => void document.documentElement.classList.remove("dark");
+    expect(checks(await keyboardRun({ loaded: light, params: { scheme: "dark", width: 320 } }))).toEqual(["the page is dark"]);
+  });
+
+  it("fails when focus leaves the scroller, and on a table that is not the wide one", async () => {
+    expect(checks(await keyboardRun({ blurAtEnd: true }))).toEqual(["focus stays on the scroller"]);
+    expect(checks(await keyboardRun({ draw: () => void (document.body.innerHTML = THREAD(grid())) }))).toEqual(["the wide table reads as Deployments, 6 columns"]);
+    // Deployments, but three columns.
+    const threeColumns = () => {
+      for (const row of document.querySelectorAll("tr")) for (const cell of [...row.children].slice(0, 3)) cell.remove();
+    };
+    expect(checks(await keyboardRun({ loaded: threeColumns }))).toEqual(["the wide table reads as Deployments, 6 columns"]);
+  });
+
+  it("needs a scheme and a width", async () => {
+    const stub = stubBrowser(() => {});
+    await expect(run(stub.browser, "keyboard", "core.table", { width: 320 })).rejects.toThrow(/keyboard needs/);
+    await expect(run(stub.browser, "keyboard", "core.table-stacked", { scheme: "light", width: 320 })).rejects.toThrow(/keyboard reads the grid/);
   });
 });
