@@ -205,6 +205,26 @@ describe("configure and contributeInstructions", () => {
     expect(h.contribute(`t${GATE_LIMITS.threads - 1}`)).toBe("LIBRARIES");
   });
 
+  it("remembers a disagreeing decision forgotten past the thread bound: the thread's next one is poisoned, once", () => {
+    const h = harness();
+    h.configure("first", { parentThreadId: "t0" });
+    for (let i = 0; i < GATE_LIMITS.threads; i++) h.configure(`t${i}`);
+    expect(h.contribute("first")).toBeNull();
+    expect(h.configure("first").tools).toEqual([...TOOL_NAMES]);
+    // The stalled resolution and the new one cannot be told apart: neither is granted.
+    expect([h.contribute("first"), h.contribute("first")]).toEqual([null, null]);
+    h.configure("first");
+    expect(h.contribute("first")).toBe("LIBRARIES");
+  });
+
+  it("leaves the next decision clean when the one forgotten past the thread bound agrees", () => {
+    const h = harness();
+    h.configure("first");
+    for (let i = 0; i < GATE_LIMITS.threads; i++) h.configure(`t${i}`);
+    h.configure("first");
+    expect(h.contribute("first")).toBe("LIBRARIES");
+  });
+
   it("fails closed when the policy cannot be read, and poisons what was pending", () => {
     const h = harness();
     h.configure("t1");

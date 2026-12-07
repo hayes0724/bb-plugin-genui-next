@@ -9,8 +9,11 @@
 // oldest first. When a thread's pending entries disagree, every one of them
 // is poisoned and no contribute in that overlap grants anything; an expired
 // entry that disagrees poisons the next one too, since its resolution may
-// still contribute. Every bound fails closed: it can only cost the library
-// list, never grant it. The primer travels in configure's own result, so an
+// still contribute. A thread forgotten past the thread bound is remembered
+// the same way: its entries are compared with its next one. Every bound
+// fails closed: it can only cost the library list, never grant it. The one
+// exception is a second overflow, the forgotten entries themselves past the
+// same bound (4,096 threads with pending decisions at once). The primer travels in configure's own result, so an
 // allowed session keeps its tools and primer either way, and tool handlers
 // recheck on every call (tools.ts).
 import { createHash } from "node:crypto";
@@ -24,7 +27,7 @@ export const GATE_LIMITS = Object.freeze({
   pendingMs: 60_000,
   /** Pending decisions per thread; one more poisons them all. */
   perThread: 8,
-  /** Threads remembered; the oldest is forgotten first. */
+  /** Threads remembered; the oldest is forgotten first, its entries kept for its next decision (as many again). */
   threads: 2_048,
 });
 
@@ -105,25 +108,36 @@ export interface GateDeps {
 
 const agree = (a: Entry, b: Entry) => a.projectId === b.projectId && a.revision === b.revision && a.allowed === b.allowed;
 
-/** Keeps a Map's insertion order as recency: `key` becomes the newest, the oldest past `max` goes. */
-function touch<V>(map: Map<string, V>, key: string, value: V, max: number): void {
+/** Keeps a Map's insertion order as recency: `key` becomes the newest, the oldest past `max` goes and is returned. */
+function touch<V>(map: Map<string, V>, key: string, value: V, max: number): [string, V] | null {
   map.delete(key);
   map.set(key, value);
-  if (map.size > max) map.delete(map.keys().next().value!);
+  if (map.size <= max) return null;
+  const [oldest] = map.entries();
+  map.delete(oldest![0]);
+  return oldest!;
 }
 
 export function createGate(deps: GateDeps) {
   const pending = new Map<string, Entry[]>();
+  /** The entries of threads forgotten past the thread bound, until each thread's next decision. */
+  const forgotten = new Map<string, Entry[]>();
   const last = new Map<string, LastDecision>();
 
-  /** Appends `entry` after dropping expired ones; disagreement or overflow poisons. */
+  /**
+   * Appends `entry` after dropping expired ones; disagreement or overflow
+   * poisons. An expired or forgotten entry that disagrees poisons `entry`.
+   */
   function leave(threadId: string, entry: Entry): void {
     const all = pending.get(threadId) ?? [];
     const live = all.filter((e) => entry.at - e.at <= GATE_LIMITS.pendingMs);
-    if (all.some((e) => !live.includes(e) && !agree(e, entry))) entry.poisoned = true;
+    const gone = [...(forgotten.get(threadId) ?? []), ...all.filter((e) => !live.includes(e))];
+    forgotten.delete(threadId);
+    if (gone.some((e) => !agree(e, entry))) entry.poisoned = true;
     const next = [...live, entry];
     if (next.length > GATE_LIMITS.perThread || next.some((e) => !agree(e, entry))) for (const e of next) e.poisoned = true;
-    touch(pending, threadId, next, GATE_LIMITS.threads);
+    const dropped = touch(pending, threadId, next, GATE_LIMITS.threads);
+    if (dropped !== null) touch(forgotten, dropped[0], dropped[1], GATE_LIMITS.threads);
   }
 
   function configure(context: PluginAgentConfigurationContext): PluginAgentConfiguration {
