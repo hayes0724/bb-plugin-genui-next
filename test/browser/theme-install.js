@@ -94,15 +94,16 @@ if (STEP === "visible") {
       const layer = document.querySelector('[id="thread-detail-timeline-panel"] .gnx-bg-layer');
       const media = layer?.querySelector("img, video") ?? null;
       const loaded = media !== null && (media.tagName === "VIDEO" ? media.readyState >= 2 : media.complete && media.naturalWidth > 0);
-      // As a person sees it: loaded is not enough. Once per element, decode an image, then wait two
-      // animation frames; the element counts once that has happened. The first read waits up to
+      // As a person sees it: loaded is not enough. Once per element and source, decode an image, then
+      // wait two animation frames; the element counts once that has happened for its current source. The first read waits up to
       // 250 ms for it, so a prompt paint is timed at once; a slower one shows at a later read.
       let painted = false;
       if (loaded) {
         const marks = (window.__genuiProbePainted ??= new WeakMap());
+        const source = media.currentSrc || media.getAttribute("src");
         let mark = marks.get(media);
-        if (mark === undefined) {
-          mark = { painted: false };
+        if (mark === undefined || mark.source !== source) {
+          mark = { source, painted: false };
           const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
           const decoded = media.tagName === "VIDEO" ? Promise.resolve() : media.decode();
           const done = decoded.then(frames).then(() => { mark.painted = true; }, () => {});
