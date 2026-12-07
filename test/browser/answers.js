@@ -130,7 +130,7 @@ async function until(what, test) {
 async function pick(label) {
   const handles = await page.$$('[data-gnx-fence-view="interactive.button"]');
   for (const handle of handles) {
-    const text = await handle.evaluate((b) => b.querySelector("span")?.textContent ?? "");
+    const text = await handle.evaluate((b) => b.textContent?.trim() ?? "");
     if (text === label) {
       await handle.click();
       return true;
