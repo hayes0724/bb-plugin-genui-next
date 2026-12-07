@@ -12,7 +12,7 @@
 //   applied {identity, timeoutMs = 60000}
 //       Polls GenUI Next's theme.status every 250 ms until it is applied for
 //       `identity` (<pluginId>:<BB's theme id>). { pass, status }
-//   sample {durationMs, intervalMs = 1000, settleMs = 15000, themeId, pluginId}
+//   sample {durationMs, intervalMs = 1000, settleMs = 15000, themeId, pluginId, token}
 //       1. Opens a CDP session on the page, enables Network and loads GenUI
 //          Next's settings page, so BB's realtime socket (/ws) is created
 //          while Network is on (CDP reports frames only for sockets created
@@ -36,11 +36,16 @@
 //          failed one records { error }. A tick due while the previous tick's
 //          reads are out is skipped: { skipped: "reads out", i, due, fired }.
 //          Every tick records when it was due and when its timer fired.
+//          When the grid starts, the page holds window.__gnxSampleReady =
+//          {token, at}, which `ready` waits for.
 //       4. Every system "changed" frame received on BB's socket: {t, changes}.
 //       It returns at durationMs, or once the runner's `mark` has been seen
 //       and settleMs has passed with every tick reading pluginId running and
 //       themeId active.
 //       { pass, ticks, skipped, frames, sockets, subscribedSystem, control, start, end }
+//   ready {token, timeoutMs = 60000}
+//       Waits until the sample started with `token` has started its tick
+//       grid, so the runner's baseline counts from there. { pass, at }
 //   mark
 //       Tells a running sample the runner's action has finished
 //       (window.__gnxActionDone). { pass, at }
@@ -133,6 +138,17 @@ if (PHASE === "applied") {
   }
   out.status = status;
   if (!(status?.phase === "applied" && status?.identity === PARAMS.identity)) failures.push({ check: `GenUI Next applies ${PARAMS.identity}`, expected: "applied", actual: status });
+} else if (PHASE === "ready") {
+  // The sample's own page load replaces the document, so an earlier sample's marker is never read as this one's.
+  const deadline = now() + (PARAMS.timeoutMs ?? 60000);
+  let ready = null;
+  while (now() < deadline) {
+    ready = await page.evaluate(() => window.__gnxSampleReady ?? null).catch(() => null);
+    if (ready?.token === PARAMS.token) break;
+    await sleep(100);
+  }
+  out.at = ready?.token === PARAMS.token ? ready.at : null;
+  if (out.at === null) failures.push({ check: "the sample started its tick grid", expected: PARAMS.token, actual: ready });
 } else if (PHASE === "mark") {
   out.at = await page.evaluate(() => {
     window.__gnxActionDone = Date.now();
@@ -209,6 +225,9 @@ if (PHASE === "applied") {
     const ticks = [];
     const skipped = [];
     const start = now();
+    await page.evaluate(([token, at]) => {
+      window.__gnxSampleReady = { token, at };
+    }, [PARAMS.token ?? null, start]);
     let readsOut = false;
     let actionDone = null;
     let stableSince = null;

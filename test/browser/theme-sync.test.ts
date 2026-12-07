@@ -159,6 +159,19 @@ describe("the theme-sync sampler", () => {
     expect(result.end - result.start).toBeLessThan(2000);
   });
 
+  it("ready answers once the sample with its token has started the grid, at the grid's start; another token is not ready", async () => {
+    const stub = stubBrowser();
+    stub.window.__gnxSampleReady = { token: "S1-old", at: 1 };
+    const running = loadProbe()(stub.browser, BASE, { ...sample, token: "S2-new" });
+    const stale = JSON.parse(await loadProbe()(stub.browser, BASE, { phase: "ready", token: "S2-new", timeoutMs: 1 })) as { pass: boolean; at: number | null };
+    expect(stale).toMatchObject({ pass: false, at: null });
+    const ready = JSON.parse(await loadProbe()(stub.browser, BASE, { phase: "ready", token: "S2-new", timeoutMs: 2000 })) as { pass: boolean; at: number };
+    const result = JSON.parse(await running) as Result;
+    expect(ready.pass).toBe(true);
+    expect(ready.at).toBe(result.start);
+    expect(result.ticks[0].due).toBe(result.start);
+  });
+
   it("reports the control unseen when no config-changed frame comes back", async () => {
     const stub = stubBrowser({ answersControl: false, subscribes: false });
     const result = JSON.parse(await loadProbe()(stub.browser, BASE, { ...sample, durationMs: 80 })) as Result;
