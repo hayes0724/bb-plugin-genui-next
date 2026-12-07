@@ -15,7 +15,7 @@
 // Phases:
 //   open      Opens the page, selects the Generative UI tab and checks the
 //             view against genui.agent.get: the master switch, All projects,
-//             a row per project genui.agent.projects lists, and the line
+//             the hint beside All projects, a row per project genui.agent.projects lists, and the line
 //             saying when changes apply. Returns the policy as `original`.
 //   listed    Clicks the first project: it shows checked and the server
 //             lists it.
@@ -37,6 +37,7 @@ const MASTER = "Let agents use generative UI";
 const ALL = "All projects";
 const WAITS = "Applies when agent use is on";
 const APPLY = "Changes apply when an agent's session next starts.";
+const ALL_HINT = "Turning this on replaces the list below. Turning it off leaves no project listed.";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const page = await browser.getPage("main");
 const origin = new URL(BASE).origin;
@@ -75,7 +76,7 @@ async function until(what, fn, arg = null, ms = TIMEOUT_MS) {
   }
 }
 
-/** Each checkbox in the view: its label's first line, checked, disabled, and its hint. */
+/** Each checkbox in the view: its label's first line, its hints, checked, disabled. */
 const boxes = () =>
   page.evaluate(() =>
     [...document.querySelectorAll('[role="tabpanel"] button[role="checkbox"]')].map((box) => {
@@ -83,7 +84,7 @@ const boxes = () =>
       const spans = label === null ? [] : [...label.querySelectorAll("span")];
       return {
         label: spans[0]?.textContent.trim() ?? null,
-        hint: spans[1]?.textContent.trim() ?? null,
+        hints: spans.slice(1).map((span) => span.textContent.trim()),
         checked: box.getAttribute("aria-checked") === "true",
         disabled: box.hasAttribute("disabled"),
         focused: document.activeElement === box,
@@ -125,6 +126,7 @@ try {
     out.boxes = shown;
     expect("master matches the server", (await box(MASTER))?.checked === current.enabled, current.enabled, (await box(MASTER))?.checked);
     expect("All projects matches the server", (await box(ALL))?.checked === (current.projects === "all"), current.projects === "all", (await box(ALL))?.checked);
+    expect("All projects says what it replaces", (await box(ALL))?.hints.includes(ALL_HINT) === true, ALL_HINT, (await box(ALL))?.hints);
     for (const project of projects) expect(`a row for ${project.name}`, shown.some((b) => b.label === project.name), true, false);
     expect("the apply line", await page.evaluate((text) => document.querySelector('[role="tabpanel"]')?.textContent.includes(text) ?? false, APPLY), true, false);
   } else if (PHASE === "listed") {
@@ -160,7 +162,7 @@ try {
     out.policy = after;
     expect("master unchecked", (await box(MASTER))?.checked === false, false, (await box(MASTER))?.checked);
     expect("the server holds it off", after.enabled === false, false, after.enabled);
-    expect("the projects wait for it", (await boxes()).filter((b) => b.label !== MASTER).every((b) => b.hint === WAITS), true, await boxes());
+    expect("the projects wait for it", (await boxes()).filter((b) => b.label !== MASTER).every((b) => b.hints.includes(WAITS)), true, await boxes());
   } else if (PHASE === "restore") {
     const original = PARAMS.original;
     if (original === undefined || original === null) {

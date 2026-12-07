@@ -10,6 +10,7 @@
 // are admitted only when their revision is not older than the one shown.
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
+import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
 import { AGENT_CHANGED_CHANNEL, APPLY_NOTE } from "./agent/model";
 import type { AgentStatus } from "./agent/register";
@@ -17,6 +18,10 @@ import type { PolicyChange } from "./agent/policy";
 import type { rpcContract } from "./server";
 
 export const WAITS_FOR_MASTER = "Applies when agent use is on";
+export const MASTER_HINT = "Agents get the components and the tools to check what they write.";
+export const ALL_HINT = "Turning this on replaces the list below. Turning it off leaves no project listed.";
+export const CHOOSE_PROJECTS = "Choose the projects where agents can use components and their tools.";
+export const PROJECTS_UNREAD = "The list of projects could not be loaded. Projects already chosen are shown by their ID.";
 const STALE = "The settings changed in another window, so this change was not saved. Here is what is saved now.";
 
 type Policy = AgentStatus["policy"];
@@ -25,7 +30,7 @@ type Key = "master" | "all" | `project:${string}`;
 const keyOf = (change: PolicyChange): Key => ("enabled" in change ? "master" : "all" in change ? "all" : `project:${change.project}`);
 const valueOf = (change: PolicyChange): boolean => ("enabled" in change ? change.enabled : "all" in change ? change.all : change.on);
 
-function Row({ id, label, hint, checked, disabled, onChange }: { id: string; label: string; hint?: string; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void }) {
+function Row({ id, label, hints = [], checked, disabled, onChange }: { id: string; label: string; hints?: readonly string[]; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void }) {
   const hintId = useId();
   return (
     <div className="flex items-start gap-3 py-2">
@@ -34,16 +39,16 @@ function Row({ id, label, hint, checked, disabled, onChange }: { id: string; lab
         checked={checked}
         disabled={disabled}
         onCheckedChange={(next) => onChange(next === true)}
-        aria-describedby={hint === undefined ? undefined : hintId}
+        aria-describedby={hints.length === 0 ? undefined : hints.map((_, i) => `${hintId}-${i}`).join(" ")}
         className="mt-0.5"
       />
       <label htmlFor={id} className="flex cursor-pointer flex-col gap-0.5">
         <span className="text-sm font-medium text-foreground">{label}</span>
-        {hint === undefined ? null : (
-          <span id={hintId} className="text-xs text-muted-foreground">
+        {hints.map((hint, i) => (
+          <span key={hint} id={`${hintId}-${i}`} className="text-xs text-muted-foreground">
             {hint}
           </span>
-        )}
+        ))}
       </label>
     </div>
   );
@@ -53,6 +58,8 @@ export function AvailabilityEditor() {
   const rpc = useRpc<typeof rpcContract>();
   const [policy, setPolicy] = useState<Policy | null>(null);
   const [projects, setProjects] = useState<Array<{ id: string; name: string }> | null>(null);
+  /** The last projects read failed: the list shown is the one known before, or none. */
+  const [projectsFailed, setProjectsFailed] = useState(false);
   const [pending, setPending] = useState<Partial<Record<Key, boolean>>>({});
   const [error, setError] = useState<string | null>(null);
   const shownRevision = useRef(0);
@@ -80,9 +87,13 @@ export function AvailabilityEditor() {
   const readProjects = useCallback(async () => {
     try {
       const list = await rpc.call("genui.agent.projects");
-      if (live.current) setProjects(list);
+      if (!live.current) return;
+      setProjects(list);
+      setProjectsFailed(false);
     } catch {
-      if (live.current) setProjects([]);
+      if (!live.current) return;
+      setProjects((known) => known ?? []);
+      setProjectsFailed(true);
     }
   }, [rpc]);
 
@@ -149,25 +160,35 @@ export function AvailabilityEditor() {
   const listed = (id: string) => pending[`project:${id}`] ?? (policy.projects !== "all" && policy.projects.includes(id));
   const known = new Set(projects.map((project) => project.id));
   const rows = [...projects, ...(policy.projects === "all" ? [] : policy.projects.filter((id) => !known.has(id)).map((id) => ({ id, name: id })))];
-  const waits = master ? undefined : WAITS_FOR_MASTER;
+  const waits = master ? [] : [WAITS_FOR_MASTER];
+  const noneListed = !all && rows.every((project) => !listed(project.id));
 
   return (
-    <div className="flex flex-col">
-      <h3 className="text-sm font-semibold text-foreground">Availability</h3>
-      <Row id={`${ids}-master`} label="Let agents use generative UI" hint="Agents get the components and the tools to check what they write." checked={master} onChange={(on) => write({ enabled: on })} />
+    <section aria-labelledby={`${ids}-heading`} className="flex flex-col">
+      <h3 id={`${ids}-heading`} className="text-sm font-semibold text-foreground">Availability</h3>
+      <Row id={`${ids}-master`} label="Let agents use generative UI" hints={[MASTER_HINT]} checked={master} onChange={(on) => write({ enabled: on })} />
       <div role="group" aria-label="Projects" className="flex flex-col pl-7">
-        <Row id={`${ids}-all`} label="All projects" hint={waits} checked={all} onChange={(on) => write({ all: on })} />
+        {noneListed ? <p className="pt-1 text-xs text-muted-foreground">{CHOOSE_PROJECTS}</p> : null}
+        <Row id={`${ids}-all`} label="All projects" hints={[ALL_HINT, ...waits]} checked={all} onChange={(on) => write({ all: on })} />
         {rows.map((project) => (
           <Row
             key={project.id}
             id={`${ids}-p-${project.id}`}
             label={project.name}
-            hint={waits}
+            hints={waits}
             checked={all || listed(project.id)}
             disabled={all}
             onChange={(on) => write({ project: project.id, on })}
           />
         ))}
+        {projectsFailed ? (
+          <div role="alert" className="flex items-center gap-3 py-2">
+            <span className="text-sm text-destructive">{PROJECTS_UNREAD}</span>
+            <Button size="sm" variant="outline" onClick={() => void readProjects()}>
+              Retry
+            </Button>
+          </div>
+        ) : null}
       </div>
       <p className="pt-2 text-xs text-muted-foreground">{APPLY_NOTE}</p>
       {error === null ? null : (
@@ -175,6 +196,6 @@ export function AvailabilityEditor() {
           {error}
         </p>
       )}
-    </div>
+    </section>
   );
 }

@@ -12,8 +12,8 @@ import { composerFeed } from "./answers/composers";
 import { answersStore } from "./answers/live";
 import { OpenUiFence } from "./fence/fence";
 import type { DetailView } from "../shell/context";
-import { AvailabilityEditor } from "./availability";
 import type { rpcContract } from "./server";
+import { GenuiSettings } from "./settings";
 
 /** A read in flight longer than this no longer holds the next one back. */
 const STALE_READ_MS = 5_000;
@@ -63,5 +63,5 @@ export const genuiView: DetailView = {
   id: "genui",
   label: "Generative UI",
   description: "Where agents may write components into their replies.",
-  component: AvailabilityEditor,
+  component: GenuiSettings,
 };
