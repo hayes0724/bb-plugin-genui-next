@@ -1,6 +1,6 @@
 ---
 name: genui-next
-description: Drive the GenUI Next plugin's customizations from the `bb genui-next` CLI. Use when the user asks to set, change, check, or troubleshoot the animated background behind New thread and thread screens, to add, switch, rename, or remove a background video or image, to turn the chat restyle or one of its parts (such as the prompt bar, user bubbles or code chips) on or off, to set the interface, code or terminal font or add a font by URL, or to check, retry or reset how a theme plugin's preset is applied.
+description: Drive the GenUI Next plugin's customizations from the `bb genui-next` CLI. Use when the user asks to set, change, check, or troubleshoot the animated background behind New thread and thread screens, to add, switch, rename, or remove a background video or image, to turn the chat restyle or one of its parts (such as the prompt bar, user bubbles or code chips) on or off, to set the interface, code or terminal font or add a font from a file or by URL, or to check, retry or reset how a theme plugin's preset is applied.
 ---
 
 # GenUI Next
@@ -178,6 +178,7 @@ it follows the palette as BB's does. One switch turns all three off at once.
 | `bb genui-next fonts disable` | Turn them off; BB's own fonts show. Each role keeps its family. |
 | `bb genui-next fonts list` | The library's faces: id, family, weight, style, format, size, and whether it is yours or the theme's. |
 | `bb genui-next fonts add <url> --family <name> [--weight <w>] [--style normal\|italic]` | Download a WOFF2, WOFF, TTF or OTF file (up to 8 MiB) into the library. Weight is 1–1000 or a range such as `"100 900"` (default 400); style defaults to `normal`. Adding does not set a role. |
+| `bb genui-next fonts add --file <path> --family <name> [--weight <w>] [--style normal\|italic]` | Add a font file instead of a URL. The path is read on the machine running BB's server and must lie inside the command's working directory (run it from the font's folder); anything outside is refused. Same formats, cap and options. |
 | `bb genui-next fonts remove <id>` | Remove one face. A role naming its family then looks for it on the device. |
 
 To give one role back to the theme (or to BB), use

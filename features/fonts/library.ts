@@ -37,7 +37,13 @@ export type FontErrorReason =
   | "invalid_url"
   | "blocked_host"
   | "fetch_failed"
-  | "timeout";
+  | "timeout"
+  // A local file (local-file.ts): outside the working directory, not a regular
+  // file, changed while read, or no working directory to read from.
+  | "escape"
+  | "not_a_file"
+  | "unavailable"
+  | "no_working_directory";
 
 export class FontError extends Error {
   constructor(

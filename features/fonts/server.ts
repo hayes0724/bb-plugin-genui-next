@@ -27,8 +27,9 @@ import { openAppearanceStore } from "../appearance/server";
 import type { AppearanceView, Tx, WriteOutcome } from "../appearance/store";
 import type { LookupFn } from "../background/download";
 import type { ServerFeatureRegistration } from "../server";
-import { MAX_FONT_FACES, MAX_FONT_FILES } from "./format";
-import { FontError, addFontBytes, downloadFont, removeFont } from "./library";
+import { MAX_FONT_FACES, MAX_FONT_FILES, MAX_FONT_FILE_BYTES } from "./format";
+import { FontError, addFontBytes, checkFace, downloadFont, removeFont } from "./library";
+import { readLocalFont } from "./local-file";
 import {
   FONTS_CHANGED_CHANNEL,
   FONT_ROLES,
@@ -50,20 +51,25 @@ import { resolveRoles } from "./resolve";
 import { serveFont } from "./route";
 import { listFaces } from "./store";
 
-const addInputSchema = z.strictObject({
-  url: z.string(),
+const faceInputShape = {
   family: z.string(),
   weight: z.union([z.string(), z.number()]).optional(),
   style: z.string().optional(),
-});
+};
+const addInputSchema = z.strictObject({ url: z.string(), ...faceInputShape });
+
+/** The base64 of a file at the library's size cap. */
+const MAX_FONT_BASE64 = Math.ceil(MAX_FONT_FILE_BYTES / 3) * 4;
+const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+/** A font file the view read in the browser, sent whole: one call of at most ~11 MB of JSON. */
+const addFileInputSchema = z.strictObject({ base64: z.string().min(1).max(MAX_FONT_BASE64), ...faceInputShape });
+const addReplySchema = fontsSnapshotSchema.extend({ outcome: z.enum(["added", "exists"]), face: libraryFaceSchema });
 
 export const rpcContract = defineRpcContract({
   "fonts.get": { input: z.null(), output: fontsSnapshotSchema },
   "fonts.updateSettings": { input: fontsUpdateInputSchema, output: fontsUpdateReplySchema },
-  "fonts.addFromUrl": {
-    input: addInputSchema,
-    output: fontsSnapshotSchema.extend({ outcome: z.enum(["added", "exists"]), face: libraryFaceSchema }),
-  },
+  "fonts.addFromUrl": { input: addInputSchema, output: addReplySchema },
+  "fonts.addFromFile": { input: addFileInputSchema, output: addReplySchema },
   "fonts.remove": { input: z.strictObject({ id: z.string() }), output: fontsSnapshotSchema },
 });
 
@@ -90,6 +96,16 @@ const HINTS: Partial<Record<string, string>> = {
   full: "Remove a face with `bb genui-next fonts remove <id>` (see `fonts list`).",
   not_found: "See `bb genui-next fonts list` for the ids.",
   unsupported_type: "Use a WOFF2, WOFF, TTF or OTF file.",
+};
+
+/** For `fonts add --file`: the path is read on the machine running BB's server, inside the command's working directory. */
+const FILE_HINTS: Partial<Record<string, string>> = {
+  ...HINTS,
+  escape: "Run the command from the font's folder, or copy the file into this one.",
+  not_found: "The path is read on the machine running BB's server, relative to the command's working directory.",
+  not_a_file: "Give the path of a font file.",
+  unavailable: "Try again once the file is no longer being written.",
+  no_working_directory: "Run the command from a shell in the font's folder.",
 };
 
 export interface FontsServerDeps {
@@ -172,17 +188,40 @@ export function registerFontsServer(bb: BbPluginApi, _shared?: unknown, deps: Fo
     return { ...snapshot, conflict: { reason: outcome.reason, conflicts: outcome.conflicts } };
   }
 
-  async function add(input: z.infer<typeof addInputSchema>) {
-    const face = { family: input.family, weight: input.weight ?? 400, style: input.style ?? "normal" };
-    const { bytes, finalUrl } = await downloadFont({ ...face, url: input.url }, deps);
+  type FaceFields = { family: string; weight?: string | number | undefined; style?: string | undefined };
+  const faceOf = (input: FaceFields) => ({ family: input.family, weight: input.weight ?? 400, style: input.style ?? "normal" });
+
+  /** Adds bytes in hand in one transaction: the library's sniff, caps and content addressing, and a new seq when added. */
+  function addBytes(face: ReturnType<typeof faceOf>, bytes: Buffer, source: { source: "url" | "file"; sourceUrl: string | null }) {
     const { value, snapshot } = change((tx) => {
-      const result = addFontBytes(db, { ...face, bytes, source: "url", sourceUrl: finalUrl }, deps.now === undefined ? {} : { now: deps.now });
+      const result = addFontBytes(db, { ...face, bytes, ...source }, deps.now === undefined ? {} : { now: deps.now });
       if (result.outcome === "added") tx.bumpSeq();
       return result;
     });
     const added = snapshot.library.find((entry) => entry.id === value.face.id);
     if (added === undefined) throw new Error("The added face is not in the library.");
     return { ...snapshot, outcome: value.outcome, face: added };
+  }
+
+  async function add(input: z.infer<typeof addInputSchema>) {
+    const face = faceOf(input);
+    const { bytes, finalUrl } = await downloadFont({ ...face, url: input.url }, deps);
+    return addBytes(face, bytes, { source: "url", sourceUrl: finalUrl });
+  }
+
+  /** A file the view read; checked face first, so a bad family is refused before the bytes are decoded. */
+  function addFile(input: z.infer<typeof addFileInputSchema>) {
+    const face = faceOf(input);
+    checkFace(face);
+    if (!BASE64.test(input.base64)) throw new FontError("unsupported_type", "The file did not arrive intact. Choose it again.");
+    return addBytes(face, Buffer.from(input.base64, "base64"), { source: "file", sourceUrl: null });
+  }
+
+  /** A file named on the command line, read inside the command's working directory (local-file.ts). */
+  async function addPath(input: FaceFields & { path: string }, cwd: string | undefined) {
+    const face = faceOf(input);
+    checkFace(face);
+    return addBytes(face, await readLocalFont(cwd, input.path), { source: "file", sourceUrl: null });
   }
 
   function remove(id: string): FontsSnapshot {
@@ -210,17 +249,18 @@ export function registerFontsServer(bb: BbPluginApi, _shared?: unknown, deps: Fo
     "fonts.get": () => get(),
     "fonts.updateSettings": ({ expected, ...patch }) => asRefusals(() => update(patch, expected)),
     "fonts.addFromUrl": (input) => asRefusals(() => add(input)),
+    "fonts.addFromFile": (input) => asRefusals(() => addFile(input)),
     "fonts.remove": ({ id }) => asRefusals(() => remove(id)),
   });
 
   // ---- CLI ------------------------------------------------------------------
 
-  const asCliErrors = async (body: () => PluginCliResult | Promise<PluginCliResult>): Promise<PluginCliResult> => {
+  const asCliErrors = async (body: () => PluginCliResult | Promise<PluginCliResult>, hints = HINTS): Promise<PluginCliResult> => {
     try {
       return await body();
     } catch (error) {
       if (error instanceof FontError) {
-        const hint = HINTS[error.reason];
+        const hint = hints[error.reason];
         throw new PluginCliError(error.message, { code: error.reason, ...(hint === undefined ? {} : { hint }) });
       }
       if (error instanceof SettingsError) {
@@ -281,25 +321,37 @@ export function registerFontsServer(bb: BbPluginApi, _shared?: unknown, deps: Fo
     }),
 
     "fonts add": cliCommand({
-      summary: "Add a font face from a URL (WOFF2, WOFF, TTF or OTF, up to 8 MiB)",
-      positionals: [{ name: "url", description: "An http or https URL", required: true }],
+      summary: "Add a font face from a URL or a local file (WOFF2, WOFF, TTF or OTF, up to 8 MiB)",
+      description:
+        "Give a URL, or --file with a path inside the command's working directory. The file is read on the machine running BB's server; a path outside the working directory is refused.",
+      positionals: [{ name: "url", description: "An http or https URL (or use --file)" }],
       options: {
         ...jsonOption,
+        file: { type: "string" as const, description: "A font file inside the working directory, instead of a URL" },
         family: { type: "string" as const, description: "The family name the role pickers show", required: true },
         weight: { type: "string" as const, description: "1–1000, or a range such as \"100 900\" (default 400)" },
         style: { type: "string" as const, description: "normal or italic (default normal)" },
       },
-      run: (input) =>
-        asCliErrors(async () => {
-          const answer = await add({
-            url: input.positionals.url,
-            family: input.options.family,
-            ...(input.options.weight === undefined ? {} : { weight: input.options.weight }),
-            ...(input.options.style === undefined ? {} : { style: input.options.style }),
-          });
-          const text = `${answer.outcome === "added" ? "Added" : "Already in the library"}: ${faceText(answer.face)}`;
-          return reply(input.options.json, { outcome: answer.outcome, face: answer.face }, text);
-        }),
+      run: (input, ctx) => {
+        const url = input.positionals.url;
+        const file = input.options.file;
+        const face = {
+          family: input.options.family,
+          ...(input.options.weight === undefined ? {} : { weight: input.options.weight }),
+          ...(input.options.style === undefined ? {} : { style: input.options.style }),
+        };
+        return asCliErrors(
+          async () => {
+            if ((url === undefined) === (file === undefined)) {
+              throw new SettingsError("invalid", "Give a URL or --file, not both.", "`bb genui-next fonts add <url> --family <name>` or `bb genui-next fonts add --file <path> --family <name>`.");
+            }
+            const answer = file === undefined ? await add({ url: url!, ...face }) : await addPath({ path: file, ...face }, ctx.cwd);
+            const text = `${answer.outcome === "added" ? "Added" : "Already in the library"}: ${faceText(answer.face)}`;
+            return reply(input.options.json, { outcome: answer.outcome, face: answer.face }, text);
+          },
+          file === undefined ? HINTS : FILE_HINTS,
+        );
+      },
     }),
 
     "fonts remove": cliCommand({

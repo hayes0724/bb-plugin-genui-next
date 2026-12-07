@@ -2,6 +2,9 @@
 // /fonts/file route, the `fonts.*` RPC and the `bb genui-next fonts` CLI.
 // Every change commits a new seq before its signals, a library add or remove
 // included (design §7, R1), so a client showing the old seq reads again.
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { defineCli } from "@get-bb/plugin-sdk";
 import type Database from "better-sqlite3";
@@ -20,9 +23,25 @@ import { woff2 } from "./test-helpers";
 
 type Host = ReturnType<typeof createFakePluginHost>;
 const hosts: Host[] = [];
+const dirs: string[] = [];
 afterEach(async () => {
   await Promise.all(hosts.splice(0).map((host) => host.harness.lifecycle.dispose()));
+  dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
 });
+
+/** A working directory with fonts/local.woff2 and fonts/notes.txt inside, and outside/b.woff2 beside it. */
+function workingDirectory() {
+  const base = mkdtempSync(join(tmpdir(), "fonts-cli-"));
+  dirs.push(base);
+  const cwd = join(base, "cwd");
+  mkdirSync(join(cwd, "fonts"), { recursive: true });
+  mkdirSync(join(base, "outside"));
+  writeFileSync(join(cwd, "fonts", "local.woff2"), LOCAL);
+  writeFileSync(join(cwd, "fonts", "notes.txt"), "not a font");
+  writeFileSync(join(base, "outside", "b.woff2"), LOCAL);
+  return { base, cwd };
+}
+const LOCAL = woff2(1300, 31);
 
 const URL_A = "https://fonts.example/inter-400.woff2";
 const BYTES_A = woff2(1200, 7);
@@ -203,6 +222,37 @@ describe("fonts server: RPC", () => {
     expect([error.code, error.issues?.[0]?.message]).toEqual(["conflict", "full"]);
   });
 
+  it("adds a file the view sent as base64, as a file, and the same bytes again are already there", async () => {
+    const host = await load();
+    const base64 = LOCAL.toString("base64");
+    const added = await rpc<FontsSnapshot & { outcome: string; face: { family: string; content: string; sourceUrl: string | null } }>(host, "addFromFile", {
+      base64,
+      family: "Local Sans",
+      weight: "100 900",
+    });
+    expect(added.outcome).toBe("added");
+    expect(added.face).toMatchObject({ family: "Local Sans", content: assetIdentity(LOCAL), sourceUrl: null });
+    expect(signals(host, FONTS_CHANGED_CHANNEL).map((signal) => signal.seq)).toEqual([added.seq]);
+    const again = await rpc<FontsSnapshot & { outcome: string }>(host, "addFromFile", { base64, family: "Local Sans", weight: "100 900" });
+    expect([again.outcome, again.seq]).toEqual(["exists", added.seq]);
+  });
+
+  it("refuses a sent file that is not intact, not a font, or for a bad face, and one past the cap at the schema", async () => {
+    const host = await load();
+    const rows: Array<[Record<string, unknown>, string, string | undefined]> = [
+      [{ base64: "not base64!", family: "A" }, "invalid", "unsupported_type"],
+      [{ base64: Buffer.from("not a font").toString("base64"), family: "A" }, "invalid", "unsupported_type"],
+      [{ base64: LOCAL.toString("base64"), family: "Evil}" }, "invalid", "invalid_face"],
+      [{ base64: LOCAL.toString("base64"), family: "A", style: "oblique" }, "invalid", "invalid_face"],
+      [{ base64: "A".repeat(Math.ceil((8 * 1024 * 1024) / 3) * 4 + 4), family: "A" }, "invalid_input", undefined],
+    ];
+    for (const [input, code, reason] of rows) {
+      const error = await refusal(rpc(host, "addFromFile", input));
+      expect([error.code, reason === undefined ? undefined : error.issues?.[0]?.message]).toEqual([code, reason]);
+    }
+    expect((await rpc(host, "get")).library).toEqual([]);
+  });
+
   it("removes a face in a new seq, and the role naming it falls to the device", async () => {
     const host = loadWithNetwork();
     const added = await rpc<FontsSnapshot & { face: { id: string } }>(host, "addFromUrl", { url: URL_A, family: "Inter" });
@@ -301,6 +351,43 @@ describe("fonts server: CLI", () => {
     expect(signals(host, FONTS_CHANGED_CHANNEL).at(-1)?.seq).toBe(afterRemove);
     expect((await rpc(host, "get")).roles.sans).toEqual({ kind: "system", family: "Inter", declared: false });
     expect((await run(host, "list")).stdout).toBe("The font library is empty.");
+  });
+
+  it("adds a face from a file in its working directory, in a new seq, and the same file again is already there", async () => {
+    const host = await load();
+    const { cwd } = workingDirectory();
+    const start = (await rpc(host, "get")).seq;
+    const result = await host.harness.behavior.runCli(["fonts", "add", "--file", "fonts/local.woff2", "--family", "Local Sans", "--json"], { cwd });
+    expect(result.exitCode).toBe(0);
+    const added = JSON.parse(result.stdout!);
+    expect(added).toMatchObject({ outcome: "added", face: { family: "Local Sans", weight: "400", style: "normal", content: assetIdentity(LOCAL), sourceUrl: null, origin: null } });
+    const snapshot = await rpc(host, "get");
+    expect(snapshot.seq).toBeGreaterThan(start);
+    expect(signals(host, FONTS_CHANGED_CHANNEL).at(-1)?.seq).toBe(snapshot.seq);
+    const again = await host.harness.behavior.runCli(["fonts", "add", "--file", join(cwd, "fonts", "local.woff2"), "--family", "Local Sans"], { cwd });
+    expect(again.stdout).toContain("Already in the library");
+    expect((await rpc(host, "get")).seq).toBe(snapshot.seq);
+  });
+
+  it("refuses a file it may not or cannot add with its reason and a hint, adding nothing", async () => {
+    const host = await load();
+    const { base, cwd } = workingDirectory();
+    const rows: Array<[string[], string | undefined, string, string]> = [
+      [["--file", "../outside/b.woff2"], cwd, "resolves outside the working directory", "font's folder"],
+      [["--file", join(base, "outside", "b.woff2")], cwd, "resolves outside the working directory", "font's folder"],
+      [["--file", "fonts/none.woff2"], cwd, "is not in the working directory", "machine running BB's server"],
+      [["--file", "fonts"], cwd, "is not a regular file", "path of a font file"],
+      [["--file", "fonts/notes.txt"], cwd, "isn't a supported font", "WOFF2, WOFF, TTF or OTF"],
+      [["--file", "fonts/local.woff2"], undefined, "no working directory", "shell in the font's folder"],
+      [["--file", "fonts/local.woff2", URL_A], cwd, "Give a URL or --file, not both.", "fonts add --file"],
+      [[], cwd, "Give a URL or --file, not both.", "fonts add --file"],
+    ];
+    for (const [argv, dir, message, hint] of rows) {
+      const result = await host.harness.behavior.runCli(["fonts", "add", ...argv, "--family", "Local Sans"], dir === undefined ? {} : { cwd: dir });
+      expect([argv.join(" "), result.exitCode, result.stderr?.includes(message), result.stderr?.includes(hint)]).toEqual([argv.join(" "), 1, true, true]);
+    }
+    expect((await rpc(host, "get")).library).toEqual([]);
+    expect(signals(host, FONTS_CHANGED_CHANNEL)).toHaveLength(0);
   });
 
   it("refuses removing an unknown face with a hint to list the ids", async () => {
