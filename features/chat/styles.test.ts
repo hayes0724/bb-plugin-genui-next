@@ -17,7 +17,7 @@ import {
   CHAT_UNREAD_STEP_ATTRIBUTE,
 } from "./markers";
 import { CHAT_PARTS } from "./model";
-import { CHAT_CSS } from "./styles";
+import { CHAT_CSS, LOADER_PERIODS, loaderPeriod, phaseProperty } from "./styles";
 
 /**
  * BB's theme variables on the root, as BB 0.51 defines them (checked in a
@@ -236,7 +236,11 @@ describe("the chat stylesheet", () => {
       expect(still.body, variant).toMatch(variant === "dots" ? /^background:\s+radial-gradient/ : /^background:\s+linear-gradient/);
       const moving = paint.filter((rule) => /animation/.test(rule.body));
       expect(moving.map((rule) => rule.within), variant).toEqual([[MOTION]]);
-      expect(moving[0]!.body).toMatch(variant === "orbit" ? /gnx-chat-orb-7 950ms ease-in-out 770ms infinite/ : /gnx-chat-px-d 650ms ease-in-out 270ms infinite/);
+      expect(moving[0]!.body).toMatch(
+        variant === "orbit"
+          ? /gnx-chat-orb-7 950ms ease-in-out calc\(var\(--gnx-chat-phase-950, 0ms\) \+ 770ms\) infinite/
+          : /gnx-chat-px-d 650ms ease-in-out calc\(var\(--gnx-chat-phase-650, 0ms\) \+ 270ms\) infinite/,
+      );
     }
     // BB's icon is the part off: no rule for it.
     expect(CHAT_CSS).not.toContain('loader="bb"');
@@ -250,7 +254,25 @@ describe("the chat stylesheet", () => {
     expect(shine[0]!.body).toMatch(/background-clip: text;/);
     expect(shine[0]!.body).toMatch(/-webkit-text-fill-color: transparent;/);
     expect(shine[0]!.body).toMatch(/linear-gradient\(90deg, var\(--muted-foreground\) 35%, var\(--foreground\) 50%, var\(--muted-foreground\) 65%\)/);
-    expect(shine[0]!.body).toMatch(/animation: gnx-chat-shimmer 1\.4s linear infinite;/);
+    expect(shine[0]!.body).toMatch(/animation: gnx-chat-shimmer 1400ms linear calc\(var\(--gnx-chat-phase-1400, 0ms\) \+ 0ms\) infinite;/);
+  });
+
+  it("gives every animation of the restyle a period from LOADER_PERIODS and a delay from that period's phase property", () => {
+    // Each animation in the sheet: name, duration, and the phase property its delay adds.
+    const found = [...CHAT_CSS.matchAll(/(gnx-chat-[\w-]+) (\d+)(m?s) [\w-]+ calc\(var\((--gnx-chat-phase-\d+), 0ms\) \+ \d+ms\) infinite/g)];
+    const named = [...CHAT_CSS.matchAll(/animation:[^;]*;/g)].flatMap((match) => [...match[0].matchAll(/gnx-chat-[\w-]+(?= \d)/g)].map((name) => name[0]));
+    expect(found.length).toBe(named.length);
+    expect(found.length).toBeGreaterThan(0);
+    const periods = Object.values(LOADER_PERIODS) as number[];
+    for (const [, name, duration, unit, property] of found) {
+      expect(unit, name).toBe("ms");
+      expect(periods, name).toContain(Number(duration));
+      expect(property, name).toBe(phaseProperty(Number(duration)));
+    }
+    // Each period is some animation's.
+    expect(new Set(found.map((match) => Number(match[2])))).toEqual(new Set(periods));
+    // Drive and dots share the pixels' period; orbit has its own; BB's icon runs none.
+    expect(["drive", "dots", "orbit", "bb"].map(loaderPeriod)).toEqual([LOADER_PERIODS.pixels, LOADER_PERIODS.pixels, LOADER_PERIODS.orbit, null]);
   });
 
   it("folds BB's divider away and puts \"New\" after the step's label, in BB's unread colour and silent to a screen reader", () => {

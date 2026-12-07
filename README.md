@@ -748,10 +748,16 @@ How it works:
   coming or going is acted on (a string test, before any DOM walk). With no
   such part showing there are no work marks and no attribute is watched. A
   thread switch remounts
-  BB's rows, and the next frame marks the new ones. Loaders the restyle
-  animates (named `gnx-chat-…`) are put on one phase when a row starts
-  running, so they move together; BB's own animations are left alone, and
-  under reduced motion nothing is touched.
+  BB's rows, and the next frame marks the new ones. Loaders and shimmer
+  bands of one period move together without reading any animation: in the
+  frame a step's icon holder gets `data-gnx-chat-icon`, it gets one custom
+  property per period (`--gnx-chat-phase-650`, `-950`, `-1400`; the periods
+  are `LOADER_PERIODS` in `features/chat/styles.ts`), a negative delay from the
+  document timeline's time, which each animation's delay adds. A re-mark
+  while the step streams writes nothing. A setting that restarts one
+  period's animations (another loader period, the loader or the shimmer
+  turned back on) rewrites that period on every running step, and a verb BB
+  re-renders gets the shimmer's afresh. The properties go with the mark.
 - **Unread marker.** When the row right after BB's unread divider is a step,
   the divider gets `data-gnx-chat-unread` and the span inside the step's
   header that holds its icon and title `data-gnx-chat-unread-step`;
@@ -763,7 +769,9 @@ How it works:
   a node added or removed right after a divider, a divider added or removed,
   an added subtree holding one (a thread switch), or a queued step whose
   previous sibling is one. A check reads the page's few dividers, never the
-  timeline.
+  timeline, and runs in the observer's callback rather than the next frame,
+  so when BB moves its divider before a reply, the frame that paints the move
+  already shows BB's own divider and the step without "New".
 - **Look.** Each part's rule is ported from Beautiful UI (MIT,
   github.com/slev12397/beautiful-ui, commit `44a274e`; notice in
   `features/chat/LICENSE-beautiful-ui`) onto BB's theme variables only: no
