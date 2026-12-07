@@ -1,0 +1,874 @@
+// Settings → Generative UI → Components: the global component library
+// manager. App side.
+//
+// - One read, `genui.manager`, kept current on `appearance:changed`. Totals
+//   come from it and never from the rows shown, so a filter cannot change
+//   "100 installed · 80 active"; the filtered count is its own line.
+// - Every write previews first and commits that preview's token, through the
+//   CLI's own write cores (`genui.selection`, `genui.library.remove`) or the
+//   import and Custom writers. A change that would leave dependants unable to
+//   work is offered once, as one write that turns them off too, or not at all.
+// - Confirmations are inline panels under the row that asked. Focus moves
+//   into the panel and returns to the asking control, or the nearest control
+//   that survived, when it closes.
+// - Previews draw with the real renderer and keep nothing (component-preview).
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useRpc } from "@get-bb/plugin-sdk/app";
+import { Button } from "../../components/ui/button";
+import { Checkbox } from "../../components/ui/checkbox";
+import { Input } from "../../components/ui/input";
+import { APPEARANCE_CHANGED_CHANNEL } from "../appearance/model";
+import { createSyncedSource, useSyncedRead } from "../shared/synced-read";
+import { ComponentPreview, IssueList } from "./component-preview";
+import type { ComponentRow, DetailsAnswer, LibraryRow, ManagerAnswer } from "./manager";
+import { countText, filterRows, isFiltered, NO_FILTERS, ORIGIN_LABELS, STATUS_LABELS, statusText, TYPE_LABELS, type Filters } from "./manager-model";
+import type { Intent, WriteResult } from "./manager-rpc";
+import type { rpcContract } from "./server";
+
+const source = createSyncedSource<ManagerAnswer>();
+
+const SELECT = "h-9 w-full rounded-md border border-input bg-transparent px-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
+const listed = (names: readonly string[]) => names.join(", ");
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
+
+/** Moves focus to the first of `ids` still in the document, after the next paint. */
+function focusFirst(ids: readonly string[]) {
+  requestAnimationFrame(() => {
+    for (const id of ids) {
+      const el = document.getElementById(id);
+      if (el !== null && !(el as HTMLButtonElement).disabled) return el.focus();
+    }
+  });
+}
+
+/** An inline panel under the control that asked; focus moves to its heading, and back on close. */
+function Panel({ title, children, onClose, tone = "default" }: { title: string; children: ReactNode; onClose: () => void; tone?: "default" | "warn" }) {
+  const heading = useRef<HTMLParagraphElement>(null);
+  useEffect(() => heading.current?.focus(), []);
+  return (
+    <div
+      role="group"
+      aria-label={title}
+      data-gnx-manager-panel=""
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          onClose();
+        }
+      }}
+      className={`mt-2 flex flex-col gap-2 rounded-md border p-3 ${tone === "warn" ? "border-destructive/50" : "border-border"}`}
+    >
+      <p ref={heading} tabIndex={-1} className="text-sm font-medium text-foreground focus-visible:outline-none">
+        {title}
+      </p>
+      {children}
+    </div>
+  );
+}
+
+function NameList({ names }: { names: readonly string[] }) {
+  return (
+    <ul className="flex max-h-40 flex-col gap-0.5 overflow-y-auto text-sm">
+      {names.map((name) => (
+        <li key={name}>
+          <code className="text-xs">{name}</code>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** A selection write's preview, as shown in a panel. */
+interface Shown {
+  intent: Intent;
+  value: Record<string, unknown>;
+}
+const effect = (value: Record<string, unknown>) => (value.preview ?? { gained: [], lost: [], rebound: [] }) as { gained: string[]; lost: string[]; rebound: string[] };
+
+type PanelState =
+  | { kind: "selection"; at: string; title: string; shown: Shown; verb: "Turn on" | "Turn off" | "Apply" }
+  | { kind: "refused"; at: string; title: string; message: string }
+  | { kind: "swap"; at: string; from: string }
+  | { kind: "remove"; at: string; library: LibraryRow; value: Record<string, unknown> | null; refusal: string | null }
+  | { kind: "add" | "custom"; at: string };
+
+export function ComponentsSection() {
+  const rpc = useRpc<typeof rpcContract>();
+  const ids = useId();
+  const [answer, setAnswer] = useState<ManagerAnswer | null>(null);
+  const [failed, setFailed] = useState(false);
+  useSyncedRead({
+    source,
+    channel: APPEARANCE_CHANGED_CHANNEL,
+    read: () => rpc.call("genui.manager", null) as Promise<ManagerAnswer>,
+    apply: (next) => {
+      setAnswer(next);
+      setFailed(false);
+    },
+    fail: () => setFailed(true),
+  });
+
+  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  const [panel, setPanel] = useState<PanelState | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const rows = useMemo(() => (answer === null ? [] : filterRows(answer.components, filters)), [answer, filters]);
+  // Selection applies to the shown matches only: hidden rows drop out of it.
+  useEffect(() => {
+    const shown = new Set(rows.map((r) => r.id));
+    setSelected((now) => (now.size === 0 || [...now].every((id) => shown.has(id)) ? now : new Set([...now].filter((id) => shown.has(id)))));
+  }, [rows]);
+
+  const close = useCallback((back: readonly string[]) => {
+    setPanel(null);
+    focusFirst(back);
+  }, []);
+
+  /** Previews `intent`; opens a panel to confirm, or commits at once when `direct` and nothing else is affected. */
+  const select = async (intent: Intent, at: string, title: string, verb: "Turn on" | "Turn off" | "Apply", direct: boolean) => {
+    setBusy(true);
+    setNote(null);
+    try {
+      let shown = (await rpc.call("genui.selection", { intent, preview: true })) as WriteResult;
+      let confirmIntent = intent;
+      if (!shown.ok && shown.code === "broken_dependants") {
+        // Offer the one change that turns the dependants off too.
+        confirmIntent = { ...intent, disableDependants: true } as Intent;
+        shown = (await rpc.call("genui.selection", { intent: confirmIntent, preview: true })) as WriteResult;
+        direct = false;
+      }
+      if (!shown.ok) return setPanel({ kind: "refused", at, title, message: shown.message });
+      if (shown.value.changed === false && shown.value.reason !== undefined) return setNote(String(shown.value.reason));
+      if (direct) return void (await commit(confirmIntent, String(shown.value.token), at));
+      setPanel({ kind: "selection", at, title, shown: { intent: confirmIntent, value: shown.value }, verb });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const commit = async (intent: Intent, token: string, at: string) => {
+    setBusy(true);
+    try {
+      const done = (await rpc.call("genui.selection", { intent, preview: false, expect: token })) as WriteResult;
+      if (!done.ok) {
+        setPanel({ kind: "refused", at, title: "Not changed", message: `${done.message}${done.hint === undefined ? "" : ` ${done.hint}`}` });
+        return;
+      }
+      // The selection stays, so its trigger stays enabled and takes focus back.
+      close([at]);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (failed && answer === null) return <Shell ids={ids} totals={null}><p className="text-sm text-muted-foreground">Couldn’t load the components.</p></Shell>;
+  if (answer === null) return <Shell ids={ids} totals={null}><p className="text-sm text-muted-foreground" aria-busy="true">Loading components…</p></Shell>;
+
+  const filtered = isFiltered(filters);
+  const allShown = rows.length > 0 && rows.every((r) => selected.has(r.id));
+  const set = (patch: Partial<Filters>) => setFilters((now) => ({ ...now, ...patch }));
+  const libraryAt = (id: string) => `${ids}-lib-${id}`;
+  const rowAt = (id: string) => `${ids}-row-${id}`;
+  const custom = answer.libraries.find((l) => l.origin === "custom") ?? null;
+
+  return (
+    <Shell ids={ids} totals={answer.totals}>
+      {/* Libraries */}
+      <div className="flex flex-col gap-1">
+        <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Libraries</h4>
+        {answer.libraries.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No libraries installed.</p>
+        ) : (
+          <ul aria-label="Libraries" className="flex flex-col divide-y divide-border/60">
+            {answer.libraries.map((library) => (
+              <li key={library.id} className="flex flex-col py-2">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <Checkbox
+                    id={libraryAt(library.id)}
+                    checked={library.on}
+                    disabled={busy}
+                    aria-describedby={`${libraryAt(library.id)}-info`}
+                    onCheckedChange={(next) =>
+                      void select(
+                        next === true ? { kind: "enable", packs: [library.id] } : { kind: "disable", packs: [library.id] },
+                        libraryAt(library.id),
+                        `${next === true ? "Turn on" : "Turn off"} ${library.name}`,
+                        next === true ? "Turn on" : "Turn off",
+                        true,
+                      )
+                    }
+                  />
+                  <label htmlFor={libraryAt(library.id)} className="cursor-pointer text-sm font-medium text-foreground">
+                    {library.name}
+                  </label>
+                  <span id={`${libraryAt(library.id)}-info`} className="text-xs text-muted-foreground">
+                    <code>{library.id}</code> v{library.version} · {library.active} / {library.installed} active
+                    {library.available ? "" : ` · Unavailable: ${library.reason}`}
+                  </span>
+                  <span className="ml-auto flex gap-1">
+                    <Button id={`${libraryAt(library.id)}-swap`} variant="ghost" size="sm" disabled={busy || !library.on} onClick={() => setPanel({ kind: "swap", at: `${libraryAt(library.id)}-swap`, from: library.id })}>
+                      Swap…
+                    </Button>
+                    <Button
+                      id={`${libraryAt(library.id)}-remove`}
+                      variant="ghost"
+                      size="sm"
+                      disabled={busy || !library.removable}
+                      aria-describedby={library.removable ? undefined : `${libraryAt(library.id)}-builtin`}
+                      onClick={() => void previewRemove(rpc, library, `${libraryAt(library.id)}-remove`, setPanel)}
+                    >
+                      Remove…
+                    </Button>
+                    {library.removable ? null : (
+                      <span id={`${libraryAt(library.id)}-builtin`} className="sr-only">
+                        Built in: it can be turned off, not removed.
+                      </span>
+                    )}
+                  </span>
+                </div>
+                {panel !== null && "at" in panel && panel.at.startsWith(libraryAt(library.id)) ? (
+                  <PanelFor panel={panel} answer={answer} busy={busy} onClose={(back) => close(back)} onCommit={commit} onSelect={select} rpc={rpc} fallback={[libraryAt(library.id), `${ids}-search`]} />
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className="flex flex-wrap gap-2 pt-1">
+          <Button id={`${ids}-add`} variant="outline" size="sm" onClick={() => setPanel({ kind: "add", at: `${ids}-add` })}>
+            Add library…
+          </Button>
+          <Button id={`${ids}-custom`} variant="outline" size="sm" onClick={() => setPanel({ kind: "custom", at: `${ids}-custom` })}>
+            Add custom component…
+          </Button>
+        </div>
+        {panel?.kind === "add" ? <AddLibrary rpc={rpc} onClose={() => close([`${ids}-add`])} /> : null}
+        {panel?.kind === "custom" ? <CustomEditor rpc={rpc} expected={custom?.revision ?? null} onClose={() => close([`${ids}-custom`])} /> : null}
+      </div>
+
+      {/* Search and filters */}
+      <div role="search" aria-label="Components" className="flex flex-col gap-2">
+        <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+          Search
+          <Input id={`${ids}-search`} type="search" value={filters.query} placeholder="Name, ID or purpose" onChange={(event) => set({ query: event.target.value })} />
+        </label>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <FilterSelect label="Library" value={filters.library} onChange={(library) => set({ library })} options={[["all", "All"], ...answer.libraries.map((l): [string, string] => [l.id, l.name])]} />
+          <FilterSelect label="Type" value={filters.type} onChange={(type) => set({ type: type as Filters["type"] })} options={[["all", "All"], ["native", TYPE_LABELS.native], ["recipe", TYPE_LABELS.recipe]]} />
+          <FilterSelect label="Origin" value={filters.origin} onChange={(origin) => set({ origin: origin as Filters["origin"] })} options={[["all", "All"], ...Object.entries(ORIGIN_LABELS)]} />
+          <FilterSelect label="Status" value={filters.status} onChange={(status) => set({ status: status as Filters["status"] })} options={Object.entries(STATUS_LABELS)} />
+        </div>
+        <div className="flex items-center gap-2">
+          <Checkbox id={`${ids}-overridden`} checked={filters.overridden} onCheckedChange={(next) => set({ overridden: next === true })} />
+          <label htmlFor={`${ids}-overridden`} className="cursor-pointer text-sm text-foreground">
+            Overridden only
+          </label>
+        </div>
+      </div>
+
+      {/* Results */}
+      <div className="flex flex-col gap-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <p role="status" className="text-xs text-muted-foreground">
+            {filtered ? `Showing ${rows.length} of ${answer.totals.installed}` : `Showing all ${answer.totals.installed}`}
+          </p>
+          {filtered ? (
+            <Button variant="link" size="sm" className="h-auto px-0" onClick={() => setFilters(NO_FILTERS)}>
+              Clear filters
+            </Button>
+          ) : null}
+        </div>
+        {note === null ? null : <p className="text-sm text-muted-foreground">{note}</p>}
+        {rows.length === 0 ? (
+          <div className="flex flex-col items-start gap-1 py-2">
+            <p className="text-sm text-muted-foreground">No components match.</p>
+            {filtered ? (
+              <Button variant="outline" size="sm" onClick={() => setFilters(NO_FILTERS)}>
+                Clear filters
+              </Button>
+            ) : null}
+          </div>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-2 py-1">
+              <Checkbox
+                id={`${ids}-all`}
+                checked={allShown}
+                onCheckedChange={(next) => setSelected(next === true ? new Set(rows.map((r) => r.id)) : new Set())}
+              />
+              <label htmlFor={`${ids}-all`} className="cursor-pointer text-sm text-foreground">
+                Select all {rows.length} shown
+              </label>
+              <span className="ml-auto flex gap-1">
+                <Button
+                  id={`${ids}-batch-on`}
+                  variant="outline"
+                  size="sm"
+                  disabled={busy || selected.size === 0}
+                  onClick={() => void select({ kind: "components", ids: [...selected], on: true }, `${ids}-batch-on`, countText("Turn on", selected.size), "Turn on", false)}
+                >
+                  Turn on selected
+                </Button>
+                <Button
+                  id={`${ids}-batch-off`}
+                  variant="outline"
+                  size="sm"
+                  disabled={busy || selected.size === 0}
+                  onClick={() => void select({ kind: "components", ids: [...selected], on: false }, `${ids}-batch-off`, countText("Turn off", selected.size), "Turn off", false)}
+                >
+                  Turn off selected
+                </Button>
+              </span>
+            </div>
+            {panel !== null && "at" in panel && panel.at.startsWith(`${ids}-batch`) ? (
+              <PanelFor panel={panel} answer={answer} busy={busy} onClose={(back) => close(back)} onCommit={commit} onSelect={select} rpc={rpc} fallback={[`${ids}-all`, `${ids}-search`]} />
+            ) : null}
+            <ul aria-label="Components" className="flex flex-col divide-y divide-border/60">
+              {rows.map((row, i) => (
+                <ComponentItem
+                  key={row.id}
+                  row={row}
+                  at={rowAt(row.id)}
+                  selected={selected.has(row.id)}
+                  open={open.has(row.id)}
+                  onSelect={(on) => setSelected((now) => (on ? new Set([...now, row.id]) : new Set([...now].filter((id) => id !== row.id))))}
+                  onToggle={() => setOpen((now) => (now.has(row.id) ? new Set([...now].filter((id) => id !== row.id)) : new Set([...now, row.id])))}
+                  rpc={rpc}
+                  busy={busy}
+                  onBind={(implementation) => void select({ kind: "bind", id: row.id, implementation }, `${rowAt(row.id)}-binding`, `Use ${implementation} for ${row.alias}`, "Apply", true)}
+                  panel={panel !== null && "at" in panel && panel.at.startsWith(rowAt(row.id)) ? panel : null}
+                  renderPanel={(p) => (
+                    <PanelFor panel={p} answer={answer} busy={busy} onClose={(back) => close(back)} onCommit={commit} onSelect={select} rpc={rpc} fallback={[rowAt(rows[i + 1]?.id ?? rows[i - 1]?.id ?? ""), `${ids}-search`]} />
+                  )}
+                  onRemove={() => void previewRemoveDefinition(rpc, row, custom?.revision ?? null, `${rowAt(row.id)}-remove`, setPanel)}
+                />
+              ))}
+            </ul>
+          </>
+        )}
+      </div>
+    </Shell>
+  );
+}
+
+function Shell({ ids, totals, children }: { ids: string; totals: ManagerAnswer["totals"] | null; children: ReactNode }) {
+  return (
+    <section aria-labelledby={`${ids}-heading`} data-gnx-components="" className="flex flex-col gap-4 border-t border-border pt-6">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        <h3 id={`${ids}-heading`} className="text-sm font-semibold text-foreground">
+          Components
+        </h3>
+        {totals === null ? null : (
+          <p data-gnx-totals="" className="text-sm text-muted-foreground">
+            {totals.installed} installed · {totals.active} active
+          </p>
+        )}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function FilterSelect({ label, value, options, onChange }: { label: string; value: string; options: ReadonlyArray<readonly [string, string]>; onChange: (value: string) => void }) {
+  return (
+    <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+      {label}
+      <select value={value} onChange={(event) => onChange(event.target.value)} className={SELECT}>
+        {options.map(([v, text]) => (
+          <option key={v} value={v}>
+            {text}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function ComponentItem(props: {
+  row: ComponentRow;
+  at: string;
+  selected: boolean;
+  open: boolean;
+  busy: boolean;
+  rpc: Rpc;
+  panel: PanelState | null;
+  onSelect(on: boolean): void;
+  onToggle(): void;
+  onBind(implementation: string): void;
+  onRemove(): void;
+  renderPanel(panel: PanelState): ReactNode;
+}) {
+  const { row, at } = props;
+  return (
+    <li data-gnx-component={row.id} className="flex flex-col gap-1 py-2">
+      <div className="flex flex-wrap items-start gap-x-3 gap-y-1">
+        <Checkbox id={`${at}-select`} checked={props.selected} onCheckedChange={(next) => props.onSelect(next === true)} aria-label={`Select ${row.alias}`} className="mt-0.5" />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="text-sm font-medium text-foreground">
+            {row.library} / {row.alias}
+          </span>
+          <span className="text-xs text-muted-foreground">{row.purpose}</span>
+          <span className="text-xs text-muted-foreground">
+            <code>{row.id}</code> · {TYPE_LABELS[row.kind]} · {ORIGIN_LABELS[row.origin]} · <span data-gnx-status="">{statusText(row)}</span>
+            {row.overridden ? " · Overridden" : ""}
+          </span>
+        </div>
+        <Button id={`${at}-details`} variant="ghost" size="sm" aria-expanded={props.open} aria-controls={`${at}-panel`} onClick={props.onToggle}>
+          Details
+        </Button>
+      </div>
+      {props.panel === null ? null : props.renderPanel(props.panel)}
+      {props.open ? (
+        <div id={`${at}-panel`} className="ml-7 flex flex-col gap-3 rounded-md border border-border/60 p-3">
+          <Details row={row} at={at} rpc={props.rpc} busy={props.busy} onBind={props.onBind} onRemove={props.onRemove} />
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
+function Details({ row, at, rpc, busy, onBind, onRemove }: { row: ComponentRow; at: string; rpc: Rpc; busy: boolean; onBind(implementation: string): void; onRemove(): void }) {
+  const [details, setDetails] = useState<DetailsAnswer | null | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    rpc.call("genui.manager.details", { id: row.id }).then(
+      (next) => live && setDetails(next as DetailsAnswer | null),
+      () => live && setDetails(null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [rpc, row.id, row.status]);
+  if (details === undefined) return <p className="text-sm text-muted-foreground">Loading…</p>;
+  if (details === null) return <p className="text-sm text-muted-foreground">Couldn’t load its details.</p>;
+  const usable = details.implementations.filter((i) => i.available);
+  return (
+    <>
+      <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 text-sm">
+        <dt className="text-muted-foreground">ID</dt>
+        <dd>
+          <code className="text-xs">{row.id}</code>
+        </dd>
+        <dt className="text-muted-foreground">State</dt>
+        <dd>
+          {statusText(row)}
+          {row.reason === null ? "" : ` (${row.reason})`}
+        </dd>
+        <dt className="text-muted-foreground">Signature</dt>
+        <dd>
+          <code className="text-xs">{details.signature}</code>
+        </dd>
+        <dt className="text-muted-foreground">Implementation</dt>
+        <dd>
+          {usable.length > 1 ? (
+            <select id={`${at}-binding`} aria-label={`${row.alias} implementation`} value={details.implementation} disabled={busy} onChange={(event) => onBind(event.target.value)} className={`${SELECT} w-auto`}>
+              {usable.map((i) => (
+                <option key={i.id} value={i.id}>
+                  {i.id} v{i.version}
+                  {i.canonical ? " (canonical)" : ""}
+                </option>
+              ))}
+            </select>
+          ) : (
+            `${details.implementation} v${details.implementations.find((i) => i.id === details.implementation)?.version ?? ""}`
+          )}
+        </dd>
+        <dt className="text-muted-foreground">Needs</dt>
+        <dd>{details.dependencies.length === 0 ? "Nothing" : listed(details.dependencies.map((d) => d.alias))}</dd>
+        <dt className="text-muted-foreground">Needed by</dt>
+        <dd>{details.dependants.length === 0 ? "Nothing" : listed(details.dependants.map((d) => d.alias))}</dd>
+      </dl>
+      <ComponentPreview target={{ id: row.id }} refresh={`${row.status}|${row.overridden}`} />
+      <details>
+        <summary className="cursor-pointer text-xs text-muted-foreground">Definition</summary>
+        <pre className="max-h-64 overflow-auto rounded-md bg-muted/40 p-2 text-xs">{details.source}</pre>
+      </details>
+      {row.origin === "custom" ? (
+        <div>
+          <Button id={`${at}-remove`} variant="ghost" size="sm" disabled={busy} onClick={onRemove}>
+            Remove…
+          </Button>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+/** The panel for whatever is being confirmed. */
+function PanelFor({
+  panel,
+  answer,
+  busy,
+  onClose,
+  onCommit,
+  onSelect,
+  rpc,
+  fallback,
+}: {
+  panel: PanelState;
+  answer: ManagerAnswer;
+  busy: boolean;
+  onClose(back: readonly string[]): void;
+  onCommit(intent: Intent, token: string, at: string): Promise<void>;
+  onSelect(intent: Intent, at: string, title: string, verb: "Turn on" | "Turn off" | "Apply", direct: boolean): Promise<void>;
+  rpc: Rpc;
+  fallback: readonly string[];
+}) {
+  const back = [panel.at, ...fallback];
+  const cancel = () => onClose(back);
+  const alias = (id: string) => answer.components.find((c) => c.id === id)?.alias ?? id;
+  switch (panel.kind) {
+    case "refused":
+      return (
+        <Panel title={panel.title} onClose={cancel} tone="warn">
+          <p className="text-sm">{panel.message}</p>
+          <div>
+            <Button variant="outline" size="sm" onClick={cancel}>
+              Close
+            </Button>
+          </div>
+        </Panel>
+      );
+    case "selection": {
+      const { gained, lost, rebound } = effect(panel.shown.value);
+      const turnedOff = (panel.shown.value.turnedOff ?? []) as string[];
+      const total = panel.verb === "Turn on" ? gained.length : lost.length;
+      const title = turnedOff.length > 0 ? countText("Turn off", lost.length) : panel.title;
+      return (
+        <Panel title={title} onClose={cancel} tone={turnedOff.length > 0 ? "warn" : "default"}>
+          {turnedOff.length > 0 ? (
+            <p className="text-sm">
+              {plural(turnedOff.length, "other component")} need{turnedOff.length === 1 ? "s" : ""} what this turns off, so {turnedOff.length === 1 ? "it turns" : "they turn"} off too, and stay off if you change back.
+            </p>
+          ) : null}
+          {gained.length > 0 ? <Effect label={`Become active (${gained.length})`} names={gained.map(alias)} /> : null}
+          {lost.length > 0 ? <Effect label={`Become inactive (${lost.length})`} names={lost.map(alias)} /> : null}
+          {rebound.length > 0 ? <Effect label={`Change implementation (${rebound.length})`} names={rebound.map(alias)} /> : null}
+          {gained.length + lost.length + rebound.length === 0 ? <p className="text-sm text-muted-foreground">No component changes state.</p> : null}
+          <div className="flex gap-2">
+            <Button size="sm" disabled={busy} onClick={() => void onCommit(panel.shown.intent, String(panel.shown.value.token), panel.at)}>
+              {panel.verb === "Apply" ? "Apply" : total > 0 ? countText(panel.verb, total) : panel.verb}
+            </Button>
+            <Button variant="outline" size="sm" onClick={cancel}>
+              Cancel
+            </Button>
+          </div>
+        </Panel>
+      );
+    }
+    case "swap": {
+      const from = answer.libraries.find((l) => l.id === panel.from)!;
+      const candidates = answer.libraries.filter((l) => !l.on);
+      return (
+        <Panel title={`Swap ${from.name} for another library`} onClose={cancel}>
+          {candidates.length === 0 ? (
+            <p className="text-sm text-muted-foreground">Every installed library is already on.</p>
+          ) : (
+            <SwapPicker candidates={candidates} busy={busy} onPreview={(to) => void onSelect({ kind: "swap", from: from.id, to }, panel.at, `Swap ${from.name} for ${to}`, "Apply", false)} />
+          )}
+          <div>
+            <Button variant="outline" size="sm" onClick={cancel}>
+              Cancel
+            </Button>
+          </div>
+        </Panel>
+      );
+    }
+    case "remove":
+      return <RemovePanel panel={panel} rpc={rpc} busy={busy} onClose={onClose} back={back} alias={alias} onTurnOff={(at) => void onSelect({ kind: "disable", packs: [panel.library.id] }, at, `Turn off ${panel.library.name}`, "Turn off", false)} />;
+    default:
+      return null;
+  }
+}
+
+function Effect({ label, names }: { label: string; names: readonly string[] }) {
+  return (
+    <div className="flex flex-col gap-0.5">
+      <p className="text-xs font-medium text-muted-foreground">{label}</p>
+      <NameList names={names} />
+    </div>
+  );
+}
+
+function SwapPicker({ candidates, busy, onPreview }: { candidates: readonly LibraryRow[]; busy: boolean; onPreview(to: string): void }) {
+  const [to, setTo] = useState(candidates[0]!.id);
+  return (
+    <div className="flex flex-wrap items-end gap-2">
+      <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+        Replacement
+        <select value={to} onChange={(event) => setTo(event.target.value)} className={`${SELECT} w-auto`}>
+          {candidates.map((l) => (
+            <option key={l.id} value={l.id}>
+              {l.name}
+              {l.available ? "" : " (unavailable)"}
+            </option>
+          ))}
+        </select>
+      </label>
+      <Button size="sm" disabled={busy} onClick={() => onPreview(to)}>
+        Preview swap
+      </Button>
+    </div>
+  );
+}
+
+async function previewRemove(rpc: Rpc, library: LibraryRow, at: string, setPanel: (panel: PanelState) => void) {
+  const shown = (await rpc.call("genui.library.remove", { packId: library.id, preview: true })) as WriteResult;
+  setPanel({ kind: "remove", at, library, value: shown.ok ? shown.value : null, refusal: shown.ok ? null : shown.message });
+}
+
+async function previewRemoveDefinition(rpc: Rpc, row: ComponentRow, expected: number | null, at: string, setPanel: (panel: PanelState) => void) {
+  const shown = (await rpc.call("genui.custom.previewRemove", { contractId: row.id, expected })) as { ok: boolean; preview?: unknown; issues?: Array<{ message: string }> };
+  const library: LibraryRow = { id: row.id, name: row.alias, version: "", revision: expected ?? 0, origin: "custom", on: true, available: true, reason: null, installed: 1, active: 0, removable: true };
+  setPanel({ kind: "remove", at, library, value: shown.ok ? { preview: shown.preview, definition: true, expected } : null, refusal: shown.ok ? null : (shown.issues ?? []).map((i) => i.message).join(" ") || "It can’t be removed." });
+}
+
+function RemovePanel({
+  panel,
+  rpc,
+  busy,
+  onClose,
+  back,
+  alias,
+  onTurnOff,
+}: {
+  panel: Extract<PanelState, { kind: "remove" }>;
+  rpc: Rpc;
+  busy: boolean;
+  onClose(back: readonly string[]): void;
+  back: readonly string[];
+  alias(id: string): string;
+  onTurnOff(at: string): void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const cancel = () => onClose(back);
+  const definition = panel.value?.definition === true;
+  const name = panel.library.name;
+  if (panel.value === null) {
+    return (
+      <Panel title={`${name} can’t be removed`} onClose={cancel} tone="warn">
+        <p className="text-sm">{panel.refusal}</p>
+        <div className="flex gap-2">
+          {definition ? null : (
+            <Button size="sm" disabled={busy} onClick={() => onTurnOff(panel.at)}>
+              Turn off instead
+            </Button>
+          )}
+          <Button variant="outline" size="sm" onClick={cancel}>
+            Cancel
+          </Button>
+        </div>
+      </Panel>
+    );
+  }
+  const preview = panel.value.preview as { removed: string[] };
+  const remove = async () => {
+    const done = definition
+      ? ((await rpc.call("genui.custom.remove", { contractId: panel.library.id, expected: panel.value!.expected as number | null, preview: panel.value!.preview as never })) as { ok: boolean; issues?: Array<{ message: string }> })
+      : ((await rpc.call("genui.library.remove", { packId: panel.library.id, preview: false, expect: String(panel.value!.token) })) as WriteResult);
+    if (done.ok) return onClose(back);
+    setError("message" in done ? String(done.message) : ((done as { issues?: Array<{ message: string }> }).issues ?? []).map((i) => i.message).join(" ") || "Not removed.");
+  };
+  return (
+    <Panel title={`Remove ${name}?`} onClose={cancel} tone="warn">
+      <p className="text-sm">
+        {definition ? "Replies that used it still read." : `${plural(preview.removed.length, "component")} will no longer be installed.`} You can turn it off instead and keep it.
+      </p>
+      {definition ? null : <Effect label={`Removed (${preview.removed.length})`} names={preview.removed.map(alias)} />}
+      {error === null ? null : (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
+      <div className="flex gap-2">
+        <Button variant="destructive" size="sm" disabled={busy} onClick={() => void remove()}>
+          Remove
+        </Button>
+        {definition ? null : (
+          <Button variant="outline" size="sm" disabled={busy} onClick={() => onTurnOff(panel.at)}>
+            Turn off instead
+          </Button>
+        )}
+        <Button variant="outline" size="sm" onClick={cancel}>
+          Cancel
+        </Button>
+      </div>
+    </Panel>
+  );
+}
+
+// ---------------------------------------------------------------- add library
+
+type ImportShown =
+  | { ok: true; preview: { added: string[]; updated: string[]; removed: string[]; packs: Array<{ id: string; from: number | null; to: number | null }> }; expected: Record<string, number | null>; digests: string[] }
+  | { ok: false; code: string; issues?: Array<{ code: string; path?: string; message: string }>; reason?: string };
+
+function AddLibrary({ rpc, onClose }: { rpc: Rpc; onClose(): void }) {
+  const [files, setFiles] = useState<Array<{ kind: "file"; name: string; text: string }> | null>(null);
+  const [shown, setShown] = useState<ImportShown | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const choose = async (list: FileList | null) => {
+    setShown(null);
+    setError(null);
+    if (list === null || list.length === 0) return;
+    const sources = await Promise.all([...list].map(async (file) => ({ kind: "file" as const, name: file.name, text: await file.text() })));
+    setFiles(sources);
+    setBusy(true);
+    try {
+      setShown((await rpc.call("genui.import.preview", { sources })) as ImportShown);
+    } catch {
+      setError("Couldn’t read the library.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const add = async () => {
+    if (files === null || shown === null || !shown.ok) return;
+    setBusy(true);
+    try {
+      const done = (await rpc.call("genui.import.commit", { sources: files, expected: shown.expected, preview: shown.preview, digests: shown.digests })) as ImportShown;
+      if (done.ok) return onClose();
+      setShown(done);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const id = useId();
+  return (
+    <Panel title="Add a library" onClose={onClose}>
+      <label htmlFor={id} className="text-sm">
+        Library files (JSON)
+      </label>
+      <input id={id} type="file" accept=".json,application/json" multiple onChange={(event) => void choose(event.target.files)} className="text-sm" />
+      {busy ? <p className="text-sm text-muted-foreground">Checking…</p> : null}
+      {error === null ? null : (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
+      {shown === null ? null : shown.ok ? (
+        <div className="flex flex-col gap-2">
+          {shown.preview.packs.map((step) => (
+            <p key={step.id} className="text-sm">
+              <code className="text-xs">{step.id}</code>: {step.from === null ? `new, revision ${step.to}` : `revision ${step.from} → ${step.to ?? "removed"}`}
+            </p>
+          ))}
+          {shown.preview.added.length > 0 ? <Effect label={`Added (${shown.preview.added.length})`} names={shown.preview.added} /> : null}
+          {shown.preview.updated.length > 0 ? <Effect label={`Updated (${shown.preview.updated.length})`} names={shown.preview.updated} /> : null}
+          {shown.preview.removed.length > 0 ? <Effect label={`Removed (${shown.preview.removed.length})`} names={shown.preview.removed} /> : null}
+        </div>
+      ) : (
+        <>
+          <p className="text-sm text-muted-foreground">From {listed((files ?? []).map((f) => f.name))}. Nothing was added.</p>
+          <IssueList
+            label="This library can’t be added"
+            issues={(shown.issues ?? [{ code: shown.code, message: shown.reason === "source-changed" ? "A file changed since it was checked; choose it again." : "The library changed since it was checked; check it again." }]).map((issue) => ({
+              code: issue.code,
+              path: "path" in issue && issue.path !== undefined ? issue.path : "",
+              message: issue.message,
+            }))}
+          />
+        </>
+      )}
+      <div className="flex gap-2">
+        <Button size="sm" disabled={busy || shown === null || !shown.ok} onClick={() => void add()}>
+          Add library
+        </Button>
+        <Button variant="outline" size="sm" onClick={onClose}>
+          Cancel
+        </Button>
+      </div>
+    </Panel>
+  );
+}
+
+// ---------------------------------------------------------------- custom definition
+
+const TEMPLATE = `{
+  "name": "status-card",
+  "alias": "StatusCardV1",
+  "purpose": "A titled status card.",
+  "props": [{ "name": "heading", "type": { "type": "string", "maxLength": 200 }, "optional": false }],
+  "template": { "use": "CoreCardV1", "props": { "title": { "input": "heading" } } },
+  "examples": [{ "title": "Basic", "props": { "heading": "Build" } }]
+}`;
+
+function CustomEditor({ rpc, expected, onClose }: { rpc: Rpc; expected: number | null; onClose(): void }) {
+  const id = useId();
+  const [text, setText] = useState(TEMPLATE);
+  const [checked, setChecked] = useState<{ definition: unknown; preview: unknown } | null>(null);
+  const [issues, setIssues] = useState<Array<{ code: string; path: string; message: string }> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const check = async () => {
+    setChecked(null);
+    setIssues(null);
+    let definition: unknown;
+    try {
+      definition = JSON.parse(text);
+    } catch (error) {
+      return setIssues([{ code: "invalid-json", path: "", message: error instanceof Error ? error.message : "Not JSON." }]);
+    }
+    setBusy(true);
+    try {
+      const shown = (await rpc.call("genui.custom.preview", { definition: definition as never, expected })) as { ok: boolean; preview?: unknown; issues?: Array<{ code: string; path?: string; message: string }> };
+      if (!shown.ok) return setIssues((shown.issues ?? []).map((i) => ({ code: i.code, path: i.path ?? "", message: i.message })));
+      setChecked({ definition, preview: shown.preview });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const save = async () => {
+    if (checked === null) return;
+    setBusy(true);
+    try {
+      const done = (await rpc.call("genui.custom.save", { definition: checked.definition as never, expected, preview: checked.preview as never })) as { ok: boolean; issues?: Array<{ code: string; path?: string; message: string }>; code?: string };
+      if (done.ok) return onClose();
+      setChecked(null);
+      setIssues((done.issues ?? [{ code: done.code ?? "conflict", message: "It changed since it was checked; check it again." }]).map((i) => ({ code: i.code, path: i.path ?? "", message: i.message })));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Panel title="Add a custom component" onClose={onClose}>
+      <label htmlFor={id} className="text-sm">
+        Definition (JSON): name, alias, purpose, props, a template of installed components, and examples
+      </label>
+      <textarea
+        id={id}
+        value={text}
+        spellCheck={false}
+        rows={12}
+        aria-invalid={issues !== null}
+        aria-describedby={issues === null ? undefined : `${id}-issues`}
+        onChange={(event) => {
+          setText(event.target.value);
+          setChecked(null);
+        }}
+        className="w-full rounded-md border border-input bg-transparent p-2 font-mono text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      />
+      {issues === null ? null : (
+        <div id={`${id}-issues`}>
+          <IssueList issues={issues} />
+        </div>
+      )}
+      {checked === null ? null : <ComponentPreview target={{ definition: checked.definition }} />}
+      <div className="flex gap-2">
+        <Button variant="outline" size="sm" disabled={busy} onClick={() => void check()}>
+          Check and preview
+        </Button>
+        <Button size="sm" disabled={busy || checked === null} onClick={() => void save()}>
+          Save
+        </Button>
+        <Button variant="outline" size="sm" onClick={onClose}>
+          Cancel
+        </Button>
+      </div>
+    </Panel>
+  );
+}

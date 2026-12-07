@@ -229,6 +229,12 @@ service as the manager (`library import`, alias `add`, is `cli.ts`).
   fence would render against with one component, or an unsaved definition
   (`service.draftCatalog`, in memory), turned on with what it and its
   examples need, plus each example as fence source. It writes nothing.
+- **Settings → Generative UI** shows the manager as two sections after
+  Availability: Components (`components-section.tsx`) and Style
+  (`style-section.tsx`), with the words and filters in `manager-model.ts`.
+  A preview draws through the fence's own body (`FencePreview`) against the
+  preview's active set, with no fence place and no thread, so moving a
+  Slider or pressing a Button in it keeps nothing and stages no answer.
 
 ## When the engine cannot serve a pack
 
