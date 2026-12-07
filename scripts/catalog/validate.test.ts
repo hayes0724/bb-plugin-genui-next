@@ -345,12 +345,13 @@ describe("the public catalog under docs/", () => {
   });
 
   it("credits every listing screenshot: each docs/screenshots/<id>/ folder has a README that names a licence", () => {
-    const catalog = JSON.parse(readFileSync(join(root, "docs/marketplace.json"), "utf8")) as { plugins: Array<{ bbMarketplace?: { screenshots?: string[] } }> };
-    const listed = new Set(catalog.plugins.flatMap((plugin) => (plugin.bbMarketplace?.screenshots ?? []).map((shot) => dirname(join(root, "docs", shot)))));
+    const catalog = JSON.parse(readFileSync(join(root, "docs/marketplace.json"), "utf8")) as { plugins: Array<{ screenshots?: string[] }> };
+    const listed = new Set(catalog.plugins.flatMap((plugin) => (plugin.screenshots ?? []).map((shot) => dirname(join(root, "docs", shot)))));
     const folders = readdirSync(join(root, "docs/screenshots"), { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
       .map((entry) => join(root, "docs/screenshots", entry.name));
     expect(folders.length).toBeGreaterThan(0);
+    expect(listed.size).toBeGreaterThan(0);
     expect([...listed].filter((dir) => !folders.includes(dir))).toEqual([]);
     const uncredited = folders.filter((dir) => {
       const readme = join(dir, "README.md");
