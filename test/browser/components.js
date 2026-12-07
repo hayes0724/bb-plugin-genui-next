@@ -7,7 +7,9 @@
 //   const BASE = "<BB server URL>";
 //   const PARAMS = {
 //     phase: "open" | "filter" | "preview" | "confirm" | "batch" | "swap" | "swap-back"
-//          | "style" | "override" | "inherit" | "narrow" | "restore",
+//          | "style" | "override" | "inherit" | "edit" | "edit-breaking" | "add-files"
+//          | "add-plugin" | "add-refused" | "add-checked" | "add-done" | "narrow"
+//          | "add-narrow" | "restore",
 //     path: "/settings/plugins/genui-next",   // the plugin's settings page
 //     timeoutMs: 20000,                        // optional
 //   };
@@ -45,16 +47,39 @@
 //            the shared Compact.
 //   inherit  Removes the card's override: the sample's card draws the shared
 //            Compact again.
+//   edit     Edit… on the custom definition confirm saved: the editor opens
+//            it as saved (its name and template), a changed purpose checks
+//            and previews, and Save writes it once, as revision 1.1.0.
+//   edit-breaking  Edit… again with the heading prop's type changed: the
+//            check lists incompatible-change inline, Save stays off and
+//            nothing is written. The editor is left open for the screenshot.
+//   add-files  Add library…: the "Add from" choice, Files checked, and the
+//            file chooser, as before.
+//   add-plugin  Picks "An installed plugin": the Plugin select lists both
+//            fixture providers as "Name (ID)", GenUI Next not among them,
+//            and nothing is checked yet.
+//   add-refused  Picks the provider that offers none and checks: the issue
+//            list names provider-none under the plugin's name, Add stays
+//            off, nothing is written.
+//   add-checked  Picks the provider that offers a library and checks: the
+//            review shows its pack, new at revision 1, and what it adds.
+//   add-done  Add library: one write, the panel closes, and the library's
+//            row is listed.
 //   narrow   At 390 px wide, the filter selects stack in one column, and the
 //            Style sample fits the width.
+//   add-narrow  Still at 390 px, Add library… on the plugin choice: the
+//            select keeps the width, and Check sits below it.
 //   restore  Turns the Metric back on, unbinds the Table, inherits Density
-//            and the card's override, and removes the custom definition. The
-//            runner runs it after the phases whatever happened.
+//            and the card's override, removes the custom definition and the
+//            library added from the provider. The runner runs it after the
+//            phases whatever happened.
 //
 // Returns { probe, phase, path, pass, failures: [{ check, expected, actual }], ... }.
 // Writes the Metric's choice, the Table's binding, the Density style, the
-// card's Density, one custom definition and the Custom library's choice,
-// and restores them all.
+// card's Density, one custom definition (and its edit), the Custom
+// library's choice and one library from the fixture provider, and restores
+// them all. The runner path-installs the fixture providers
+// (test/fixtures/packs-provider, packs-provider-none) before the phases.
 if (typeof BASE !== "string" || !/^https?:\/\//.test(BASE)) throw new Error("Prefix the script with const BASE = <BB server URL>;");
 if (typeof PARAMS !== "object" || PARAMS === null || typeof PARAMS.phase !== "string") throw new Error("Prefix the script with const PARAMS = { phase, path };");
 const PHASE = PARAMS.phase;
@@ -73,6 +98,11 @@ const PROBE_DEFINITION = {
   template: { use: "CoreCardV1", props: { title: { input: "heading" } } },
   examples: [{ title: "Basic", props: { heading: "Probe" } }],
 };
+/** The fixture providers the runner installs, and the pack the first offers. */
+const PROVIDER = { id: "packs-provider", label: "Fixture Packs [Test] (packs-provider)" };
+const PROVIDER_NONE = { id: "packs-provider-none", label: "Fixture No Packs [Test] (packs-provider-none)" };
+const PROVIDED_PACK = "acme.reports";
+const PANEL = "[data-gnx-manager-panel]";
 const WRITES = ["genui.selection", "genui.library.remove", "genui.style.set", "genui.custom.save", "genui.custom.remove", "genui.import.commit"];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const page = await browser.getPage("main");
@@ -220,6 +250,49 @@ async function saveProbeCard() {
   if (after.libraries.find((l) => l.origin === "custom")?.on !== true) await apply({ kind: "enable", packs: ["custom"] });
   const active = await settle(() => status(PROBE_CARD), (s) => s === "callable");
   if (active !== "callable") throw new Error(`the custom definition is ${active}, not callable`);
+}
+
+/** The open panel's textarea, set as a person typing would. */
+const setEditor = (text) =>
+  page.evaluate(
+    ([panel, text]) => {
+      const area = document.querySelector(`${panel} textarea`);
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(area, text);
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    },
+    [PANEL, text],
+  );
+const buttonState = (scope, text) =>
+  page.evaluate(([scope, text]) => {
+    const button = [...document.querySelectorAll(`${scope} button`)].find((b) => b.textContent.trim() === text);
+    return button === undefined ? null : { disabled: button.disabled };
+  }, [scope, text]);
+const panelText = () => page.evaluate((panel) => document.querySelector(panel)?.textContent ?? null, PANEL);
+const canonicalVersion = async (id) => (await rpc("genui.manager.details", { id }))?.implementations.find((i) => i.canonical)?.version ?? null;
+/** Opens the custom definition's editor from its row: Details, then Edit…; the definition it opened with. */
+async function openEditor() {
+  await setField("Search", PROBE_CARD);
+  await until("the custom definition's row", (sel) => document.querySelector(sel) !== null, row(PROBE_CARD));
+  const hasEdit = () => page.evaluate((sel) => [...document.querySelectorAll(`${sel} button`)].some((b) => b.textContent.trim() === "Edit…"), row(PROBE_CARD));
+  if (!(await hasEdit())) await clickText(row(PROBE_CARD), "Details");
+  await until("Edit… in its Details", (sel) => [...document.querySelectorAll(`${sel} button`)].some((b) => b.textContent.trim() === "Edit…"), row(PROBE_CARD));
+  await clickText(row(PROBE_CARD), "Edit…");
+  const text = await until("the editor with the saved definition", (panel) => document.querySelector(`${panel} textarea`)?.value || null, PANEL);
+  return text === null ? null : JSON.parse(text);
+}
+/** Opens Add library… (closing any other panel) and, with `plugin`, picks "An installed plugin" and waits for its list. */
+async function openAdd(plugin) {
+  await setField("Search", "");
+  await clickText("[data-gnx-components]", "Add library…");
+  await until("the Add from choice", (panel) => document.querySelector(`${panel} [role="radiogroup"][aria-label="Add from"]`) !== null, PANEL);
+  if (!plugin) return;
+  await page.evaluate((panel) => [...document.querySelectorAll(`${panel} [role="radio"]`)].find((r) => r.textContent.trim() === "An installed plugin").click(), PANEL);
+  await until("the Plugin select", (panel) => (document.querySelector(`${panel} select`)?.options.length ?? 0) > 0, PANEL);
+}
+const pluginOptions = () => page.evaluate((panel) => [...(document.querySelector(`${panel} select`)?.options ?? [])].map((o) => ({ value: o.value, text: o.textContent })), PANEL);
+async function checkPlugin(id) {
+  await choose(PANEL, "Plugin", id);
+  await clickText(PANEL, "Check");
 }
 
 try {
@@ -402,6 +475,94 @@ try {
     out.sample = { card: await drawnView(SAMPLE, "core.card"), slider: await drawnView(SAMPLE, "interactive.slider") };
     expect("the sample's card inherits Compact", (out.sample.card?.look ?? "").includes("density=compact"), "density=compact", out.sample.card);
     await scrollTo(SAMPLE);
+  } else if (PHASE === "edit" || PHASE === "edit-breaking") {
+    const breaking = PHASE === "edit-breaking";
+    const opened = await openEditor();
+    out.opened = opened === null ? null : { name: opened.name, major: opened.major ?? 1, use: opened.template?.use ?? null };
+    expect("the editor opens the saved definition", opened?.name === "probe-card" && opened?.template?.use === CARD, { name: "probe-card", use: CARD }, out.opened);
+    if (opened !== null) {
+      const next = structuredClone(opened);
+      if (breaking) next.props[0].type = { type: "number" };
+      else next.purpose = "A live-check card that draws with the Core card, edited.";
+      await setEditor(JSON.stringify(next, null, 2));
+      const before = await canonicalVersion(PROBE_CARD);
+      out.before = before;
+      await countWrites();
+      await clickText(PANEL, "Check and preview");
+      if (breaking) {
+        const alert = await until("the inline refusal", (panel) => document.querySelector(`${panel} [role="alert"]`)?.textContent ?? null, PANEL);
+        out.alert = alert;
+        expect("the check names incompatible-change at the prop", (alert ?? "").includes("incompatible-change at custom.components[0].props[0]"), "incompatible-change at custom.components[0].props[0]", alert);
+        expect("Save stays off", (await buttonState(PANEL, "Save"))?.disabled === true, true, await buttonState(PANEL, "Save"));
+        expect("nothing written", (await writesSeen()).length === 0, [], await writesSeen());
+        expect("the revision unchanged", (await canonicalVersion(PROBE_CARD)) === before, before, await canonicalVersion(PROBE_CARD));
+        await scrollTo(PANEL);
+      } else {
+        await until("the check's preview, and Save on", (panel) => document.querySelector(`${panel} [data-gnx-manager-preview]`) !== null && [...document.querySelectorAll(`${panel} button`)].find((b) => b.textContent.trim() === "Save")?.disabled === false, PANEL);
+        await clickText(PANEL, "Save");
+        const version = await settle(() => canonicalVersion(PROBE_CARD), (v) => v === "1.1.0");
+        out.version = version;
+        expect("saved as its next revision", version === "1.1.0", "1.1.0", version);
+        expect("one write", JSON.stringify(await writesSeen()) === JSON.stringify(["genui.custom.save"]), ["genui.custom.save"], await writesSeen());
+        const purpose = JSON.parse((await rpc("genui.manager.details", { id: PROBE_CARD }))?.definition ?? "{}").purpose;
+        expect("the edit is what was saved", purpose === next.purpose, next.purpose, purpose);
+      }
+    }
+  } else if (PHASE === "add-files") {
+    await openAdd(false);
+    const state = await page.evaluate((panel) => ({
+      checked: [...document.querySelectorAll(`${panel} [role="radio"]`)].map((r) => [r.textContent.trim(), r.getAttribute("aria-checked")]),
+      file: document.querySelector(`${panel} input[type="file"]`) !== null,
+    }), PANEL);
+    out.add = state;
+    expect("Files first and checked", JSON.stringify(state.checked) === JSON.stringify([["Files", "true"], ["An installed plugin", "false"]]), [["Files", "true"], ["An installed plugin", "false"]], state.checked);
+    expect("the file chooser", state.file, true, state.file);
+    await scrollTo(PANEL);
+  } else if (PHASE === "add-plugin") {
+    await countWrites();
+    await openAdd(true);
+    const options = await pluginOptions();
+    out.options = options;
+    const texts = options.map((o) => o.text);
+    expect("both fixture providers, as Name (ID)", texts.includes(PROVIDER.label) && texts.includes(PROVIDER_NONE.label), [PROVIDER.label, PROVIDER_NONE.label], texts);
+    expect("not GenUI Next itself", !options.some((o) => o.value === "genui-next"), "absent", options);
+    expect("nothing checked yet", (await buttonState(PANEL, "Add library"))?.disabled === true, true, await buttonState(PANEL, "Add library"));
+    expect("nothing written", (await writesSeen()).length === 0, [], await writesSeen());
+    await scrollTo(PANEL);
+  } else if (PHASE === "add-refused") {
+    if ((await pluginOptions()).length === 0) await openAdd(true);
+    await countWrites();
+    await checkPlugin(PROVIDER_NONE.id);
+    const alert = await until("the refusal", (panel) => document.querySelector(`${panel} [role="alert"]`)?.textContent ?? null, PANEL);
+    out.alert = alert;
+    expect("provider-none, listed", (alert ?? "").includes("provider-none"), "provider-none", alert);
+    const from = `From ${PROVIDER_NONE.label}. Nothing was added.`;
+    expect("under the plugin's name", (await panelText())?.includes(from), from, await panelText());
+    expect("Add stays off", (await buttonState(PANEL, "Add library"))?.disabled === true, true, await buttonState(PANEL, "Add library"));
+    expect("nothing written", (await writesSeen()).length === 0, [], await writesSeen());
+    await scrollTo(PANEL);
+  } else if (PHASE === "add-checked") {
+    if ((await pluginOptions()).length === 0) await openAdd(true);
+    await countWrites();
+    await checkPlugin(PROVIDER.id);
+    const review = await until("the review", ([panel, pack]) => (document.querySelector(panel)?.textContent.includes(`${pack}: new, revision 1`) ? document.querySelector(panel).textContent : null), [PANEL, PROVIDED_PACK]);
+    out.review = review;
+    expect("the pack, new at revision 1, and what it adds", review !== null && /Added \(\d+\)/.test(review), `${PROVIDED_PACK}: new, revision 1 · Added (n)`, review);
+    expect("Add on", (await buttonState(PANEL, "Add library"))?.disabled === false, false, await buttonState(PANEL, "Add library"));
+    expect("nothing written", (await writesSeen()).length === 0, [], await writesSeen());
+    await scrollTo(PANEL);
+  } else if (PHASE === "add-done") {
+    await countWrites();
+    await clickText(PANEL, "Add library");
+    const installed = await settle(async () => (await manager()).libraries.some((l) => l.id === PROVIDED_PACK), (yes) => yes);
+    out.installed = installed;
+    expect("the library is installed", installed, true, installed);
+    expect("one write", JSON.stringify(await writesSeen()) === JSON.stringify(["genui.import.commit"]), ["genui.import.commit"], await writesSeen());
+    const closed = await until("the panel closed", (panel) => document.querySelector(panel) === null, PANEL);
+    expect("the panel closes", closed === true, true, closed);
+    const listed = await until("its row", (pack) => [...document.querySelectorAll("[data-gnx-components] code")].some((c) => c.textContent.trim() === pack), PROVIDED_PACK);
+    expect("its row is listed", listed === true, true, listed);
+    await page.evaluate((pack) => [...document.querySelectorAll("[data-gnx-components] code")].find((c) => c.textContent.trim() === pack)?.scrollIntoView({ block: "center" }), PROVIDED_PACK);
   } else if (PHASE === "narrow") {
     const viewport = page.viewport();
     out.viewport = viewport;
@@ -419,6 +580,18 @@ try {
     const width = await page.evaluate(() => window.innerWidth);
     out.sample = { card, width };
     expect("the sample fits the width", card !== null && card.right <= width, `right edge at most ${width}`, card);
+  } else if (PHASE === "add-narrow") {
+    await openAdd(true);
+    const layout = await page.evaluate((panel) => {
+      const select = document.querySelector(`${panel} select`);
+      const check = [...document.querySelectorAll(`${panel} button`)].find((b) => b.textContent.trim() === "Check");
+      const rect = (el) => (el ? (({ top, bottom, left, right }) => ({ top: Math.round(top), bottom: Math.round(bottom), left: Math.round(left), right: Math.round(right) }))(el.getBoundingClientRect()) : null);
+      return { select: rect(select), check: rect(check), width: window.innerWidth };
+    }, PANEL);
+    out.layout = layout;
+    expect("the select fits the width", layout.select !== null && layout.select.right <= layout.width, `right edge at most ${layout.width}`, layout.select);
+    expect("Check sits below the select", layout.check !== null && layout.select !== null && layout.check.top >= layout.select.bottom, "below", layout);
+    await scrollTo(PANEL);
   } else if (PHASE === "restore") {
     let answer = await manager();
     const basis = () => ({ epoch: answer.stamp.epoch, revision: answer.stamp.revision });
@@ -434,6 +607,10 @@ try {
       const shown = await rpc("genui.custom.previewRemove", { contractId: PROBE_CARD, expected });
       if (shown.ok) await rpc("genui.custom.remove", { contractId: PROBE_CARD, expected, preview: shown.preview });
     }
+    if ((await manager()).libraries.some((l) => l.id === PROVIDED_PACK)) {
+      const shown = await rpc("genui.library.remove", { packId: PROVIDED_PACK, preview: true });
+      if (shown.ok) await rpc("genui.library.remove", { packId: PROVIDED_PACK, preview: false, expect: shown.value.token });
+    }
     const wasOn = await page.evaluate(() => sessionStorage.getItem("gnxProbeCustomWasOn"));
     if (wasOn === "false" && (await manager()).libraries.find((l) => l.origin === "custom")?.on === true) await apply({ kind: "disable", packs: ["custom"] });
     const after = await manager();
@@ -444,6 +621,7 @@ try {
       card: after.style.perComponent[CARD]?.density ?? null,
       binding,
       custom: after.components.some((c) => c.id === PROBE_CARD),
+      provided: (await manager()).libraries.some((l) => l.id === PROVIDED_PACK),
       customLibrary: { wasOn, on: (await manager()).libraries.find((l) => l.origin === "custom")?.on ?? null },
     };
     expect("the Metric back on", out.restored.metric === "callable", "callable", out.restored.metric);
@@ -451,9 +629,10 @@ try {
     expect("the card's Density inherited", out.restored.card === null || out.restored.card.own === false, "not own", out.restored.card);
     expect("the Table unbound", binding === null, null, binding);
     expect("the custom definition removed", out.restored.custom === false, false, out.restored.custom);
+    expect("the provider's library removed", out.restored.provided === false, false, out.restored.provided);
     expect("the Custom library as it was", wasOn === null || out.restored.customLibrary.on !== true || wasOn === "true", wasOn, out.restored.customLibrary);
   } else {
-    expect("a known phase", false, "open|filter|preview|confirm|batch|swap|swap-back|style|override|inherit|narrow|restore", PHASE);
+    expect("a known phase", false, "open|filter|preview|confirm|batch|swap|swap-back|style|override|inherit|edit|edit-breaking|add-files|add-plugin|add-refused|add-checked|add-done|narrow|add-narrow|restore", PHASE);
   }
 } catch (error) {
   expect("the phase ran", false, "no error", String(error && error.message ? error.message : error));
