@@ -126,7 +126,7 @@ describe("exact describe", () => {
   });
 
   it("then gives up the signature line, keeps whole lines while they fit, and says the rest was cut", () => {
-    const { context, pool } = setOf([sixteen(enumOf(64, 64), undefined, "a")], ["wide"]);
+    const { context, pool } = setOf([sixteen(enumOf(48, 64), undefined, "a")], ["wide"]); // 48 values keep the descriptor under the 64 KiB pack limit
     const text = describeAnswer(context, pool, "WideFormV1").text;
     expect(bytesOf(text)).toBeLessThanOrEqual(TOOL_TEXT_MAX);
     const lines = text.split("\n");
@@ -134,6 +134,6 @@ describe("exact describe", () => {
     expect(lines[lines.length - 1]).toBe("… not shown (size): the rest of this description.");
     expect(lines.slice(3, 6)).toEqual(["signature: not shown (size); the params give it in call order.", "params, in call order:", "- p0: string, required"]);
     expect(lines.length).toBeGreaterThan(7);
-    for (const line of lines.slice(6, -1)) expect(line).toMatch(/^- p\d+: "v0x+" \| .*"v63x+", optional$/);
+    for (const line of lines.slice(6, -1)) expect(line).toMatch(/^- p\d+: "v0x+" \| .*"v47x+", optional$/);
   });
 });
