@@ -209,6 +209,48 @@ describe("theme status in each phase, over RPC and the CLI", () => {
   });
 });
 
+describe("a feature's own commit and theme sync's catch-up", () => {
+  /** A same-version reload: one run that fetches A again and commits nothing, then the catch-up as it ends (signalIfBehind). */
+  async function noOpRun(bb: FakeBb, host: Host): Promise<void> {
+    const fetched = bb.counts.preset;
+    bb.setPlugin("acme", { updatedAt: "2026-12-02T00:00:00.000Z" });
+    bb.emit("system:changed");
+    await until(async () => bb.counts.preset > fetched && (await status(host)).phase === "applied", "the no-op run");
+  }
+  const channelsFor = (host: Host, seq: number) =>
+    [...new Set(host.harness.inspection.realtimeSignals.filter((signal) => (signal.payload as { seq?: number } | null)?.seq === seq).map((signal) => signal.channel))].sort();
+
+  it("a generative UI write reaches the appearance channel only: the catch-up when a run ends does not send it to background, chat or fonts", async () => {
+    const bb = world();
+    bb.select("plugin:acme:a", { silent: true });
+    const host = await load(bb);
+    await until(async () => (await status(host)).phase === "applied", "A applied");
+    const bind = await host.harness.behavior.runCli(["genui", "component", "bind", "core/table@1", "core.table-stacked", "--json"]);
+    expect(bind.exitCode).toBe(0);
+    const seq = (await status(host)).seq;
+    expect(channelsFor(host, seq)).toEqual(["appearance:changed"]);
+    await noOpRun(bb, host);
+    expect((await status(host)).seq).toBe(seq);
+    expect(channelsFor(host, seq)).toEqual(["appearance:changed"]);
+  });
+
+  it.each([
+    ["background", ["background", "set", "glass", "0.2"], "background:changed"],
+    ["chat", ["chat", "set", "toolChips", "plain"], "chat:changed"],
+    ["fonts", ["fonts", "disable"], "fonts:changed"],
+  ])("a %s write reaches its own channel and appearance only, through the same catch-up", async (_feature, argv, channel) => {
+    const bb = world();
+    bb.select("plugin:acme:a", { silent: true });
+    const host = await load(bb);
+    await until(async () => (await status(host)).phase === "applied", "A applied");
+    expect((await host.harness.behavior.runCli(argv)).exitCode).toBe(0);
+    const seq = (await status(host)).seq;
+    await noOpRun(bb, host);
+    expect((await status(host)).seq).toBe(seq);
+    expect(channelsFor(host, seq)).toEqual(["appearance:changed", channel].sort());
+  });
+});
+
 describe("Reset to theme against what the person reviewed", () => {
   type Reviewed = { epoch: string; revision: number; identity: string; activationRev: number };
   const reviewed = (s: ThemeStatus): Reviewed => ({ epoch: s.epoch, revision: s.revision, identity: s.identity!, activationRev: s.activationRev });

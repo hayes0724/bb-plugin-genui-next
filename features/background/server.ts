@@ -15,6 +15,7 @@ import {
 import { z } from "zod";
 import type { ServerFeatureRegistration } from "../server";
 import { APPEARANCE_CHANGED_CHANNEL } from "../appearance/model";
+import { signalFeature } from "../appearance/signal";
 import { openAppearanceStore } from "../appearance/server";
 import type { AppearanceView, Tx, WriteOutcome } from "../appearance/store";
 import {
@@ -291,8 +292,7 @@ export function registerBackgroundServer(
     const result = store.transact(body, snapshotOf);
     if (result.changed) {
       const signal = { seq: result.view.seq, epoch: result.view.epoch };
-      bb.realtime.publish(BACKGROUND_CHANGED_CHANNEL, signal);
-      bb.realtime.publish(APPEARANCE_CHANGED_CHANNEL, signal);
+      signalFeature(bb, [BACKGROUND_CHANGED_CHANNEL, APPEARANCE_CHANGED_CHANNEL], signal);
     }
     return { value: result.value, snapshot: result.view };
   }

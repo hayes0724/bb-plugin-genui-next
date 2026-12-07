@@ -454,6 +454,57 @@ describe("theme sync: suppliers away, holds and failures", () => {
     expect(w.signals).toEqual([w.signals[0], { seq: head.seq, epoch: head.epoch }]);
   });
 
+  it("a feature's own commit, signalled on its channels right after the last signal, is not signalled again on every channel", async () => {
+    const w = await appliedA();
+    const sent = w.signals.length;
+    w.edit({ "background.glass": 0.2 });
+    const head = w.head();
+    w.sync.featureSignalled({ seq: head.seq, epoch: head.epoch });
+    await w.clock.ticks(2);
+    expect(w.signals).toHaveLength(sent);
+    // Two in a row: each follows the last.
+    w.edit({ "background.glass": 0.3 });
+    w.sync.featureSignalled({ seq: w.head().seq, epoch: w.head().epoch });
+    w.edit({ "background.glass": 0.2 });
+    w.sync.featureSignalled({ seq: w.head().seq, epoch: w.head().epoch });
+    await w.clock.ticks(1);
+    expect(w.signals).toHaveLength(sent);
+  });
+
+  it("a feature's commit after one nobody signalled is still signalled on every channel at the next tick", async () => {
+    const w = await appliedA();
+    const sent = w.signals.length;
+    w.edit({ "background.glass": 0.2 });
+    w.edit({ "background.glass": 0.3 });
+    const head = w.head();
+    w.sync.featureSignalled({ seq: head.seq, epoch: head.epoch });
+    await w.clock.ticks(1);
+    expect(w.signals.slice(sent)).toEqual([{ seq: head.seq, epoch: head.epoch }]);
+  });
+
+  it("a feature's signal from another epoch, or for a seq already signalled, moves nothing", async () => {
+    const w = await appliedA();
+    const sent = w.signals.length;
+    const before = w.head();
+    w.sync.featureSignalled({ seq: before.seq + 5, epoch: before.epoch });
+    w.edit({ "background.glass": 0.2 });
+    const head = w.head();
+    w.sync.featureSignalled({ seq: head.seq, epoch: "another" });
+    await w.clock.ticks(1);
+    expect(w.signals.slice(sent)).toEqual([{ seq: head.seq, epoch: head.epoch }]);
+  });
+
+  it("a feature's signal while the service is stopped is ignored; the next start signals the head", async () => {
+    const w = await appliedA();
+    await w.stop();
+    w.signals.splice(0);
+    w.edit({ "background.glass": 0.2 });
+    const head = w.head();
+    w.sync.featureSignalled({ seq: head.seq, epoch: head.epoch });
+    await w.start();
+    expect(w.signals[0]).toEqual({ seq: head.seq, epoch: head.epoch });
+  });
+
   it("36 (T5): the run's signal is lost on the way; a service restart in the same process sends the head's seq once", async () => {
     const w = await appliedA();
     w.signals.splice(0);
