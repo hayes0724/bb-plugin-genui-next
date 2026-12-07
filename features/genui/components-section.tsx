@@ -787,12 +787,12 @@ type Review = { key: number; sources: Source[]; shown: ImportShown };
  * check first (genui.import.preview) and add exactly what was checked
  * (genui.import.commit).
  *
- * The selection (Files or a plugin, the chosen files or plugin ID) is keyed by
- * a generation, bumped by select() on every change and dropped on close.
- * Every asynchronous answer (a file read, a check, an add) is stamped with
- * the generation it started under and is dropped when that is no longer the
- * current one. A review keeps its key, and Add commits only a review whose
- * key is current. The plugin list is stamped apart: only the latest listing
+ * The selection (Files or a plugin, the chosen files or plugin ID, and each
+ * Check) is keyed by a generation that select() moves on; closing the panel
+ * drops it all. Every asynchronous answer (a file read, a check, an add) is
+ * stamped with the generation it started under. A review keeps its key and
+ * is shown, and added, only while that key is current; any other late answer
+ * is dropped. The plugin list is stamped apart: only the latest listing
  * applies, and it picks a plugin only when none is chosen.
  */
 function AddLibrary({ rpc, onClose }: { rpc: Rpc; onClose(): void }) {
@@ -806,19 +806,11 @@ function AddLibrary({ rpc, onClose }: { rpc: Rpc; onClose(): void }) {
   const generation = useRef(0);
   const [key, setKey] = useState(0);
   const listing = useRef(0);
-  useEffect(
-    () => () => {
-      generation.current++;
-      listing.current++;
-    },
-    [],
-  );
   const current = (mine: number) => mine === generation.current;
   /** The selection changes (or is checked again): what was shown for it goes, and late answers for it are dropped. */
   const select = () => {
     const mine = ++generation.current;
     setKey(mine);
-    setReview(null);
     setError(null);
     setChanged(false);
     setBusy(false);
@@ -828,7 +820,7 @@ function AddLibrary({ rpc, onClose }: { rpc: Rpc; onClose(): void }) {
     setBusy(true);
     try {
       const shown = (await rpc.call("genui.import.preview", { sources })) as ImportShown;
-      if (current(mine)) setReview({ key: mine, sources, shown });
+      setReview({ key: mine, sources, shown });
     } catch {
       if (current(mine)) setError("Couldn’t read the library.");
     } finally {
@@ -880,7 +872,7 @@ function AddLibrary({ rpc, onClose }: { rpc: Rpc; onClose(): void }) {
   const shown = shownFor?.shown ?? null;
   const add = async () => {
     const mine = generation.current;
-    if (shownFor === null || shownFor.key !== mine || !shownFor.shown.ok) return;
+    if (shownFor === null || !shownFor.shown.ok) return;
     const { sources } = shownFor;
     const checked = shownFor.shown;
     setBusy(true);

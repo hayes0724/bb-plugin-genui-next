@@ -419,6 +419,10 @@ describe("add library from an installed plugin", () => {
     expect(screen.queryByText(/new, revision 1/)).toBeNull();
     expect(button("Add library").disabled).toBe(true);
     expect(button("Check").disabled).toBe(false);
+    await click(button("Check"));
+    await screen.findByText(/^acme\.extra/);
+    expect(screen.queryByText("This plugin’s libraries changed since you checked them. Check again before adding.")).toBeNull();
+    expect(button("Add library").disabled).toBe(false);
   });
 
   it("drops a checked review once another plugin is chosen", async () => {
@@ -498,6 +502,19 @@ describe("add library from an installed plugin", () => {
     expect(plugin().value).toBe("zeta");
     expect(button("Add library").disabled).toBe(true);
     expect(view.genui.read().catalog.revision).toBe(before);
+  });
+
+  it("drops a file read that fails after the plugin was chosen: no error shows under the plugin", async () => {
+    await open(service(), { published: PROVIDERS });
+    let fail!: () => void;
+    const text = new Promise<string>((_, reject) => (fail = () => reject(new Error("unreadable"))));
+    await click(button("Add library…"));
+    await chooseFiles({ name: "local.json", text: () => text });
+    await click(radio("An installed plugin"));
+    await waitFor(() => expect(plugin().options.length).toBe(2));
+    await act(async () => fail());
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText("Checking…")).toBeNull();
   });
 
   it("drops the first file read when other files were chosen before it finished: the review is the second choice's", async () => {
