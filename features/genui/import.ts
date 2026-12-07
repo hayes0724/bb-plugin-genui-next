@@ -18,7 +18,7 @@
 // provider brought a pack, so a later import of the same pack ID from
 // anywhere is an ordinary revision-checked update.
 import { createHash } from "node:crypto";
-import { readPacksCall, type PacksReading } from "../contract/packs";
+import { PACKS_METHOD, readPacksCall, type PacksReading } from "../contract/packs";
 import type { CatalogChange, CatalogSnapshot } from "./catalog";
 import { CUSTOM_PACK_ID } from "./custom";
 import type { CatalogIssue, CatalogIssueCode } from "./issues";
@@ -130,6 +130,43 @@ const installs = (fetched: readonly Fetched[], expected?: Readonly<Record<string
 export function exportPack(catalog: CatalogSnapshot, packId: string): string | null {
   const pack = catalog.packs.get(packId);
   return pack === undefined ? null : `${JSON.stringify(pack, null, 2)}\n`;
+}
+
+/** An installed plugin that offers packs: its ID and the name BB gives it. */
+export interface PackProvider {
+  pluginId: string;
+  name: string;
+}
+
+export type ProvidersAnswer = { ok: true; plugins: PackProvider[] } | { ok: false; message: string };
+
+/** One published RPC method, as BB's discovery lists it; only these fields are read. */
+export interface PublishedMethod {
+  pluginId: string;
+  displayName: string;
+  method: string;
+}
+
+/**
+ * The plugins Settings may import from: every plugin that publishes
+ * `packs.get` (registered discoverable), except `selfId`, once each, by name
+ * then ID. Discovery lists only what is loaded now; the CLI's --provider
+ * calls any plugin ID. A failed discovery is an answer, never a throw.
+ */
+export async function listProviders(discover: (method: string) => Promise<readonly PublishedMethod[]>, selfId: string): Promise<ProvidersAnswer> {
+  let published: readonly PublishedMethod[];
+  try {
+    published = await discover(PACKS_METHOD);
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+  const byId = new Map<string, PackProvider>();
+  for (const entry of published) {
+    if (entry.method !== PACKS_METHOD || entry.pluginId === selfId || byId.has(entry.pluginId)) continue;
+    byId.set(entry.pluginId, { pluginId: entry.pluginId, name: entry.displayName });
+  }
+  const plugins = [...byId.values()].sort((a, b) => a.name.localeCompare(b.name) || (a.pluginId < b.pluginId ? -1 : a.pluginId > b.pluginId ? 1 : 0));
+  return { ok: true, plugins };
 }
 
 export type ImportOutcome =
