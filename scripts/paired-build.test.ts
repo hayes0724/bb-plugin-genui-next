@@ -17,14 +17,17 @@ const SETTINGS = readFileSync(join(__dirname, "../features/settings.ts"), "utf8"
 const removedLines = (before: string, after: string) => before.split("\n").filter((line) => !after.split("\n").includes(line));
 
 describe("the shell variant", () => {
-  it("is the app registry with GenUI's feature and its import removed, and nothing else", () => {
+  it("is the app registry with GenUI's feature, its Settings view and its import removed, and nothing else", () => {
     const shell = omitGenui(REGISTRY);
     expect(shell).not.toMatch(/genui/i);
     const removed = REGISTRY.split("\n").filter((line) => !shell.split("\n").includes(line));
     expect(removed).toEqual([
-      'import { registerGenuiApp } from "./genui/app";',
+      'import { genuiView, registerGenuiApp } from "./genui/app";',
+      expect.stringContaining(", genuiView]"),
       expect.stringContaining("registerGenuiApp, registerSettingsShell"),
     ]);
+    const views = (source: string) => /settingsViews[^=]*=\s*\[(.*)\];/.exec(source)![1]!.split(", ");
+    expect(views(shell)).toEqual(views(REGISTRY).filter((view) => view !== "genuiView"));
     // Every other entry stays, in order, whatever features are added later.
     const entries = (source: string) => /appFeatures[^=]*=\s*\[(.*)\];/.exec(source)![1]!.split(", ");
     expect(entries(REGISTRY)).toContain("registerGenuiApp");
@@ -32,7 +35,8 @@ describe("the shell variant", () => {
   });
 
   it("refuses a registry whose GenUI registration it cannot find exactly once", () => {
-    expect(() => omitGenui(REGISTRY.replace('import { registerGenuiApp } from "./genui/app";\n', ""))).toThrow(/import/);
+    expect(() => omitGenui(REGISTRY.replace('import { genuiView, registerGenuiApp } from "./genui/app";\n', ""))).toThrow(/import/);
+    expect(() => omitGenui(REGISTRY.replace(", genuiView]", "]"))).toThrow(/settingsViews/);
     expect(() => omitGenui(REGISTRY.replace("registerGenuiApp, ", ""))).toThrow(/appFeatures/);
     expect(() => omitGenui(`${REGISTRY}\nexport const again = [registerGenuiApp, registerGenuiApp];\n`)).toThrow();
     expect(() => omitGenui(`${REGISTRY}\nexport const again = registerGenuiApp;\n`)).toThrow(/appFeatures/);
