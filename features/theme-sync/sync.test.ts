@@ -1537,6 +1537,17 @@ describe("theme sync: what woke the last run", () => {
     expect(lastRun(w)).toMatchObject({ cause: "superseded", followUp: false, identity: B });
   });
 
+  it("a request or follow-up wake without the cause that asked for it is refused; with one, the run records it", async () => {
+    const w = await appliedA();
+    const before = w.head().revision;
+    await expect(w.sync.wake("request", { reapply: true, refetch: "all" })).rejects.toThrow(/request wake needs the cause/);
+    await expect(w.sync.wake("again")).rejects.toThrow(/again wake needs the cause/);
+    expect(w.head().revision).toBe(before);
+    expect(lastRun(w)).toMatchObject({ cause: "startup" });
+    await w.sync.wake("request", { reapply: true, refetch: "all" }, A, { cause: "request:reapply", followUp: false });
+    expect(lastRun(w)).toMatchObject({ cause: "request:reapply", followUp: false, identity: A });
+  });
+
   it("a wake that starts no run leaves the last run as it was; a restart starts with none until its startup run", async () => {
     const w = await appliedA();
     const before = lastRun(w);

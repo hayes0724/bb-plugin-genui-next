@@ -88,6 +88,12 @@ interface Running {
   done: Promise<WakeResult>;
 }
 
+/** Why a wake happened, for the run it may start. Required for a request's or a follow-up's wake. */
+export interface Origin {
+  cause: RunCause;
+  followUp: boolean;
+}
+
 export interface SyncState {
   phase: Phase;
   observed: Observation | null;
@@ -105,8 +111,13 @@ export const ASSET_TIMEOUT_MS = 120_000;
 
 const STOPPED: SyncState = { phase: "stopped", observed: null, last: null, hold: null, waitingSupplier: null, retry: null, lastError: null, lastRun: null };
 
-/** A wake's own cause, as a run records it; a request's and a follow-up's are passed in. */
-const RUN_CAUSE: Partial<Record<Cause, RunCause>> = {
+/**
+ * A wake's own cause, as a run records it: every cause but a request's and a
+ * follow-up's, which only the wake's caller knows and must pass in. The type
+ * makes the table exhaustive, so a new cause fails to compile until it has
+ * one.
+ */
+const RUN_CAUSE: Record<Exclude<Cause, "request" | "again">, RunCause> = {
   config: "event:system:config-changed",
   supplier: "event:system:changed",
   poll: "poll",
@@ -116,11 +127,6 @@ const RUN_CAUSE: Partial<Record<Cause, RunCause>> = {
   superseded: "superseded",
 };
 
-/** Why a wake happened, for the run it may start. */
-interface Origin {
-  cause: RunCause;
-  followUp: boolean;
-}
 
 type RequestResult = WakeResult | { kind: "nothing" } | { kind: "timeout" };
 
@@ -410,9 +416,9 @@ export function createThemeSync(deps: SyncDeps) {
      * identity it was made for; it waits for the run it starts or joins.
      */
     async function wake(cause: Cause, intent?: Intent, requestFor?: string | null, given?: Origin): Promise<WakeResult> {
+      const origin = given ?? (cause === "request" || cause === "again" ? null : { cause: RUN_CAUSE[cause], followUp: false });
+      if (origin === null) throw new Error(`theme sync: a ${cause} wake needs the cause that asked for it`);
       if (stopped) return { kind: "skipped" };
-      // A follow-up wake without a recorded cause ("again" from a test) counts as a second look.
-      const origin: Origin = given ?? { cause: RUN_CAUSE[cause] ?? "superseded", followUp: false };
       const ticket = (tickets += 1);
       if (cause === "retry") clearRetry();
       if (cause === "request") {
@@ -591,8 +597,8 @@ export function createThemeSync(deps: SyncDeps) {
 
   return {
     start,
-    wake: (cause: Cause, intent?: Intent, requestFor?: string | null): Promise<WakeResult> =>
-      current === null ? Promise.resolve({ kind: "skipped" }) : current.wake(cause, intent, requestFor),
+    wake: (cause: Cause, intent?: Intent, requestFor?: string | null, origin?: Origin): Promise<WakeResult> =>
+      current === null ? Promise.resolve({ kind: "skipped" }) : current.wake(cause, intent, requestFor, origin),
     request: (kind: "retry" | "reapply", waitMs = 30_000, options: RequestOptions = {}): Promise<RequestResult> =>
       current === null ? Promise.resolve({ kind: "skipped" }) : current.request(kind, waitMs, options),
     state: (): SyncState => (current === null ? { ...STOPPED } : current.snapshot()),
