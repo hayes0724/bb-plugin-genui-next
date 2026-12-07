@@ -22,7 +22,9 @@
 // visible navigates to `path` and polls the page. Colours count as applied
 // when the root's computed --canvas equals the palette's value for the
 // current mode. The background counts when the thread panel's engine layer
-// holds an image that has loaded or a video with a frame. Each is timed from
+// holds an image or video that is painted: an image that has loaded and
+// decoded (Chromium paints an async-decoded image only once it has), or a
+// video with a frame, and then two animation frames. Each is timed from
 // `since`. With `background: false` (engine absent), the layer must still hold
 // no image or video a settle after the colours apply.
 //
@@ -86,14 +88,31 @@ if (STEP === "visible") {
   const navigation = await navigate(BASE + path, deadline - Date.now());
   timings.navigated = Date.now() - since;
   const read = () =>
-    page.evaluate(() => {
+    page.evaluate(async () => {
       const root = document.documentElement;
       const mode = root.classList.contains("dark") ? "dark" : "light";
       const layer = document.querySelector('[id="thread-detail-timeline-panel"] .gnx-bg-layer');
       const media = layer?.querySelector("img, video") ?? null;
-      // As a person sees it: an image that has loaded, or a video with a frame to show.
-      const shows = media !== null && (media.tagName === "VIDEO" ? media.readyState >= 2 : media.complete && media.naturalWidth > 0);
-      return { mode, canvas: getComputedStyle(root).getPropertyValue("--canvas").trim(), layer: layer !== null, media: media === null ? null : media.tagName.toLowerCase(), shows };
+      const loaded = media !== null && (media.tagName === "VIDEO" ? media.readyState >= 2 : media.complete && media.naturalWidth > 0);
+      // As a person sees it: loaded is not enough. Once per element and source, decode an image, then
+      // wait two animation frames; the element counts once that has happened for its current source. The first read waits up to
+      // 250 ms for it, so a prompt paint is timed at once; a slower one shows at a later read.
+      let painted = false;
+      if (loaded) {
+        const marks = (window.__genuiProbePainted ??= new WeakMap());
+        const source = media.currentSrc || media.getAttribute("src");
+        let mark = marks.get(media);
+        if (mark === undefined || mark.source !== source) {
+          mark = { source, painted: false };
+          const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          const decoded = media.tagName === "VIDEO" ? Promise.resolve() : media.decode();
+          const done = decoded.then(frames).then(() => { mark.painted = true; }, () => {});
+          marks.set(media, mark);
+          await Promise.race([done, new Promise((resolve) => setTimeout(resolve, 250))]);
+        }
+        painted = mark.painted;
+      }
+      return { mode, canvas: getComputedStyle(root).getPropertyValue("--canvas").trim(), layer: layer !== null, media: media === null ? null : media.tagName.toLowerCase(), loaded, painted, shows: painted };
     });
   let last = null;
   if (expect("visible: the thread page loads", navigation.loaded, BASE + path, navigation.why ?? null)) {
@@ -110,7 +129,7 @@ if (STEP === "visible") {
       expect("visible: the palette's colours apply within the gate", timings.colours <= gateMs, `<= ${gateMs} ms`, timings.colours);
     }
     if (background) {
-      if (expect("visible: the background shows", timings.background !== null, "a loaded image or video in the thread's engine layer", last === null ? null : { media: last.media, shows: last.shows })) {
+      if (expect("visible: the background shows", timings.background !== null, "a painted image or video frame in the thread's engine layer", last === null ? null : { media: last.media, loaded: last.loaded, painted: last.painted })) {
         expect("visible: the background shows within the gate", timings.background <= gateMs, `<= ${gateMs} ms`, timings.background);
       }
     } else if (timings.colours !== null) {

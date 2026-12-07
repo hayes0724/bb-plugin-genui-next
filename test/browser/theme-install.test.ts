@@ -80,7 +80,16 @@ const CANVAS = { light: "#eef6f5", dark: "#12201f" };
 /** BB's own default canvas, which a page shows when the palette never applies. */
 const DEFAULT_CANVAS = "oklch(100% 0 0)";
 
-function threadPage({ canvasAfter, imageAfter, canvas = CANVAS.light, loaded = true, outsidePanel = false, video = false }: { canvasAfter: number | null; imageAfter: number | null; canvas?: string; loaded?: boolean; outsidePanel?: boolean; video?: boolean }) {
+/**
+ * `decoded`: when a loaded image's decode() settles, in ms after it is asked on the virtual clock: 0 at
+ * once (the default), null never, "fails" rejects. Chromium paints an async-decoded image only once it
+ * has decoded, so a loaded image can still be unpainted.
+ */
+/**
+ * `swapAfter`: the engine swaps the same image's source this long after it appears; the new source
+ * loads at once but never decodes.
+ */
+function threadPage({ canvasAfter, imageAfter, canvas = CANVAS.light, loaded = true, outsidePanel = false, video = false, decoded = 0, swapAfter = null }: { canvasAfter: number | null; imageAfter: number | null; canvas?: string; loaded?: boolean; outsidePanel?: boolean; video?: boolean; decoded?: number | null | "fails"; swapAfter?: number | null }) {
   return () => {
     document.documentElement.className = "light";
     document.body.innerHTML = '<div id="thread-detail-timeline-panel"></div><div id="elsewhere"></div>';
@@ -96,17 +105,39 @@ function threadPage({ canvasAfter, imageAfter, canvas = CANVAS.light, loaded = t
         else {
           Object.defineProperty(media, "complete", { value: loaded });
           Object.defineProperty(media, "naturalWidth", { value: loaded ? 640 : 0 });
+          Object.defineProperty(media, "decode", {
+            value: () => {
+              decodes.asked += 1;
+              if (media.getAttribute("src")!.endsWith("id=swapped")) return new Promise<void>(() => {});
+              if (decoded === 0) return Promise.resolve();
+              if (decoded === "fails") return Promise.reject(new Error("EncodingError"));
+              return new Promise<void>((resolve) => {
+                if (decoded !== null) later(decoded, resolve);
+              });
+            },
+          });
         }
         layer.append(media);
         document.getElementById(outsidePanel ? "elsewhere" : "thread-detail-timeline-panel")!.append(layer);
+        if (swapAfter !== null) later(swapAfter, () => media.setAttribute("src", "/api/v1/plugins/genui-next/http/background/media?id=swapped"));
       });
     }
   };
 }
 
+/** How often the probe asked the image to decode, and for an animation frame. */
+const decodes = { asked: 0, frames: 0 };
+
 beforeEach(() => {
   clock.now = START;
   clock.due = [];
+  decodes.asked = 0;
+  decodes.frames = 0;
+  // jsdom paints nothing: a frame is the next turn.
+  globalThis.requestAnimationFrame = (callback: FrameRequestCallback) => {
+    decodes.frames += 1;
+    return setTimeout(() => callback(0), 0) as unknown as number;
+  };
 });
 
 it("the probe's Date reads the virtual clock, with or without new", () => {
@@ -209,6 +240,54 @@ describe("theme-install visible", () => {
     clock.due = [];
     const loaded = await run(params, threadPage({ canvasAfter: 0, imageAfter: 0, video }));
     expect(loaded.result.failures).toEqual([]);
+  });
+
+  it("does not count an image that has loaded but is not painted: it waits for its decode", async () => {
+    const { result } = await run({ ...base, since: START, background: true, gateMs: 200, timeoutMs: 300 }, threadPage({ canvasAfter: 0, imageAfter: 0, decoded: null }));
+    expect(result.failures.map((f) => f.check)).toEqual(["visible: the background shows"]);
+    expect(result.failures[0]).toMatchObject({ expected: "a painted image or video frame in the thread's engine layer", actual: { media: "img", loaded: true, painted: false } });
+    expect(result.timings!.background).toBeNull();
+    expect(decodes.asked, "one decode per image, not one per read").toBe(1);
+  });
+
+  it("times the background from its paint, so a still that paints after the gate fails it", async () => {
+    const { result } = await run({ ...base, since: START, background: true, gateMs: 2000, timeoutMs: 30_000 }, threadPage({ canvasAfter: 0, imageAfter: 1000, decoded: 1500 }));
+    expect(result.failures.map((f) => f.check)).toEqual(["visible: the background shows within the gate"]);
+    // Loaded at 1000, decoded at 2500, then two frames: counted a read or two later, never before.
+    expect(result.timings!.background).toBeGreaterThanOrEqual(2500);
+    expect(result.timings!.background).toBeLessThanOrEqual(2800);
+  });
+
+  it.each([
+    ["an image", false],
+    ["a video", true],
+  ])("counts %s only once two animation frames have passed: none come, it does not count", async (_name, video) => {
+    globalThis.requestAnimationFrame = () => 0;
+    const { result } = await run({ ...base, since: START, background: true, gateMs: 200, timeoutMs: 300 }, threadPage({ canvasAfter: 0, imageAfter: 0, video }));
+    expect(result.failures.map((f) => f.check)).toEqual(["visible: the background shows"]);
+    expect(result.failures[0]).toMatchObject({ actual: { media: video ? "video" : "img", loaded: true, painted: false } });
+  });
+
+  it.each([
+    ["an image", false],
+    ["a video", true],
+  ])("waits two animation frames for %s before it counts it", async (_name, video) => {
+    const { result } = await run({ ...base, since: START, background: true }, threadPage({ canvasAfter: 0, imageAfter: 1000, video }));
+    expect(result.failures).toEqual([]);
+    expect(result.timings!.background).toBe(1000);
+    expect(decodes.frames, "two frames, once").toBe(2);
+  });
+
+  it("does not count a swapped source on a paint of the old one: the mark is the element's and its source's", async () => {
+    // The first source decodes at 500; the engine swaps the source at 200, and the new one never decodes.
+    const { result } = await run({ ...base, since: START, background: true, gateMs: 1000, timeoutMs: 1500 }, threadPage({ canvasAfter: 0, imageAfter: 0, decoded: 500, swapAfter: 200 }));
+    expect(result.failures.map((f) => f.check)).toEqual(["visible: the background shows"]);
+    expect(decodes.asked, "the new source is decoded too").toBe(2);
+  });
+
+  it("does not count an image whose decode fails", async () => {
+    const { result } = await run({ ...base, since: START, background: true, gateMs: 200, timeoutMs: 300 }, threadPage({ canvasAfter: 0, imageAfter: 0, decoded: "fails" }));
+    expect(result.failures.map((f) => f.check)).toEqual(["visible: the background shows"]);
   });
 
   it.each([
