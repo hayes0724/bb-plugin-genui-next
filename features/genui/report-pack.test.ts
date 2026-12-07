@@ -147,6 +147,21 @@ describe("editing the summary", () => {
     expect((await server.answer()).recipes.map((r) => r.id)).toContain(SUMMARY);
     expect(summaryDefinition().alias).toBe("CustomTestsSummaryV1");
   });
+
+  it("saves a removed summary back only compatibly with its last revision: not the first file after revision 2", async () => {
+    const server = await started();
+    await server.cliWith("summary-r2.json", revisedSummary(), "component", "save");
+    expect((await server.cli("component", "remove", SUMMARY)).exitCode).toBe(0);
+    const before = (await server.answer()).catalogRev;
+    const first = await server.cli("component", "save", "packs/tests-summary.json");
+    expect(first.exitCode).toBe(1);
+    expect(first.stderr).toContain("- incompatible-change at ");
+    expect(first.stderr).toContain("prop layout was removed");
+    expect((await server.answer()).catalogRev).toBe(before);
+    const back = await server.cliWith("summary-r2.json", revisedSummary(), "component", "save");
+    expect(back.value).toMatchObject({ ok: true, contractId: SUMMARY });
+    expect((await server.answer()).recipes.find((r) => r.id === SUMMARY)!.signature.params.map((p) => p.name)).toContain("layout");
+  });
 });
 
 describe("revising and removing Reports", () => {

@@ -59,3 +59,7 @@ Changing them is a breaking change for Reports: it needs a new major
 
   The old major stays until you remove it. An old alias never names a
   different component.
+- **Saving a removed summary back** follows the same rule against its
+  last revision. After a revision that added `layout`, saving the first
+  file back is refused, because it drops `layout`. Save the latest
+  definition instead.
