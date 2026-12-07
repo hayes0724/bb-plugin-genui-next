@@ -5,27 +5,34 @@
 // filters, a batch that would break dependants (nothing written, or one
 // write that turns them off too), inline panels and their focus, unavailable
 // and inactive rows, a failed import's issues, and previews that keep nothing.
-import Database from "better-sqlite3";
-import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { loadPluginApp, renderSlot, type RenderedSlot } from "@get-bb/plugin-sdk/testing/app";
+// Add library's late answers are a table of their own, in
+// components-section-late.test.tsx; the harness is components-section.fixture.tsx.
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { APPEARANCE_CHANGED_CHANNEL, type ChangeSignal } from "../appearance/model";
-import { appearanceFamilies, appearancePaths } from "../appearance/paths";
-import { createAppearanceStore } from "../appearance/store";
-import { backgroundCopy } from "../background/legacy-copy";
-import { MIGRATIONS } from "../migrations";
 import { answersStore } from "./answers/live";
-import { ComponentsSection } from "./components-section";
 import { fenceMemory } from "./fence/fence-memory";
 import { BUILTIN_PACKS } from "./engine";
-import { createImporter, listProviders, type PublishedMethod } from "./import";
 import { packsOkSample } from "../contract/packs";
-import { managerHandlers } from "./manager-rpc";
 import { bindingPath, componentPath, LIBRARIES_PATH } from "./paths";
-import { createCatalogTable } from "./persist";
 import type { PackInput } from "./schema";
-import { createGenuiService, type GenuiService } from "./service";
-import { component, envFor, pack } from "./test-fixtures";
+import type { GenuiService } from "./service";
+import { component, pack } from "./test-fixtures";
+import {
+  button,
+  choosePlugin,
+  click,
+  closeHarness,
+  hold,
+  installedPacks,
+  open as openSection,
+  plugin,
+  PROVIDERS,
+  published,
+  radio,
+  resetHarness,
+  seededService,
+  type Providers,
+} from "./components-section.fixture";
 
 const range = <T,>(n: number, make: (i: number) => T): T[] => Array.from({ length: n }, (_, i) => make(i));
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -45,109 +52,18 @@ const deep = pack("deep", [component("deep/panel@1", { dependencies: ["dash/boar
 });
 const installed: PackInput[] = [...BUILTIN_PACKS, reports, bulk, alt, dash, deep];
 
-const opened: Database.Database[] = [];
-let signals: ChangeSignal[] = [];
-beforeEach(() => {
-  signals = [];
-  held.clear();
-  localStorage.clear();
-});
-afterEach(() => {
-  cleanup();
-  vi.restoreAllMocks();
-  opened.splice(0).forEach((db) => db.close());
-});
+beforeEach(resetHarness);
+afterEach(closeHarness);
 
+/** 100 installed, 80 active: Alt is off, and 18 of Bulk are turned off. */
 function service(libraries = ["core", "interactive", "reports", "bulk", "dash", "deep"]): GenuiService {
-  const db = new Database(":memory:");
-  opened.push(db);
-  for (const statement of MIGRATIONS) db.exec(statement);
-  const table = { ...createCatalogTable({ env: envFor(installed), builtins: installed }), builtins: [] };
-  const store = createAppearanceStore(db, { paths: appearancePaths, families: appearanceFamilies, copy: backgroundCopy, catalog: table });
-  store.start();
-  const genui = createGenuiService(db, store, table, { publish: (signal) => void signals.push(signal as ChangeSignal) });
-  choose(genui, {
+  return seededService(installed, {
     [LIBRARIES_PATH]: libraries,
     ...Object.fromEntries(range(18, (i) => [componentPath(`bulk/item-${pad(i)}@1`), false])),
   });
-  return genui;
 }
 
-function choose(genui: GenuiService, set: Record<string, unknown>): void {
-  const { appearance } = genui.read();
-  const expected = { epoch: appearance.epoch, revision: appearance.revision };
-  const shown = genui.preview({ expected, set });
-  if (!shown.ok || !("preview" in shown)) throw new Error(`preview refused: ${JSON.stringify(shown)}`);
-  const done = genui.write({ expected, set, preview: shown.preview });
-  if (!done.ok) throw new Error(`write refused: ${JSON.stringify(done)}`);
-}
-
-interface View {
-  genui: GenuiService;
-  slot: RenderedSlot;
-  calls: string[];
-  /** Delivers the change signals the service published, as BB would. */
-  flush(): Promise<void>;
-}
-
-interface Providers {
-  /** What BB's discovery lists; a throw is a failed discovery. */
-  published?: () => Promise<readonly PublishedMethod[]>;
-  /** A provider's packs.get answer. */
-  packs?: (pluginId: string) => Promise<unknown>;
-}
-
-async function open(genui = service(), providers: Providers = {}): Promise<View> {
-  await loadPluginApp(() => import("../../app"));
-  const importer = createImporter(genui, providers.packs ?? (() => Promise.reject(new Error("no providers"))));
-  const calls: string[] = [];
-  const json = (value: unknown) => JSON.parse(JSON.stringify(value));
-  const handlers = managerHandlers(genui, new Set(["core", "interactive"])) as Record<string, (input: never) => unknown>;
-  const rpc: Record<string, (input: any) => Promise<unknown>> = {
-    ...Object.fromEntries(Object.entries(handlers).map(([method, run]) => [method, async (input: never) => json(run(input))])),
-    "genui.import.preview": async ({ sources }) => json(await importer.preview(sources)),
-    "genui.import.commit": async (input) => json(await importer.commit(input)),
-    "genui.import.providers": async () => json(await listProviders(() => (providers.published ?? (async () => []))(), "genui-next")),
-    "genui.custom.preview": async ({ definition, expected }) => json(genui.previewDefinition(definition, expected)),
-    "genui.custom.save": async ({ definition, expected, preview }) => json(genui.saveDefinition(definition, expected, preview)),
-  };
-  const traced = Object.fromEntries(
-    Object.entries(rpc).map(([method, run]) => [
-      method,
-      async (input: unknown) => {
-        calls.push(method);
-        // A hold delays the next call only; later calls answer at once.
-        const waiting = held.get(method);
-        held.delete(method);
-        await waiting?.promise;
-        return run(input);
-      },
-    ]),
-  );
-  signals = [];
-  const slot = renderSlot({ id: "components", component: ComponentsSection } as never, {}, { rpc: traced as never });
-  await screen.findByText(/^\d+ installed · \d+ active$/);
-  const flush = async () => {
-    for (const signal of signals.splice(0)) await slot.emitRealtime(APPEARANCE_CHANGED_CHANNEL, signal);
-  };
-  return { genui, slot, calls, flush };
-}
-
-/** Calls to these methods wait until released (a slow server). */
-const held = new Map<string, { promise: Promise<void>; release(): void }>();
-function hold(method: string, outcome: "answer" | "fail" = "answer"): () => Promise<void> {
-  let release!: () => void;
-  let fail!: () => void;
-  const promise = new Promise<void>((resolve, reject) => {
-    release = resolve;
-    fail = () => reject(new Error(`${method} failed`));
-  });
-  held.set(method, { promise, release });
-  return async () => {
-    held.delete(method);
-    await act(async () => (outcome === "fail" ? fail() : release()));
-  };
-}
+const open = (genui = service(), providers: Providers = {}) => openSection(genui, providers);
 
 const totals = () => document.querySelector("[data-gnx-totals]")!.textContent;
 const shownCount = () => screen.getByRole("status").textContent;
@@ -156,7 +72,6 @@ const rowOf = (id: string) => document.querySelector<HTMLElement>(`[data-gnx-com
 const search = (text: string) => act(() => void fireEvent.change(screen.getByRole("searchbox"), { target: { value: text } }));
 const pick = (label: string, value: string) => act(() => void fireEvent.change(screen.getByLabelText(label), { target: { value } }));
 const revision = (genui: GenuiService) => genui.read().appearance.revision;
-const click = (el: Element) => act(async () => void fireEvent.click(el));
 
 describe("totals and filters", () => {
   it("keeps 100 installed · 80 active whatever the filters and search show", async () => {
@@ -346,18 +261,11 @@ describe("add library", () => {
 });
 
 describe("add library from an installed plugin", () => {
-  const published = (pluginId: string, displayName: string): PublishedMethod => ({ pluginId, displayName, method: "packs.get" });
-  const PROVIDERS = async () => [published("zeta", "Zeta Packs"), published("acme-reports", "Acme Reports"), published("genui-next", "GenUI Next")];
-  const radio = (name: string) => screen.getByRole("radio", { name });
-  const plugin = () => screen.getByLabelText("Plugin") as HTMLSelectElement;
-  const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
   const fromPlugin = async () => {
     await click(screen.getByRole("button", { name: "Add library…" }));
     await click(radio("An installed plugin"));
     await waitFor(() => expect(plugin().options.length).toBeGreaterThan(0));
   };
-  const choosePlugin = (pluginId: string) => act(() => void fireEvent.change(plugin(), { target: { value: pluginId } }));
-  const installedPacks = (genui: GenuiService) => [...genui.read().catalog.packs.keys()];
 
   it("opens on Files as before; the plugin choice lists what offers libraries as “Name (ID)”, and nothing is checked until Check", async () => {
     const view = await open(service(), { published: PROVIDERS, packs: async () => packsOkSample() });
@@ -482,196 +390,6 @@ describe("add library from an installed plugin", () => {
     expect(screen.queryByText("This plugin’s libraries changed since you checked them. Check again before adding.")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByLabelText("Library files (JSON)")).toBeTruthy();
-  });
-
-  /** A file whose bytes arrive only when released. */
-  const heldFile = (name: string) => {
-    let release!: (text: string) => void;
-    const text = new Promise<string>((resolve) => (release = resolve));
-    return { file: { name, text: () => text }, release: (body: string) => act(async () => release(body)) };
-  };
-  const chooseFiles = (...files: Array<{ name: string; text(): Promise<string> }>) =>
-    act(async () => void fireEvent.change(screen.getByLabelText("Library files (JSON)"), { target: { files } }));
-  const packText = (id = "acme.reports") => JSON.stringify({ ...(packsOkSample().packs as object[])[0]!, ...(id === "acme.reports" ? {} : { id, name: "Acme extra", components: [] }) });
-
-
-  // Every late answer against every newer choice, in both completion orders
-  // (the token rule's table). Each row starts an operation and holds its
-  // answer, then makes a newer choice through enabled controls only. In
-  // "newer first" that choice settles before the old answer is released; in
-  // "late first" its own last call is held, the old answer arrives, and then
-  // the newer one. The open panel (its markup, the chosen plugin, the focused
-  // element, how many panels are open) must be exactly as it was before the
-  // old answer, and the newer answer must still show. Only an Add's install
-  // may land: the library is installed, and the list shows it once it reads
-  // again.
-  //
-  // Excluded, because their controls are disabled (each row asserts so and
-  // goes through the source radio instead): picking or re-checking a plugin
-  // directly while a check or an add runs (Plugin, Check and Add library are
-  // disabled while busy), and while the plugin list is out (there is no
-  // Plugin select or Check yet).
-  type Op = "file read" | "plugin list" | "Check" | "Add";
-  type Newer = "switch source" | "pick another plugin" | "re-check" | "close and reopen";
-  type Outcome = "ok" | "error";
-  type Order = "newer first" | "late first";
-  const NAMED: Record<string, string> = {
-    "file read|pick another plugin|ok": " (Designer: a file's review enabled Add under Zeta)",
-    "plugin list|pick another plugin|ok": " (Designer, and Reviewer 2 F1: a late list moved the picker off Zeta)",
-    "Check|pick another plugin|ok": " (Designer: a late check cleared Zeta's review)",
-    "Check|re-check|ok": " (Reviewer 2 F2: the older check answered after the newer)",
-    "Add|close and reopen|ok": " (Designer: an old panel's Add closed the new panel)",
-  };
-  const OPS: Op[] = ["file read", "plugin list", "Check", "Add"];
-  const NEWER: Newer[] = ["switch source", "pick another plugin", "re-check", "close and reopen"];
-  const OUTCOMES: Outcome[] = ["ok", "error"];
-  const ORDERS: Order[] = ["newer first", "late first"];
-  const LATE = OPS.flatMap((op) =>
-    NEWER.flatMap((newer) =>
-      OUTCOMES.flatMap((outcome) =>
-        ORDERS.map((order) => [`${op} × ${newer} × ${outcome} × ${order}${(order === "newer first" && NAMED[`${op}|${newer}|${outcome}`]) || ""}`, op, newer, outcome, order] as const),
-      ),
-    ),
-  );
-  const look = () => {
-    const panels = document.querySelectorAll<HTMLElement>("[data-gnx-manager-panel]");
-    return { panels: panels.length, markup: panels[0]?.outerHTML ?? null, plugin: panels[0]?.querySelector("select")?.value ?? null, focus: document.activeElement };
-  };
-
-  it.each(LATE)("late answers: %s leaves the open panel as it was", async (_, op, newer, outcome, order) => {
-    let late = false;
-    const view = await open(service(), {
-      // The held listing answers a different set when released, so applying it would show.
-      published: async () => (late ? [published("acme-reports", "Acme Reports")] : PROVIDERS()),
-      // Zeta offers a library of its own, so its review does not depend on an old Add's install.
-      packs: async (pluginId) => (pluginId === "zeta" ? { ...packsOkSample(), packs: [JSON.parse(packText("acme.extra"))] } : packsOkSample()),
-    });
-    const before = view.genui.read().catalog.revision;
-    const how = outcome === "ok" ? "answer" : "fail";
-    // Only after an accepted old Add does a newer check of the same library answer differently.
-    const installedFirst = op === "Add" && outcome === "ok" && order === "late first" && newer === "re-check";
-
-    // The newer choice's own last call: answered at once, or held in "late first".
-    let newerRelease: (() => Promise<void>) | null = null;
-    let ends: "review" | "list" = "review";
-    const last = (method: string) => {
-      if (order === "late first") newerRelease = hold(method);
-    };
-    const listed = async () => waitFor(() => expect(plugin().options.length).toBe(2));
-    const toPlugin = async () => {
-      await click(radio("An installed plugin"));
-      await listed();
-    };
-    const checked = async () => {
-      last("genui.import.preview");
-      await click(button("Check"));
-      if (order === "newer first") await screen.findByText(/new, revision 1/);
-    };
-    const fileChecked = async () => {
-      last("genui.import.preview");
-      await chooseFiles({ name: "now.json", text: async () => packText("acme.extra") });
-      if (order === "newer first") await screen.findByText(/new, revision 1/);
-      else await waitFor(() => expect(view.calls.filter((c) => c === "genui.import.preview").length).toBeGreaterThan(0));
-    };
-    /** The direct controls are off while the operation runs, so the newer choice goes through the source radio. */
-    const directOff = () => {
-      if (op === "plugin list") {
-        expect(screen.queryByLabelText("Plugin")).toBeNull();
-        expect(screen.queryByRole("button", { name: "Check" })).toBeNull();
-      } else {
-        expect(plugin().disabled).toBe(true);
-        expect(button("Check").disabled).toBe(true);
-        expect(button("Add library").disabled).toBe(true);
-      }
-    };
-
-    let release: () => Promise<void>;
-    await click(button("Add library…"));
-    if (op === "file read") {
-      let answer!: () => void;
-      const text = new Promise<string>((resolve, reject) => (answer = () => (outcome === "ok" ? resolve(packText()) : reject(new Error("unreadable")))));
-      await chooseFiles({ name: "late.json", text: () => text });
-      release = () => act(async () => answer());
-    } else if (op === "plugin list") {
-      release = hold("genui.import.providers", how);
-      await click(radio("An installed plugin"));
-    } else {
-      await toPlugin();
-      if (op === "Check") {
-        release = hold("genui.import.preview", how);
-        await click(button("Check"));
-      } else {
-        await click(button("Check"));
-        await screen.findByText(/new, revision 1/);
-        release = hold("genui.import.commit", how);
-        await click(button("Add library"));
-      }
-    }
-
-    const onFiles = op === "file read";
-    if (newer === "switch source") {
-      if (onFiles) {
-        ends = "list";
-        last("genui.import.providers");
-        await click(radio("An installed plugin"));
-        if (order === "newer first") await listed();
-      } else {
-        await click(radio("Files"));
-        await fileChecked();
-      }
-    } else if (newer === "pick another plugin" || newer === "re-check") {
-      if (newer === "re-check" && onFiles) await fileChecked();
-      else {
-        if (!onFiles) {
-          directOff();
-          await click(radio("Files"));
-        }
-        await toPlugin();
-        if (newer === "pick another plugin") choosePlugin("zeta");
-        await checked();
-      }
-    } else {
-      await click(button("Cancel"));
-      await click(button("Add library…"));
-      await toPlugin();
-      choosePlugin("zeta");
-      await checked();
-    }
-
-    const settled = look();
-    expect(settled.panels).toBe(1);
-    late = op === "plugin list";
-    await release();
-    late = false;
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
-    expect(look()).toEqual(settled);
-
-    if (order === "late first") {
-      await newerRelease!();
-      if (ends === "list") await listed();
-      else if (installedFirst) await waitFor(() => expect(screen.queryByText("Checking…")).toBeNull());
-      else await screen.findByText(/new, revision 1/);
-    }
-    // The newer choice holds: its review enables Add for what is on screen.
-    if (installedFirst) {
-      expect(look().panels).toBe(1);
-      expect(plugin().value).toBe(settled.plugin);
-    } else if (ends === "review") {
-      expect(button("Add library").disabled).toBe(false);
-      if (newer === "pick another plugin" || newer === "close and reopen") expect(plugin().value).toBe("zeta");
-    } else {
-      expect(plugin().options.length).toBe(2);
-    }
-    const now = look();
-    if (op === "Add" && outcome === "ok") {
-      await waitFor(() => expect(installedPacks(view.genui)).toContain("acme.reports"));
-      await act(() => view.flush());
-      expect(screen.getAllByText("Acme reports").length).toBeGreaterThan(0);
-      // The reopened (or still open) panel keeps its choice and keyboard focus.
-      expect(look()).toEqual(now);
-    } else {
-      expect(view.genui.read().catalog.revision).toBe(before);
-    }
   });
 
   it("says when no plugin offers libraries, pointing to Files", async () => {
