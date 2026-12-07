@@ -93,6 +93,7 @@ export const INTEGRATION_FILES: readonly string[] = [
   "scripts/supply-chain.test.ts",
   "scripts/paired-build.gate.test.ts",
   "scripts/release/self-scan.test.ts",
+  "scripts/release/history.test.ts",
 ];
 
 /**
