@@ -13,11 +13,16 @@
 // one. A thread forgotten past the thread bound is remembered the same way:
 // its entries are compared with its next one, and what it still owed is
 // kept. Every bound fails closed: it can only cost the library list, never
-// grant it. The one exception is a second overflow, the forgotten entries
-// themselves past the same bound (4,096 threads with pending decisions at
-// once). The primer travels in configure's own result, so an allowed session
-// keeps its tools and primer either way, and tool handlers recheck on every
-// call (tools.ts).
+// grant it. There are two exceptions. One is a second overflow, the forgotten
+// entries themselves past the same bound (4,096 threads with pending
+// decisions at once). The other is stalled decisions spaced apart: a denial
+// that agrees with the expired one before it replaces it, so only the later
+// one is owed. Either way contribute grants only an allowed entry for the
+// same project at the current revision, so the most it can do is give the
+// library list to a stalled session the current policy allows, and keeping
+// every stalled entry would cost more than it saves. The primer travels in
+// configure's own result, so an allowed session keeps its tools and primer
+// either way, and tool handlers recheck on every call (tools.ts).
 import { createHash } from "node:crypto";
 import type { PluginAgentConfiguration, PluginAgentConfigurationContext } from "@get-bb/plugin-sdk";
 import { projectAllowed, type AgentPolicy } from "./policy";
