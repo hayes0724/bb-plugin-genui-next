@@ -61,7 +61,7 @@ const PATH = PARAMS.path ?? "/settings/plugins/genui-next";
 const TIMEOUT_MS = PARAMS.timeoutMs ?? 20000;
 const SEED_GLASS = 0.3;
 // The settings views in registry order. The keyboard rows and the picker's reach follow it.
-const VIEWS = ["Theme", "Background", "Chat", "Fonts"];
+const VIEWS = ["Theme", "Background", "Chat", "Fonts", "Generative UI"];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const page = await browser.getPage("main");
 const origin = new URL(BASE).origin;
