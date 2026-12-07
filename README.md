@@ -1133,6 +1133,7 @@ and watch the video stop.
 
 ```
 package.json                  name bb-plugin-genui-next, plugin id "genui-next"
+LICENSE                       MIT, The genui-next authors; the theme template (themes/theme-default) is CC0-1.0
 server.ts                     runs the migrations, composes every feature's server registration
 app.tsx                       definePluginApp; composes every feature's app registration
 features/server.ts            serverFeatures registry
@@ -1163,3 +1164,13 @@ PLUGIN_OVERVIEW.md            what the plugin does, for users
 assets/icon.svg               plugin icon (monochrome glyph)
 test/browser/                 live-browser check scripts, and stub-page tests of roundtrip and fence
 ```
+
+## Licence
+
+MIT: see [`LICENSE`](LICENSE). The theme template in `themes/theme-default/`
+is CC0-1.0, so a theme made from it carries no notice of ours. Ported work
+keeps its own notice beside it: `features/chat/LICENSE-beautiful-ui` (MIT)
+and `features/genui/LICENSE-bb-plugin-genui` (Apache-2.0, for
+`features/genui/reports/tests.ts`). The catalog's listing screenshots in
+`docs/screenshots/<id>/` show other works: each folder's README credits them
+and names their licences (Tokyo Night's background is a CC BY 2.0 photo).
