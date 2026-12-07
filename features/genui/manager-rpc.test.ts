@@ -1,7 +1,9 @@
 // The manager's write methods against a real store and service: each makes
 // the same change as its CLI command, through the same planner and preview
 // token; a batch that would break dependants writes nothing unless told to
-// turn them off, and then writes once; style writes and inherits.
+// turn them off, and then writes once; style writes and inherits. The CLI's
+// reads (library show, component show and preview, component list's filters)
+// and its style commands answer what these methods answer.
 import Database from "better-sqlite3";
 import { PluginCliError, type PluginCliCommand } from "@get-bb/plugin-sdk";
 import { afterEach, describe, expect, it } from "vitest";
@@ -9,7 +11,8 @@ import { appearanceFamilies, appearancePaths } from "../appearance/paths";
 import { createAppearanceStore } from "../appearance/store";
 import { backgroundCopy } from "../background/legacy-copy";
 import { MIGRATIONS } from "../migrations";
-import { genuiCommands } from "./commands";
+import { dependantsOf, genuiCommands } from "./commands";
+import { filterRows, NO_FILTERS, type Filters } from "./manager-model";
 import { managerHandlers, type Intent, type WriteResult } from "./manager-rpc";
 import { componentPath, componentStylePath, LIBRARIES_PATH, stylePath } from "./paths";
 import { createCatalogTable } from "./persist";
@@ -27,8 +30,10 @@ const installed = [core, reports, custom, alt, dash, deep, styled];
 const opened: Database.Database[] = [];
 afterEach(() => opened.splice(0).forEach((db) => db.close()));
 
+const ON = ["core", "reports", "custom", "dash", "deep", "styled"];
+
 /** Two services over copies of the same state, so the CLI and the manager each make the change once. */
-function service(): GenuiService {
+function service(libraries: readonly string[] = ON): GenuiService {
   const db = new Database(":memory:");
   opened.push(db);
   for (const statement of MIGRATIONS) db.exec(statement);
@@ -36,7 +41,7 @@ function service(): GenuiService {
   const store = createAppearanceStore(db, { paths: appearancePaths, families: appearanceFamilies, copy: backgroundCopy, catalog: table });
   store.start();
   const genui = createGenuiService(db, store, table);
-  choose(genui, { [LIBRARIES_PATH]: ["core", "reports", "custom", "dash", "deep", "styled"] });
+  choose(genui, { [LIBRARIES_PATH]: [...libraries] });
   return genui;
 }
 
@@ -245,5 +250,192 @@ describe("preview", () => {
 
   it("refuses a component that is not installed", () => {
     expect(handlers(service())["genui.manager.preview"]({ id: "core/nope@1" })).toMatchObject({ ok: false, issues: [{ code: "unknown_component" }] });
+  });
+});
+
+describe("the CLI's reads and style commands answer what the manager answers", () => {
+  /**
+   * Every status but unavailable: Reports and Alt off (Dash and Deep then held
+   * back by a dependency), a component turned off, a recipe, a shared style
+   * and a component's own style.
+   */
+  const varied = () => {
+    const genui = service(["core", "custom", "dash", "deep", "styled"]);
+    choose(genui, { [componentPath("core/view-05@1")]: false, [stylePath("density")]: "compact", [componentStylePath("styled/tile@1", "surface")]: "raised" });
+    return genui;
+  };
+  const answer = (genui: GenuiService) => handlers(genui)["genui.manager"]();
+  const allIds = installed.flatMap((p) => p.components!.map((c) => c.id));
+
+  it("covers every status the rows below compare", () => {
+    expect(new Set(answer(varied()).components.map((row) => row.status))).toEqual(new Set(["callable", "pack-off", "component-off", "dependency-off"]));
+  });
+
+  it("library show: the manager's library row, its component rows and the components elsewhere that depend on it, for every library", async () => {
+    const genui = varied();
+    const manager = answer(genui);
+    const dependants: Record<string, string[]> = { core: ["custom/status-card@1"], reports: ["dash/board@1", "deep/panel@1"], dash: ["deep/panel@1"] };
+    for (const pack of installed) {
+      const shown = await cli(genui, "genui library show", { pack: pack.id });
+      expect(shown.ok, pack.id).toBe(true);
+      expect(shown.value.library, pack.id).toEqual(manager.libraries.find((row) => row.id === pack.id));
+      expect(shown.value.components, pack.id).toEqual(manager.components.filter((row) => row.packId === pack.id));
+      expect(shown.value.dependants, pack.id).toEqual(dependants[pack.id] ?? []);
+      expect(shown.value.dependants, pack.id).toEqual(dependantsOf(genui.read().catalog, pack.id));
+      expect(shown.value.stamp).toEqual(manager.stamp);
+    }
+    expect(await cli(genui, "genui library show", { pack: "nope" })).toMatchObject({ ok: false, code: "unknown_pack" });
+  });
+
+  it("component show: the manager's row, details and style, for every component, active or not", async () => {
+    const genui = varied();
+    const manager = answer(genui);
+    for (const id of allIds) {
+      const shown = await cli(genui, "genui component show", { id });
+      expect(shown.ok, id).toBe(true);
+      expect(shown.value.component, id).toEqual(manager.components.find((row) => row.id === id));
+      expect(shown.value.details, id).toEqual(handlers(genui)["genui.manager.details"]({ id }));
+      expect(shown.value.style, id).toEqual(manager.style.perComponent[id] ?? {});
+    }
+    expect((await cli(genui, "genui component show", { id: "styled/tile@1" })).value.style).toEqual({ surface: { value: "raised", source: "own", theme: null, own: true } });
+    expect(await cli(genui, "genui component show", { id: "core/nope@1" })).toMatchObject({ ok: false, code: "unknown_component" });
+  });
+
+  it("component preview: the manager's preview of every component, and nothing written", async () => {
+    const genui = varied();
+    const before = revision(genui);
+    for (const id of allIds) {
+      const shown = await cli(genui, "genui component preview", { id });
+      const preview = handlers(genui)["genui.manager.preview"]({ id });
+      if (!preview.ok) throw new Error(JSON.stringify(preview));
+      expect(shown.value, id).toMatchObject({ id, active: preview.active, examples: preview.examples });
+    }
+    expect((await cli(genui, "genui component preview", { id: "alt/a@1" })).value).toMatchObject({ active: false, examples: [{ title: "Basic", code: 'root = AltAV1("Hello")', reason: null }] });
+    expect(await cli(genui, "genui component preview", { id: "core/nope@1" })).toMatchObject({ ok: false, code: "unknown_component" });
+    expect(revision(genui)).toBe(before);
+  });
+
+  it("component list: each filter chooses the rows the manager's filter chooses, with the manager's fields, and the totals stay whole", async () => {
+    const genui = varied();
+    const manager = answer(genui);
+    const whole = (await cli(genui, "genui component list", {})).value;
+    const cases: Array<[Partial<Filters>, Record<string, unknown>]> = [
+      [{ query: "VIEW-0" }, { search: "VIEW-0" }],
+      [{ query: "show tile" }, { search: "show tile" }],
+      [{ library: "reports" }, { library: "reports" }],
+      [{ type: "recipe" }, { type: "recipe" }],
+      [{ origin: "builtin" }, { origin: "builtin" }],
+      [{ origin: "installed" }, { origin: "installed" }],
+      [{ origin: "custom" }, { origin: "custom" }],
+      [{ status: "active" }, { status: "active" }],
+      [{ status: "inactive" }, { status: "inactive" }],
+      [{ overridden: true }, { overridden: true }],
+      [{ library: "core", status: "inactive" }, { library: "core", status: "inactive" }],
+    ];
+    for (const [filters, options] of cases) {
+      const what = JSON.stringify(options);
+      const expected = filterRows(manager.components, { ...NO_FILTERS, ...filters });
+      expect(expected.length, `${what} chooses some rows`).toBeGreaterThan(0);
+      expect(expected.length, `${what} leaves some out`).toBeLessThan(manager.components.length);
+      const listed = (await cli(genui, "genui component list", {}, options)).value;
+      expect(listed.components.map((row: { id: string }) => row.id), what).toEqual(expected.map((row) => row.id));
+      for (const row of listed.components) {
+        const { library, kind, origin, purpose, overridden } = manager.components.find((m) => m.id === row.id)!;
+        expect({ library: row.library, kind: row.kind, origin: row.origin, purpose: row.purpose, overridden: row.overridden }, row.id).toEqual({ library, kind, origin, purpose, overridden });
+      }
+      expect(listed.totals, what).toEqual(whole.totals);
+    }
+    const both = (await cli(genui, "genui component list", {}, { library: "core", callable: true })).value;
+    expect(both.components.map((row: { id: string }) => row.id)).toEqual(filterRows(manager.components, { ...NO_FILTERS, library: "core", status: "active" }).map((row) => row.id));
+  });
+
+  const at = (genui: GenuiService) => {
+    const { epoch, revision } = genui.read().appearance;
+    return { epoch, revision };
+  };
+  const styleValues = (genui: GenuiService) =>
+    Object.fromEntries(Object.entries(values(genui)).filter(([path]) => path.startsWith("genui.style.") || path.startsWith("genui.componentStyle.")));
+
+  it("style set and inherit make the change the manager's genui.style.set makes, step by step", async () => {
+    const steps: Array<[string, string | null, string | undefined]> = [
+      ["density", "roomy", undefined],
+      ["surface", "flat", "styled/tile@1"],
+      ["radius", "inherit", undefined],
+      ["density", null, undefined],
+      ["surface", null, "styled/tile@1"],
+      ["density", null, undefined],
+    ];
+    const byCli = varied();
+    const byManager = varied();
+    for (const [leaf, value, component] of steps) {
+      const what = `${leaf} ${value} ${component ?? "shared"}`;
+      const options = component === undefined ? {} : { component };
+      const done =
+        value === null
+          ? await cli(byCli, "genui style inherit", { setting: leaf }, options)
+          : await cli(byCli, "genui style set", { setting: leaf, value }, options);
+      const managed = handlers(byManager)["genui.style.set"]({ expected: at(byManager), leaf: leaf as never, value, ...(component === undefined ? {} : { component }) });
+      expect(done.ok, what).toBe(true);
+      expect(managed.ok, what).toBe(true);
+      expect(done.value.changed, what).toBe((managed as { changed: boolean }).changed);
+      expect(styleValues(byCli), what).toEqual(styleValues(byManager));
+      expect(portable(answer(byCli).style), what).toEqual(portable(answer(byManager).style));
+    }
+    // The last inherit found nothing of the person's own to give back.
+    expect(values(byCli)[stylePath("density")]).toBe("comfortable");
+    expect(values(byCli)[stylePath("radius")]).toBe("inherit");
+  });
+
+  it("style set refuses what genui.style.set refuses, with the same words, and writes nothing", async () => {
+    const genui = varied();
+    const before = revision(genui);
+    const cases: Array<[string, string, string | undefined, string]> = [
+      ["density", "huge", undefined, "invalid"],
+      ["density", "raised", "styled/tile@1", "invalid"],
+      ["accent", "neutral", "styled/tile@1", "unsupported"],
+    ];
+    for (const [leaf, value, component, code] of cases) {
+      const options = component === undefined ? {} : { component };
+      const refused = await cli(genui, "genui style set", { setting: leaf, value }, options);
+      const managed = handlers(genui)["genui.style.set"]({ expected: at(genui), leaf: leaf as never, value, ...options });
+      expect(refused, `${leaf} ${value}`).toMatchObject({ ok: false, code });
+      expect(managed, `${leaf} ${value}`).toMatchObject({ ok: false, code, message: (refused as { message: string }).message });
+    }
+    expect(await cli(genui, "genui style set", { setting: "density", value: "compact" }, { component: "styled/nope@1" })).toMatchObject({ ok: false, code: "unknown_component" });
+    expect(await cli(genui, "genui style inherit", { setting: "surface" }, { component: "styled/nope@1" })).toMatchObject({ ok: false, code: "unknown_component" });
+    expect(await cli(genui, "genui style set", { setting: "shadow", value: "big" })).toMatchObject({ ok: false, code: "invalid", message: "There is no style setting shadow." });
+    expect(await cli(genui, "genui style set", { setting: "accent", value: "neutral" }, { component: "core/card@1" })).toMatchObject({ ok: false, code: "unsupported", hint: "core/card@1 uses no style settings." });
+    expect(await cli(genui, "genui style set", { setting: "accent", value: "neutral" }, { component: "styled/tile@1" })).toMatchObject({ hint: "It uses: density, surface." });
+    expect(revision(genui)).toBe(before);
+  });
+
+  it("style set to the value you would get anyway is still a write: it makes the value your own, as genui.style.set does", async () => {
+    const byCli = varied();
+    const byManager = varied();
+    expect(answer(byCli).style.shared.surface).toMatchObject({ value: "flat", source: "default", own: false });
+    const before = revision(byCli);
+    const done = await cli(byCli, "genui style set", { setting: "surface", value: "flat" });
+    expect(done.value).toMatchObject({ changed: true, revision: { before, after: before + 1 } });
+    expect(handlers(byManager)["genui.style.set"]({ expected: at(byManager), leaf: "surface", value: "flat" })).toMatchObject({ ok: true, changed: true });
+    expect(answer(byCli).style.shared.surface).toMatchObject({ value: "flat", source: "own", own: true });
+    expect(portable(answer(byCli).style)).toEqual(portable(answer(byManager).style));
+    // Now it is yours, so inherit has something to give back.
+    expect((await cli(byCli, "genui style inherit", { setting: "surface" })).value).toMatchObject({ changed: true });
+  });
+
+  it("style set previews with a token and commits exactly that; setting your own value again or inheriting what is not yours changes nothing", async () => {
+    const genui = varied();
+    const before = revision(genui);
+    const shown = await cli(genui, "genui style set", { setting: "density", value: "roomy" }, { preview: true });
+    expect(shown.value).toMatchObject({ changed: false, change: { set: { [stylePath("density")]: "roomy" }, inherit: [] } });
+    expect(revision(genui)).toBe(before);
+    const done = await cli(genui, "genui style set", { setting: "density", value: "roomy" }, { expect: shown.value.token });
+    expect(done.value).toMatchObject({ changed: true, revision: { before, after: before + 1 } });
+    expect(await cli(genui, "genui style set", { setting: "density", value: "roomy" })).toMatchObject({ ok: true, value: { changed: false, reason: "Shared density is already roomy." } });
+    expect(await cli(genui, "genui style inherit", { setting: "radius" })).toMatchObject({
+      ok: true,
+      value: { changed: false, reason: "Shared radius is not your own setting, so there is nothing to give back." },
+    });
+    expect(revision(genui)).toBe(before + 1);
   });
 });

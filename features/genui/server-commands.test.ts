@@ -1,7 +1,8 @@
 // The library and component commands through the whole plugin on a fake host:
 // what only the CLI's parser decides (the `library add` alias, usage errors
 // exiting 2 in every feature, --preview with --expect) and the refusal
-// envelope, plus one swap and one binding end to end.
+// envelope, plus one swap and one binding end to end, and the show, preview,
+// filter and style commands as a person types them.
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -71,6 +72,57 @@ describe("usage errors exit 2 in every feature; refusals exit 1", () => {
     const result = await genui(host, "library", "swap", "nope", "core", "--json");
     expect(result.exitCode).toBe(1);
     expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { code: "unknown_pack", hint: expect.stringContaining("core") } });
+  });
+});
+
+describe("show, preview, the list's filters and style, through the parser", () => {
+  it("component list takes --library and its old spelling --pack alike; an unknown --status or --type is a usage error", async () => {
+    const host = await load();
+    const viaLibrary = await genui(host, "component", "list", "--library", "core", "--json");
+    const viaPack = await genui(host, "component", "list", "--pack", "core", "--json");
+    expect(viaLibrary.exitCode).toBe(0);
+    expect(viaPack).toEqual(viaLibrary);
+    const rows = JSON.parse(viaLibrary.stdout).components as Array<{ packId: string }>;
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.every((row) => row.packId === "core")).toBe(true);
+    const recipes = JSON.parse((await genui(host, "component", "list", "--type", "recipe", "--status", "active", "--json")).stdout);
+    expect(recipes.components).toEqual([]);
+    expect(recipes.totals).toEqual(JSON.parse((await genui(host, "component", "list", "--json")).stdout).totals);
+    expect((await genui(host, "component", "list", "--status", "off")).exitCode).toBe(2);
+    expect((await genui(host, "component", "list", "--type", "widget")).exitCode).toBe(2);
+  });
+
+  it("library show, component show and component preview print what a person reads", async () => {
+    const host = await load();
+    const library = await genui(host, "library", "show", "core");
+    expect(library.exitCode).toBe(0);
+    expect(library.stdout).toContain("Built in: it cannot be removed; `bb genui-next genui library disable core` turns it off.");
+    expect(library.stdout).toMatch(/CoreTableV1 \(core\/table@1\) {2}Native {2}Active/);
+    const shown = await genui(host, "component", "show", "core/table@1");
+    expect(shown.exitCode).toBe(0);
+    expect(shown.stdout).toMatch(/^Implementations: core\.table \S+ \(canonical\), core\.table-stacked \S+\.$/m);
+    expect(shown.stdout).toContain("\nSource:\n{");
+    const preview = await genui(host, "component", "preview", "core/card@1");
+    expect(preview.exitCode).toBe(0);
+    expect(preview.stdout).toMatch(/^```openui-lang\nroot = CoreCardV1\(/m);
+    expect((await genui(host, "component", "show", "core/nope@1", "--json")).exitCode).toBe(1);
+    const help = await cli(host, ["--help"]);
+    for (const path of ["genui library show", "genui component show", "genui component preview", "genui style set", "genui style inherit"]) expect(help.stdout).toContain(path);
+  });
+
+  it("style set and style inherit write and give back one setting, shared or for a component", async () => {
+    const host = await load();
+    const set = await genui(host, "style", "set", "density", "compact", "--json");
+    expect(set.exitCode).toBe(0);
+    expect(JSON.parse(set.stdout)).toMatchObject({ changed: true, change: { set: { "genui.style.density": "compact" } } });
+    expect((await genui(host, "style", "set", "density", "compact")).stdout).toMatch(/^Nothing to change: Shared density is already compact\./);
+    const own = await genui(host, "style", "set", "radius", "small", "--component", "core/card@1");
+    expect(own.exitCode).toBe(0);
+    expect(own.stdout).toMatch(/^radius for core\/card@1: \S.* → small, your own\.$/m);
+    expect((await genui(host, "style", "inherit", "radius", "--component", "core/card@1", "--json")).exitCode).toBe(0);
+    expect(JSON.parse((await genui(host, "style", "inherit", "density", "--json")).stdout)).toMatchObject({ changed: true });
+    expect((await genui(host, "style", "set", "density")).exitCode).toBe(2);
+    expect((await genui(host, "style", "set", "density", "huge")).exitCode).toBe(1);
   });
 });
 

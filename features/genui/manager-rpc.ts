@@ -10,14 +10,15 @@
 //   the Style section's sample, in memory only (manager-preview.ts).
 // - `genui.style.set` writes one themed style leaf, shared or for one
 //   component, through the same service; `null` gives it back to the theme.
+//   It plans with the CLI's `planStyle` (`genui style set` / `style inherit`),
+//   so both refuse the same values and write the same path.
 import { PluginCliError } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import type { Basis } from "../appearance/store";
-import { catalogResult, planBind, planComponents, planDisable, planEnable, planRemovePack, planSwap, selectionResult, type Reply } from "./commands";
+import { catalogResult, planBind, planComponents, planDisable, planEnable, planRemovePack, planStyle, planSwap, selectionResult, type Reply } from "./commands";
 import { detailsAnswerSchema, managerAnswerSchema, projectDetails, projectManager } from "./manager";
 import { previewAnswerSchema, previewOf, type PreviewInput } from "./manager-preview";
-import { componentStylePath, stylePath } from "./paths";
-import { STYLE_LEAF_NAMES, STYLE_LEAVES, type StyleLeaf } from "./schema";
+import { STYLE_LEAF_NAMES, type StyleLeaf } from "./schema";
 import type { GenuiService, GenuiView } from "./service";
 
 const ids = z.array(z.string().min(1).max(96)).min(1).max(256);
@@ -99,17 +100,17 @@ export function managerHandlers(genui: GenuiService, builtins: ReadonlySet<strin
       run(() => catalogResult(genui, flags(input), (view) => planRemovePack(genui, view, input.packId))),
     "genui.style.set": (input: { expected: Basis; leaf: StyleLeaf; value: string | null; component?: string | undefined }): StyleResult => {
       const { expected, leaf, value, component } = input;
-      if (value !== null && !(STYLE_LEAVES[leaf] as readonly string[]).includes(value)) {
-        return { ok: false, code: "invalid", message: `${leaf} has no value ${value}; its values are ${STYLE_LEAVES[leaf].join(", ")}.` };
+      let planned: ReturnType<typeof planStyle>;
+      try {
+        planned = planStyle(genui.read(), leaf, value, component);
+      } catch (error) {
+        if (!(error instanceof PluginCliError)) throw error;
+        // An unknown component is one that does not use the setting, as Settings words it.
+        if (error.code === "invalid") return { ok: false, code: "invalid", message: error.message };
+        return { ok: false, code: "unsupported", message: `${component} does not use the ${leaf} setting.` };
       }
-      if (component !== undefined) {
-        const contract = genui.read().catalog.contracts.get(component);
-        if (contract === undefined || !contract.descriptor.style.includes(leaf)) {
-          return { ok: false, code: "unsupported", message: `${component} does not use the ${leaf} setting.` };
-        }
-      }
-      const path = component === undefined ? stylePath(leaf) : componentStylePath(component, leaf);
-      const change = value === null ? { expected, inherit: [path] } : { expected, set: { [path]: value } };
+      if ("nothing" in planned) return { ok: true, changed: false, revision: genui.read().appearance.revision };
+      const change = { expected, ...planned.change };
       const shown = genui.preview(change);
       const preview = shown.ok && "preview" in shown ? shown.preview : null;
       const done = preview === null ? shown : genui.write({ ...change, preview });
