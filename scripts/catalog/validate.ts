@@ -13,7 +13,7 @@
 // packaged assets whose bytes are what their names say and whose licence the
 // README records.
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, isAbsolute, join, relative, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve as resolvePath, sep } from "node:path";
 import semver from "semver";
 import { sniffMedia, SNIFF_BYTES } from "../../features/background/media";
 import { MAX_MEDIA_BYTES } from "../../features/background/model";
@@ -75,6 +75,44 @@ export function homeResolver(repoRoot: string, home = PUBLIC_REPO): (source: Sou
   return (source) => {
     if (!("git" in source) || normalizeGitUrl(source.git.url) !== normalizeGitUrl(home)) return null;
     return source.git.subdir === undefined ? repoRoot : join(repoRoot, source.git.subdir);
+  };
+}
+
+/**
+ * Local checkouts of the catalog's other repositories (a theme kept in its own
+ * repository), as `<https git url>=<absolute directory>` pairs separated by
+ * `;`. Optional: without it, those entries are reported unresolved.
+ */
+export const CHECKOUTS_ENV = "GENUI_CATALOG_CHECKOUTS";
+
+/**
+ * Resolves this repository's public home to the checkout at `repoRoot`, as
+ * homeResolver does, and each repository CHECKOUTS_ENV maps to its checkout.
+ * Throws, naming the variable, on a pair it can't read.
+ */
+export function catalogResolver(repoRoot: string, env: Record<string, string | undefined> = process.env): (source: Source) => string | null {
+  const refuse = (message: string): never => {
+    throw new Error(`${CHECKOUTS_ENV}: ${message}`);
+  };
+  const checkouts = new Map<string, string>();
+  for (const pair of (env[CHECKOUTS_ENV] ?? "").split(";").map((part) => part.trim()).filter((part) => part !== "")) {
+    const at = pair.indexOf("=");
+    if (at < 0) refuse(`"${pair}" is not <git url>=<directory>`);
+    const url = normalizeGitUrl(pair.slice(0, at).trim());
+    const dir = pair.slice(at + 1).trim();
+    if (!/^https:\/\/[^/\s]+\/\S+$/i.test(url)) refuse(`"${pair}" does not start with an https git URL`);
+    if (!isAbsolute(dir)) refuse(`"${pair}" does not name an absolute directory`);
+    if (url === normalizeGitUrl(PUBLIC_REPO)) refuse(`"${pair}" maps this repository, which is always the checkout being validated`);
+    if (checkouts.has(url)) refuse(`${url} is mapped twice`);
+    checkouts.set(url, resolvePath(dir));
+  }
+  const home = homeResolver(repoRoot);
+  return (source) => {
+    const found = home(source);
+    if (found !== null || !("git" in source)) return found;
+    const dir = checkouts.get(normalizeGitUrl(source.git.url));
+    if (dir === undefined) return null;
+    return source.git.subdir === undefined ? dir : join(dir, source.git.subdir);
   };
 }
 
