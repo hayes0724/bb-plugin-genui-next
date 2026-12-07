@@ -13,8 +13,8 @@ import type Database from "better-sqlite3";
 import { z } from "zod";
 import type { AnswerSource } from "../active-answer";
 import { agentContextOf } from "./context";
-import { createEligibility, createGate, type LastDecision } from "./gate";
-import { contributedSection, PRIMER, standingCost } from "./instructions";
+import { createEligibility, createGate, digest, type LastDecision } from "./gate";
+import { CHECK_INSTRUCTIONS, contributedSection, EXAMPLES_INSTRUCTIONS, PRIMER, standingCost } from "./instructions";
 import { AGENT_CHANGED_CHANNEL, APPLY_NOTE, COEXISTENCE_NOTICE, COEXISTING_PLUGIN } from "./model";
 import { readPolicy, updatePolicy, type AgentPolicy, type PolicyChange, type PolicyOutcome } from "./policy";
 import { poolOf } from "./pool";
@@ -28,11 +28,14 @@ const changeSchema = z.union([
   z.strictObject({ project: z.string().max(256), on: z.boolean() }),
   z.strictObject({ all: z.boolean() }),
 ]);
+const digestSchema = z.strictObject({ length: z.number().int(), sha256: z.string() });
 const statusSchema = z.strictObject({
   policy: policySchema,
   estimate: z.strictObject({ chars: z.number().int(), tokens: z.number().int() }),
   /** The coexistence notice while the genui plugin is enabled, else null; also null when the plugin list cannot be read. */
   notice: z.string().nullable(),
+  /** The fixed sections' length and SHA-256 (the library list's is per thread: `status --thread`). JSON only. */
+  sections: z.strictObject({ primer: digestSchema, check: digestSchema, examples: digestSchema }),
 });
 export type AgentStatus = z.infer<typeof statusSchema>;
 
@@ -96,6 +99,7 @@ export function registerAgent(bb: BbPluginApi, deps: AgentDeps) {
       policy: plainPolicy(policy()),
       estimate: { chars, tokens },
       notice,
+      sections: { primer: digest(PRIMER), check: digest(CHECK_INSTRUCTIONS), examples: digest(EXAMPLES_INSTRUCTIONS) },
     };
   }
 
