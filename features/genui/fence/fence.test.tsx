@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActiveSetAnswer } from "../active-answer";
 import { componentPath } from "../paths";
 import { component, pack } from "../test-fixtures";
+import { INTERACTIVE_BUTTON } from "../answers/contract";
 import { coreAnswer } from "./fixtures";
 
 const parserCalls = vi.hoisted(() => ({ count: 0 }));
@@ -295,15 +296,24 @@ describe("a fence's states before it can render", () => {
 });
 
 describe("what a fence puts in the page", () => {
-  const TAGS = new Set(["DIV", "SECTION", "HEADER", "H3", "P", "SPAN", "UL", "LI"]);
-  const allowedAttribute = (name: string) => name === "class" || name === "role" || name.startsWith("aria-") || name.startsWith("data-");
+  const TAGS = new Set(["DIV", "SECTION", "HEADER", "H3", "P", "SPAN", "UL", "LI", "BUTTON"]);
+  // A button's type and disabled, and the one id on the card's status line, which aria-describedby names.
+  const allowedAttribute = (name: string, element: Element) =>
+    name === "class" ||
+    name === "role" ||
+    name.startsWith("aria-") ||
+    name.startsWith("data-") ||
+    (element.tagName === "BUTTON" && (name === "type" || name === "disabled")) ||
+    (name === "id" && element.hasAttribute("data-gnx-answer-status"));
   const ADVERSARIAL = ["javascript:alert(1)", "https://example.invalid/x.png", "url(https://example.invalid/a)", "<img src=x onerror=alert(1)>", '"><script>alert(1)</script>'];
 
   it("uses only the allowed tags and attributes, whatever the props hold", async () => {
     const host = await load();
-    host.admit(coreAnswer({ [componentPath("core/stack@1")]: true }));
+    host.admit(coreAnswer({ [componentPath("core/stack@1")]: true }, [pack("interactive", [INTERACTIVE_BUTTON], { minEngineVersion: "1.0.0" })]));
     const cases = [
       CARD,
+      'root = CoreStackV1([InteractiveButtonV1("Yes", "Yes, go"), InteractiveButtonV1("No")])',
+      ...ADVERSARIAL.map((value) => `root = InteractiveButtonV1(${JSON.stringify(value.slice(0, 80))}, ${JSON.stringify(value)})`),
       'root = CoreStackV1([CoreTextV1("a"), CoreTextV1("b")], "horizontal")',
       ...ADVERSARIAL.map((value) => `root = CoreCardV1(${JSON.stringify(value)}, [CoreTextV1(${JSON.stringify(value)})])`),
     ];
@@ -313,7 +323,7 @@ describe("what a fence puts in the page", () => {
       expect(fence, code).not.toBeNull();
       for (const element of [fence, ...fence.querySelectorAll("*")]) {
         expect(TAGS.has(element.tagName), `${code}: <${element.tagName.toLowerCase()}>`).toBe(true);
-        for (const attribute of element.getAttributeNames()) expect(allowedAttribute(attribute), `${code}: ${attribute}`).toBe(true);
+        for (const attribute of element.getAttributeNames()) expect(allowedAttribute(attribute, element), `${code}: ${attribute}`).toBe(true);
       }
       slot.lifecycle.unmount();
     }
