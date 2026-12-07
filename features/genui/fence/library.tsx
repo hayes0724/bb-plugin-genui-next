@@ -170,7 +170,13 @@ function nodeFor(alias: string, contract: string): FenceNodeComponent {
       targets: views.targets,
       renderNode,
       drawNative: (target, contractId, nodeProps, nodePlace, render) =>
-        drawn(target.alias, views.libraryKey, nodePlace, nodeProps, <target.View props={nodeProps} renderNode={render} look={looks[contractId]} />),
+        drawn(
+          target.alias,
+          views.libraryKey,
+          nodePlace === null ? null : { ...nodePlace, libraryKey: views.libraryKey },
+          nodeProps,
+          <target.View props={nodeProps} renderNode={render} look={looks[contractId]} />,
+        ),
     };
     return drawn(alias, views.libraryKey, place, props, <RecipeBody recipe={rendering.recipe} props={props} callId={callId} expansion={expansion} />);
   }

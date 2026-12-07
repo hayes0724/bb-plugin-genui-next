@@ -12,7 +12,7 @@ import type { ActiveSetAnswer } from "../active-answer";
 import { componentPath } from "../paths";
 import { scanFence } from "../fence-scan";
 import { createFenceMemory, fenceCode, FENCE_MEMORY, type FenceMemory } from "./fence-memory";
-import { coreAnswer } from "./fixtures";
+import { coreAnswer, customAnswer, RECIPES } from "./fixtures";
 
 type Status = "streaming" | "closed" | "unclosed";
 const message = { id: "m1", threadId: "t1", turnId: null, projectId: "p1" };
@@ -109,6 +109,21 @@ afterEach(() => {
 });
 
 describe("a Button pick on the fake host", () => {
+  it("stages the answer of a Button a Custom recipe draws, under the node's place in the template", async () => {
+    const host = await load();
+    host.rpc.mockImplementation(() => customAnswer([RECIPES.ask]));
+    const overlay = host.overlay("Before I decide:");
+    host.admit(customAnswer([RECIPES.ask]));
+    expect(host.activeStore.getState().answer?.recipes.map((r) => r.id)).toEqual(["custom/ask-card@1"]);
+    const card = host.fence('root = AskCardV1("Deploy now?", "Yes, deploy it")');
+    await flush();
+    await click(button(card, "Ask"));
+    expect(status(card)).toBe("Added to your message");
+    expect(overlay.inspection.composer.draft.text).toBe("Before I decide:\n\nYes, deploy it");
+    expect(button(card, "Ask").getAttribute("aria-pressed")).toBe("true");
+    expect(requests).toEqual([]);
+  });
+
   it("stages the answer after the person's text, says so, and sends nothing", async () => {
     const host = await load();
     const overlay = host.overlay("Before I decide:");

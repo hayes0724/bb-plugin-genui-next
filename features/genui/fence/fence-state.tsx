@@ -18,10 +18,17 @@ export interface FencePlace {
 }
 export const FencePlaceContext = createContext<FencePlace | null>(null);
 
-/** Who the node is: its componentId (or statement name) and its contract, id@major. */
+/**
+ * Who the node is: its componentId (or statement name) and its contract,
+ * id@major. A node a recipe draws has the chain from the recipe down as its
+ * contract (`custom/x@1>interactive/button@1`), and names the library key it
+ * was drawn under, so an action it raises can be checked against the set as
+ * it is now (actions.ts).
+ */
 export interface NodePlace {
   componentId: string;
   contract: string;
+  libraryKey?: string;
 }
 export const NodePlaceContext = createContext<NodePlace | null>(null);
 

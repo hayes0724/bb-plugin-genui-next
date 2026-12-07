@@ -1,10 +1,12 @@
 // The fence's action dispatcher: the checks at the moment of a click, in
 // order, before the answers store stages anything.
 import { describe, expect, it, vi } from "vitest";
-import type { ActiveSetAnswer } from "../active-answer";
+import { libraryKeyOf, type ActiveSetAnswer } from "../active-answer";
+import { componentPath, LIBRARIES_PATH } from "../paths";
 import type { AnswersStore } from "../answers/store";
 import { raiseAction, type RaiseDeps } from "./actions";
 import { fenceMemory } from "./fence-memory";
+import { customAnswer, RECIPES } from "./fixtures";
 
 const BUTTON = "interactive/button@1";
 /** The clicked Button: its statement in the program, under its contract. */
@@ -107,5 +109,50 @@ describe("raising a fence action", () => {
     });
     expect(raiseAction(deps, node(), "answer", { text: "Yes" })).toBe("failed");
     expect(store.say).toHaveBeenCalledWith("m1#openui-lang#0", "9:abc", "failed");
+  });
+});
+
+// A Button a Custom recipe draws: its contract is the chain from the recipe
+// down (custom/ask-card@1>interactive/button@1), and its place carries the
+// library key it was drawn under. The click is checked against the active set
+// as it is now: the node must still be what that set draws.
+describe("raising an action from a node a recipe draws", () => {
+  const ASK = "custom/ask-card@1";
+  const drawnUnder = (answer: ActiveSetAnswer) => ({ componentId: "root~p.children.n.0", contract: `${ASK}>${BUTTON}`, libraryKey: libraryKeyOf(answer) });
+  const before = customAnswer([RECIPES.ask]);
+
+  it("stages the answer under the node's place in the template, when the set is the one it was drawn under", () => {
+    const { deps, store } = setup({ answer: () => customAnswer([RECIPES.ask], {}, [], 2) });
+    expect(raiseAction(deps, drawnUnder(before), "answer", { text: "Yes" })).toBe("added");
+    expect(store.pick).toHaveBeenCalledWith("t1", { fenceKey: "m1#openui-lang#0", code: "9:abc", source: "root~p.children.n.0", text: "Yes" });
+  });
+
+  it.each([
+    ["the recipe is turned off", { [componentPath(ASK)]: false }],
+    ["Interactive is turned off", { [LIBRARIES_PATH]: ["core", "custom"] }],
+    ["the Button is turned off", { [componentPath(BUTTON)]: false }],
+  ])("refuses a click drawn under an earlier set, when %s since", (_, values) => {
+    const { deps, store } = setup({ answer: () => customAnswer([RECIPES.ask], values, [], 2) });
+    expect(raiseAction(deps, drawnUnder(before), "answer", { text: "Yes" })).toBe("refused");
+    expect(store.pick).not.toHaveBeenCalled();
+    expect(store.say).toHaveBeenCalledWith("m1#openui-lang#0", "9:abc", "refused");
+  });
+
+  it("refuses a node a recipe drew under another library, even when the Button itself is still callable", () => {
+    // A compatible revision: the template's title is now a literal, so the library key moves.
+    const revised = { ...RECIPES.ask, template: { ...RECIPES.ask.template, props: { ...RECIPES.ask.template.props, title: { value: "Revised" } } } };
+    const now = customAnswer([revised], {}, [], 2);
+    expect(libraryKeyOf(now)).not.toBe(libraryKeyOf(before));
+    expect(now.callable.some((c) => c.id === BUTTON)).toBe(true);
+    const { deps, store } = setup({ answer: () => now });
+    expect(raiseAction(deps, drawnUnder(before), "answer", { text: "Yes" })).toBe("refused");
+    expect(store.pick).not.toHaveBeenCalled();
+  });
+
+  it("refuses a node a recipe drew that names no library key", () => {
+    const { deps, store } = setup({ answer: () => before });
+    const { libraryKey: _, ...unkeyed } = drawnUnder(before);
+    expect(raiseAction(deps, unkeyed, "answer", { text: "Yes" })).toBe("refused");
+    expect(store.pick).not.toHaveBeenCalled();
   });
 });
