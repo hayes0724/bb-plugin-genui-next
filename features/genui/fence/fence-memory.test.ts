@@ -732,6 +732,20 @@ describe("sent answers in records of their own", () => {
     expect([freshReader().getState(key(1), CODE, ...ANSWER), h.storage.map.has(card(1))]).toEqual([SENT, false]);
   });
 
+  it("does not read back a card record whose read the clear was refused, once storage answers again", () => {
+    const writer = createFenceMemory(harness(h.storage, h.clock).deps);
+    writer.settle(key(1), CODE, 640, 74);
+    writer.flush();
+    const memory = createFenceMemory(h.deps);
+    h.storage.beforeGet = (k) => {
+      if (k === card(1)) throw new DOMException("refused", "SecurityError");
+    };
+    expect(memory.clearAll()).toMatchObject({ outcome: "incomplete", remaining: null });
+    h.storage.beforeGet = null;
+    expect(h.storage.map.has(card(1))).toBe(true); // left alone
+    expect(memory.heightFor(key(1), CODE, 640)).toBeNull();
+  });
+
   it("counts a card with session-only state", () => {
     const memory = createFenceMemory(h.deps);
     memory.setState(key(1), CODE, "s", "c@1", "typed", false);
