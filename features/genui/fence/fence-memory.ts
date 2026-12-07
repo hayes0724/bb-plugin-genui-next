@@ -73,7 +73,8 @@ export interface FenceMemory {
   /** The settled height for this code at this width, or null. */
   heightFor(key: string, code: string, width: number): number | null;
   settle(key: string, code: string, width: number, height: number): void;
-  getState(key: string, componentId: string, contract: string): unknown;
+  /** The kept value for this component under `contract`, only if it was kept for this `code`. */
+  getState(key: string, code: string, componentId: string, contract: string): unknown;
   /** "kept" (persisted), "memory" (this session only) or "refused" (not JSON). */
   setState(key: string, code: string, componentId: string, contract: string, value: unknown, persist: boolean): "kept" | "memory" | "refused";
   flush(): void;
@@ -170,7 +171,7 @@ export function createFenceMemory(deps: FenceMemoryDeps): FenceMemory {
   const cache = new Map<string, CacheEntry>();
   const dirty = new Set<string>();
   /** Session-only state: refused over the cap, or not allowed to persist. */
-  const volatile = new Map<string, Map<string, { contract: string; value: Json }>>();
+  const volatile = new Map<string, Map<string, { code: string; contract: string; value: Json }>>();
   const warned = new Set<string>();
 
   const toMemory = () => {
@@ -444,10 +445,12 @@ export function createFenceMemory(deps: FenceMemoryDeps): FenceMemory {
       record.at = deps.now();
       markDirty(key);
     },
-    getState(key, componentId, contract) {
+    getState(key, code, componentId, contract) {
       const session = volatile.get(key)?.get(componentId);
-      if (session !== undefined && session.contract === contract) return session.value;
-      const entry = read(key)?.state[componentId];
+      if (session !== undefined && session.code === code && session.contract === contract) return session.value;
+      const record = read(key);
+      if (record === null || record.code !== code) return undefined;
+      const entry = record.state[componentId];
       if (entry === undefined || entry.contract !== contract) return undefined;
       entry.at = deps.now();
       return entry.value;
@@ -459,7 +462,7 @@ export function createFenceMemory(deps: FenceMemoryDeps): FenceMemory {
       const keepInSession = () => {
         let entries = volatile.get(key);
         if (entries === undefined) volatile.set(key, (entries = new Map()));
-        entries.set(componentId, { contract, value: json });
+        entries.set(componentId, { code, contract, value: json });
         return "memory" as const;
       };
       if (!persist) {

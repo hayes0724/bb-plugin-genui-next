@@ -166,7 +166,7 @@ describe("records", () => {
     memory.settle(key(1), OTHER, 500, 40);
     expect(memory.heightFor(key(1), OTHER, 640)).toBeNull();
     expect(memory.heightFor(key(1), OTHER, 500)).toBe(40);
-    expect(memory.getState(key(1), "root", "core/x@1")).toBeUndefined();
+    expect(memory.getState(key(1), OTHER, "root", "core/x@1")).toBeUndefined();
   });
 
   it("hashes normalized text with its length and a 53-bit hash", () => {
@@ -180,9 +180,30 @@ describe("state", () => {
   it("applies state only under the same contract, and keeps it for the original", () => {
     const memory = createFenceMemory(h.deps);
     memory.setState(key(1), CODE, "root", "core/slider@1", 3, true);
-    expect(memory.getState(key(1), "root", "core/slider@1")).toBe(3);
-    expect(memory.getState(key(1), "root", "core/slider@2")).toBeUndefined();
-    expect(memory.getState(key(1), "root", "core/slider@1")).toBe(3);
+    expect(memory.getState(key(1), CODE, "root", "core/slider@1")).toBe(3);
+    expect(memory.getState(key(1), CODE, "root", "core/slider@2")).toBeUndefined();
+    expect(memory.getState(key(1), CODE, "root", "core/slider@1")).toBe(3);
+  });
+
+  it("returns nothing kept under another code, stored or session-only, and reading writes nothing", () => {
+    const memory = createFenceMemory(h.deps);
+    memory.setState(key(1), CODE, "$level", "interactive/slider@1#value", 45, true);
+    memory.setState(key(1), CODE, "note", "c@1", "typed", false);
+    memory.flush();
+    const stored = h.storage.map.get(`${P}${key(1)}`);
+    const sets = h.storage.sets;
+    expect(memory.getState(key(1), OTHER, "$level", "interactive/slider@1#value")).toBeUndefined();
+    expect(memory.getState(key(1), OTHER, "note", "c@1")).toBeUndefined();
+    memory.flush();
+    expect(h.storage.sets).toBe(sets);
+    expect(h.storage.map.get(`${P}${key(1)}`)).toBe(stored);
+    // The original code still has both.
+    expect(memory.getState(key(1), CODE, "$level", "interactive/slider@1#value")).toBe(45);
+    expect(memory.getState(key(1), CODE, "note", "c@1")).toBe("typed");
+    // A fresh memory over the same storage: the stored value, under its code only.
+    const next = createFenceMemory(harness(h.storage, h.clock).deps);
+    expect(next.getState(key(1), OTHER, "$level", "interactive/slider@1#value")).toBeUndefined();
+    expect(next.getState(key(1), CODE, "$level", "interactive/slider@1#value")).toBe(45);
   });
 
   it("refuses a value that is not JSON by round trip", () => {
@@ -201,8 +222,8 @@ describe("state", () => {
     const big = "y".repeat(1_100);
     expect(memory.setState(key(1), CODE, "b", "c@1", big, true)).toBe("memory");
     expect(memory.setState(key(1), CODE, "b", "c@1", big + "z", true)).toBe("memory");
-    expect(memory.getState(key(1), "b", "c@1")).toBe(big + "z");
-    expect(memory.getState(key(1), "a", "c@1")).toBe("x".repeat(1_000));
+    expect(memory.getState(key(1), CODE, "b", "c@1")).toBe(big + "z");
+    expect(memory.getState(key(1), CODE, "a", "c@1")).toBe("x".repeat(1_000));
     memory.flush();
     expect(h.storage.map.get(`${P}${key(1)}`)).toBe(stored);
     expect(h.warnings).toHaveLength(1);
@@ -214,7 +235,7 @@ describe("state", () => {
     expect(memory.setState(key(1), CODE, "note", "c@1", "typed text", false)).toBe("memory");
     memory.flush();
     expect(h.storage.map.get(`${P}${key(1)}`)).not.toContain("typed text");
-    expect(memory.getState(key(1), "note", "c@1")).toBe("typed text");
+    expect(memory.getState(key(1), CODE, "note", "c@1")).toBe("typed text");
   });
 
   it("expires state 30 days after its last use on read, keeping the heights", () => {
@@ -224,7 +245,7 @@ describe("state", () => {
     memory.flush();
     h.clock.t += 31 * DAY;
     const next = createFenceMemory(harness(h.storage, h.clock).deps);
-    expect(next.getState(key(1), "root", "c@1")).toBeUndefined();
+    expect(next.getState(key(1), CODE, "root", "c@1")).toBeUndefined();
     expect(next.heightFor(key(1), CODE, 640)).toBe(74);
   });
 });
@@ -506,7 +527,7 @@ describe("the session sweep", () => {
     memory.heightFor(key(1), CODE, 640); // cached, no expiry write yet
     const sets = h.storage.sets;
     next.runIdle();
-    expect(memory.getState(key(1), "s", "c@1")).toBeUndefined();
+    expect(memory.getState(key(1), CODE, "s", "c@1")).toBeUndefined();
     expect(h.storage.sets).toBe(sets + 1); // key(2), not in the cache, rewritten in place
     memory.flush();
     expect(JSON.parse(h.storage.map.get(`${P}${key(1)}`)!).state).toEqual({});

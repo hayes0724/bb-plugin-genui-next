@@ -206,6 +206,17 @@ export function OpenUiFence({ code, status, language, index, message, Original }
   }, []);
   useEffect(() => restart.current(), [key, recordCode, libraryKey, loading]);
 
+  // The content's generation: it goes up when a settled program differs from
+  // the last settled one, so an edited or regenerated program mounts fresh
+  // views and no state of the old one carries over. Streaming to the first
+  // settled program is not a change, and going back to streaming keeps the
+  // last settled program. Idempotent across re-renders of the same props.
+  const generation = useRef({ code: null as string | null, n: 0 });
+  if (recordCode !== null) {
+    if (generation.current.code !== null && generation.current.code !== recordCode) generation.current.n += 1;
+    generation.current.code = recordCode;
+  }
+
   const place = useMemo(() => (recordCode === null ? null : { key, code: recordCode, memory: fenceMemory }), [key, recordCode]);
   const reserving = reserved !== null && loading;
   return (
@@ -215,7 +226,7 @@ export function OpenUiFence({ code, status, language, index, message, Original }
       ) : (
         <FenceBoundary resetKey={`${status}|${libraryKey}|${code}`} Original={Original}>
           <FencePlaceContext.Provider value={place}>
-            <FenceBody code={code} status={status} Original={Original} />
+            <FenceBody key={generation.current.n} code={code} status={status} Original={Original} />
           </FencePlaceContext.Provider>
         </FenceBoundary>
       )}

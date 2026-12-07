@@ -39,7 +39,7 @@ export function useFenceState<T>(initial: T, options: FenceStateOptions = {}): [
   const node = useContext(NodePlaceContext);
   const [value, setValue] = useState<T>(() => {
     if (fence === null || node === null) return initial;
-    const kept = fence.memory.getState(fence.key, node.componentId, node.contract);
+    const kept = fence.memory.getState(fence.key, fence.code, node.componentId, node.contract);
     return kept === undefined ? initial : (kept as T);
   });
   const set = (next: T) => {

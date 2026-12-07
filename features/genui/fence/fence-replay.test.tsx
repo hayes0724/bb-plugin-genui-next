@@ -442,6 +442,28 @@ describe("the end of a reservation", () => {
   });
 });
 
+describe("a stream that closes", () => {
+  it("keeps the same views mounted: closing is not a new program", async () => {
+    const host = await load();
+    host.admit(coreAnswer());
+    const slot = host.fence('root = CoreTextV1("Same")', "streaming");
+    const before = slot.container.querySelector("p");
+    expect(before?.textContent).toBe("Same");
+    act(() => slot.update('root = CoreTextV1("Same")', "closed"));
+    expect(slot.container.querySelector("p")).toBe(before);
+  });
+
+  it("mounts fresh views when a settled program is followed by another one", async () => {
+    const host = await load();
+    host.admit(coreAnswer());
+    const slot = host.fence('root = CoreTextV1("One")', "closed");
+    const before = slot.container.querySelector("p");
+    act(() => slot.update('root = CoreTextV1("Two")', "closed"));
+    expect(slot.container.querySelector("p")?.textContent).toBe("Two");
+    expect(slot.container.querySelector("p")).not.toBe(before);
+  });
+});
+
 describe("a stream that changes its prefix", () => {
   it("renders the new program", async () => {
     const host = await load();
@@ -493,6 +515,37 @@ describe("a card's local state", () => {
     expect(counts(slot)).toEqual(["a=3", "b=0"]);
     const state = Object.values(stored()!.state);
     expect(state).toEqual([expect.objectContaining({ contract: "core/text@1", value: 3 })]);
+  });
+
+  // Another program under the same fence key (an edited or regenerated reply).
+  const EDITED = 'root = CoreStackV1([CoreTextV1("a"), CoreTextV1("b"), CoreTextV1("c")])';
+
+  it("gives nothing kept to another program under the same key, in the same mount, and keeps the old one's state out of the new record", async () => {
+    const host = await load();
+    install(host);
+    host.admit(coreAnswer());
+    const slot = host.fence(TWO);
+    set("a", 3);
+    act(() => slot.update(EDITED, "closed"));
+    expect(counts(slot)).toEqual(["a=0", "b=0", "c=0"]);
+    set("b", 2);
+    expect(counts(slot)).toEqual(["a=0", "b=2", "c=0"]);
+    resize(30);
+    quiet();
+    const { fenceCode } = await import("./fence-memory");
+    expect(stored()?.code).toBe(fenceCode(EDITED));
+    expect(Object.values(stored()!.state).map((entry) => (entry as { value: unknown }).value)).toEqual([2]);
+  });
+
+  it("gives nothing kept to another program under the same key, on a new mount", async () => {
+    const host = await load();
+    install(host);
+    host.admit(coreAnswer());
+    let slot = host.fence(TWO);
+    set("a", 3);
+    slot.lifecycle.unmount();
+    slot = host.fence(EDITED);
+    expect(counts(slot)).toEqual(["a=0", "b=0", "c=0"]);
   });
 
   it("keeps a value that may not persist for the session only", async () => {
