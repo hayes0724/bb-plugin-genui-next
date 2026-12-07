@@ -8,7 +8,10 @@
 // 3. The normalized text is parsed with createStreamingParser, and the parse
 //    is walked: elements of known names, literals, arrays and plain objects
 //    only, and the same element limits again (a second check on the
-//    scanner). Its statement count must match the scanner's.
+//    scanner). Its statement count must match the scanner's. A recipe call
+//    counts as its full expansion: its own nodes, plus each slot's content
+//    once per place the expansion puts it, at the depth it lands. Content
+//    of a slot it never places adds nothing but is still walked.
 // 4. Once the fence is complete (closed or unclosed), a parse error, a
 //    missing root, a child in a slot that does not take it (vocabulary.ts,
 //    also while streaming, since more text cannot fix it) or an unavailable
@@ -46,8 +49,10 @@ export type Prepass =
 
 const at = (message: string, line = 1, column = 1): FenceDiagnostic => ({ line, column, message });
 
-/** Elements and nesting of a parse, memoized by node identity; null for a value outside the allowlist. */
-function walk(root: unknown, known: (name: string) => boolean): { elements: number; depth: number } | string {
+const OVER = FENCE_LIMITS.elements + 1;
+
+/** Elements and nesting of a parse, memoized by node identity; a message for a value outside the allowlist. */
+function walk(root: unknown, known: (name: string) => boolean, recipes: FenceVocabulary["recipes"]): { elements: number; depth: number } | string {
   const memo = new Map<object, { elements: number; depth: number }>();
   const visit = (node: unknown, nesting: number): { elements: number; depth: number } | string => {
     if (node === null || typeof node === "string" || typeof node === "number" || typeof node === "boolean") return { elements: 0, depth: 0 };
@@ -62,6 +67,28 @@ function walk(root: unknown, known: (name: string) => boolean): { elements: numb
       const element = node as ElementNode;
       if (!known(element.typeName)) return `${element.typeName} is not a known component`;
       if (element.hasDynamicProps) return `${element.typeName} uses state or expressions, which fences do not allow`;
+      const expansion = recipes.get(element.typeName);
+      if (expansion !== undefined) {
+        const result = { elements: expansion.nodes, depth: expansion.depth };
+        for (const [name, value] of Object.entries(element.props)) {
+          const counted = visit(value, nesting + 1);
+          if (typeof counted === "string") return counted;
+          const slot = expansion.slots[name];
+          if (slot === undefined) {
+            result.elements += counted.elements;
+            result.depth = Math.max(result.depth, counted.depth + 1);
+          } else if (slot.placements > 0) {
+            // The count is capped already; multiply, then cap again.
+            result.elements += slot.placements * counted.elements;
+            result.depth = Math.max(result.depth, slot.depth - 1 + counted.depth);
+          } else if (counted.elements > FENCE_LIMITS.elements || counted.depth > FENCE_LIMITS.elementDepth) {
+            result.elements = OVER;
+          }
+          result.elements = Math.min(result.elements, OVER);
+        }
+        memo.set(node, result);
+        return result;
+      }
       isElement = true;
       children = Object.values(element.props);
     } else if (Object.getPrototypeOf(node) === Object.prototype) {
@@ -73,7 +100,7 @@ function walk(root: unknown, known: (name: string) => boolean): { elements: numb
     for (const child of children) {
       const counted = visit(child, nesting + 1);
       if (typeof counted === "string") return counted;
-      elements = Math.min(elements + counted.elements, FENCE_LIMITS.elements + 1);
+      elements = Math.min(elements + counted.elements, OVER);
       depth = Math.max(depth, counted.depth);
     }
     const result = { elements, depth: depth + (isElement ? 1 : 0) };
@@ -100,7 +127,7 @@ export function prepass(code: string, status: FenceStatus, fence: FenceVocabular
   if (parsed.rootExpression !== undefined || Object.keys(parsed.stateDeclarations).length > 0 || parsed.queryStatements.length > 0 || parsed.mutationStatements.length > 0) {
     return { kind: "refused", diagnostics: [at("State, queries and expressions are not allowed in a fence.")] };
   }
-  const counted = walk(parsed.root, known);
+  const counted = walk(parsed.root, known, fence.recipes);
   if (typeof counted === "string") return { kind: "refused", diagnostics: [at(counted)] };
   if (counted.elements > FENCE_LIMITS.elements || counted.depth > FENCE_LIMITS.elementDepth) {
     return { kind: "refused", diagnostics: [at("The block is larger than a fence may render.")] };

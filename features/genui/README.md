@@ -187,8 +187,7 @@ pack (owner `local`), created by the first save:
 - Each save and removal names the Custom pack revision it was prepared
   against, so two editors working from one revision cannot both commit.
 
-Recipe contracts are installed and validated but stand in, with reason
-`recipe`, until custom components render in fences.
+Recipe contracts render in fences: see "Recipes in a fence" below.
 
 ## Library and component commands
 
@@ -413,11 +412,14 @@ lang-core's parse stays within the scanner's counts.
 service for rendering (`active-answer.ts`):
 - the stamp and catalog revision;
 - `enabled`, which is always true until `genui.enabled` lands;
-- the callable contracts' signatures and native renderer keys;
+- the callable native contracts' signatures and renderer keys;
+- the callable recipes (`recipes`): each one's signature, state bindings,
+  template as stored (every `use` a contract ID callable in the same
+  answer) and expansion (`nodes`, `depth`, and per slot input its
+  `placements` through any forwarding and the level its content lands at);
 - every installed contract that is not callable, with its reason
-  (`component-off`, `pack-off`, `dependency-off`, `renderer-missing`, or
-  `recipe` until custom components render), plus removed contracts the
-  ledger knows (`removed`);
+  (`component-off`, `pack-off`, `dependency-off` or `renderer-missing`),
+  plus removed contracts the ledger knows (`removed`);
 - the resolved style, apart from the library;
 - the built-ins' issues.
 
@@ -440,14 +442,16 @@ fence renderer, `openui-fence`, handles the `openui-lang` language. A fence
 is a pure function of its code, its status and the store's snapshot. It
 never calls RPC, `fetch` or `import()`.
 
-- **The store** keeps three keys. The library key covers the callable and
-  stand-in projections, renderer keys included; the OpenUI library is
+- **The store** keeps three keys. The library key covers the callable,
+  recipe and stand-in projections, renderer keys and templates included; the OpenUI library is
   rebuilt only when it changes. The style key re-renders without a rebuild.
   The status key covers `enabled` and `issues`. A snapshot with all three
   unchanged notifies no fence.
 - **The library** (`fence/library.tsx`):
   - a callable alias gets its real signature and its native view
     (`fence/views.tsx`), inside a per-node boundary;
+  - a callable recipe gets its own signature and draws its template
+    (`fence/recipe.tsx`), inside a per-node boundary of its own;
   - an unavailable alias gets a stand-in with the same signature, saying
     why it is not shown, with its siblings rendered around it.
 - **The pre-pass** (`fence/prepass.ts`) runs on every chunk:
@@ -505,6 +509,55 @@ never calls RPC, `fetch` or `import()`.
     contract allows it; otherwise it lasts for the session. Nothing is kept
     while the fence streams.
 
+## Recipes in a fence
+
+A Custom recipe call renders from the answer alone: no request, no import.
+
+- **Calls** are checked against the recipe's own signature, with the same
+  lang-core diagnostics as a native call. A recipe slot that lists the
+  contracts it accepts is held to them like a native slot, with the same
+  words, in the fence and in the agent check. The catalog already holds a
+  slot input forwarded into a restricted slot to accept no more than that
+  slot, so the recipe's own list is the rule.
+- **Drawing.** The template expands on each render:
+  - `{input}` takes the call's prop, left out while missing or streaming;
+  - `{value}` is the literal;
+  - a node is the view its contract's callable entry names now, so a
+    binding swap applies inside recipes too;
+  - a nested recipe expands in place.
+- **Boundaries.** Every node drawn has its own boundary, and so does the
+  call itself. So a template that throws as it expands shows
+  "`<Alias>` could not be shown.", never what an earlier library drew.
+- **Fallbacks.**
+  - A recipe whose dependency is off is `dependency-off`: Source with
+    "`<Alias>` needs a component that is turned off." as the root, a
+    stand-in nested.
+  - A recipe whose expansion reaches a contract with no view here stands in
+    naming the first one: "`<Alias>` needs `<Component>`, which this
+    version of GenUI Next cannot display.", with no advice to turn anything
+    on. The fence and the agent check use the same words.
+- **Bounds.** The fence's element and depth limits count a call as its
+  full expansion. That is the recipe's own nodes, plus each slot's content
+  times the places the expansion puts it, at the level it lands. Content
+  given to a slot the template never places adds nothing, but is still
+  walked and bounded.
+- **Identity and drafts.**
+  - A drawn node is `<call>~<template path>`, with `/` where the path
+    enters a nested recipe's template.
+  - Its contract is the chain from the called recipe down, for example
+    `custom/outer@1>custom/inner@1>core/text@1`.
+  - A compatible revision keeps the state of every node whose path and
+    contract are unchanged, even if the revision changed what that node
+    means. State at a moved node is not applied, but kept.
+  - A breaking change needs a new major and alias, which is a different
+    program, so nothing applies across.
+  - Expanded IDs are long, about 100 characters, so one fence's 4 KiB
+    record holds about 30 stateful expanded nodes before values stay for
+    the session only.
+- **Slots placed more than once.** A reply's child passed to a slot that
+  the template places twice is one reply node drawn twice. Both copies have
+  its identity and read one draft entry.
+
 ## Agent tools
 
 `agent/` answers three agent tools from the same component list a fence
@@ -523,7 +576,8 @@ them, and deciding which threads may use them, is the caller's.
   alone. The catalog revision before it is for reading. It names a version of the list and
   grants nothing.
 - **One vocabulary.** `fence/vocabulary.ts` decides what each name means
-  (callable, a stand-in with its note, or unknown) for both the app's
+  (callable, a recipe with the expansion the bounds count, a stand-in with
+  its note, or unknown) for both the app's
   library and the server's (`agent/vocabulary.ts`, built with lang-core
   alone). A test holds their schemas and stand-in maps equal under each
   catalog state, and a property test (`agent/parity.property.test.ts`) holds

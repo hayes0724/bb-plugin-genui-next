@@ -13,7 +13,8 @@ import type { ElementNode, ParseResult } from "@openuidev/lang-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FENCE_LIMITS } from "../fence-scan";
 import { componentPath } from "../paths";
-import { BOX_PACK, coreAnswer } from "./fixtures";
+import type { CustomDefinition } from "../custom";
+import { BOX_PACK, coreAnswer, customAnswer, recipesAnswer } from "./fixtures";
 import { FENCE_VIEWS } from "./views";
 import { buildFenceLibrary } from "./library";
 import { prepass, type Prepass } from "./prepass";
@@ -237,3 +238,86 @@ describe("the pre-pass's second lines, on edited parses", () => {
     expect(run(VALID).kind).toBe("render");
   });
 });
+
+describe("the pre-pass on a recipe's restricted slot", () => {
+  const panel: CustomDefinition = {
+    name: "panel",
+    alias: "PanelV1",
+    purpose: "A card that takes only text.",
+    props: [{ name: "body", type: { type: "slot", multiple: true, maxItems: 5, accepts: ["core/text@1"] }, optional: true }],
+    template: { use: "CoreCardV1", props: { title: { value: "Panel" }, children: { input: "body" } } },
+    examples: [{ title: "Empty", props: {} }],
+  };
+  const fence = buildFenceLibrary(customAnswer([panel]), "k3");
+
+  it("refuses a child the recipe's slot does not take, in the same words as a native slot", () => {
+    expect(messages(run('root = PanelV1([CoreTextV1("a"), CoreCardV1("b")])', "closed", fence))).toEqual(["Item 2 in PanelV1.body is CoreCardV1. Use CoreTextV1 here."]);
+    expect(run('root = PanelV1([CoreTextV1("a")])', "closed", fence).kind).toBe("render");
+  });
+});
+
+describe("the pre-pass on recipe calls: a call counts its full expansion", () => {
+  const recipes = buildFenceLibrary(recipesAnswer(), "k2");
+  const texts = (n: number) => Array.from({ length: n }, () => element("CoreTextV1", { value: "a" }));
+  const withRoot = (root: ElementNode) => (r: ParseResult) => ({ ...r, root });
+  const decide = (root: ElementNode) => {
+    edit.result = withRoot(root);
+    return run(VALID, "closed", recipes);
+  };
+  const OVER = "The block is larger than a fence may render.";
+
+  it("renders a recipe call as its expansion plus its slot content once per placement", () => {
+    // TwiceV1: 3 nodes, its body placed twice. 1 + 3 + 2 × 1 = 6.
+    expect(run('root = CoreStackV1([TwiceV1([CoreTextV1("x")])])', "closed", recipes).kind).toBe("render");
+    // 1 stack + 3 + 2 × 198 = 400, then one more.
+    expect(decide(element("CoreStackV1", { children: [element("TwiceV1", { body: texts(198) })] })).kind).toBe("render");
+    expect(messages(decide(element("CoreStackV1", { children: [element("TwiceV1", { body: texts(198) }), element("CoreTextV1", { value: "b" })] })))).toEqual([OVER]);
+  });
+
+  it("reaches 400 and 401 only through a 2 × 2 forward, counting the slot content only through its placements", () => {
+    // 1 stack + FourV1's 7 + 4 × 98 = 400. Counted once more on its own, it would be 498.
+    const inner = [element("CoreStackV1", { children: texts(49) }), element("CoreStackV1", { children: texts(47) })];
+    expect(decide(element("CoreStackV1", { children: [element("FourV1", { inner })] })).kind).toBe("render");
+    expect(messages(decide(element("CoreStackV1", { children: [element("FourV1", { inner }), element("CoreTextV1", { value: "b" })] })))).toEqual([OVER]);
+  });
+
+  it("multiplies a capped count and caps again, so a huge slot is over, never wrapped", () => {
+    expect(messages(decide(element("FourV1", { inner: texts(FENCE_LIMITS.elements + 1) })))).toEqual([OVER]);
+  });
+
+  it("adds nothing for an unplaced slot, but still walks it: a disallowed value there refuses", () => {
+    expect(decide(element("CoreStackV1", { children: [element("UnusedV1", { line: "x", extra: texts(FENCE_LIMITS.elements) })] })).kind).toBe("render");
+    expect(messages(decide(element("UnusedV1", { line: "x", extra: [element("Sneaky")] })))).toEqual(["Sneaky is not a known component"]);
+    expect(messages(decide(element("UnusedV1", { line: "x", extra: [{ ...element("CoreTextV1", { value: "a" }), hasDynamicProps: true }] })))).toEqual([
+      "CoreTextV1 uses state or expressions, which fences do not allow",
+    ]);
+  });
+
+  it("holds an unplaced slot's content to its own bounds", () => {
+    let deep = element("CoreTextV1", { value: "a" });
+    for (let i = 0; i < FENCE_LIMITS.elementDepth; i++) deep = element("CoreStackV1", { children: [deep] });
+    expect(messages(decide(element("UnusedV1", { line: "x", extra: [deep] })))).toEqual([OVER]);
+  });
+
+  it("bounds depth by where the slot content lands: at the limit and one past it", () => {
+    // FourV1's input lands at level 4 under the call; a chain of k stacks over a text is k + 1 deep.
+    const chain = (levels: number) => {
+      let root = element("CoreTextV1", { value: "a" });
+      for (let i = 1; i < levels; i++) root = element("CoreStackV1", { children: [root] });
+      return root;
+    };
+    // Root FourV1 at level 1: content root at level 4, so content of depth limit − 3 reaches the limit.
+    expect(decide(element("FourV1", { inner: [chain(FENCE_LIMITS.elementDepth - 3)] })).kind).toBe("render");
+    expect(messages(decide(element("FourV1", { inner: [chain(FENCE_LIMITS.elementDepth - 2)] })))).toEqual([OVER]);
+    // A call with nothing placed is as deep as its expansion: FourV1 is 3.
+    expect(decide(chainOver(element("FourV1", {}), FENCE_LIMITS.elementDepth - 3)).kind).toBe("render");
+    expect(messages(decide(chainOver(element("FourV1", {}), FENCE_LIMITS.elementDepth - 2)))).toEqual([OVER]);
+  });
+});
+
+/** `node` under `levels` stacks. */
+function chainOver(node: ElementNode, levels: number): ElementNode {
+  let root = node;
+  for (let i = 0; i < levels; i++) root = element("CoreStackV1", { children: [root] });
+  return root;
+}

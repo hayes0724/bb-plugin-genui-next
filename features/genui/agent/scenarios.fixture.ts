@@ -50,7 +50,7 @@ export function withBuiltins(extra: PackInput[] = [], options: { remove?: string
 /** A component with no view anywhere: callable in the catalog, a stand-in in a fence. */
 export const GAUGE_PACK: PackInput = pack("acme", [component("acme/gauge@1", { alias: "AcmeGaugeV1", tags: ["meter"], purpose: "Show a gauge." })]);
 
-/** A custom component composed from Core: callable, but recipes do not render in fences yet. */
+/** A custom component composed from Core: callable, drawn from its template. */
 export const RECIPE_PACK: PackInput = pack("mine", [
   component("mine/status@1", {
     alias: "MineStatusV1",
@@ -63,6 +63,35 @@ export const RECIPE_PACK: PackInput = pack("mine", [
       template: { use: "core/card@1", props: { title: { input: "heading" }, children: { nodes: [{ use: "core/text@1", props: { value: { value: "Details" } } }] } } },
     },
     examples: [{ title: "Basic", props: { heading: "Build" } }],
+  }),
+]);
+
+/** A recipe whose template reaches a component with no view: a stand-in in a fence. */
+export const BLIND_RECIPE_PACK: PackInput = pack("blind", [
+  component("blind/meter@1", {
+    alias: "BlindMeterV1",
+    props: [],
+    dependencies: ["acme/gauge@1"],
+    implementation: { kind: "recipe", implementationId: "blind.meter", version: "1.0.0", template: { use: "acme/gauge@1", props: { label: { value: "Load" } } } },
+    examples: [{ title: "Basic", props: {} }],
+  }),
+]);
+
+/** A recipe whose own slot takes only Core text. */
+export const PANEL_RECIPE_PACK: PackInput = pack("panel", [
+  component("panel/panel@1", {
+    alias: "PanelPanelV1",
+    props: [{ name: "body", type: { type: "slot", multiple: true, maxItems: 5, accepts: ["core/text@1"] }, optional: true }],
+    dependencies: ["core/card@1", "core/text@1"],
+    implementation: { kind: "recipe", implementationId: "panel.panel", version: "1.0.0", template: { use: "core/card@1", props: { title: { value: "Panel" }, children: { input: "body" } } } },
+    examples: [{ title: "Basic", props: { body: [{ use: "core/text@1", props: { value: "x" } }] } }],
+  }),
+  component("panel/shelf@1", {
+    alias: "PanelShelfV1",
+    props: [{ name: "items", type: { type: "slot", multiple: true, maxItems: 5, accepts: ["panel/panel@1"] }, optional: true }],
+    dependencies: ["core/card@1", "panel/panel@1"],
+    implementation: { kind: "recipe", implementationId: "panel.shelf", version: "1.0.0", template: { use: "core/card@1", props: { title: { value: "Shelf" }, children: { input: "items" } } } },
+    examples: [{ title: "Empty", props: {} }],
   }),
 ]);
 
@@ -83,6 +112,8 @@ export function parityScenarios(): Scenario[] {
     builtin("core, Text off", withBuiltins(), DEFAULT_LIBRARIES, { [componentPath("core/text@1")]: false }),
     builtin("a renderer missing", withBuiltins([GAUGE_PACK]), [...DEFAULT_LIBRARIES, "acme"]),
     builtin("a recipe", withBuiltins([RECIPE_PACK]), [...DEFAULT_LIBRARIES, "mine"]),
+    builtin("a recipe with a restricted slot", withBuiltins([PANEL_RECIPE_PACK]), [...DEFAULT_LIBRARIES, "panel"]),
+    builtin("a recipe over a missing renderer", withBuiltins([GAUGE_PACK, BLIND_RECIPE_PACK]), [...DEFAULT_LIBRARIES, "acme", "blind"]),
     builtin("a removed pack", withBuiltins([GAUGE_PACK], { remove: ["acme"] }), DEFAULT_LIBRARIES),
     { name: "a restricted slot", ...viewOf(withBuiltins([BOX_PACK]), [...DEFAULT_LIBRARIES, "box"]), views: new Set([...ENGINE_VIEWS, "box.box"]) },
     hundred(),
