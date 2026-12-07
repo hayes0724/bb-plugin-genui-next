@@ -40,7 +40,7 @@ import type { ActiveSetAnswer } from "../active-answer";
 import { NodePlaceContext, type NodePlace } from "./fence-state";
 import { FenceLookContext } from "./look";
 import { expandTemplate, type Expansion, type RecipeTarget } from "./recipe";
-import { vocabularyOf, type FenceVocabulary } from "./vocabulary";
+import { HINTS, vocabularyOf, withHint, type FenceVocabulary } from "./vocabulary";
 import type { AnswerRecipe } from "../active-answer";
 import { FENCE_VIEWS, StandIn, type ViewProps } from "./views";
 
@@ -203,7 +203,7 @@ export function buildFenceLibrary(
       targets.set(entry.id, { kind: "recipe", recipe: entry.recipe });
       byAlias.set(entry.alias, { kind: "recipe", recipe: entry.recipe });
     } else {
-      byAlias.set(entry.alias, { kind: "stand-in", note: entry.note });
+      byAlias.set(entry.alias, { kind: "stand-in", note: withHint(entry.note, entry.reason === undefined ? null : HINTS.chat(entry.reason)) });
     }
   }
   const components = entries.map((entry) =>

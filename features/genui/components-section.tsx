@@ -380,12 +380,15 @@ export function ComponentsSection() {
   );
 }
 
+/** The section's heading; the chat stand-in's hint names it (fence/vocabulary.ts HINTS). */
+export const COMPONENTS_HEADING = "Components";
+
 function Shell({ ids, totals, children }: { ids: string; totals: ManagerAnswer["totals"] | null; children: ReactNode }) {
   return (
     <section aria-labelledby={`${ids}-heading`} data-gnx-components="" className="flex flex-col gap-4 border-t border-border pt-6">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <h3 id={`${ids}-heading`} className="text-sm font-semibold text-foreground">
-          Components
+          {COMPONENTS_HEADING}
         </h3>
         {totals === null ? null : (
           <p data-gnx-totals="" className="text-sm text-muted-foreground">

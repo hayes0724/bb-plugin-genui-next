@@ -514,8 +514,9 @@ service for rendering (`active-answer.ts`):
   answer) and expansion (`nodes`, `depth`, and per slot input its
   `placements` through any forwarding and the level its content lands at);
 - every installed contract that is not callable, with its reason
-  (`component-off`, `pack-off`, `dependency-off` or `renderer-missing`),
-  plus removed contracts the ledger knows (`removed`);
+  (`component-off`, `pack-off`, `dependency-off` or `renderer-missing`;
+  a `pack-off` one also names its `library`), plus removed contracts the
+  ledger knows (`removed`);
 - the resolved style, apart from the library;
 - the built-ins' issues.
 
@@ -549,7 +550,17 @@ never calls RPC, `fetch` or `import()`.
   - a callable recipe gets its own signature and draws its template
     (`fence/recipe.tsx`), inside a per-node boundary of its own;
   - an unavailable alias gets a stand-in with the same signature, saying
-    why it is not shown, with its siblings rendered around it.
+    why it is not shown, with its siblings rendered around it. The cause is
+    the same for the person and for an agent (`NOTES` in
+    `fence/vocabulary.ts`): a component off on its own says "`<Alias>` is
+    turned off."; one whose whole library is off says "`<Alias>` is
+    unavailable because the `<id>` library is turned off.", since turning
+    the component on cannot help while its library is off. Only then does
+    each surface add a hint (`HINTS`): the stand-in, which renders plain
+    text, adds "You can turn it on in GenUI Next → Generative UI →
+    Components." (the settings as labelled; a row pins the labels); the
+    agent tools (`genui_catalog`, `genui_examples`, `genui_check`) add "To
+    turn on the library, use `` `bb genui-next genui library enable <id>` ``."
 - **The pre-pass** (`fence/prepass.ts`) runs on every chunk:
   1. the scanner;
   2. unknown names refuse the whole fence;

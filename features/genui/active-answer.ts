@@ -88,7 +88,8 @@ export const activeSetAnswerSchema = z.strictObject({
   ),
   recipes: z.array(recipeSchema),
   unavailable: z.array(
-    z.strictObject({ id: z.string(), alias: z.string(), signature: signatureSchema, reason: z.enum(UNAVAILABLE_REASONS), message: z.string() }),
+    // library: the library that is off, for a pack-off entry only (its note names it).
+    z.strictObject({ id: z.string(), alias: z.string(), signature: signatureSchema, reason: z.enum(UNAVAILABLE_REASONS), message: z.string(), library: z.string().optional() }),
   ),
   style: z.strictObject({ shared: styleRecord, perComponent: z.record(z.string(), styleRecord) }),
   issues: z.array(z.strictObject({ code: z.string(), message: z.string() })),
@@ -104,6 +105,7 @@ export const libraryKeyOf = (answer: ActiveSetAnswer): string =>
   JSON.stringify([
     answer.callable.map((c) => [c.id, c.alias, c.signature, c.rendererKey, c.actions]),
     answer.recipes.map((r) => [r.id, r.alias, r.signature, r.stateBindings, r.template, r.expansion]),
+    // A pack-off entry's library is its contract's pack, fixed by the id, so it is not in the key.
     answer.unavailable.map((u) => [u.id, u.alias, u.signature, u.reason]),
   ]);
 
@@ -168,7 +170,8 @@ export function projectActiveSet(
     } else {
       // A callable native with no renderer key has nothing to draw it.
       const reason = entry.callable ? "renderer-missing" : REASON_OF[entry.status as Exclude<ActiveStatus, "callable">];
-      unavailable.push({ id: entry.id, alias: entry.alias, signature, reason, message: entry.reason ?? reason });
+      const library = reason === "pack-off" ? { library: catalog.contracts.get(entry.id)!.packId } : {};
+      unavailable.push({ id: entry.id, alias: entry.alias, signature, reason, message: entry.reason ?? reason, ...library });
     }
   }
   for (const record of catalog.ledger.values()) {

@@ -6,6 +6,12 @@ import { describe, expect, it } from "vitest";
 import { libraryKeyOf } from "../active-answer";
 import { GENUI_ENGINE } from "../engine";
 import { buildFenceLibrary } from "../fence/library";
+import { readFileSync } from "node:fs";
+import { genuiView } from "../app";
+import { COMPONENTS_HEADING } from "../components-section";
+import { HINTS, NOTES } from "../fence/vocabulary";
+import { poolOf } from "./pool";
+import { agentContextOf } from "./context";
 import { FENCE_VIEWS } from "../fence/views";
 import { appViews } from "./app-views.fixture";
 import { parityScenarios } from "./scenarios.fixture";
@@ -31,6 +37,11 @@ describe("the server's vocabulary", () => {
     const byName = new Map(parityScenarios().map((s) => [s.name, serverVocabulary(s.answer, (key) => s.views.has(key))]));
     expect([...byName.get("core")!.callable].sort()).toEqual(["CoreCardV1", "CoreStackV1", "CoreTableV1", "CoreTextV1", "InteractiveButtonV1", "InteractiveMetricV1", "InteractiveSliderV1"]);
     expect(byName.get("core, Text off")!.unavailable.get("CoreTextV1")).toBe("CoreTextV1 is turned off.");
+    // A component off with its whole library: the shared cause names the library, not "turned off".
+    expect(byName.get("core, Interactive off")!.unavailable.get("InteractiveButtonV1")).toBe("InteractiveButtonV1 is unavailable because the interactive library is turned off.");
+    expect(byName.get("core, Interactive off")!.callable.has("CoreTextV1")).toBe(true);
+    // An answer that does not name the library still says it is the library that is off.
+    expect(NOTES["pack-off"]("XV1")).toBe("XV1 is unavailable because its library is turned off.");
     expect(byName.get("a renderer missing")!.unavailable.get("AcmeGaugeV1")).toBe("AcmeGaugeV1 cannot be shown by this version.");
     expect(byName.get("a recipe")!.callable.has("MineStatusV1")).toBe(true);
     expect(byName.get("a recipe")!.recipes.get("MineStatusV1")).toEqual({ nodes: 2, depth: 2, slots: {} });
@@ -56,5 +67,42 @@ describe("the server's vocabulary", () => {
     const recipe = answer.recipes[0]!;
     const lost = { ...answer, recipes: [{ ...recipe, template: { use: "gone/thing@1", props: {} } }] };
     expect(serverVocabulary(lost, (key) => views.has(key)).unavailable.get(recipe.alias)).toBe(`${recipe.alias} needs a component this version of GenUI Next cannot display.`);
+  });
+});
+
+describe("a component off with its whole library, per surface", () => {
+  const scenario = () => parityScenarios().find((s) => s.name === "core, Interactive off")!;
+  const CAUSE = "InteractiveButtonV1 is unavailable because the interactive library is turned off.";
+
+  it("the chat's card: the cause, then where to turn it on in settings; no command and no backticks (the fence renders plain text)", () => {
+    const { answer } = scenario();
+    const card = buildFenceLibrary(answer, libraryKeyOf(answer), appViews(scenario())).views.byAlias.get("InteractiveButtonV1");
+    expect(card).toEqual({ kind: "stand-in", note: `${CAUSE} You can turn it on in GenUI Next → Generative UI → Components.` });
+    const note = (card as { note: string }).note;
+    expect(note).not.toContain("`");
+    expect(note).not.toContain("bb ");
+    expect(note).not.toContain("library enable");
+  });
+
+  it("the chat's hint names the settings as they are labelled: the plugin's name, the Generative UI view, the Components section", () => {
+    const name = (JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8")) as { bb: { name: string } }).bb.name;
+    expect(HINTS.chat("pack-off")).toBe(`You can turn it on in ${name} → ${genuiView.label} → ${COMPONENTS_HEADING}.`);
+  });
+
+  it("the agent's tools: the same cause, then the command; none without the library's ID", () => {
+    const context = agentContextOf(scenario().source, []);
+    const entry = poolOf(context).find((e) => e.alias === "InteractiveButtonV1")!;
+    expect(entry.note).toBe(`${CAUSE} To turn on the library, use \`bb genui-next genui library enable interactive\`.`);
+    expect(HINTS.agent("pack-off")).toBeNull();
+  });
+
+  it("only a library that is off has a hint: a component turned off on its own keeps its words on both surfaces", () => {
+    for (const reason of ["component-off", "dependency-off", "renderer-missing", "removed"] as const) {
+      expect(HINTS.chat(reason), reason).toBeNull();
+      expect(HINTS.agent(reason, "interactive"), reason).toBeNull();
+    }
+    const off = parityScenarios().find((s) => s.name === "core, Text off")!;
+    expect(buildFenceLibrary(off.answer, libraryKeyOf(off.answer), appViews(off)).views.byAlias.get("CoreTextV1")).toEqual({ kind: "stand-in", note: "CoreTextV1 is turned off." });
+    expect(poolOf(agentContextOf(off.source, [])).find((e) => e.alias === "CoreTextV1")!.note).toBe("CoreTextV1 is turned off.");
   });
 });
