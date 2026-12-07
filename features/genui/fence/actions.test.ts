@@ -149,6 +149,14 @@ describe("raising an action from a node a recipe draws", () => {
     expect(store.pick).not.toHaveBeenCalled();
   });
 
+  it("checks the last contract of a longer chain: a Button drawn two recipes deep", () => {
+    const nested = customAnswer([RECIPES.ask, RECIPES.askOuter]);
+    const deep = { componentId: "root~p.children.n.0/p.children.n.0", contract: `custom/ask-outer@1>${ASK}>${BUTTON}`, libraryKey: libraryKeyOf(nested) };
+    const { deps, store } = setup({ answer: () => nested });
+    expect(raiseAction(deps, deep, "answer", { text: "Yes" })).toBe("added");
+    expect(store.pick).toHaveBeenCalledWith("t1", { fenceKey: "m1#openui-lang#0", code: "9:abc", source: deep.componentId, text: "Yes" });
+  });
+
   it("refuses a node a recipe drew that names no library key", () => {
     const { deps, store } = setup({ answer: () => before });
     const { libraryKey: _, ...unkeyed } = drawnUnder(before);
