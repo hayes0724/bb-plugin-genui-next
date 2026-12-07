@@ -96,6 +96,7 @@ export const INTEGRATION_FILES: readonly string[] = [
   "scripts/release/history.test.ts",
   "scripts/release/reproducible.test.ts",
   "scripts/release/cli.test.ts",
+  "themes/shared/template-pack.test.ts",
 ];
 
 /**

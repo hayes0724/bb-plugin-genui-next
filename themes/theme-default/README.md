@@ -46,6 +46,8 @@ and you can choose either palette in Settings → Appearance at any time.
 `contract/` and `shared/` are copied from GenUI Next; don't edit them.
 `VENDORED.json` records their hashes, and the checks fail if they change.
 To update them, copy all three from a tagged GenUI Next release.
+Keep `.gitignore` as it is: it also keeps a build's `dist/`, whose source
+map holds the build's absolute path, out of `npm pack`.
 
 ## Assets
 

@@ -40,6 +40,12 @@ export const HOST_PROVIDED = ["react", "react/jsx-runtime", "@get-bb/plugin-sdk"
 /** The only shared/ file that may import the test runner. */
 export const TEST_RUNNER = { file: "author-ci.ts", module: "vitest" } as const;
 export const GITATTRIBUTES = ["contract/** -text", "shared/** -text"] as const;
+/**
+ * The package's .gitignore. npm pack reads it when there is no files field, so
+ * it also keeps a build's dist/ (whose source map holds the build's absolute
+ * path) out of a published package.
+ */
+export const GITIGNORE = ["node_modules/", "dist/"] as const;
 
 // ---- Vendoring -------------------------------------------------------------------------------
 
@@ -86,7 +92,7 @@ export interface EngineSource {
 
 const sourceFilter = (path: string) => !isTest(path);
 
-/** Copies contract/ and shared/ into the package and writes VENDORED.json and .gitattributes. */
+/** Copies contract/ and shared/ into the package and writes VENDORED.json, .gitattributes and .gitignore. */
 export function vendorInto(packageDir: string, engine: EngineSource): void {
   for (const [name, from, keep] of [
     ["contract", engine.contract, () => true],
@@ -101,6 +107,7 @@ export function vendorInto(packageDir: string, engine: EngineSource): void {
   }
   writeFileSync(join(packageDir, "VENDORED.json"), `${JSON.stringify({ contract: treeHash(join(packageDir, "contract")), shared: treeHash(join(packageDir, "shared")) }, null, 2)}\n`);
   writeFileSync(join(packageDir, ".gitattributes"), `${GITATTRIBUTES.join("\n")}\n`);
+  writeFileSync(join(packageDir, ".gitignore"), `${GITIGNORE.join("\n")}\n`);
 }
 
 // ---- Imports ---------------------------------------------------------------------------------
@@ -370,6 +377,11 @@ export function authorChecks(options: AuthorCheckOptions): void {
       it(".gitattributes keeps the copies' bytes on every checkout", () => {
         const lines = readFileSync(join(packageDir, ".gitattributes"), "utf8").split("\n");
         for (const line of GITATTRIBUTES) expect(lines).toContain(line);
+      });
+
+      it(".gitignore keeps dist/ and node_modules/ out of git and out of npm pack", () => {
+        const lines = readFileSync(join(packageDir, ".gitignore"), "utf8").split("\n");
+        for (const line of GITIGNORE) expect(lines).toContain(line);
       });
     });
 
