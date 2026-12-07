@@ -271,9 +271,31 @@ describe("a recipe's diagnostics and fallbacks", () => {
     expect(text(slot)).not.toContain("old drawing");
     expect(text(slot)).toContain("BoxV1 could not be shown.");
     expect(text(slot)).toContain("sibling");
+  });
+
+  it("draws again when a later revision fixes a template that threw, with the same call", async () => {
+    const host = await load();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    host.admit(testAnswer([card("box", "BoxV1", [note("old drawing")])]));
+    const slot = host.fence('root = CoreStackV1([BoxV1("t")])');
+    expansion.fail = true;
+    host.admit(testAnswer([card("box", "BoxV1", [note("broken drawing")])], {}, 2));
+    expect(text(slot)).toBe("BoxV1 could not be shown.");
     expansion.fail = false;
-    host.admit(testAnswer([card("box", "BoxV1", [note("newer drawing")])], {}, 3));
-    expect(text(slot)).toContain("newer drawing");
+    host.admit(testAnswer([card("box", "BoxV1", [note("fixed drawing")])], {}, 3));
+    expect(text(slot)).toBe("tfixed drawing");
+  });
+
+  it("draws again under the same library when the call's props change after its expansion threw", async () => {
+    const host = await load();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    host.admit(testAnswer([card("box", "BoxV1", [note("drawing")])]));
+    expansion.fail = true;
+    const slot = host.fence('root = CoreStackV1([BoxV1("t"), CoreTextV1("sibling")])');
+    expect(text(slot)).toBe("BoxV1 could not be shown.sibling");
+    expansion.fail = false;
+    slot.update('root = CoreStackV1([BoxV1("u"), CoreTextV1("sibling")])');
+    expect(text(slot)).toBe("udrawingsibling");
   });
 
   it("shows Source with a diagnostic for a root whose dependency is off, and a stand-in nested", async () => {
