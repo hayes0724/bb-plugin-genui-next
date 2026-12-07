@@ -173,14 +173,21 @@ function analyze(profile, bundles) {
   let longest = 0;
   let runs = 0;
   const self = new Map();
+  /** The longest run's samples: its start index and length, to break it down after the walk. */
+  let runStart = 0;
+  let longestAt = [0, 0];
   for (let index = 0; index < profile.samples.length; index += 1) {
     const id = profile.samples[index];
     const dt = profile.timeDeltas[index + 1] ?? profile.timeDeltas[index] ?? 0;
     if (!idle(id)) busy += dt;
     if (hasPlugin(id)) {
       plugin += dt;
-      if (run === 0) runs += 1;
+      if (run === 0) {
+        runs += 1;
+        runStart = index;
+      }
       run += dt;
+      if (run > longest) longestAt = [runStart, index + 1];
       longest = Math.max(longest, run);
       const frame = nodes.get(id).callFrame;
       const key = `${frame.functionName || "(anonymous)"}@${frame.url.split("/").pop().replace(/\?.*/, "")}:${frame.lineNumber}`;
@@ -188,6 +195,24 @@ function analyze(profile, bundles) {
     } else run = 0;
   }
   const ms = (us) => Math.round(us / 100) / 10;
+  // The longest run, broken down: self time by function, and the plugin frames on the stack (outermost
+  // first) by time, so a miss names its code.
+  const label = (id) => {
+    const frame = nodes.get(id).callFrame;
+    return `${frame.functionName || "(anonymous)"}@${frame.url.split("/").pop().replace(/\?.*/, "")}:${frame.lineNumber}:${frame.columnNumber}`;
+  };
+  const runSelf = new Map();
+  const runStacks = new Map();
+  for (let index = longestAt[0]; index < longestAt[1]; index += 1) {
+    const id = profile.samples[index];
+    const dt = profile.timeDeltas[index + 1] ?? profile.timeDeltas[index] ?? 0;
+    runSelf.set(label(id), (runSelf.get(label(id)) ?? 0) + dt);
+    const chain = [];
+    for (let at = id; at !== undefined; at = parent.get(at)) if (isPlugin(nodes.get(at))) chain.unshift(label(at));
+    const key = chain.join(" > ");
+    runStacks.set(key, (runStacks.get(key) ?? 0) + dt);
+  }
+  const top = (map, n) => [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, n).map(([name, us]) => `${name} ${ms(us)} ms`);
   return {
     durationMs: ms(profile.endTime - profile.startTime),
     samples: profile.samples.length,
@@ -196,6 +221,7 @@ function analyze(profile, bundles) {
     pluginRuns: runs,
     longestPluginRunMs: ms(longest),
     pluginTopSelf: [...self.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name, us]) => `${name} ${ms(us)} ms`),
+    longestRun: { samples: longestAt[1] - longestAt[0], self: top(runSelf, 10), pluginStacks: top(runStacks, 8) },
   };
 }
 
