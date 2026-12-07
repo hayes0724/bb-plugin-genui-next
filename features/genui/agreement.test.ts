@@ -44,6 +44,7 @@ import { createImporter, type Importer, type ImportSource } from "./import";
 import { managerHandlers } from "./manager-rpc";
 import { createCatalogTable } from "./persist";
 import { NO_REPORTS } from "./reports/host.fixture";
+import { reportServer, SUMMARY, type ReportServer } from "./report-world.fixture";
 import type { PackInput } from "./schema";
 import { createGenuiService, type GenuiService } from "./service";
 import { component, envFor, pack, threePackFixture } from "./test-fixtures";
@@ -504,6 +505,32 @@ describe("row D: the budgets at the 100/80 state", () => {
     expect(cost.tokens).toBeLessThan(5_000);
     expect(cost.pessimistic).toBeLessThan(6_432);
     expect(Buffer.byteLength(JSON.stringify(at0.answer))).toBeLessThan(ACTIVE_SET_MAX_BYTES);
+  });
+});
+
+// The small real state: the built-in Core and Interactive, with the shipped Reports pack and
+// Custom summary brought in through the CLI as a person would (packs/README.md).
+describe("row D: the budgets at the small real state", () => {
+  let server: ReportServer | null = null;
+  afterEach(async () => {
+    await server?.dispose();
+    server = null;
+  });
+
+  it("keeps the plugin's own estimate with all four tools under the target and the cap", async () => {
+    server = await reportServer();
+    await server.install();
+    const answer = await server.answer();
+    const callable = [...answer.callable, ...answer.recipes].map((c) => c.id).sort();
+    expect(callable).toEqual([
+      "core/card@1", "core/stack@1", "core/table@1", "core/text@1", SUMMARY,
+      "interactive/button@1", "interactive/metric@1", "interactive/slider@1", "reports/test-counts@1", "reports/test-table@1",
+    ]);
+    expect(answer.unavailable).toEqual([]);
+    const { estimate } = await server.rpc<{ estimate: { chars: number; tokens: number } }>("genui.agent.get");
+    expect(estimate.tokens).toBeLessThan(5_000);
+    expect(Math.ceil(estimate.chars / 3)).toBeLessThan(6_432);
+    expect(Buffer.byteLength(JSON.stringify(answer))).toBeLessThan(ACTIVE_SET_MAX_BYTES);
   });
 });
 
