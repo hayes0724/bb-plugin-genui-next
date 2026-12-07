@@ -143,11 +143,13 @@ function walk(root: unknown, ctx: WalkContext): Walked | PrepassDiagnostic {
       if (!ctx.known(element.typeName)) return at(`${element.typeName} is not a known component`);
       const expansion = ctx.recipes.get(element.typeName);
       if (expansion !== undefined) {
-        // Recipes take no $variables yet: their expansion is drawn from literal props.
+        // Recipes take no $variables yet: their expansion is drawn from literal
+        // props. lang-core sets hasDynamicProps when a slot child, at any
+        // depth, uses one too, so that is refused here as well.
         if (element.hasDynamicProps) {
           const statement = typeof element.componentId === "string" ? element.componentId.split(".")[0]! : undefined;
           return {
-            ...at(`${element.typeName} is a custom component: a $variable or expression cannot be its argument yet.`, statement === undefined ? 1 : ctx.lineOf(statement)),
+            ...at(`${element.typeName} is a custom component, which cannot take $variables or expressions yet: not as an argument, and not in the components placed inside it.`, statement === undefined ? 1 : ctx.lineOf(statement)),
             name: element.typeName,
             ...(statement === undefined ? {} : { statement }),
           };

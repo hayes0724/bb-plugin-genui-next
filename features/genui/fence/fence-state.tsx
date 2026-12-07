@@ -50,6 +50,11 @@ export function useFenceState<T>(initial: T, options: FenceStateOptions = {}): [
   const contract = node?.contract;
   useEffect(() => {
     if (fence === null || node === null) return undefined;
+    // On settle the copies may have diverged while the fence streamed (plain
+    // local state, kept nowhere): every copy takes the kept value, or the
+    // initial one, so they show one value.
+    const kept = fence.memory.getState(fence.key, fence.code, node.componentId, node.contract);
+    setValue(kept === undefined ? initial : (kept as T));
     return fence.memory.watch(fence.key, fence.code, node.componentId, node.contract, (v) => setValue(v as T));
     // The entry, not the context objects' identity, decides the subscription.
     // eslint-disable-next-line react-hooks/exhaustive-deps

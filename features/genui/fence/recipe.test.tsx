@@ -7,7 +7,7 @@
 // down the template and the chain of contracts.
 import { act } from "@testing-library/react";
 import { loadPluginApp, renderSlot, type RenderedSlot } from "@get-bb/plugin-sdk/testing/app";
-import { useContext, type ComponentType } from "react";
+import { useContext, useEffect, useRef, type ComponentType } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActiveSetAnswer } from "../active-answer";
 import type { CustomDefinition } from "../custom";
@@ -140,14 +140,27 @@ const card = (name: string, alias: string, children: CustomDefinition["template"
 const stateful = (label: string): CustomDefinition["template"] => ({ use: "TestStatefulV1", props: { label: { value: label } } });
 const note = (value: string): CustomDefinition["template"] => ({ use: "CoreTextV1", props: { value: { value } } });
 
-/** Renders test/stateful@1 as `label=count`, with who it is; its setter by label. */
+/**
+ * Renders test/stateful@1 as `label=count`, with who it is; its setter by
+ * label, and each mounted copy's setter by label in mount order.
+ */
 const setters = new Map<string, (value: number) => void>();
+const copies = new Map<string, Array<(value: number) => void>>();
 function installStateful(host: Loaded) {
   setters.clear();
+  copies.clear();
   host.views["test.stateful"] = ({ props }) => {
     const place = useContext(host.NodePlaceContext);
     const [count, setCount] = host.useFenceState(0, { persist: true });
-    setters.set(String(props.label), setCount as (value: number) => void);
+    const label = String(props.label);
+    setters.set(label, setCount as (value: number) => void);
+    const latest = useRef(setCount);
+    latest.current = setCount;
+    useEffect(() => {
+      const mine = (value: number) => latest.current(value);
+      copies.set(label, [...(copies.get(label) ?? []), mine]);
+      return () => void copies.set(label, (copies.get(label) ?? []).filter((s) => s !== mine));
+    }, [label]);
     return (
       <p data-gnx-test-stateful="" data-id={place?.componentId} data-contract={place?.contract}>
         {`${String(props.label)}=${count}`}
@@ -156,6 +169,8 @@ function installStateful(host: Loaded) {
   };
 }
 const set = (label: string, value: number) => act(() => setters.get(label)!(value));
+/** Sets one mounted copy, by mount order. */
+const setCopy = (label: string, index: number, value: number) => act(() => copies.get(label)![index]!(value));
 const statefuls = (slot: RenderedSlot) =>
   [...slot.container.querySelectorAll("[data-gnx-test-stateful]")].map((p) => ({ text: p.textContent, id: p.getAttribute("data-id"), contract: p.getAttribute("data-contract") }));
 
@@ -402,6 +417,63 @@ describe("a recipe's drafts", () => {
     expect(statefuls(slot).map((s) => s.text)).toEqual(["s=3"]);
     host.admit(testAnswer([innerA, innerB, outer("InnerBV1")], {}, 2));
     expect(statefuls(slot)).toEqual([{ text: "s=0", id: "root~p.children.n.0/p.children.n.0", contract: "custom/outer@1>custom/inner-b@1>test/stateful@1" }]);
+  });
+
+  describe("a reply's child placed twice, kept in sync", () => {
+    const CODE = 'root = TwiceV1([TestStatefulV1("r")])';
+    const start = async () => {
+      const host = await load();
+      installStateful(host);
+      host.admit(customAnswer([RECIPES.twice], {}, [TEST]));
+      return host;
+    };
+    const nodes = (slot: RenderedSlot) => [...slot.container.querySelectorAll("[data-gnx-test-stateful]")];
+
+    it("shows a change through one copy in the other, without a remount, under one entry", async () => {
+      const host = await start();
+      const slot = host.fence(CODE);
+      const before = nodes(slot);
+      expect(before).toHaveLength(2);
+      setCopy("r", 0, 3);
+      expect(statefuls(slot).map((s) => s.text)).toEqual(["r=3", "r=3"]);
+      setCopy("r", 1, 5);
+      expect(statefuls(slot).map((s) => s.text)).toEqual(["r=5", "r=5"]);
+      expect(nodes(slot)).toEqual(before);
+      quiet();
+      expect(Object.values(stored()!.state)).toEqual([expect.objectContaining({ contract: "test/stateful@1", value: 5 })]);
+    });
+
+    it("keeps two mounts of one settled fence in sync", async () => {
+      const host = await start();
+      const one = host.fence(CODE);
+      const two = host.fence(CODE);
+      setCopy("r", 0, 7);
+      expect(statefuls(one).map((s) => s.text)).toEqual(["r=7", "r=7"]);
+      expect(statefuls(two).map((s) => s.text)).toEqual(["r=7", "r=7"]);
+    });
+
+    it("shows one value once the stream closes, after the copies diverged while it streamed", async () => {
+      const host = await start();
+      const slot = host.fence(CODE, "streaming");
+      setCopy("r", 0, 9);
+      expect(statefuls(slot).map((s) => s.text)).toEqual(["r=9", "r=0"]);
+      const before = nodes(slot);
+      slot.update(CODE, "closed");
+      // Nothing is kept from streaming: both copies show the initial value, and nothing remounted.
+      expect(statefuls(slot).map((s) => s.text)).toEqual(["r=0", "r=0"]);
+      expect(nodes(slot)).toEqual(before);
+    });
+
+    it("shows the kept value in both copies once the stream closes", async () => {
+      const host = await start();
+      let slot = host.fence(CODE);
+      setCopy("r", 0, 4);
+      slot.lifecycle.unmount();
+      slot = host.fence(CODE, "streaming");
+      setCopy("r", 1, 8);
+      slot.update(CODE, "closed");
+      expect(statefuls(slot).map((s) => s.text)).toEqual(["r=4", "r=4"]);
+    });
   });
 
   it("gives a reply's child placed twice one entry, which both copies read", async () => {

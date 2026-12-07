@@ -347,6 +347,27 @@ describe("the pre-pass on a recipe's restricted slot", () => {
   });
 });
 
+describe("the pre-pass on a recipe call that uses a $variable", () => {
+  const recipes = buildFenceLibrary(recipesAnswer(), "k2");
+  const NOTE = "is a custom component, which cannot take $variables or expressions yet: not as an argument, and not in the components placed inside it.";
+
+  it.each([
+    ["as its argument", '$a = 1\nroot = StatusCardV1($a)'],
+    ["in a slot child", '$a = 1\nroot = TwiceV1([InteractiveSliderV1("Level", $a, 0, 10)])'],
+    ["deeper in a slot child", '$a = 1\nroot = TwiceV1([CoreStackV1([InteractiveMetricV1("m", $a * 2)])])'],
+  ])("refuses one %s, naming the recipe and its line", (_, code) => {
+    const decision = run(code, "closed", recipes);
+    if (decision.kind !== "refused") throw new Error(`expected a refusal, got ${decision.kind}`);
+    expect(decision.diagnostics).toHaveLength(1);
+    expect(decision.diagnostics[0]!.message).toMatch(new RegExp(`^(StatusCardV1|TwiceV1) ${NOTE.replace(/[$.:,]/g, "\\$&")}$`));
+    expect(decision.diagnostics[0]).toMatchObject({ line: 2, statement: "root" });
+  });
+
+  it("renders the same recipe with literal arguments and literal slot children", () => {
+    expect(run('root = TwiceV1([InteractiveSliderV1("Level", 4, 0, 10)])', "closed", recipes).kind).toBe("render");
+  });
+});
+
 describe("the pre-pass on recipe calls: a call counts its full expansion", () => {
   const recipes = buildFenceLibrary(recipesAnswer(), "k2");
   const texts = (n: number) => Array.from({ length: n }, () => element("CoreTextV1", { value: "a" }));

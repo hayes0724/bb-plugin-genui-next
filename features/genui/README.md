@@ -655,7 +655,19 @@ A Custom recipe call renders from the answer alone: no request, no import.
     the session only.
 - **Slots placed more than once.** A reply's child passed to a slot that
   the template places twice is one reply node drawn twice. Both copies have
-  its identity and read one draft entry.
+  its identity and read one draft entry, and stay in sync live: a change
+  through one shows in the other without a remount (`memory.watch`). Two
+  mounts of one settled fence (the same reply open twice) sync the same
+  way.
+  - While the fence streams each copy is plain local state, so copies can
+    diverge. When the stream closes, every copy takes the kept value, or
+    its initial one, so they show one value; nothing from streaming is
+    kept.
+- **No `$variable` yet.** A recipe call is refused while a `$variable` or
+  expression is its argument or is used by any component placed inside it
+  (lang-core marks the call dynamic either way): "`<Alias>` is a custom
+  component, which cannot take $variables or expressions yet: not as an
+  argument, and not in the components placed inside it."
 
 ## Agent tools
 
