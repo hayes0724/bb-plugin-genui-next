@@ -205,6 +205,38 @@ describe("batch turn off", () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Turn off selected" })));
   });
 
+  it("gives focus to the Status filter when a batch leaves nothing shown to return to", async () => {
+    const view = await open();
+    pick("Status", "active");
+    search("reports/view-20");
+    expect(componentRows()).toEqual(["reports/view-20@1"]);
+    await click(screen.getByRole("checkbox", { name: "Select ReportsView20V1" }));
+    const trigger = screen.getByRole("button", { name: "Turn off selected" });
+    await click(trigger);
+    const panel = await screen.findByRole("group", { name: "Turn off 1 component" });
+    await click(within(panel).getByRole("button", { name: "Turn off 1 component" }));
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    await view.flush();
+    await waitFor(() => expect(screen.getByText("No components match.")).toBeTruthy());
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Status")));
+  });
+
+  it("gives focus to the Status filter when the trigger stays but its selection left the list", async () => {
+    const view = await open();
+    pick("Status", "active");
+    search("reports/view-2");
+    expect(componentRows()).toHaveLength(10);
+    await click(screen.getByRole("checkbox", { name: "Select ReportsView20V1" }));
+    const trigger = screen.getByRole("button", { name: "Turn off selected" });
+    await click(trigger);
+    await click(within(await screen.findByRole("group", { name: "Turn off 1 component" })).getByRole("button", { name: "Turn off 1 component" }));
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    await view.flush();
+    await waitFor(() => expect(componentRows()).toHaveLength(9));
+    expect(trigger.isConnected && (trigger as HTMLButtonElement).disabled).toBe(true);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Status")));
+  });
+
   it("writes nothing on Cancel or Escape, and gives focus back", async () => {
     const view = await open();
     const before = revision(view.genui);

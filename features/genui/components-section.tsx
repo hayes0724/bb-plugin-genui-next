@@ -12,7 +12,7 @@
 //   into the panel and returns to the asking control, or the nearest control
 //   that survived, when it closes.
 // - Previews draw with the real renderer and keep nothing (component-preview).
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
@@ -130,6 +130,24 @@ export function ComponentsSection() {
     focusFirst(back);
   }, []);
 
+  // After a batch, focus goes back to its trigger. The re-read that follows
+  // can hide the rows it changed, so the trigger goes or is disabled: until
+  // the list has settled, focus that is lost that way moves to a control
+  // that always stays (the Status filter, then Search).
+  const settle = useRef<{ after: number; back: readonly string[] } | null>(null);
+  useLayoutEffect(() => {
+    const armed = settle.current;
+    if (armed === null || answer === null) return;
+    const active = document.activeElement as HTMLElement | null;
+    if (active === null || active === document.body || !active.isConnected || (active as HTMLButtonElement).disabled === true) {
+      settle.current = null;
+      focusFirst(armed.back);
+      return;
+    }
+    const kept = [...selected].every((id) => rows.some((row) => row.id === id));
+    if (answer.seq !== armed.after && kept) settle.current = null;
+  });
+
   /** Previews `intent`; opens a panel to confirm, or commits at once when `direct` and nothing else is affected. */
   const select = async (intent: Intent, at: string, title: string, verb: "Turn on" | "Turn off" | "Apply", direct: boolean) => {
     setBusy(true);
@@ -160,8 +178,12 @@ export function ComponentsSection() {
         setPanel({ kind: "refused", at, title: "Not changed", message: `${done.message}${done.hint === undefined ? "" : ` ${done.hint}`}` });
         return;
       }
-      // The selection stays, so its trigger stays enabled and takes focus back.
-      close([at]);
+      // The selection stays, so its trigger stays enabled and takes focus back,
+      // unless the re-read hides what it changed (see `settle`).
+      const lasting = [`${ids}-status`, `${ids}-search`];
+      close([at, ...lasting]);
+      const after = answer?.seq ?? -1;
+      requestAnimationFrame(() => (settle.current = { after, back: lasting }));
     } finally {
       setBusy(false);
     }
@@ -261,7 +283,7 @@ export function ComponentsSection() {
           <FilterSelect label="Library" value={filters.library} onChange={(library) => set({ library })} options={[["all", "All"], ...answer.libraries.map((l): [string, string] => [l.id, l.name])]} />
           <FilterSelect label="Type" value={filters.type} onChange={(type) => set({ type: type as Filters["type"] })} options={[["all", "All"], ["native", TYPE_LABELS.native], ["recipe", TYPE_LABELS.recipe]]} />
           <FilterSelect label="Origin" value={filters.origin} onChange={(origin) => set({ origin: origin as Filters["origin"] })} options={[["all", "All"], ...Object.entries(ORIGIN_LABELS)]} />
-          <FilterSelect label="Status" value={filters.status} onChange={(status) => set({ status: status as Filters["status"] })} options={Object.entries(STATUS_LABELS)} />
+          <FilterSelect id={`${ids}-status`} label="Status" value={filters.status} onChange={(status) => set({ status: status as Filters["status"] })} options={Object.entries(STATUS_LABELS)} />
         </div>
         <div className="flex items-center gap-2">
           <Checkbox id={`${ids}-overridden`} checked={filters.overridden} onCheckedChange={(next) => set({ overridden: next === true })} />
@@ -376,11 +398,11 @@ function Shell({ ids, totals, children }: { ids: string; totals: ManagerAnswer["
   );
 }
 
-function FilterSelect({ label, value, options, onChange }: { label: string; value: string; options: ReadonlyArray<readonly [string, string]>; onChange: (value: string) => void }) {
+function FilterSelect({ id, label, value, options, onChange }: { id?: string; label: string; value: string; options: ReadonlyArray<readonly [string, string]>; onChange: (value: string) => void }) {
   return (
     <label className="flex flex-col gap-1 text-xs text-muted-foreground">
       {label}
-      <select value={value} onChange={(event) => onChange(event.target.value)} className={SELECT}>
+      <select id={id} value={value} onChange={(event) => onChange(event.target.value)} className={SELECT}>
         {options.map(([v, text]) => (
           <option key={v} value={v}>
             {text}
