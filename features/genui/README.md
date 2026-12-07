@@ -259,9 +259,12 @@ not count toward the delta.
 
 Fences are parsed and rendered with `@openuidev/react-lang` and
 `@openuidev/lang-core`, pinned and audited (top-level README, "Installing
-dependencies"). Application code imports exactly five values from them:
+dependencies"). Application code imports exactly seven values from them:
 `Renderer`, `useRenderNode`, `createLibrary` and `defineComponent` from
-react-lang, and `createStreamingParser` from lang-core. `useRenderNode`
+react-lang, and `createStreamingParser`, `createLibrary` and
+`defineComponent` from lang-core. The agent checker builds its library
+schema with lang-core's two, so the server bundle carries no React or
+react-lang; the build scan checks that. `useRenderNode`
 lets the fence render its tree without react-lang's default content
 wrapper, which writes inline styles. `openui-imports.test.ts` fails on
 any other value import, re-export, `import()` or `require`. Type-only
@@ -399,3 +402,42 @@ never calls RPC, `fetch` or `import()`.
     or a stand-in shows. A value persists only when the view says the
     contract allows it; otherwise it lasts for the session. Nothing is kept
     while the fence streams.
+
+## Agent tools
+
+`agent/` answers three agent tools from the same component list a fence
+renders against: `genui_catalog` (search, or one exact describe),
+`genui_examples` and `genui_check`. `agent/tools.ts` exports their
+definitions as `genuiAgentTools({ read, issues, eligible })`; registering
+them, and deciding which threads may use them, is the caller's.
+
+- **One read.** Each call checks `eligible` first, then makes exactly one
+  genui service read and answers from it (`agent/context.ts`).
+- **The revision token, `rev`.** `<catalogRev>.<hash>`, where the hash covers
+  the plugin version, the library key and the status key (`enabled` and the
+  issues a fence shows). It moves exactly when a fence could read a source
+  differently, and not for a style edit. It names a version of the list and
+  grants nothing.
+- **One vocabulary.** `fence/vocabulary.ts` decides what each name means
+  (callable, a stand-in with its note, or unknown) for both the app's
+  library and the server's (`agent/vocabulary.ts`, built with lang-core
+  alone). A test holds their schemas and stand-in maps equal under each
+  catalog state, and a property test (`agent/parity.property.test.ts`) holds
+  the two pre-passes equal on generated sources.
+- **Search** ranks an exact alias or ID first, then an alias prefix, a tag,
+  then the rest, ties by alias. Pages carry a stateless cursor with the
+  query, the offset and a key over everything search reads, so a page after
+  any change to the list is refused `stale-cursor` rather than mixed.
+- **Examples** are written as fence source, one statement per node
+  (`root = CoreCardV1("Status", [n1])`, `n1 = CoreTextV1("All good.")`),
+  `null` for an omitted optional before a given one.
+- **The check** refuses a stale `rev` with the current one, and a list
+  fences cannot render. Otherwise it runs the fence's own pre-pass on the
+  server vocabulary, placing each refusal by line and column, then refuses
+  calls to stand-ins and children a slot does not take (a check-only rule
+  for now).
+- **Answers** are plain text whose first line is a stable code: `ok <rev>`,
+  `diagnostics <rev> <count>`, or `refused: <reason>` (an error result:
+  `stale`, `not-eligible`, `unavailable`, `bad-cursor`, `stale-cursor`,
+  `unknown`). Every answer is at most 8,192 UTF-8 bytes; each part that
+  could pass it says what it left out.
