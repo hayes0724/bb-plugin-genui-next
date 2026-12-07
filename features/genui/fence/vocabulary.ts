@@ -8,9 +8,13 @@
 // - A callable alias whose view is missing, and every unavailable alias, is a
 //   stand-in with the same signature and a note saying why it is not shown.
 // - Anything else is unknown; the pre-pass refuses it.
-import type { LibraryJSONSchema } from "@openuidev/lang-core";
+// - A callable alias's slot that lists the contracts it accepts takes only
+//   their aliases; `slotProblems` is the one rule the fence and the agent
+//   checker both apply (the catalog's own `validateSlot`).
+import type { ElementNode, LibraryJSONSchema } from "@openuidev/lang-core";
 import { z } from "zod";
 import type { ActiveSetAnswer, AnswerSignature, UnavailableReason } from "../active-answer";
+import { validateSlot } from "../signature";
 
 /** What the pre-pass reads: the library's JSON schema and how each name is treated. */
 export interface FenceVocabulary {
@@ -19,6 +23,15 @@ export interface FenceVocabulary {
   callable: ReadonlySet<string>;
   /** Aliases that stand in, with the note they show. */
   unavailable: ReadonlyMap<string, string>;
+  /** Callable aliases' restricted slots: each one's prop and the aliases it accepts. */
+  slots: ReadonlyMap<string, readonly SlotRule[]>;
+}
+
+export interface SlotRule {
+  prop: string;
+  multiple: boolean;
+  /** Aliases (or, for a contract no longer known, IDs) the slot accepts. */
+  accepts: readonly string[];
 }
 
 type ParamType = Record<string, unknown> & { type?: unknown };
@@ -77,7 +90,7 @@ export type VocabularyEntry =
   | { kind: "callable"; alias: string; id: string; rendererKey: string; props: z.ZodObject; description: string }
   | { kind: "stand-in"; alias: string; id: string; props: z.ZodObject; description: string; note: string };
 
-export interface Vocabulary extends Pick<FenceVocabulary, "callable" | "unavailable"> {
+export interface Vocabulary extends Pick<FenceVocabulary, "callable" | "unavailable" | "slots"> {
   /** The library's components, in definition order. */
   entries: VocabularyEntry[];
 }
@@ -90,6 +103,8 @@ export function vocabularyOf(answer: ActiveSetAnswer, hasView: (rendererKey: str
   const entries: VocabularyEntry[] = [];
   const callable = new Set<string>();
   const unavailable = new Map<string, string>();
+  const slots = new Map<string, SlotRule[]>();
+  const aliasOf = new Map([...answer.callable, ...answer.unavailable].map((entry) => [entry.id, entry.alias]));
   for (const entry of answer.callable) {
     if (!hasView(entry.rendererKey)) {
       unavailable.set(entry.alias, NOTES["renderer-missing"](entry.alias));
@@ -97,6 +112,12 @@ export function vocabularyOf(answer: ActiveSetAnswer, hasView: (rendererKey: str
     }
     callable.add(entry.alias);
     entries.push({ kind: "callable", alias: entry.alias, id: entry.id, rendererKey: entry.rendererKey, props: propsOf(entry.signature), description: entry.signature.text });
+    const rules = entry.signature.params.flatMap((param): SlotRule[] =>
+      param.type.type === "slot" && Array.isArray(param.type.accepts)
+        ? [{ prop: param.name, multiple: param.type.multiple === true, accepts: (param.type.accepts as string[]).map((id) => aliasOf.get(id) ?? id) }]
+        : [],
+    );
+    if (rules.length > 0) slots.set(entry.alias, rules);
   }
   for (const entry of answer.unavailable) {
     if (callable.has(entry.alias) || unavailable.has(entry.alias)) continue;
@@ -109,5 +130,69 @@ export function vocabularyOf(answer: ActiveSetAnswer, hasView: (rendererKey: str
     if (callable.has(entry.alias)) continue;
     entries.push({ kind: "stand-in", alias: entry.alias, id: entry.id, props: propsOf(entry.signature), description: entry.signature.text, note: unavailable.get(entry.alias)! });
   }
-  return { entries, callable, unavailable };
+  return { entries, callable, unavailable, slots };
+}
+
+/** A child in a slot that does not take it. */
+export interface SlotProblem {
+  /** The parent's alias, the statement it is written in and lang-core's id for the call. */
+  parent: string;
+  statement: string;
+  componentId?: string;
+  message: string;
+}
+
+/** The elements in a value: itself, or those in its arrays and plain objects. */
+export function elementsIn(value: unknown, out: ElementNode[] = []): ElementNode[] {
+  if (Array.isArray(value)) for (const item of value) elementsIn(item, out);
+  else if (typeof value === "object" && value !== null) {
+    if ((value as { type?: unknown }).type === "element") out.push(value as ElementNode);
+    else for (const item of Object.values(value)) elementsIn(item, out);
+  }
+  return out;
+}
+
+/**
+ * Each element of a parse once, in document order, with the statement it
+ * was written in: the prefix of lang-core's id for the call (`statement` or
+ * `statement.k`; statement names have no dot), else the nearest statement.
+ */
+export function eachElement(root: ElementNode, visit: (element: ElementNode, statement: string) => void): void {
+  const seen = new Set<ElementNode>();
+  const stack: Array<{ element: ElementNode; statement: string }> = [{ element: root, statement: root.statementId ?? "root" }];
+  while (stack.length > 0) {
+    const { element, statement } = stack.pop()!;
+    if (seen.has(element)) continue;
+    seen.add(element);
+    const here = element.componentId?.split(".")[0] ?? element.statementId ?? statement;
+    visit(element, here);
+    for (const child of elementsIn(Object.values(element.props)).reverse()) stack.push({ element: child, statement: here });
+  }
+}
+
+/** Every child of a callable alias placed in a slot that does not take it. */
+export function slotProblems(root: ElementNode, slots: FenceVocabulary["slots"]): SlotProblem[] {
+  const problems: SlotProblem[] = [];
+  eachElement(root, (element, statement) => {
+    for (const rule of slots.get(element.typeName) ?? []) {
+      const children = elementsIn(element.props[rule.prop]).map((child) => ({ use: child.typeName, props: {} }));
+      if (children.length === 0) continue;
+      const path = `${element.typeName} ${rule.prop}`;
+      const single = !rule.multiple && children.length === 1;
+      const { messages } = validateSlot(
+        { type: "slot", multiple: !single, maxItems: children.length, accepts: [...rule.accepts] },
+        single ? children[0] : children,
+        path,
+      );
+      for (const message of messages) {
+        problems.push({
+          parent: element.typeName,
+          statement,
+          ...(element.componentId === undefined ? {} : { componentId: element.componentId }),
+          message: `${message}; it takes ${rule.accepts.join(", ")}.`,
+        });
+      }
+    }
+  });
+  return problems;
 }

@@ -13,7 +13,8 @@ import type { ElementNode, ParseResult } from "@openuidev/lang-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FENCE_LIMITS } from "../fence-scan";
 import { componentPath } from "../paths";
-import { coreAnswer } from "./fixtures";
+import { BOX_PACK, coreAnswer } from "./fixtures";
+import { FENCE_VIEWS } from "./views";
 import { buildFenceLibrary } from "./library";
 import { prepass, type Prepass } from "./prepass";
 
@@ -43,6 +44,7 @@ afterEach(() => {
 const core = buildFenceLibrary(coreAnswer(), "k1");
 const run = (code: string, status: "streaming" | "closed" | "unclosed" = "closed", fence = core) => prepass(code, status, fence);
 const messages = (decision: Prepass) => (decision.kind === "refused" ? decision.diagnostics.map((d) => d.message) : []);
+const lines = (...rows: string[]) => rows.join("\n");
 const NO_ROOT = "The block has no root: name the top component's statement `root`.";
 
 function refusedWith(decision: Prepass, ...parts: string[]) {
@@ -93,6 +95,50 @@ describe("the pre-pass on real parses", () => {
     expect(standIn.kind === "refused" && standIn.diagnostics).toEqual([
       { line: 1, column: 1, message: "CoreCardV1 is turned off.", name: "CoreCardV1", statement: "root" },
     ]);
+  });
+
+  describe("slot restrictions", () => {
+    const BoxView = () => null;
+    const boxed = (values: Record<string, unknown> = {}) => buildFenceLibrary(coreAnswer(values, [BOX_PACK]), "kb", { ...FENCE_VIEWS, "box.box": BoxView });
+
+    it("refuses a child a slot does not take, saying what it takes", () => {
+      const decision = run('root = BoxBoxV1([CoreTextV1("ok"), CoreCardV1("no")])', "closed", boxed());
+      expect(decision.kind === "refused" && decision.diagnostics).toEqual([
+        { line: 1, column: 1, message: "BoxBoxV1 body[1]: does not take CoreCardV1; it takes CoreTextV1.", name: "BoxBoxV1", statement: "root", componentId: "root", code: "slot" },
+      ]);
+    });
+
+    it("refuses one in a single slot, and in a box written in another statement", () => {
+      const decision = run(lines('root = CoreStackV1([b])', 'b = BoxBoxV1([CoreTextV1("ok")], CoreTextV1("no"))'), "closed", boxed());
+      expect(messages(decision)).toEqual(["BoxBoxV1 aside: does not take CoreTextV1; it takes CoreCardV1."]);
+      expect(decision.kind === "refused" && decision.diagnostics[0]).toMatchObject({ statement: "b", componentId: "b", code: "slot" });
+    });
+
+    it("names the statement a box written inline in an array statement belongs to", () => {
+      const decision = run(lines('x = [CoreTextV1("a"), BoxBoxV1([CoreCardV1("no")])]', "root = CoreStackV1(x)"), "closed", boxed());
+      expect(decision.kind === "refused" && decision.diagnostics[0]).toMatchObject({ name: "BoxBoxV1", statement: "x", componentId: "x.1", code: "slot" });
+    });
+
+    it("renders children the slots take", () => {
+      expect(run('root = BoxBoxV1([CoreTextV1("a"), CoreTextV1("b")], CoreCardV1("c"))', "closed", boxed()).kind).toBe("render");
+    });
+
+    it("leaves a stand-in's children alone: the note shows in its place", () => {
+      const off = boxed({ [componentPath("box/box@1")]: false });
+      expect(run('root = CoreStackV1([BoxBoxV1([CoreCardV1("no")])])', "closed", off).kind).toBe("render");
+    });
+
+    it("refuses while streaming once the box's statement is complete, since more text cannot fix it", () => {
+      expect(run('root = BoxBoxV1([CoreCardV1("no"), ', "streaming", boxed()).kind).toBe("waiting");
+      expect(messages(run('root = BoxBoxV1([CoreCardV1("no")])\nn1 = CoreTextV1("pa', "streaming", boxed()))).toEqual([
+        "BoxBoxV1 body[0]: does not take CoreCardV1; it takes CoreTextV1.",
+      ]);
+    });
+
+    it("has no slot rules for the core pack", () => {
+      expect(core.slots.size).toBe(0);
+      expect([...boxed().slots]).toEqual([["BoxBoxV1", [{ prop: "body", multiple: true, accepts: ["CoreTextV1"] }, { prop: "aside", multiple: false, accepts: ["CoreCardV1"] }]]]);
+    });
   });
 
   it("refuses an unavailable root with its reason", () => {

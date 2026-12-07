@@ -10,13 +10,15 @@
 //    only, and the same element limits again (a second check on the
 //    scanner). Its statement count must match the scanner's.
 // 4. Once the fence is complete (closed or unclosed), a parse error, a
-//    missing root or an unavailable root refuses the fence, in that order:
+//    missing root, a child in a slot that does not take it (vocabulary.ts,
+//    also while streaming, since more text cannot fix it) or an unavailable
+//    root refuses the fence, in that order:
 //    a root call with a bad argument reports the argument, not "no root".
 //    While it streams, errors more text could fix are not shown.
 import { createStreamingParser, type ElementNode, type ParseResult } from "@openuidev/lang-core";
 import { FENCE_LIMITS, scanFence, type FenceDiagnostic } from "../fence-scan";
 import type { FenceStatus } from "./library";
-import type { FenceVocabulary } from "./vocabulary";
+import { slotProblems, type FenceVocabulary } from "./vocabulary";
 
 /**
  * A refusal. Past the scanner, `line` and `column` stay 1: the fence shows
@@ -28,6 +30,10 @@ import type { FenceVocabulary } from "./vocabulary";
 export interface PrepassDiagnostic extends FenceDiagnostic {
   name?: string;
   statement?: string;
+  /** lang-core's id for the call: its statement, or `statement.k` for the k-th call inside it. */
+  componentId?: string;
+  /** Set for a child in a slot that does not take it. */
+  code?: "slot";
 }
 
 export type Prepass =
@@ -120,6 +126,15 @@ export function prepass(code: string, status: FenceStatus, fence: FenceVocabular
       return { kind: "refused", diagnostics: [at("The block has no root: name the top component's statement `root`.")] };
     }
     if (parsed.root === null) return { kind: "refused", diagnostics: [at("The block's root could not be read.")] };
+  }
+  if (parsed.root !== null) {
+    const problems = slotProblems(parsed.root, fence.slots);
+    if (problems.length > 0) {
+      return {
+        kind: "refused",
+        diagnostics: problems.map((p) => ({ ...at(p.message), name: p.parent, statement: p.statement, ...(p.componentId === undefined ? {} : { componentId: p.componentId }), code: "slot" as const })),
+      };
+    }
   }
   const rootName = parsed.root?.typeName;
   if (rootName !== undefined && fence.unavailable.has(rootName)) return { kind: "refused", diagnostics: [{ ...at(fence.unavailable.get(rootName)!), name: rootName, statement: "root" }] };
