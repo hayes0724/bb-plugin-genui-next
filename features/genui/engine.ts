@@ -122,7 +122,7 @@ export const INTERACTIVE_PACK: PackInput = Object.freeze({
       id: "interactive/button@1",
       alias: "InteractiveButtonV1",
       purpose:
-        "A button that adds its answer (the label when omitted) to the person's message box for them to send; it never sends. Buttons in one block answer one question: a pick replaces the block's earlier pick.",
+        "A button whose answer (its label when omitted) goes into the person's message box for them to send; it never sends. Buttons in one fence answer one question: a new pick replaces the earlier one.",
       props: [
         { name: "label", type: { type: "string", maxLength: 80 }, optional: false },
         { name: "answer", type: { type: "string", maxLength: 500 }, optional: true },

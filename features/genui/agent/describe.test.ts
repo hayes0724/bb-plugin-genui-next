@@ -70,7 +70,7 @@ describe("exact describe", () => {
         style: ["density", "accent"],
         examples: [{ title: "One", props: { value: 1 } }],
       }),
-    ], { minEngineVersion: "1.1.0" });
+    ], { minEngineVersion: "1.2.0" }); // declares actions and binds state
     const { context, pool } = setOf([rich], ["rich"]);
     expect(describeAnswer(context, pool, "RichPanelV1").text.split("\n").slice(4)).toEqual([
       "params, in call order:",

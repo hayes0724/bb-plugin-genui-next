@@ -13,8 +13,14 @@ const renderNode = (value: unknown) => (typeof value === "string" ? value : null
 const ODD = [undefined, null, "", 0, 7, true, [], {}, ["x"], [null, 3], { type: "element" }];
 
 describe("the native views", () => {
-  // Every built-in component whose native view is here.
-  const shipped = [...CORE_PACK.components!, ...INTERACTIVE_PACK.components!].filter((d) => (d.implementation as { rendererKey: string }).rendererKey in FENCE_VIEWS);
+  // Every built-in component whose native view is here, but the Slider: it
+  // reads the fence's store and throws on a range that is not one, by design
+  // (its node says so); fence-reactive.test.tsx renders every prefix of its
+  // example inside a fence.
+  const shipped = [...CORE_PACK.components!, ...INTERACTIVE_PACK.components!].filter((d) => {
+    const key = (d.implementation as { rendererKey: string }).rendererKey;
+    return key in FENCE_VIEWS && key !== "interactive.slider";
+  });
   for (const descriptor of shipped) {
     const key = (descriptor.implementation as { rendererKey: string }).rendererKey;
     const names = descriptor.props.map((p) => p.name);
