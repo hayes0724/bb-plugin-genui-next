@@ -34,11 +34,13 @@ tests), as the template does, and its `server.ts` imports only those: BB's
 server build refuses a source import from outside the plugin directory, even
 on a path install. `npm run theme-template` rewrites the copies with their
 `VENDORED.json`, `.gitattributes` and `.gitignore`, and `themes/shared/template-copy.test.ts`
-fails when they are stale. The packages still build only inside this
-repository: they declare no dependencies, so zod and the plugin SDK come from
-the repository's own `node_modules`. The template (`themes/theme-default`)
-also declares `zod` and `@get-bb/plugin-sdk` as dependencies, so a Git install
-of it alone builds (Git installs leave out devDependencies).
+fails when they are stale. The template (`themes/theme-default`)
+declares `zod` and `@get-bb/plugin-sdk` as dependencies, so a Git install of
+it alone builds (Git installs leave out devDependencies). Dawn declares the
+same dependencies, pinned equal to the template's by `consumer.test.ts`, so it
+can be installed from Git too. Dusk declares none: it builds only inside this
+repository, with zod and the plugin SDK from the repository's own
+`node_modules`.
 
 ## Assets and licences
 
