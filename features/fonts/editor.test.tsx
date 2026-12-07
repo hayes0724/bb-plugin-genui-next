@@ -438,6 +438,32 @@ describe("the Fonts view", () => {
     expect((await call(host, "fonts.get")).library).toEqual([]);
   });
 
+  it("shows a failed remove in the library, beside a pending conflict, neither replacing the other", async () => {
+    const host = await load();
+    const db = host.bb.storage.database() as unknown as Database.Database;
+    addFontBytes(db, { family: "Inter", weight: 400, style: "normal", bytes: woff2(900, 9), source: "url", sourceUrl: null });
+    const { calls, hold } = await renderEditor(host);
+    await act(async () => fireEvent.change(combo("mono"), { target: { value: "Local Draft" } }));
+    await call(host, "fonts.updateSettings", { mono: "Remote Family" });
+    await act(async () => fireEvent.blur(combo("mono")));
+    const notice = await screen.findByRole("alert");
+    let release = () => {};
+    hold.gate = new Promise<void>((resolve) => (release = resolve));
+    await act(async () => fireEvent.click(within(notice).getByRole("button", { name: "Apply mine" })));
+    hold.gate = null;
+    // The face is removed elsewhere, so this remove is refused while Apply mine is out.
+    const face = (await call(host, "fonts.get")).library[0]!;
+    await call(host, "fonts.remove", { id: face.id });
+    await act(async () => fireEvent.click(within(screen.getByRole("list", { name: "Font library" })).getByRole("button", { name: "Remove Inter 400 normal" })));
+    const library = screen.getByRole("region", { name: "Library" });
+    await waitFor(() => expect(within(library).getByRole("alert").textContent).not.toBe(""));
+    expect(notice.textContent).toContain("Yours: “Local Draft”.");
+    await act(async () => release());
+    await waitFor(async () => expect((await stored(host)).mono).toBe("Local Draft"));
+    expect(within(library).getByRole("alert").textContent).not.toBe("");
+    expect(calls.filter((entry) => entry.method === "fonts.remove")).toHaveLength(1);
+  });
+
   it("shows the library's refusal when a font cannot be added", async () => {
     const host = await load();
     await renderEditor(host);

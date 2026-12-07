@@ -443,6 +443,7 @@ export function FontsEditor() {
   /** Per role, bumped by Keep current so the field shows the current family again. */
   const [resets, setResets] = useState<Readonly<Record<string, number>>>({});
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [libraryError, setLibraryError] = useState<string | null>(null);
   const orderRef = useRef(createSnapshotOrder());
   const shownRef = useRef<FontsSnapshot | null>(null);
   const connection = useRealtimeConnectionState();
@@ -561,15 +562,16 @@ export function FontsEditor() {
     document.getElementById(`gnx-fonts-${role}`)?.focus();
   };
 
+  /** A library change is not a settings write: its error shows in the library, beside any settings notice. */
   const remove = (face: LibraryFace) => {
     const ticket = orderRef.current.send();
-    dropNotice();
+    setLibraryError(null);
     rpc.call("fonts.remove", { id: face.id }).then(
       (answer) => {
         if (live.current && ticket.admit(answer)) show(answer);
       },
       (cause: unknown) => {
-        if (live.current) setNotice((current) => (pending(current, null) ? current : { kind: "error", text: messageOf(cause, `Could not remove ${faceLabel(face)}.`) }));
+        if (live.current) setLibraryError(messageOf(cause, `Could not remove ${faceLabel(face)}.`));
       },
     );
   };
@@ -668,6 +670,11 @@ export function FontsEditor() {
       <section aria-label="Library" className="flex flex-col gap-3">
         <h3 className="text-sm font-medium text-foreground">Library</h3>
         <LibraryList library={snapshot.library} onRemove={remove} />
+        {libraryError === null ? null : (
+          <p role="alert" className="text-xs text-destructive">
+            {libraryError}
+          </p>
+        )}
         <AddFont onAdd={add} />
       </section>
     </div>
