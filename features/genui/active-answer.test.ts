@@ -41,6 +41,7 @@ describe("the active set answer", () => {
       alias: "Card",
       rendererKey: "core.card",
       stateBindings: [],
+      actions: [],
       signature: {
         text: "Card(title: string, children?: Component[])",
         params: [
@@ -58,6 +59,26 @@ describe("the active set answer", () => {
     const catalog = catalogOf([...fixture, binding].map((p) => ({ op: "install" as const, pack: p })), emptyCatalog(), e);
     const answer = projectActiveSet(source(catalog, { [LIBRARIES_PATH]: ["core", "binding"] }), []);
     expect(answer.callable.find((c) => c.id === "binding/level@1")?.stateBindings).toEqual(["level"]);
+    expect(activeSetAnswerSchema.parse(answer)).toEqual(answer);
+  });
+
+  it("carries a callable contract's declared actions, without their descriptions", () => {
+    const asks = pack("asks", [
+      component("asks/button@1", {
+        actions: [
+          {
+            name: "answer",
+            description: "Not for the fence.",
+            payload: [{ name: "text", type: { type: "string", maxLength: 500 }, optional: false, description: "Not either." }],
+          },
+        ],
+      }),
+    ]);
+    const catalog = catalogOf([{ op: "install", pack: asks }], emptyCatalog(), envFor([asks]));
+    const answer = projectActiveSet(source(catalog, { [LIBRARIES_PATH]: ["asks"] }), []);
+    expect(answer.callable.find((c) => c.id === "asks/button@1")!.actions).toEqual([
+      { name: "answer", payload: [{ name: "text", type: { type: "string", maxLength: 500 }, optional: false }] },
+    ]);
     expect(activeSetAnswerSchema.parse(answer)).toEqual(answer);
   });
 
