@@ -8,13 +8,15 @@
 // (glass 0.7, opacity 0.6, fit contain, its clip dusk.png); dusk-malformed is a
 // palette whose preset is invalid. Staging reads real files, so each step
 // waits for the service in real time as well as on the fake clock.
-import { rmSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AppearanceView } from "../appearance/store";
 import { MAX_LIBRARY_ENTRIES } from "../background/model";
 import { withContent } from "../background/content-store";
 import { assetIdentity } from "../contract/digest";
+import { resolveRoles } from "../fonts/resolve";
+import { woff2 } from "../fonts/test-helpers";
 import { disposeFixtures, loadFixture, type FixtureSupplier } from "./fixture-supplier";
 import { cleanupWorlds, settle, world, type World, type WorldOptions } from "./harness";
 
@@ -215,10 +217,77 @@ describe("transitions (T1–T9)", () => {
     expect(leaf(head, "background.media")).toEqual({ value: media, source: "base" });
   });
 
-  // The font half of T3 needs a font role, which arrives with fonts (S07).
-  it.todo("T3 (fonts): a font role requesting a system family the device lacks folds that family, not the device's fallback");
-  // Retry's refetch "failed" and "all" are the same while the clip is the only asset slot.
-  it.todo("Retry with a second asset slot (fonts): only the failed asset is read again; the other answers from its memo");
+  it("T3 (fonts): a font role requesting a system family the device lacks folds that family, not the device's fallback", async () => {
+    // No device has this family; the fold resolves on the server, where no device constraint applies.
+    const absent = "Fixture Absent Mono";
+    const s = await scene();
+    const preset = s.dawn.preset("dawn") as { settings: Record<string, unknown> };
+    preset.settings.fonts = { mono: absent };
+    s.dawn.writePreset("dawn", { ...preset, fonts: [{ family: absent, system: true }] });
+    await s.dawn.reload();
+    await start(s, s.A);
+    expect(leaf(s.w.head(), "fonts.mono")).toEqual({ value: absent, source: "preset" });
+    await select(s, "default");
+    const head = s.w.head();
+    expect(head.activation).toBeNull();
+    expect(leaf(head, "fonts.mono")).toEqual({ value: absent, source: "base" });
+    expect(head.layers.base["fonts.library"]).toEqual([{ family: absent, system: true }]);
+    // The folded head still asks for the theme's system family; only the device falls back, when it draws.
+    const roles = resolveRoles(s.w.db, {
+      roles: { sans: head.values["fonts.sans"] as string | null, mono: head.values["fonts.mono"] as string | null, terminal: null },
+      declared: head.values["fonts.library"] as never,
+      pluginId: "genui-next",
+    });
+    expect(roles.mono).toEqual({ kind: "system", family: absent, declared: true });
+  });
+
+  it("Retry with a second asset slot (fonts): only the failed asset is read again; the other answers from its memo", async () => {
+    const s = await scene();
+    const clip = join(s.dawn.dir, "assets", "dawn.png");
+    const clipBytes = readFileSync(clip);
+    rmSync(clip);
+    const font = join(s.dawn.dir, "fonts", "dawn-sans.woff2");
+    const sans = woff2(1500, 11);
+    mkdirSync(join(s.dawn.dir, "fonts"));
+    writeFileSync(font, sans);
+    // A whole second, so the stamp's nanoseconds come back exactly.
+    utimesSync(font, 1_700_000_000, 1_700_000_000);
+    s.dawn.writePreset("dawn", {
+      ...s.dawn.preset("dawn"),
+      fonts: [{ family: "Dawn Sans", files: [{ file: "./fonts/dawn-sans.woff2", weight: 400, style: "normal" }] }],
+    });
+    await s.dawn.reload();
+    await start(s, s.A);
+    expect(s.w.head().activation?.assets).toMatchObject({
+      clip: { outcome: "not_found" },
+      "fonts/0/0": { outcome: "promoted", identity: assetIdentity(sans) },
+    });
+
+    // The clip is back. The font's file now holds other bytes under the same stamp (size, mtime, inode):
+    // only reading the file can tell, so the font's outcome shows whether it was read.
+    writeFileSync(clip, clipBytes);
+    const stamp = () => {
+      const info = statSync(font, { bigint: true });
+      return [info.size, info.mtimeNs, info.ino];
+    };
+    const before = stamp();
+    const other = woff2(1500, 13);
+    expect(other.length).toBe(sans.length);
+    writeFileSync(font, other);
+    utimesSync(font, 1_700_000_000, 1_700_000_000);
+    expect(stamp()).toEqual(before);
+
+    const log = s.w.stageLog.length;
+    s.w.clock.t += 1_000;
+    expect(await s.w.sync.request("retry")).toEqual({ kind: "ran", outcome: { kind: "published" } });
+    const head = s.w.head();
+    expect(head.activation?.assets).toMatchObject({
+      clip: { outcome: "promoted" },
+      "fonts/0/0": { outcome: "reused", identity: assetIdentity(sans) },
+    });
+    expect((head.values["fonts.library"] as Array<{ files: Array<{ content: unknown }> }>)[0]!.files[0]!.content).toBe(assetIdentity(sans));
+    expect(s.w.stageLog.slice(log)).toEqual(["fetched", "font:library"]);
+  });
 
   it("T4: inherit under A deletes the edit (preset shows); under plain the base leaf (default shows); a personal path the choice (the suggestion shows)", async () => {
     const s = await scene();
