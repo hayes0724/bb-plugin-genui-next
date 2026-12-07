@@ -219,6 +219,19 @@ describe.each(Object.entries(fixtures))("the %s fixture package", (name, fixture
   });
 });
 
+describe("installing a fixture from Git", () => {
+  const dependenciesOf = (dir: string) =>
+    (JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { dependencies?: Record<string, string> }).dependencies;
+
+  it("dawn declares the template's dependencies, which BB's Git install builds its server against; dusk stays path-only", () => {
+    // BB checks a Git install by building its server from the package's own node_modules.
+    const template = dependenciesOf(join(here, "..", "theme-default"));
+    expect(Object.keys(template ?? {}).sort()).toEqual(["@get-bb/plugin-sdk", "zod"]);
+    expect(dependenciesOf(fixtures.dawn.dir)).toEqual(template);
+    expect(dependenciesOf(fixtures.dusk.dir)).toBeUndefined();
+  });
+});
+
 describe("reading the fixture palettes", () => {
   it("reads dawn and dusk as ok, with files inside their packages that hold accepted, licensed media", async () => {
     for (const [name, fixture] of Object.entries(fixtures)) {
