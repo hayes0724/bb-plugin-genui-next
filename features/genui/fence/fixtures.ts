@@ -98,6 +98,18 @@ const SLOT = { type: "slot", multiple: true, maxItems: 50 } as const;
 
 /** Custom definitions for the recipe rows, saved in this order. */
 export const RECIPES = {
+  /** AskCardV1 inside a stack: a Button drawn two recipes deep. */
+  askOuter: {
+    name: "ask-outer",
+    alias: "AskOuterV1",
+    purpose: "An answer card in a stack.",
+    props: [
+      { name: "heading", type: { type: "string", maxLength: 200 }, optional: false },
+      { name: "reply", type: { type: "string", maxLength: 500 }, optional: false },
+    ],
+    template: { use: "CoreStackV1", props: { children: { nodes: [{ use: "AskCardV1", props: { heading: { input: "heading" }, reply: { input: "reply" } } }] } } },
+    examples: [{ title: "Basic", props: { heading: "Deploy?", reply: "Yes, deploy it" } }],
+  },
   /** A card holding a Button whose answer is the recipe's input: a Button drawn by a template. */
   ask: {
     name: "ask-card",

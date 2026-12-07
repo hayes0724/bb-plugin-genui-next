@@ -124,6 +124,20 @@ describe("a Button pick on the fake host", () => {
     expect(requests).toEqual([]);
   });
 
+  it("stages the answer of a Button drawn two recipes deep", async () => {
+    const host = await load();
+    const answer = () => customAnswer([RECIPES.ask, RECIPES.askOuter]);
+    host.rpc.mockImplementation(answer);
+    const overlay = host.overlay("");
+    host.admit(answer());
+    const card = host.fence('root = AskOuterV1("Deploy now?", "Yes, deploy it")');
+    await flush();
+    await click(button(card, "Ask"));
+    expect(status(card)).toBe("Added to your message");
+    expect(overlay.inspection.composer.draft.text).toBe("Yes, deploy it");
+    expect(button(card, "Ask").getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("stages the answer after the person's text, says so, and sends nothing", async () => {
     const host = await load();
     const overlay = host.overlay("Before I decide:");
