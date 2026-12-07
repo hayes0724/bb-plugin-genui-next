@@ -34,8 +34,17 @@
 // queued for its own text. One animation frame checks everything queued since
 // the last one, so a burst or streaming text costs one pass per frame at most.
 // No :has().
+//
+// Two things do not wait for the frame. The unread marker is re-checked in the
+// callback itself, when a record touched a divider or the row after one, so a
+// divider BB moves is marked or let go of before the frame that paints the
+// move. And nothing reads the page's animations: a loader's phase is a custom
+// property per period on its icon holder (styles.ts LOADER_PERIODS), written
+// in the frame its loader mark goes on, from the document timeline, never on
+// a re-mark; a setting that restarts one period's animations rewrites that
+// period alone.
 import { CHAT_PARTS, activeParts, chatSettings, type ChatPart, type ChatSettings } from "./model";
-import { CHAT_CSS } from "./styles";
+import { CHAT_CSS, LOADER_PERIODS, loaderPeriod, phaseProperty } from "./styles";
 
 export const CHAT_ROOT_ATTRIBUTE = "data-gnx-chat";
 export const CHAT_STYLE_ATTRIBUTE = "data-gnx-chat-style";
@@ -112,9 +121,6 @@ const WORK_KINDS = new Set([
  */
 export const WORK_PARTS: readonly ChatPart[] = ["workRows", "treeLines", "monoLabels", "toolChips", "loader", "shimmer", "unreadMarker"];
 
-/** The restyle's own animations; only these are put on one phase. */
-const SYNCED_ANIMATION_PREFIX = "gnx-chat-";
-
 /**
  * The work kind a timeline row id names, or null for anything else. BB 0.51's
  * ids: `<thread>:<kind>:<item>`; a summary of a run of rows is
@@ -135,20 +141,31 @@ export function workKind(rowId: string): string | null {
 /** How many delegated agents deep a row id is. */
 const nestingDepth = (rowId: string) => rowId.split(":child:").length - 1;
 
+const PERIODS: readonly number[] = Object.values(LOADER_PERIODS);
+
 /**
- * Puts the restyle's own running animations (named `gnx-chat-…`) on one phase,
- * so loaders that start at different times move together. BB's animations are
- * left alone. Nothing to do when motion is reduced: the restyle runs none.
+ * The phase for animations of `period` ms that start at timeline time `now`:
+ * a negative delay that puts them where they would be had they started at the
+ * timeline's zero, so every loader of a period moves together.
  */
-export function syncLoaders(elements: Iterable<Element>): void {
-  if (globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-  for (const element of elements) {
-    if (typeof element.getAnimations !== "function") continue;
-    for (const animation of element.getAnimations({ subtree: true })) {
-      const name = (animation as Animation & { animationName?: string }).animationName;
-      if (name?.startsWith(SYNCED_ANIMATION_PREFIX) && animation.startTime !== 0) animation.startTime = 0;
-    }
-  }
+export const phaseValue = (now: number, period: number): string => `${-Math.round(now % period)}ms`;
+
+/** Drops a holder's phase properties, and the style attribute when they were all it held. */
+function clearPhase(holder: Element): void {
+  const style = (holder as HTMLElement).style;
+  if (style === undefined) return;
+  for (const period of PERIODS) style.removeProperty(phaseProperty(period));
+  if (holder.getAttribute("style") === "") holder.removeAttribute("style");
+}
+
+/** What marking tells the phase writer about a step's icon holder. */
+interface PhaseSink {
+  /** Its loader mark went on: every period is written at the next frame. */
+  started(holder: Element): void;
+  /** Its verb's shimmer mark went on while the loader mark stayed: the shimmer period is written. */
+  shone(holder: Element): void;
+  /** Its loader mark came off: its properties go. */
+  stopped(holder: Element): void;
 }
 
 /** The banner stack: BB's grid above the prompt box. */
@@ -338,21 +355,21 @@ const setMark = (element: Element, attribute: string, value: string) => {
   if (element.getAttribute(attribute) !== value) element.setAttribute(attribute, value);
 };
 
-/** Sets a row's work marks from its id and header. Returns true when it has just started running. */
-function markWorkRow(row: Element): boolean {
+/** Sets a row's work marks from its id and header. */
+function markWorkRow(row: Element, phases: PhaseSink): void {
   const id = row.getAttribute(ROW_ID) ?? "";
   const kind = workKind(id);
   if (kind === null) {
     // Only a row that was work has marks to drop; a message row is not walked.
-    if (!row.hasAttribute(CHAT_WORK_ATTRIBUTE)) return false;
+    if (!row.hasAttribute(CHAT_WORK_ATTRIBUTE)) return;
     for (const attribute of ROW_MARKS) row.removeAttribute(attribute);
     const { step, dim, label, list } = rowParts(row);
     step?.removeAttribute(CHAT_STEP_ATTRIBUTE);
     dim?.removeAttribute(CHAT_DIM_ATTRIBUTE);
     label?.removeAttribute(CHAT_LABEL_ATTRIBUTE);
     list?.removeAttribute(CHAT_TREE_ATTRIBUTE);
-    markRunningParts(step, null);
-    return false;
+    markRunningParts(step, null, phases);
+    return;
   }
   setMark(row, CHAT_WORK_ATTRIBUTE, kind);
   const depth = nestingDepth(id);
@@ -372,29 +389,41 @@ function markWorkRow(row: Element): boolean {
     else list.removeAttribute(CHAT_TREE_ATTRIBUTE);
   }
   const shine = step?.querySelector(RUNNING) ?? null;
-  markRunningParts(step, shine);
+  markRunningParts(step, shine, phases);
   const running = shine !== null;
   const was = row.hasAttribute(CHAT_RUNNING_ATTRIBUTE);
   if (running && !was) row.setAttribute(CHAT_RUNNING_ATTRIBUTE, "");
   if (!running && was) row.removeAttribute(CHAT_RUNNING_ATTRIBUTE);
-  return running && !was;
 }
 
 /**
  * A step's running parts, from its own header only: while BB shines its verb
  * (`shine`), the verb carries the shimmer mark and the span holding the icon
  * and title the loader mark. A verb re-rendered in place, or a step that
- * finished, drops them.
+ * finished, drops them. `phases` hears only of a mark that comes or goes, never
+ * of one that stays, so a row streaming output writes no phase.
  */
-function markRunningParts(step: Element | null, shine: Element | null): void {
+function markRunningParts(step: Element | null, shine: Element | null, phases: PhaseSink): void {
   if (step === null) return;
   const holder = step.firstElementChild?.firstElementChild ?? null;
+  let started = false;
   if (holder !== null) {
-    if (shine !== null) setMark(holder, CHAT_ICON_ATTRIBUTE, "");
-    else holder.removeAttribute(CHAT_ICON_ATTRIBUTE);
+    const was = holder.hasAttribute(CHAT_ICON_ATTRIBUTE);
+    if (shine !== null && !was) {
+      holder.setAttribute(CHAT_ICON_ATTRIBUTE, "");
+      phases.started(holder);
+      started = true;
+    } else if (shine === null && was) {
+      holder.removeAttribute(CHAT_ICON_ATTRIBUTE);
+      phases.stopped(holder);
+    }
   }
   for (const element of step.querySelectorAll(`[${CHAT_SHINE_ATTRIBUTE}]`)) if (element !== shine) element.removeAttribute(CHAT_SHINE_ATTRIBUTE);
-  if (shine !== null) setMark(shine, CHAT_SHINE_ATTRIBUTE, "");
+  if (shine !== null && !shine.hasAttribute(CHAT_SHINE_ATTRIBUTE)) {
+    shine.setAttribute(CHAT_SHINE_ATTRIBUTE, "");
+    // A verb re-rendered in place starts its band afresh; the holder it inherits from keeps its loader.
+    if (!started && holder !== null && holder.contains(shine)) phases.shone(holder);
+  }
 }
 
 /**
@@ -406,10 +435,10 @@ function unreadHeader(row: Element): Element | null {
   return rowParts(row).step?.firstElementChild ?? null;
 }
 
-/** Marks the work rows in `scope` (itself included); returns the rows that have just started running. */
-function markWorkWithin(scope: Element, started: Element[]): void {
-  if (scope.matches(TIMELINE_ROW) && markWorkRow(scope)) started.push(scope);
-  for (const row of scope.querySelectorAll(TIMELINE_ROW)) if (markWorkRow(row)) started.push(row);
+/** Marks the work rows in `scope`, itself included. */
+function markWorkWithin(scope: Element, phases: PhaseSink): void {
+  if (scope.matches(TIMELINE_ROW)) markWorkRow(scope, phases);
+  for (const row of scope.querySelectorAll(TIMELINE_ROW)) markWorkRow(row, phases);
 }
 
 /** The work row a mutation inside it belongs to, if any. */
@@ -444,6 +473,57 @@ export function createChatMarkers(options: ChatMarkersOptions = {}): ChatMarkers
   let unreadDirty = false;
   /** The elements the unread marker has marked, so a re-check drops stale marks without a scan. */
   const unreadMarked = new Set<Element>();
+  /** Icon holders carrying the loader mark: their phase properties are this controller's. */
+  const phased = new Set<Element>();
+  /** For the next frame: holders to write every period on, holders to write the shimmer period on, and periods to rewrite on every holder. */
+  const phaseAll = new Set<Element>();
+  const phaseShimmer = new Set<Element>();
+  const rephase = new Set<number>();
+  /** The period of the loader's animations while they run, and whether the shimmer's run: a change restarts them. */
+  let runningLoader: number | null = null;
+  let runningShimmer = false;
+  const phases: PhaseSink = {
+    started(holder) {
+      phased.add(holder);
+      phaseAll.add(holder);
+    },
+    shone(holder) {
+      phaseShimmer.add(holder);
+    },
+    stopped(holder) {
+      phased.delete(holder);
+      phaseAll.delete(holder);
+      phaseShimmer.delete(holder);
+      clearPhase(holder);
+    },
+  };
+  const phasesPending = () => phaseAll.size > 0 || phaseShimmer.size > 0 || (rephase.size > 0 && phased.size > 0);
+
+  /**
+   * Writes the queued phases, in the frame whose style starts their
+   * animations: a holder marked this frame, or one whose period restarted. A
+   * holder that left the page is dropped. With no timeline time (no frame)
+   * they wait for the next frame.
+   */
+  function writePhases(): void {
+    for (const holder of phased) {
+      if (!holder.isConnected) {
+        phased.delete(holder);
+        phaseAll.delete(holder);
+        phaseShimmer.delete(holder);
+      }
+    }
+    if (!phasesPending()) return;
+    const now = document.timeline?.currentTime;
+    if (typeof now !== "number") return;
+    const write = (holder: Element, period: number) => (holder as HTMLElement).style?.setProperty(phaseProperty(period), phaseValue(now, period));
+    for (const holder of phaseAll) for (const period of PERIODS) write(holder, period);
+    for (const holder of phaseShimmer) if (!phaseAll.has(holder)) write(holder, LOADER_PERIODS.shimmer);
+    for (const period of rephase) for (const holder of phased) if (!phaseAll.has(holder)) write(holder, period);
+    phaseAll.clear();
+    phaseShimmer.clear();
+    rephase.clear();
+  }
 
   /**
    * The unread marker: BB's divider is marked, and the header of the step
@@ -479,6 +559,10 @@ export function createChatMarkers(options: ChatMarkersOptions = {}): ChatMarkers
     unreadDirty = false;
   }
 
+  function requestFlush(): void {
+    if (frame === null) frame = requestAnimationFrame(flush);
+  }
+
   function flush(): void {
     frame = null;
     const scopes = [...queued].filter((element) => element.isConnected);
@@ -487,54 +571,58 @@ export function createChatMarkers(options: ChatMarkersOptions = {}): ChatMarkers
     workQueued.clear();
     for (const marker of live) for (const scope of scopes) markWithin(marker, scope);
     if (!watchingWork) return;
-    const started: Element[] = [];
-    for (const scope of scopes) markWorkWithin(scope, started);
-    for (const row of rows) if (markWorkRow(row)) started.push(row);
-    if (started.length > 0) syncLoaders(started);
-    if (unreadOn) {
-      // A divider inside an added subtree (a thread switch), or a step after a divider whose header changed.
-      if (!unreadDirty) unreadDirty = scopes.some((scope) => isUnreadDivider(scope) || scope.querySelector(UNREAD_DIVIDER) !== null);
-      if (!unreadDirty) unreadDirty = rows.some((row) => isUnreadDivider(row.previousElementSibling));
-      // A marked divider or header that left the page inside a larger removal (one or two elements).
-      if (!unreadDirty) unreadDirty = [...unreadMarked].some((element) => !element.isConnected);
-      if (unreadDirty) markUnread();
-    }
+    for (const scope of scopes) markWorkWithin(scope, phases);
+    for (const row of rows) markWorkRow(row, phases);
+    writePhases();
   }
 
-  function queueWork(record: MutationRecord): void {
+  /** Queues a work row whose own marks may have changed; returns it, or null. */
+  function queueWork(record: MutationRecord): Element | null {
     const target = record.target as Element;
     if (record.type === "attributes") {
       if (record.attributeName === ROW_ID) {
         workQueued.add(target);
-        return;
+        return target;
       }
       // A class change matters only when BB's shimmer comes or goes.
-      if (HAS_SHINE.test(record.oldValue ?? "") === target.classList.contains(SHINE)) return;
+      if (HAS_SHINE.test(record.oldValue ?? "") === target.classList.contains(SHINE)) return null;
     }
     const row = workRowAround(target);
     if (row !== null) workQueued.add(row);
+    return row;
+  }
+
+  /**
+   * Whether a record touched the unread marker's inputs: a divider came, went
+   * or moved; the row after one did; a step after one changed; an added
+   * subtree holds one (a thread switch); or a marked element left inside a
+   * larger removal. Each test is O(1) but the subtree one, which asks the
+   * added element alone.
+   */
+  function touchesUnread(record: MutationRecord, row: Element | null): boolean {
+    if (row !== null && isUnreadDivider(row.previousElementSibling)) return true;
+    if (record.type !== "childList") return false;
+    if (isUnreadDivider(record.previousSibling) || [...record.removedNodes].some(isUnreadDivider)) return true;
+    for (const node of record.addedNodes) if (isElement(node) && (isUnreadDivider(node) || node.querySelector(UNREAD_DIVIDER) !== null)) return true;
+    return record.removedNodes.length > 0 && [...unreadMarked].some((element) => !element.isConnected);
   }
 
   function startObserver(): void {
     if (observer !== null) return;
     observer = new MutationObserver((records) => {
       for (const record of records) {
-        if (watchingWork) queueWork(record);
+        const row = watchingWork ? queueWork(record) : null;
+        if (unreadOn && !unreadDirty) unreadDirty = touchesUnread(record, row);
         if (record.type !== "childList") continue;
         for (const node of record.addedNodes) if (isElement(node)) queued.add(node);
-        // The row after a divider came or went, or a divider did: O(1) per record.
-        if (unreadOn && !unreadDirty) {
-          unreadDirty =
-            isUnreadDivider(record.previousSibling) ||
-            [...record.addedNodes].some(isUnreadDivider) ||
-            [...record.removedNodes].some(isUnreadDivider);
-        }
         const target = record.target as Element;
         if (live.some((marker) => marker.withChild !== undefined && target.matches(marker.selector))) {
           queued.add(target);
         }
       }
-      if ((queued.size > 0 || workQueued.size > 0 || unreadDirty) && frame === null) frame = requestAnimationFrame(flush);
+      // Before the frame that paints the change: the divider and "New" move with BB's own move.
+      if (unreadDirty) markUnread();
+      if (queued.size > 0 || workQueued.size > 0) requestFlush();
     });
     observer.observe(
       document.body ?? document.documentElement,
@@ -554,6 +642,12 @@ export function createChatMarkers(options: ChatMarkersOptions = {}): ChatMarkers
   }
 
   function unmarkWork(): void {
+    for (const holder of phased) clearPhase(holder);
+    for (const holder of document.querySelectorAll(`[${CHAT_ICON_ATTRIBUTE}]`)) clearPhase(holder);
+    phased.clear();
+    phaseAll.clear();
+    phaseShimmer.clear();
+    rephase.clear();
     for (const attribute of WORK_MARKS) for (const element of document.querySelectorAll(`[${attribute}]`)) element.removeAttribute(attribute);
   }
 
@@ -564,6 +658,8 @@ export function createChatMarkers(options: ChatMarkersOptions = {}): ChatMarkers
     unmarkUnread();
     unreadOn = false;
     watchingWork = false;
+    runningLoader = null;
+    runningShimmer = false;
     live = [];
     document.documentElement.removeAttribute(CHAT_ROOT_ATTRIBUTE);
     for (const part of CHOICE_PARTS) document.documentElement.removeAttribute(chatVariantAttribute(part));
@@ -608,9 +704,16 @@ export function createChatMarkers(options: ChatMarkersOptions = {}): ChatMarkers
     for (const marker of live) if (!next.includes(marker)) unmark(marker);
     for (const marker of next) if (restart || !live.includes(marker)) markWithin(marker, scope);
     live = next;
-    if (wantWork && restart) markWorkWithin(scope, []);
+    if (wantWork && restart) markWorkWithin(scope, phases);
     if (!wantWork && watchingWork) unmarkWork();
     watchingWork = wantWork;
+    // A loader of another period, or one turned on, restarts the loaders' animations; the shimmer turned on, its bands.
+    const loader = parts.includes("loader") ? loaderPeriod(String(parsed.data.loader)) : null;
+    const shimmer = parts.includes("shimmer");
+    if (loader !== null && loader !== runningLoader) rephase.add(loader);
+    if (shimmer && !runningShimmer) rephase.add(LOADER_PERIODS.shimmer);
+    runningLoader = loader;
+    runningShimmer = shimmer;
     const wantUnread = parts.includes("unreadMarker") && wantWork;
     if (wantUnread && (restart || !unreadOn)) {
       unreadOn = true;
@@ -620,6 +723,8 @@ export function createChatMarkers(options: ChatMarkersOptions = {}): ChatMarkers
       unmarkUnread();
     }
     startObserver();
+    if (phasesPending()) requestFlush();
+    else rephase.clear();
   }
 
   function dispose(): void {

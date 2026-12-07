@@ -3,7 +3,8 @@
 // each work row with its kind, a delegated agent's rows as nested, and a row
 // whose header shows BB's running shimmer as running. Mutations, class changes
 // included, are checked once per frame; a thread switch remounts the rows;
-// loaders the restyle animates share one phase unless motion is reduced; and
+// loaders the restyle animates share one phase per period, written once as
+// their mark goes on and never read back from the animations; and
 // turning the restyle off leaves no mark, observer or frame behind. Work marks
 // exist only while a part that reads them shows; a work row's own subtree is
 // never scanned again for output streaming into it. A running step's icon
@@ -26,7 +27,6 @@ import {
   CHAT_RUNNING_ATTRIBUTE,
   CHAT_WORK_ATTRIBUTE,
   createChatMarkers,
-  syncLoaders,
   workKind,
   type ChatMarkers,
 } from "./markers";
@@ -727,6 +727,32 @@ describe("unread marker", () => {
     expect(unread()).toEqual(none);
   });
 
+  it("follows BB's divider in the task that moves it, before any frame: from the step to a reply after it, and back", async () => {
+    document.body.innerHTML = timeline(`${ANSWER}${unreadDivider("d")}${C1}`);
+    markers = createChatMarkers();
+    markers.apply(settings());
+    expect(unread()).toEqual(on());
+    // No frame runs from here on: what is marked is what the next painted frame shows.
+    const frames = vi.fn(() => 0);
+    vi.stubGlobal("requestAnimationFrame", frames);
+    const list = document.querySelector("[data-timeline-items]")!;
+    const divider = document.querySelector(DIVIDER)!;
+    const rowOf = (id: string) => document.querySelector(`[data-timeline-row-id="${id}"]`)!;
+    // A follow-up turn ends: its reply follows the step, and BB moves the same divider before it.
+    const reply = `${T}:assistant:reply`;
+    list.insertAdjacentHTML("beforeend", message(reply, "Done."));
+    divider.remove();
+    rowOf(reply).before(divider);
+    await Promise.resolve();
+    expect(unread()).toEqual(none);
+    expect(divider.hasAttribute(CHAT_UNREAD_ATTRIBUTE)).toBe(false);
+    // And back before the step.
+    divider.remove();
+    rowOf(WORK_IDS.c1).before(divider);
+    await Promise.resolve();
+    expect(unread()).toEqual(on());
+  });
+
   it("marks the new thread's divider after a thread switch, and lets go of the old one's", async () => {
     document.body.innerHTML = timeline(`${unreadDivider("d")}${C1}`);
     markers = createChatMarkers();
@@ -818,54 +844,141 @@ describe("unread marker", () => {
   });
 });
 
-/** A stand-in for a CSS animation: jsdom has no Web Animations. */
-function fakeAnimation(animationName: string) {
-  return { animationName, startTime: 1234 as number | null };
-}
-
-describe("syncLoaders", () => {
-  const stubMotion = (reduce: boolean) =>
-    vi.stubGlobal("matchMedia", (query: string) => ({ matches: reduce && query.includes("reduce"), media: query }) as MediaQueryList);
-
-  it("puts the restyle's own animations on one phase, and leaves BB's alone", () => {
-    stubMotion(false);
-    const ours = fakeAnimation("gnx-chat-drive");
-    const bbs = fakeAnimation("shine");
-    const element = document.createElement("div");
-    const getAnimations = vi.fn(() => [ours, bbs]);
-    Object.assign(element, { getAnimations });
-    syncLoaders([element]);
-    expect(getAnimations).toHaveBeenCalledWith({ subtree: true });
-    expect(ours.startTime).toBe(0);
-    expect(bbs.startTime).toBe(1234);
+describe("loader phase", () => {
+  const PHASES = ["--gnx-chat-phase-650", "--gnx-chat-phase-950", "--gnx-chat-phase-1400"];
+  /** The document timeline's time, standing in for the frame's: jsdom has none. */
+  const timeline = { currentTime: 10_000 as number | null };
+  const holderOf = (id: string) => document.querySelector(`[data-timeline-row-id="${id}"] button > span > span`) as HTMLElement;
+  /** A holder's phase per period, in PHASES order ("" when unset). */
+  const phaseOf = (id: string) => PHASES.map((name) => holderOf(id).style.getPropertyValue(name));
+  const start = (id: string) => document.querySelector(`[data-timeline-row-id="${id}"] .truncate`)!.classList.add("animate-shine");
+  /** Where a loader of `period` that started at `start` with the delay written is in its cycle at timeline time `now`. */
+  const cyclePoint = (now: number, start: number, value: string, period: number) => (((now - start - Number.parseFloat(value)) % period) + period) % period;
+  let getAnimations: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    timeline.currentTime = 10_000;
+    Object.defineProperty(document, "timeline", { configurable: true, value: timeline });
+    getAnimations = vi.fn(() => []);
+    Object.defineProperty(Element.prototype, "getAnimations", { configurable: true, value: getAnimations });
+  });
+  afterEach(() => {
+    delete (document as { timeline?: unknown }).timeline;
+    delete (Element.prototype as { getAnimations?: unknown }).getAnimations;
   });
 
-  it("does nothing under reduced motion", () => {
-    stubMotion(true);
-    const ours = fakeAnimation("gnx-chat-drive");
-    const element = document.createElement("div");
-    const getAnimations = vi.fn(() => [ours]);
-    Object.assign(element, { getAnimations });
-    syncLoaders([element]);
-    expect(getAnimations).not.toHaveBeenCalled();
-    expect(ours.startTime).toBe(1234);
-  });
-
-  it("syncs a row when it starts running", async () => {
-    stubMotion(false);
-    const ours = fakeAnimation("gnx-chat-drive");
-    const getAnimations = vi.fn(() => [ours]);
-    Object.defineProperty(HTMLElement.prototype, "getAnimations", { configurable: true, value: getAnimations });
-    try {
-      markers = createChatMarkers(WORK);
-      markers.apply(settings());
-      expect(getAnimations).not.toHaveBeenCalled();
-      document.querySelector(`[data-timeline-row-id="${IDS.c1}"] .truncate`)!.classList.add("animate-shine");
-      await nextFrame();
-      expect(getAnimations).toHaveBeenCalledTimes(1);
-      expect(ours.startTime).toBe(0);
-    } finally {
-      delete (HTMLElement.prototype as { getAnimations?: unknown }).getAnimations;
+  it("writes every period's phase on a step's icon holder in the frame its loader mark goes on, and never reads animations", async () => {
+    markers = createChatMarkers(WORK);
+    markers.apply(settings());
+    expect(phaseOf(IDS.c1)).toEqual(["", "", ""]);
+    start(IDS.c1);
+    await nextFrame();
+    expect(holderOf(IDS.c1).hasAttribute(CHAT_ICON_ATTRIBUTE)).toBe(true);
+    expect(phaseOf(IDS.c1)).toEqual(["-250ms", "-500ms", "-200ms"]);
+    // A loader started frames later lands on the same point of each cycle.
+    timeline.currentTime = 10_333;
+    start(IDS.read);
+    await nextFrame();
+    for (const [index, period] of [650, 950, 1400].entries()) {
+      expect(cyclePoint(12_000, 10_333, phaseOf(IDS.read)[index]!, period), String(period)).toBe(cyclePoint(12_000, 10_000, phaseOf(IDS.c1)[index]!, period));
     }
+    expect(getAnimations).not.toHaveBeenCalled();
+  });
+
+  it("writes no phase on a re-mark while the row streams, nor while it keeps running", async () => {
+    document.body.innerHTML = workStep(WORK_IDS.c2, "Running", "sleep 600", { icon: "Terminal", running: true, body: '<div class="font-mono"></div>' });
+    markers = createChatMarkers(WORK);
+    markers.apply(settings());
+    await nextFrame();
+    const written = phaseOf(WORK_IDS.c2);
+    expect(written).toEqual(["-250ms", "-500ms", "-200ms"]);
+    const setProperty = vi.spyOn(CSSStyleDeclaration.prototype, "setProperty");
+    for (let frame = 0; frame < 5; frame += 1) {
+      timeline.currentTime = 10_000 + 97 * (frame + 1);
+      document.querySelector(".font-mono")!.insertAdjacentHTML("beforeend", `<div>line ${frame}</div>`);
+      document.querySelector(`[data-timeline-row-id="${WORK_IDS.c2}"] button`)!.setAttribute("aria-expanded", frame % 2 === 0 ? "true" : "false");
+      await nextFrame();
+    }
+    expect(setProperty).not.toHaveBeenCalled();
+    expect(phaseOf(WORK_IDS.c2)).toEqual(written);
+  });
+
+  it("rewrites only the period whose animations restart: another loader period, the loader back on, the shimmer back on", async () => {
+    markers = createChatMarkers(WORK);
+    markers.apply(settings());
+    start(IDS.c1);
+    await nextFrame();
+    const [pixels, orbit, shimmer] = phaseOf(IDS.c1);
+    const at = async (time: number, patch: Partial<ChatSettings>) => {
+      timeline.currentTime = time;
+      markers!.apply(settings(patch));
+      await nextFrame();
+      return phaseOf(IDS.c1);
+    };
+    // Orbit: its own period only.
+    expect(await at(20_000, { loader: "orbit" })).toEqual([pixels, "-50ms", shimmer]);
+    // Dots after orbit: the pixels' period.
+    expect(await at(30_100, { loader: "dots" })).toEqual(["-200ms", "-50ms", shimmer]);
+    // Drive after dots shares the period and the animations: nothing.
+    expect(await at(31_000, { loader: "drive" })).toEqual(["-200ms", "-50ms", shimmer]);
+    // BB's icon, then drive again: the pixels' period restarts.
+    await at(32_000, { loader: "bb" });
+    expect(await at(33_000, { loader: "drive" })).toEqual(["-500ms", "-50ms", shimmer]);
+    // The shimmer off, then on: its period alone.
+    await at(34_000, { shimmer: false });
+    expect(await at(35_000, { shimmer: true })).toEqual(["-500ms", "-50ms", "0ms"]);
+    expect(orbit).not.toBe("-50ms");
+  });
+
+  it("gives a verb re-rendered in place a fresh shimmer phase and leaves the loader's", async () => {
+    markers = createChatMarkers(WORK);
+    markers.apply(settings());
+    start(IDS.c1);
+    await nextFrame();
+    const before = phaseOf(IDS.c1);
+    timeline.currentTime = 10_500;
+    const verb = document.querySelector(`[data-timeline-row-id="${IDS.c1}"] .animate-shine`)!;
+    verb.replaceWith(verb.cloneNode(true));
+    document.querySelector(`[data-timeline-row-id="${IDS.c1}"] .animate-shine`)!.removeAttribute(CHAT_SHINE_ATTRIBUTE);
+    await nextFrame();
+    expect(phaseOf(IDS.c1)).toEqual([before[0], before[1], "-700ms"]);
+  });
+
+  it("drops the properties when the step finishes and when the work marks go, leaving no style attribute", async () => {
+    markers = createChatMarkers(WORK);
+    markers.apply(settings());
+    start(IDS.c1);
+    start(IDS.read);
+    await nextFrame();
+    document.querySelector(`[data-timeline-row-id="${IDS.c1}"] .animate-shine`)!.classList.remove("animate-shine");
+    await nextFrame();
+    expect([phaseOf(IDS.c1), holderOf(IDS.c1).hasAttribute("style")]).toEqual([["", "", ""], false]);
+    expect(phaseOf(IDS.read)[0]).not.toBe("");
+    markers.apply(settings({ enabled: false }));
+    expect([phaseOf(IDS.read), holderOf(IDS.read).hasAttribute("style")]).toEqual([["", "", ""], false]);
+  });
+
+  it("forgets a holder that left the page, and waits for a frame with a timeline time", async () => {
+    markers = createChatMarkers(WORK);
+    markers.apply(settings());
+    timeline.currentTime = null;
+    start(IDS.c1);
+    await nextFrame();
+    expect(phaseOf(IDS.c1)).toEqual(["", "", ""]);
+    // The next frame with a time writes it.
+    timeline.currentTime = 10_000;
+    document.body.insertAdjacentHTML("beforeend", "<p>elsewhere</p>");
+    await nextFrame();
+    expect(phaseOf(IDS.c1)).toEqual(["-250ms", "-500ms", "-200ms"]);
+    // A holder that left: a restart later writes the page's holders only.
+    start(IDS.read);
+    await nextFrame();
+    const gone = holderOf(IDS.c1);
+    gone.closest("[data-timeline-row-id]")!.remove();
+    await nextFrame();
+    timeline.currentTime = 20_000;
+    markers.apply(settings({ loader: "orbit" }));
+    await nextFrame();
+    expect(gone.style.getPropertyValue("--gnx-chat-phase-950")).toBe("-500ms");
+    expect(phaseOf(IDS.read)[1]).toBe("-50ms");
   });
 });

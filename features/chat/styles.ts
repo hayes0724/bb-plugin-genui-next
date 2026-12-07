@@ -27,8 +27,26 @@ const SWEEP = [B, C, D, A, B, C, B, C, D];
 const ORBIT = [0, 1, 2, 7, "7%", 3, 6, 5, 4].map((cell) => (typeof cell === "number" ? ORBIT_STEPS[cell]! : cell));
 const LOADER = ':root[data-gnx-chat~="loader"]';
 const pulse = (name: string) => `@keyframes gnx-chat-${name.slice("--gnx-chat-".length)} { 0%, 62%, 100% { ${name}: 0.15; } 18%, 42% { ${name}: 1; } }`;
+/**
+ * The period, in ms, of each animation the restyle runs while a step runs. All
+ * loaders and bands of one period move on one phase, from the document
+ * timeline's zero: ./markers.ts gives a running step's icon holder one custom
+ * property per period (phaseProperty), set when the loader mark goes on, and
+ * each animation's delay adds it. The verb sits inside the holder and
+ * inherits it. Nothing reads the animations.
+ */
+export const LOADER_PERIODS = { pixels: 650, orbit: 950, shimmer: 1400 } as const;
+/** The period of a loader choice's animations; null for BB's own icon, which runs none. Drive and dots share theirs. */
+export function loaderPeriod(choice: string): number | null {
+  if (choice === "drive" || choice === "dots") return LOADER_PERIODS.pixels;
+  if (choice === "orbit") return LOADER_PERIODS.orbit;
+  return null;
+}
+/** The custom property holding the phase for animations of `period` ms: a negative delay. */
+export const phaseProperty = (period: number) => `--gnx-chat-phase-${period}`;
+const phased = (period: number, offset: number) => `calc(var(${phaseProperty(period)}, 0ms) + ${offset}ms)`;
 const animations = (steps: string[], period: number, gap: number) =>
-  steps.map((name, index) => `gnx-chat-${name.slice("--gnx-chat-".length)} ${period}ms ease-in-out ${index * gap}ms infinite`).join(",\n    ");
+  steps.map((name, index) => `gnx-chat-${name.slice("--gnx-chat-".length)} ${period}ms ease-in-out ${phased(period, index * gap)} infinite`).join(",\n    ");
 
 export const CHAT_CSS = `
 /* GenUI Next chat parts. The look of each part is ported from Beautiful UI
@@ -294,11 +312,11 @@ ${pixels(ORBIT, false)};
   ${LOADER}[data-gnx-chat-loader="drive"] [data-gnx-chat-icon]::before,
   ${LOADER}[data-gnx-chat-loader="dots"] [data-gnx-chat-icon]::before {
     animation:
-    ${animations(PIXEL_STEPS, 650, 90)};
+    ${animations(PIXEL_STEPS, LOADER_PERIODS.pixels, 90)};
   }
   ${LOADER}[data-gnx-chat-loader="orbit"] [data-gnx-chat-icon]::before {
     animation:
-    ${animations(ORBIT_STEPS, 950, 110)};
+    ${animations(ORBIT_STEPS, LOADER_PERIODS.orbit, 110)};
   }
 }
 
@@ -318,7 +336,7 @@ ${pixels(ORBIT, false)};
     background-clip: text;
     -webkit-text-fill-color: transparent;
     color: transparent;
-    animation: gnx-chat-shimmer 1.4s linear infinite;
+    animation: gnx-chat-shimmer ${LOADER_PERIODS.shimmer}ms linear ${phased(LOADER_PERIODS.shimmer, 0)} infinite;
   }
 }
 
