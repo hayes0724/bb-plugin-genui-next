@@ -52,6 +52,14 @@ export const GENUI_LIMITS = {
   maxRecipeDepth: 8,
   /** UTF-8 bytes of one literal value in a recipe template. */
   maxRecipeValueBytes: 1_024,
+  /**
+   * UTF-8 bytes of one pack's JSON once validated (defaults filled), however
+   * the source formatted it. Checked when a change brings the pack in, not on
+   * restore, so a lower limit later never makes a stored catalog unreadable.
+   */
+  maxPackBytes: 1_048_576,
+  /** UTF-8 bytes of one descriptor's JSON once validated; checked like `maxPackBytes`. */
+  maxDescriptorBytes: 65_536,
   maxPurposeLength: 200,
   maxDescriptionLength: 200,
   maxNameLength: 32,

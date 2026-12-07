@@ -13,7 +13,7 @@
 // old replies were written for.
 import { checkCompatibility } from "./compat";
 import type { CatalogIssue } from "./issues";
-import { canonicalJson, validatePack } from "./pack";
+import { canonicalJson, packByteIssues, validatePack } from "./pack";
 import {
   GENUI_LIMITS,
   compareVersions,
@@ -144,7 +144,17 @@ class ReadonlyIndex<K, V> implements ReadonlyMap<K, V> {
 }
 Object.freeze(ReadonlyIndex.prototype);
 
-export type CatalogChange = { op: "install"; pack: unknown } | { op: "remove"; packId: string };
+/**
+ * One pack install or removal. `expected` is the pack's installed revision the
+ * change was prepared against (`null`: not installed). It is checked before
+ * anything else, so a change from a revision that is gone is stale even if
+ * its pack is identical to the installed one. Without it nothing is checked
+ * (the built-in path). Every change in a batch that touches one pack must
+ * name the same `expected`, or none.
+ */
+export type CatalogChange =
+  | { op: "install"; pack: unknown; expected?: number | null }
+  | { op: "remove"; packId: string; expected?: number };
 
 export type CatalogResult =
   | { ok: true; snapshot: CatalogSnapshot; changed: boolean }
@@ -214,9 +224,30 @@ export function applyCatalogChanges(
   const touched = new Set<string>();
   const installedAt = new Map<string, string>();
   const issues: CatalogIssue[] = [];
+  const named = new Map<string, number | null | undefined>();
+  const checkExpected = (packId: string, expected: number | null | undefined, at: string) => {
+    if (named.has(packId)) {
+      if (named.get(packId) !== expected) {
+        issues.push({ code: "invalid-pack", packId, path: `${at}.expected`, message: `Changes to ${packId} in one batch name different revisions` });
+      }
+      return;
+    }
+    named.set(packId, expected);
+    if (expected === undefined) return;
+    const actual = current.packs.get(packId)?.revision ?? null;
+    if (actual !== expected) {
+      issues.push({
+        code: "stale-pack",
+        packId,
+        path: `${at}.expected`,
+        message: `The change was prepared against ${packId} ${expected === null ? "not installed" : `revision ${expected}`}; it is ${actual === null ? "not installed" : `at revision ${actual}`}`,
+      });
+    }
+  };
   changes.forEach((change, k) => {
     const at = `changes[${k}]`;
     if (change.op === "remove") {
+      checkExpected(change.packId, change.expected, at);
       if (reserved?.packs.has(change.packId)) {
         issues.push({ code: "builtin-pack", packId: change.packId, path: at, message: `${change.packId} ships with the engine and cannot be removed; turn it off instead` });
       } else if (!draft.delete(change.packId)) {
@@ -232,6 +263,7 @@ export function applyCatalogChanges(
       return;
     }
     const pack = result.pack;
+    checkExpected(pack.id, change.expected, at);
     if (reserved !== null) {
       const shipped = reserved.packs.get(pack.id);
       if (shipped !== undefined && !deepEqual(shipped, pack)) {
@@ -255,7 +287,7 @@ export function applyCatalogChanges(
     if (engineIssue) return void issues.push(engineIssue);
     draft.set(pack.id, pack);
     touched.add(pack.id);
-    installedAt.set(pack.id, `${at}.pack.revision`);
+    installedAt.set(pack.id, `${at}.pack`);
   });
   if (issues.length) return fail(issues);
 
@@ -272,13 +304,22 @@ export function applyCatalogChanges(
       issues.push({
         code: "invalid-revision",
         packId: id,
-        path: installedAt.get(id)!,
+        path: `${installedAt.get(id)!}.revision`,
         message:
           next.revision < committed.revision
             ? `${id} revision ${next.revision} is older than installed revision ${committed.revision}`
             : `${id} changed without raising its revision from ${committed.revision}`,
       });
     }
+  }
+  if (issues.length) return fail(issues);
+
+  // Byte limits hold for what this change brings in; restore never applies them.
+  for (const id of touched) {
+    const next = draft.get(id);
+    if (!next) continue;
+    const base = installedAt.get(id)!;
+    for (const issue of packByteIssues(next)) issues.push({ ...issue, path: issue.path ? `${base}.${issue.path}` : base });
   }
   if (issues.length) return fail(issues);
 

@@ -38,6 +38,10 @@ export type CatalogIssueCode =
   | "reserved-alias"
   /** The change was prepared against an older catalog revision. */
   | "stale-revision"
+  /** A change names a pack revision that is not the installed one. */
+  | "stale-pack"
+  /** A pack or descriptor brought in by a change is over its byte limit. */
+  | "too-large"
   /** Saved catalog state does not have the expected shape. */
   | "invalid-state";
 
