@@ -22,7 +22,9 @@ bb genui-next background --help
 Every command accepts `--json`. On failure it exits non-zero, prints readable
 text on stderr, and with `--json` also prints
 `{"ok":false,"error":{"code":"…","message":"…","hint":"…"}}` on stdout. Branch
-on `error.code`, not on the message.
+on `error.code`, not on the message. Usage errors (a missing argument, an
+unknown option, a bad value, options that cannot go together) exit 2 in every
+command; a refused change exits 1.
 
 ## Background
 
@@ -245,6 +247,15 @@ Custom pack of components a person composes from installed ones.
 | --- | --- |
 | `bb genui-next genui library import <file…> [--preview] [--json]` | Import pack JSON files (one pack each, inside the current directory; run it from the packs' folder) as one change: print the preview (each pack's revision before and after, contracts added, updated and removed), then commit exactly that. |
 | `bb genui-next genui library import --provider <pluginId> [--preview] [--json]` | Import the packs an installed plugin offers through its `packs.get`. |
+| `bb genui-next genui library list [--json]` | Each installed library: on or off, usable here or why not, its revision, and how many of its components are callable. |
+| `bb genui-next genui component list [--pack <id>] [--callable] [--json]` | Each installed component: callable or why not, and the implementation that serves it (and the one chosen, if that cannot serve it). Filters change the rows, never the totals. JSON adds `callable` (IDs) and `bindings`. |
+| `bb genui-next genui library enable <id…>` | Turn libraries on, in one change. |
+| `bb genui-next genui library disable <id…> [--disable-dependants]` | Turn libraries off; their components keep their own choices. |
+| `bb genui-next genui library swap <old> <new> [--disable-dependants]` | Turn one library off and another on in one change, listing the components gained and lost. |
+| `bb genui-next genui library remove <id>` | Uninstall a library. Refused (`has_dependants`, naming them) while another library's components depend on it, and for the built-in Core (`builtin`: disable it instead). |
+| `bb genui-next genui component bind <id> <implementation>` | Choose the implementation that renders a component, e.g. `core/table@1 reports.table`; `canonical` gives back its default. The component keeps its alias and place, so nothing is gained or lost. |
+| `bb genui-next genui component save <file>` | Save a custom definition (JSON, inside the current directory) into the Custom library. A changed definition raises its definition revision. |
+| `bb genui-next genui component remove <id>` | Remove a custom definition; replies that used it still read. Only Custom definitions (`not_custom` otherwise). |
 
 `--preview` (alias `--dry-run`) prints the preview and writes nothing. A
 refused import exits 1 and lists each issue on stderr with its code and where
@@ -257,6 +268,29 @@ written, the new preview is printed and the command exits 1: run it again to
 review it. With `--json`, a refusal is the CLI's error envelope, code
 `import_invalid` or `import_conflict`. Wrong arguments (no files and no
 provider, or both) exit 2.
+
+Every other write above previews, prints the effect and commits exactly that,
+ending in `Revision <before> → <after> (catalog <n>).`; `--json` adds the
+`stamp` (`revision`, `epoch`, `catalog`), the `preview` and any `notes`. Each
+also takes `--preview` or `--expect <token>`:
+
+- `--preview` prints the effect and a token, and writes nothing.
+- `--expect <token>` commits only if nothing the change touches moved since
+  that preview and its effect is still the same. A token names one preview and
+  grants nothing: every check runs again. Refusal codes: `conflict_epoch` (BB
+  restarted since), `conflict_path` (the same setting changed),
+  `conflict_pack` (a library's revision moved), `conflict_effect` (the effect
+  differs; the hint carries a token for the new effect).
+
+A change that would leave other components unable to work is refused
+(`broken_dependants`, listing them); `--disable-dependants` turns them off in
+the same change. Those choices stay after a swap back; `bb genui-next theme
+inherit genui.components.<id>` returns each to its default. The first
+`enable`, `disable` or `swap` makes the library list the person's own, so a
+theme's list no longer applies; `bb genui-next theme inherit genui.libraries`
+gives it back. Other refusal codes: `unknown_pack`, `not_on`, `already_on`,
+`unknown_component`, `unknown_implementation`, `unavailable_implementation`,
+`invalid`.
 
 ## Procedure
 

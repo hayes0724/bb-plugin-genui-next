@@ -34,6 +34,9 @@ export default async function plugin(bb: BbPluginApi) {
       name: "genui-next",
       summary: "GenUI Next: UI customizations for BB",
       commands,
+      // Usage errors (a missing argument, an unknown option, a bad value) exit 2 in every
+      // feature; refusals exit 1. SKILL.md says so once.
+      usageErrorExitCode: 2,
     }),
   );
 
