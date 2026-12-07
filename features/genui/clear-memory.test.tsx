@@ -12,7 +12,7 @@ import { detailSection } from "../app";
 import { CLEAR_ACTION, CLEAR_CONFIRM_BODY, CLEAR_HEADING, CLEAR_HINT, ClearMemorySection, clearedText, unfinishedText } from "./clear-memory";
 import { FENCE_MEMORY, fenceMemory, type ClearResult, type FenceMemory } from "./fence/fence-memory";
 
-// The window's one memory stays live across rows (it listens for other windows); rows read clears() as a difference.
+// The window's one memory stays live across rows; rows read clears() as a difference.
 afterEach(() => {
   cleanup();
   localStorage.clear();
@@ -191,8 +191,24 @@ describe("another window's clear, as a storage event", () => {
     ["another key", 0, { key: "bb.other", newValue: "x" }],
     ["the clear key in session storage", 0, { key: FENCE_MEMORY.clearKey, newValue: "1", storageArea: sessionStorage }],
 ])("%s: clears() goes up by %i", (_, by, init) => {
+    // The plugin's overlay holds listen() while the plugin is on.
+    const stop = fenceMemory.listen();
+    try {
+      const before = fenceMemory.clears();
+      window.dispatchEvent(event(init));
+      expect(fenceMemory.clears() - before).toBe(by);
+    } finally {
+      stop();
+    }
+  });
+
+  it("is not heard once the last listen() has stopped, as when the plugin is turned off", () => {
+    const stops = [fenceMemory.listen(), fenceMemory.listen()];
     const before = fenceMemory.clears();
-    window.dispatchEvent(event(init));
-    expect(fenceMemory.clears() - before).toBe(by);
+    stops[0]!();
+    window.dispatchEvent(event({ key: FENCE_MEMORY.clearKey, newValue: "1" }));
+    stops[1]!();
+    window.dispatchEvent(event({ key: FENCE_MEMORY.clearKey, newValue: "2" }));
+    expect(fenceMemory.clears() - before).toBe(1);
   });
 });

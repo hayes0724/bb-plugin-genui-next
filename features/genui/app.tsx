@@ -1,6 +1,7 @@
 // Generative UI, app side: an invisible overlay keeps the window's active
-// set current and feeds the thread composers on screen to the answers store,
-// and openui-lang fences render through both.
+// set current, feeds the thread composers on screen to the answers store and
+// holds fence memory's listener for other windows' clears; openui-lang fences
+// render through them.
 import { useComposers, useRpc, type PluginAppBuilder } from "@get-bb/plugin-sdk/app";
 import { useEffect } from "react";
 import { APPEARANCE_CHANGED_CHANNEL } from "../appearance/model";
@@ -11,6 +12,7 @@ import { activeStore } from "./active-store";
 import { composerFeed } from "./answers/composers";
 import { answersStore } from "./answers/live";
 import { OpenUiFence } from "./fence/fence";
+import { fenceMemory } from "./fence/fence-memory";
 import type { DetailView } from "../shell/context";
 import type { rpcContract } from "./server";
 import { GenuiSettings } from "./settings";
@@ -39,6 +41,8 @@ function useAnswersFeed(): void {
 
 export function GenuiSync(): null {
   useAnswersFeed();
+  // Other windows' clears of fence memory are heard while the plugin is on: turned off, it leaves no storage listener.
+  useEffect(() => fenceMemory.listen(), []);
   const rpc = useRpc<typeof rpcContract>();
   useSyncedRead({
     source,

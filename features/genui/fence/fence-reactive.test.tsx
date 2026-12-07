@@ -494,6 +494,7 @@ describe("a clear of remembered card data", () => {
 
   it("follows a clear in another window, and removes the record this window wrote meanwhile", async () => {
     const { host, slot } = await shown();
+    host.memory.listen(); // as the plugin's overlay does while the plugin is on
     press(range(slot), "ArrowRight");
     quiet();
     // This window's flush landed after the other window's removal: the record is back until the news arrives.
