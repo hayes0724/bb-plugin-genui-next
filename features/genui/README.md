@@ -524,13 +524,17 @@ never calls RPC, `fetch` or `import()`.
   - a callable recipe gets its own signature and draws its template
     (`fence/recipe.tsx`), inside a per-node boundary of its own;
   - an unavailable alias gets a stand-in with the same signature, saying
-    why it is not shown, with its siblings rendered around it. A component
-    off on its own says "`<Alias>` is turned off."; one whose whole library
-    is off says "`<Alias>` is off because its library `<id>` is off.
-    `` `bb genui-next genui library enable <id>` `` turns it on.", since
-    turning the component on cannot help while its library is off. The
-    agent tools (`genui_catalog`, `genui_examples`, `genui_check`) use the
-    same words.
+    why it is not shown, with its siblings rendered around it. The cause is
+    the same for the person and for an agent (`NOTES` in
+    `fence/vocabulary.ts`): a component off on its own says "`<Alias>` is
+    turned off."; one whose whole library is off says "`<Alias>` is
+    unavailable because the `<id>` library is turned off.", since turning
+    the component on cannot help while its library is off. Only then does
+    each surface add a hint (`HINTS`): the stand-in, which renders plain
+    text, adds "You can turn it on in GenUI Next → Generative UI →
+    Components." (the settings as labelled; a row pins the labels); the
+    agent tools (`genui_catalog`, `genui_examples`, `genui_check`) add "To
+    turn on the library, use `` `bb genui-next genui library enable <id>` ``."
 - **The pre-pass** (`fence/prepass.ts`) runs on every chunk:
   1. the scanner;
   2. unknown names refuse the whole fence;

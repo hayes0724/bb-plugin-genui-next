@@ -144,7 +144,7 @@ describe("genui_examples", () => {
     const row = (context: typeof own) => examplesAnswer(context, poolOf(context), ["InteractiveButtonV1"], 1).text.split("\n").find((line) => line.startsWith("InteractiveButtonV1"))?.replace(/ Did you mean .*$/, "");
     expect(row(own)).toBe("InteractiveButtonV1 (interactive/button@1): unavailable: InteractiveButtonV1 is turned off.");
     expect(row(library)).toBe(
-      "InteractiveButtonV1 (interactive/button@1): unavailable: InteractiveButtonV1 is off because its library interactive is off. `bb genui-next genui library enable interactive` turns it on.",
+      "InteractiveButtonV1 (interactive/button@1): unavailable: InteractiveButtonV1 is unavailable because the interactive library is turned off. To turn on the library, use `bb genui-next genui library enable interactive`.",
     );
   });
 

@@ -125,27 +125,40 @@ const shapeOf = (contract: string, signature: AnswerSignature, writes: readonly 
 });
 
 /**
- * What a stand-in says, for the person and (the same words) for an agent. A
- * component off on its own is "turned off"; one whose whole library is off
- * names the library and the command that turns it on, since turning the
- * component on cannot help while its library is off.
+ * Why a name is not callable: the same words for the person and for an agent.
+ * A component off on its own is "turned off"; one whose whole library is off
+ * names the library, since turning the component on cannot help while its
+ * library is off. What each surface adds after it is in HINTS.
  */
 export const NOTES: Readonly<Record<UnavailableReason, (alias: string, library?: string) => string>> = {
   "component-off": (alias) => `${alias} is turned off.`,
   "pack-off": (alias, library) =>
-    library === undefined
-      ? `${alias} is off because its library is off.`
-      : `${alias} is off because its library ${library} is off. \`bb genui-next genui library enable ${library}\` turns it on.`,
+    library === undefined ? `${alias} is unavailable because its library is turned off.` : `${alias} is unavailable because the ${library} library is turned off.`,
   "dependency-off": (alias) => `${alias} needs a component that is turned off.`,
   "renderer-missing": (alias) => `${alias} cannot be shown by this version.`,
   removed: (alias) => `${alias} is no longer installed.`,
 };
 
+/**
+ * What each surface adds after a note, or null: the chat's stand-in points the
+ * person at the settings page (the fence renders plain text, so no command or
+ * backticks); an agent's tools name the command, when the library is known.
+ * Only a component whose whole library is off has one.
+ */
+export const HINTS: Readonly<Record<"chat" | "agent", (reason: UnavailableReason, library?: string) => string | null>> = {
+  chat: (reason) => (reason === "pack-off" ? "You can turn it on in GenUI Next → Generative UI → Components." : null),
+  agent: (reason, library) => (reason === "pack-off" && library !== undefined ? `To turn on the library, use \`bb genui-next genui library enable ${library}\`.` : null),
+};
+
+/** A note with a surface's hint after it, when there is one. */
+export const withHint = (note: string, hint: string | null): string => (hint === null ? note : `${note} ${hint}`);
+
 /** One name a fence may use, in the order the library defines it. */
 export type VocabularyEntry =
   | { kind: "callable"; alias: string; id: string; rendererKey: string; signature: AnswerSignature; props: z.ZodObject; description: string }
   | { kind: "recipe"; alias: string; id: string; recipe: AnswerRecipe; props: z.ZodObject; description: string }
-  | { kind: "stand-in"; alias: string; id: string; props: z.ZodObject; description: string; note: string };
+  // reason and library: an answer's unavailable entry's, for the surfaces' HINTS.
+  | { kind: "stand-in"; alias: string; id: string; props: z.ZodObject; description: string; note: string; reason?: UnavailableReason; library?: string };
 
 export interface Vocabulary extends Pick<FenceVocabulary, "callable" | "unavailable" | "slots" | "recipes" | "shapes"> {
   /** The library's components, in definition order. */
@@ -219,7 +232,16 @@ export function vocabularyOf(answer: ActiveSetAnswer, hasView: (rendererKey: str
     const note = NOTES[entry.reason](entry.alias, entry.library);
     unavailable.set(entry.alias, note);
     shapes.set(entry.alias, shapeOf(entry.id, entry.signature, []));
-    entries.push({ kind: "stand-in", alias: entry.alias, id: entry.id, props: propsOf(entry.signature), description: entry.signature.text, note });
+    entries.push({
+      kind: "stand-in",
+      alias: entry.alias,
+      id: entry.id,
+      props: propsOf(entry.signature),
+      description: entry.signature.text,
+      note,
+      reason: entry.reason,
+      ...(entry.library === undefined ? {} : { library: entry.library }),
+    });
   }
   // Callable entries whose view is missing still need a stand-in component.
   for (const entry of answer.callable) {

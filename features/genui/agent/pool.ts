@@ -2,6 +2,7 @@
 // stand-in, with the descriptor the catalog keeps for it, and the
 // suggestions for a name that is not callable. Server only.
 import type { UnavailableReason } from "../active-answer";
+import { HINTS, withHint } from "../fence/vocabulary";
 import type { Descriptor } from "../schema";
 import type { AgentContext } from "./context";
 
@@ -20,6 +21,7 @@ export interface PoolEntry {
 export function poolOf(context: AgentContext): PoolEntry[] {
   const { answer, source, vocabulary } = context;
   const reasons = new Map(answer.unavailable.map((u) => [u.alias, u.reason]));
+  const libraries = new Map(answer.unavailable.map((u) => [u.alias, u.library]));
   const entries: PoolEntry[] = [];
   const seen = new Set<string>();
   const add = (alias: string, id: string) => {
@@ -28,7 +30,11 @@ export function poolOf(context: AgentContext): PoolEntry[] {
     if (descriptor === undefined) return;
     seen.add(alias);
     if (vocabulary.callable.has(alias)) entries.push({ alias, id, kind: "callable", descriptor });
-    else entries.push({ alias, id, kind: "stand-in", reason: reasons.get(alias) ?? "renderer-missing", note: vocabulary.unavailable.get(alias)!, descriptor });
+    else {
+      const reason = reasons.get(alias) ?? "renderer-missing";
+      // The note with the agent's hint (the command, for a library that is off).
+      entries.push({ alias, id, kind: "stand-in", reason, note: withHint(vocabulary.unavailable.get(alias)!, HINTS.agent(reason, libraries.get(alias))), descriptor });
+    }
   };
   for (const entry of answer.callable) add(entry.alias, entry.id);
   for (const entry of answer.recipes) add(entry.alias, entry.id);
