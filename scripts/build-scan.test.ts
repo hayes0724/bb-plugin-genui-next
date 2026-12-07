@@ -14,6 +14,11 @@
 // - No browser file contains the telemetry or network markers below. The
 //   server bundle is held to the OpenUI-specific ones: undici's fetch, a
 //   server dependency since before the OpenUI packages, carries `keepalive`.
+// - The server bundle carries no React and no react-lang: the agent checker
+//   builds its schema with lang-core alone. The markers are React as the BB
+//   builder links it into a browser bundle, React's own element symbol (were
+//   it bundled), and react-lang's own strings. The control: the app bundle
+//   has the linked React and react-lang, and React's source has the symbol.
 // - The sizes go to the test output for the bundle budget.
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -26,6 +31,10 @@ const ORPHAN = /^ci-info-[A-Z0-9]{8}\.js$/;
 const TELEMETRY = ["phc_", "posthog", "cloudfront.net", "/capture/", "OPENUI_POSTHOG", "OPENUI_TELEMETRY", "OPENUI_RUNTIME_TELEMETRY", "DO_NOT_TRACK", "Agola", "isCI"];
 const BROWSER_MARKERS = [...TELEMETRY, "jsdelivr", "keepalive", "sendBeacon", "getBuiltinModule"];
 const SERVER_MARKERS = ["phc_", "posthog", "cloudfront.net", "jsdelivr", "sendBeacon", "getBuiltinModule", "@openuidev"];
+const LINKED_REACT = ['Cannot load "react"', 'Cannot load "react/jsx-runtime"'];
+const REACT_SOURCE = "react.transitional.element";
+/** react-lang's stream status, source attribute and artifact label. */
+const REACT_LANG = ["OpenUI Lang settled", "data-openui-source", "Untitled artifact"];
 
 const files = (dir = DIST): string[] =>
   readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
@@ -59,6 +68,15 @@ describe.skipIf(process.env.GNX_BUILD_SCAN !== "1")("the built plugin (run with 
       (isServer(f) ? SERVER_MARKERS : BROWSER_MARKERS).filter((marker) => read(f).includes(marker)).map((marker) => `${f}: ${marker}`),
     );
     expect(found).toEqual([]);
+  });
+
+  it("keeps React and react-lang out of the server bundle, which the app bundle and React's source show the markers would find", () => {
+    const app = read("app.js");
+    expect([...LINKED_REACT, ...REACT_LANG].filter((marker) => !app.includes(marker))).toEqual([]);
+    const react = readFileSync(fileURLToPath(new URL("../node_modules/react/cjs/react.production.js", import.meta.url)), "utf8");
+    expect(react).toContain(REACT_SOURCE);
+    const server = read("server.js");
+    expect([...LINKED_REACT, REACT_SOURCE, ...REACT_LANG].filter((marker) => server.includes(marker))).toEqual([]);
   });
 
   it("records the sizes", () => {

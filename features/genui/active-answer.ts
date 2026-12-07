@@ -54,6 +54,20 @@ export const activeSetAnswerSchema = z.strictObject({
 });
 export type ActiveSetAnswer = z.infer<typeof activeSetAnswerSchema>;
 
+/**
+ * The library key: the callable and unavailable projections, renderer keys
+ * and reasons included. The fence store rebuilds its OpenUI library only when
+ * it changes, and the agent tools' revision token is derived from it.
+ */
+export const libraryKeyOf = (answer: ActiveSetAnswer): string =>
+  JSON.stringify([
+    answer.callable.map((c) => [c.id, c.alias, c.signature, c.rendererKey]),
+    answer.unavailable.map((u) => [u.id, u.alias, u.signature, u.reason]),
+  ]);
+
+/** The status key: whether generative UI is on, and the issues a fence shows. */
+export const statusKeyOf = (answer: ActiveSetAnswer): string => JSON.stringify([answer.enabled, answer.issues]);
+
 /** What the projection reads: one genui service read. */
 export interface AnswerSource {
   appearance: { epoch: string; seq: number; catalogRev: number | null; values: Readonly<Record<string, unknown>> };

@@ -81,6 +81,20 @@ describe("the pre-pass on real parses", () => {
     expect(messages(run("root = UnknownWidget()"))).toEqual(["UnknownWidget is not a known component."]);
   });
 
+  it("names what a refusal is about, for the checker to place it, and the fence still shows line 1", () => {
+    const unknown = run('root = CoreCardV1("t", [n1])\nn1 = UnknownWidget()');
+    expect(unknown.kind === "refused" && unknown.diagnostics).toEqual([
+      { line: 1, column: 1, message: "UnknownWidget is not a known component.", name: "UnknownWidget" },
+    ]);
+    const typed = run('t = CoreTextV1("a")\nroot = CoreCardV1(5, [t])');
+    expect(typed.kind === "refused" && typed.diagnostics[0]).toMatchObject({ line: 1, column: 1, name: "CoreCardV1", statement: "root" });
+    const off = buildFenceLibrary(coreAnswer({ [componentPath("core/card@1")]: false }), "k2");
+    const standIn = run('root = CoreCardV1("t")', "closed", off);
+    expect(standIn.kind === "refused" && standIn.diagnostics).toEqual([
+      { line: 1, column: 1, message: "CoreCardV1 is turned off.", name: "CoreCardV1", statement: "root" },
+    ]);
+  });
+
   it("refuses an unavailable root with its reason", () => {
     const off = buildFenceLibrary(coreAnswer({ [componentPath("core/card@1")]: false }), "k2");
     expect(messages(run('root = CoreCardV1("t")', "closed", off))).toEqual(["CoreCardV1 is turned off."]);

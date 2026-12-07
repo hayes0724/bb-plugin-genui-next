@@ -73,10 +73,22 @@ export interface FenceCounts {
   valueDepth: number;
 }
 
+/** Where one component call starts: its name's 1-based line and column. */
+export interface ScannedCall {
+  type: string;
+  line: number;
+  column: number;
+}
+
 export interface ScannedStatement {
   name: string;
-  /** 1-based source line of the statement's name. */
+  /** 1-based source line and column of the statement's name. */
   line: number;
+  column: number;
+  /** Its component calls, in source order. */
+  calls: ScannedCall[];
+  /** Whether its value is itself a call (then `calls[0]` is that call). */
+  called: boolean;
   /** Its expanded counts. */
   counts: FenceCounts;
 }
@@ -265,7 +277,7 @@ function tokenize(src: string): Token[] {
 // Values
 
 type Value =
-  | { kind: "call"; type: string; args: Value[] }
+  | { kind: "call"; type: string; line: number; column: number; args: Value[] }
   | { kind: "array"; items: Value[] }
   | { kind: "object"; entries: Array<[string, Value]> }
   | { kind: "string"; value: string }
@@ -315,7 +327,7 @@ function parseProgram(tokens: Token[]): { statements: Statement[]; incomplete: b
         if (REFUSED_TYPES.has(token.value)) at(token, `${token.value} is not allowed in a fence`);
         const open = next(inside);
         if (open.value !== "(" || open.kind !== "punct") at(token, `the component name ${token.value} is not called`);
-        return { kind: "call", type: token.value, args: list(")", depth) };
+        return { kind: "call", type: token.value, line: token.line, column: token.column, args: list(")", depth) };
       }
       case "punct":
         if (token.value === "[") return { kind: "array", items: list("]", depth) };
@@ -503,6 +515,14 @@ function overLimit(counts: FenceCounts): string | null {
   return null;
 }
 
+/** A statement's component calls in source order. Depth is bounded by FENCE_LIMITS.valueDepth. */
+function callsOf(value: Value, out: ScannedCall[] = []): ScannedCall[] {
+  if (value.kind === "call") out.push({ type: value.type, line: value.line, column: value.column });
+  const children = value.kind === "call" ? value.args : value.kind === "array" ? value.items : value.kind === "object" ? value.entries.map(([, v]) => v) : [];
+  for (const child of children) callsOf(child, out);
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // Normalized text
 
@@ -577,7 +597,7 @@ export function scanFence(code: string, { complete }: { complete: boolean }): Fe
     return {
       ok: true,
       text: statements.map((s) => `${s.name} = ${write(s.value)}`).join("\n"),
-      statements: statements.map((s) => ({ name: s.name, line: s.line, counts: counts.get(s.name)! })),
+      statements: statements.map((s) => ({ name: s.name, line: s.line, column: s.column, calls: callsOf(s.value), called: s.value.kind === "call", counts: counts.get(s.name)! })),
       undefinedNames: [...undefinedNames].sort(),
       types: [...types].sort(),
       pending,

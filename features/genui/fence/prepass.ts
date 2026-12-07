@@ -15,11 +15,24 @@
 //    While it streams, errors more text could fix are not shown.
 import { createStreamingParser, type ElementNode, type ParseResult } from "@openuidev/lang-core";
 import { FENCE_LIMITS, scanFence, type FenceDiagnostic } from "../fence-scan";
-import type { FenceLibrary, FenceStatus } from "./library";
+import type { FenceStatus } from "./library";
+import type { FenceVocabulary } from "./vocabulary";
+
+/**
+ * A refusal. Past the scanner, `line` and `column` stay 1: the fence shows
+ * these above the source without a position. `name` (a component name) and
+ * `statement` (a statement name) say what the refusal is about (with both:
+ * that component as called in that statement), so the agent checker can
+ * place it; the fence ignores them.
+ */
+export interface PrepassDiagnostic extends FenceDiagnostic {
+  name?: string;
+  statement?: string;
+}
 
 export type Prepass =
   /** Show the diagnostics above the source; do not render. */
-  | { kind: "refused"; diagnostics: FenceDiagnostic[] }
+  | { kind: "refused"; diagnostics: PrepassDiagnostic[] }
   /** Nothing complete to render yet (streaming). */
   | { kind: "waiting" }
   /** Render `text`, the normalized program, whose parse root is `root`. */
@@ -64,14 +77,14 @@ function walk(root: unknown, known: (name: string) => boolean): { elements: numb
   return visit(root, 1);
 }
 
-export function prepass(code: string, status: FenceStatus, fence: FenceLibrary): Prepass {
+export function prepass(code: string, status: FenceStatus, fence: FenceVocabulary): Prepass {
   const complete = status !== "streaming";
   const scan = scanFence(code, { complete });
   if (!scan.ok) return { kind: "refused", diagnostics: scan.diagnostics };
 
   const known = (name: string) => fence.callable.has(name) || fence.unavailable.has(name);
   const unknown = scan.types.filter((name) => !known(name));
-  if (unknown.length > 0) return { kind: "refused", diagnostics: unknown.map((name) => at(`${name} is not a known component.`)) };
+  if (unknown.length > 0) return { kind: "refused", diagnostics: unknown.map((name) => ({ ...at(`${name} is not a known component.`), name })) };
   if (scan.text === "") return complete ? { kind: "refused", diagnostics: [at("The block has no statements.")] } : { kind: "waiting" };
 
   const parsed: ParseResult = createStreamingParser(fence.schema).set(scan.text, complete);
@@ -93,7 +106,15 @@ export function prepass(code: string, status: FenceStatus, fence: FenceLibrary):
     const errors = parsed.meta.errors;
     const blocking = errors.filter((e) => e.severity !== "warning" && e.code !== "no-root");
     if (blocking.length > 0) {
-      return { kind: "refused", diagnostics: blocking.map((e) => at(`${e.component}${e.path ? ` ${e.path}` : ""}: ${e.message}`)) };
+      const message = (e: (typeof blocking)[number]) => `${e.component}${e.path ? ` ${e.path}` : ""}: ${e.message}`;
+      return {
+        kind: "refused",
+        diagnostics: blocking.map((e) => ({
+          ...at(message(e)),
+          ...(e.component === undefined ? {} : { name: e.component }),
+          ...(e.statementId === undefined ? {} : { statement: e.statementId }),
+        })),
+      };
     }
     if (errors.some((e) => e.code === "no-root") || !scan.statements.some((s) => s.name === "root")) {
       return { kind: "refused", diagnostics: [at("The block has no root: name the top component's statement `root`.")] };
@@ -101,7 +122,7 @@ export function prepass(code: string, status: FenceStatus, fence: FenceLibrary):
     if (parsed.root === null) return { kind: "refused", diagnostics: [at("The block's root could not be read.")] };
   }
   const rootName = parsed.root?.typeName;
-  if (rootName !== undefined && fence.unavailable.has(rootName)) return { kind: "refused", diagnostics: [at(fence.unavailable.get(rootName)!)] };
+  if (rootName !== undefined && fence.unavailable.has(rootName)) return { kind: "refused", diagnostics: [{ ...at(fence.unavailable.get(rootName)!), name: rootName, statement: "root" }] };
   if (parsed.root === null) return { kind: "waiting" };
   return { kind: "render", text: scan.text, root: parsed.root };
 }

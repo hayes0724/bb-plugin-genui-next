@@ -13,7 +13,7 @@
 // - the status key: `enabled` and `issues`.
 //
 // An admitted snapshot whose three keys are unchanged notifies no fence.
-import type { ActiveSetAnswer } from "./active-answer";
+import { libraryKeyOf, statusKeyOf, type ActiveSetAnswer } from "./active-answer";
 import { buildFenceLibrary, type FenceLibrary } from "./fence/library";
 
 export type ActivePhase = "loading" | "failed" | "ready";
@@ -33,13 +33,8 @@ export interface ActiveStore<L> {
   fail(): void;
 }
 
-export const libraryKeyOf = (answer: ActiveSetAnswer): string =>
-  JSON.stringify([
-    answer.callable.map((c) => [c.id, c.alias, c.signature, c.rendererKey]),
-    answer.unavailable.map((u) => [u.id, u.alias, u.signature, u.reason]),
-  ]);
+export { libraryKeyOf } from "./active-answer";
 const styleKeyOf = (answer: ActiveSetAnswer) => JSON.stringify(answer.style);
-const statusKeyOf = (answer: ActiveSetAnswer) => JSON.stringify([answer.enabled, answer.issues]);
 
 export function createActiveStore<L>(build: (answer: ActiveSetAnswer, libraryKey: string) => L): ActiveStore<L> {
   let state: ActiveState<L> = { phase: "loading", answer: null, library: null, libraryKey: "" };
