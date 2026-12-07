@@ -206,6 +206,39 @@ theme already holds an explicit list gets it installed but off.
   other names that merely start with `Core` are fine. Turning a built-in
   off is `genui.libraries`.
 
+## Bundle budget
+
+GenUI may add at most 400,000 raw bytes to the shell's `dist/app.js`. The
+paired build measures that. Rerun it whenever a pack is added or grows, and
+before you merge anything that may change the bundle. Run it on a BB host,
+through the host's load gate:
+
+```
+npm run paired-build
+```
+
+The script runs in two steps:
+
+1. `scripts/paired-build.run.ts` takes the committed `HEAD` and refuses a
+   checkout with tracked changes. It makes two copies with `git archive` and
+   installs dependencies once from the lockfile. In one copy it removes the
+   GenUI app feature from `features/app.ts` (`omitGenui`); the other stays as
+   committed. Then it runs the host's `bb plugin build .` in each.
+2. `scripts/paired-build.gate.test.ts` checks the results:
+   - the shell build lacks GenUI's fence frame and the GenUI build has it;
+   - both builds report the same BB, SDK and artifact format;
+   - the raw `app.js` delta is within the budget.
+
+   It records `app.js` (raw, gzip, sha256), `app.css`, every chunk, each
+   built-in pack's descriptor size and the packs delivered outside the
+   bundle. It writes `result.json` and `summary.md` beside the builds (in
+   `GNX_PAIRED_OUT`, or `gnx-paired-build` in the system temp directory).
+
+`scripts/paired-build.test.ts` fixes the budget check, the shell variant and
+the measurements in place, and `npm test` runs it. A pack delivered outside
+the bundle goes in the gate's `separatePacks`. Its bytes are recorded but do
+not count toward the delta.
+
 ## The OpenUI language runtime
 
 Fences are parsed and rendered with `@openuidev/react-lang` and

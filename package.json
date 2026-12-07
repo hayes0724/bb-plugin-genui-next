@@ -10,6 +10,7 @@
     "test": "vitest run",
     "build": "tsc --noEmit && bb plugin build .",
     "build:scan": "npm run build && GNX_BUILD_SCAN=1 vitest run scripts/build-scan.test.ts",
+    "paired-build": "node scripts/paired-build.run.ts && GNX_PAIRED_BUILD=1 vitest run scripts/paired-build.gate.test.ts",
     "contract": "GNX_WRITE_CONTRACT=1 vitest run features/settings.test.tsx -t \"vendored contract\"",
     "fixture-assets": "GNX_WRITE_FIXTURES=1 vitest run themes/fixtures/assets.test.ts",
     "theme-template": "GNX_WRITE_TEMPLATE=1 vitest run themes/shared/template-copy.test.ts && vitest run themes/theme-default/template.test.ts themes/fixtures/author.test.ts",

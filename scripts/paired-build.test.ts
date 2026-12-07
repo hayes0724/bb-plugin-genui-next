@@ -1,0 +1,109 @@
+// The paired-build gate's logic (scripts/paired-build.ts): the shell variant,
+// what a build measures, the check that both builds are the same build, and
+// the 400,000-byte budget for GenUI's raw dist/app.js delta. The builds
+// themselves run in paired-build.run.test.ts (npm run paired-build).
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
+import { describe, expect, it } from "vitest";
+import { BUILTIN_PACKS } from "../features/genui/engine";
+import { BUDGET_BYTES, budget, buildMismatches, measureDist, omitGenui, packSizes, summarize, type BuildMeta } from "./paired-build";
+
+const REGISTRY = readFileSync(join(__dirname, "../features/app.ts"), "utf8");
+
+describe("the shell variant", () => {
+  it("is the app registry with GenUI's feature and its import removed, and nothing else", () => {
+    const shell = omitGenui(REGISTRY);
+    expect(shell).not.toMatch(/genui/i);
+    const removed = REGISTRY.split("\n").filter((line) => !shell.split("\n").includes(line));
+    expect(removed).toEqual([
+      'import { registerGenuiApp } from "./genui/app";',
+      expect.stringContaining("registerGenuiApp, registerSettingsShell"),
+    ]);
+    expect(shell).toContain("appFeatures: readonly AppFeature[] = [registerBackgroundApp, registerChatApp, registerSettingsShell(settingsViews)]");
+  });
+
+  it("refuses a registry whose GenUI registration it cannot find exactly once", () => {
+    expect(() => omitGenui(REGISTRY.replace('import { registerGenuiApp } from "./genui/app";\n', ""))).toThrow(/import/);
+    expect(() => omitGenui(REGISTRY.replace("registerGenuiApp, ", ""))).toThrow(/appFeatures/);
+    expect(() => omitGenui(`${REGISTRY}\nexport const again = [registerGenuiApp, registerGenuiApp];\n`)).toThrow();
+  });
+});
+
+describe("the budget", () => {
+  it("is 400,000 raw bytes of dist/app.js", () => {
+    expect(BUDGET_BYTES).toBe(400_000);
+  });
+
+  it("passes at exactly the budget with no headroom, and fails one byte over", () => {
+    expect(budget(238_269, 638_269)).toEqual({ shellBytes: 238_269, genuiBytes: 638_269, deltaBytes: 400_000, headroomBytes: 0, pass: true });
+    expect(budget(238_269, 638_270)).toEqual({ shellBytes: 238_269, genuiBytes: 638_270, deltaBytes: 400_001, headroomBytes: -1, pass: false });
+  });
+
+  it("reports the prototype's measurement as the research recorded it", () => {
+    expect(budget(238_269, 531_314)).toMatchObject({ deltaBytes: 293_045, headroomBytes: 106_955, pass: true });
+  });
+
+  it("refuses sizes that are not whole non-negative byte counts", () => {
+    expect(() => budget(-1, 10)).toThrow();
+    expect(() => budget(10, Number.NaN)).toThrow();
+    expect(() => budget(1.5, 10)).toThrow();
+  });
+});
+
+describe("the same build", () => {
+  const meta: BuildMeta = { bbVersion: "0.51.0", pluginSdkVersion: "0.6.216", sdkVersion: "0.6.216", artifactFormatVersion: 2 };
+
+  it("needs the same BB, SDK and artifact format on both sides", () => {
+    expect(buildMismatches(meta, { ...meta })).toEqual([]);
+    expect(buildMismatches(meta, { ...meta, bbVersion: "0.50.1", pluginSdkVersion: "0.6.157" })).toEqual(["bbVersion: 0.51.0 vs 0.50.1", "pluginSdkVersion: 0.6.216 vs 0.6.157"]);
+  });
+});
+
+describe("measuring a build", () => {
+  it("reads dist/app.js, app.css, every chunk and the build metadata", () => {
+    const dist = mkdtempSync(join(tmpdir(), "gnx-paired-"));
+    mkdirSync(join(dist, "chunks"));
+    writeFileSync(join(dist, "app.js"), "console.log('app');");
+    writeFileSync(join(dist, "app.css"), ".a{color:red}");
+    writeFileSync(join(dist, "chunks/ci-info-V6PAPRVH.js"), "");
+    writeFileSync(
+      join(dist, "app.meta.json"),
+      JSON.stringify({ sdkVersion: "0.6.216", artifactFormatVersion: 2, builtWith: { bbVersion: "0.51.0", pluginSdkVersion: "0.6.216" }, chunks: ["chunks/ci-info-V6PAPRVH.js"] }),
+    );
+    const measured = measureDist(dist);
+    expect(measured.meta).toEqual({ bbVersion: "0.51.0", pluginSdkVersion: "0.6.216", sdkVersion: "0.6.216", artifactFormatVersion: 2 });
+    expect(measured.appJs).toMatchObject({ bytes: 19, gzipBytes: gzipSync("console.log('app');", { level: 9 }).length });
+    expect(measured.appJs.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(measured.appCss).toMatchObject({ bytes: 13 });
+    expect(measured.chunks).toEqual([{ file: "chunks/ci-info-V6PAPRVH.js", bytes: 0 }]);
+  });
+});
+
+describe("pack sizes", () => {
+  it("lists each built-in pack with its contracts and descriptor bytes", () => {
+    const sizes = packSizes(BUILTIN_PACKS);
+    expect(sizes.map((pack) => pack.id)).toEqual(BUILTIN_PACKS.map((pack) => pack.id));
+    for (const [i, pack] of BUILTIN_PACKS.entries()) {
+      expect(sizes[i]).toEqual({ id: pack.id, version: pack.version, contracts: (pack.components ?? []).length, descriptorBytes: Buffer.byteLength(JSON.stringify(pack)) });
+    }
+  });
+});
+
+describe("the summary", () => {
+  it("states the delta, the headroom and the verdict", () => {
+    const text = summarize({
+      revision: "0123456789abcdef0123456789abcdef01234567",
+      budget: budget(240_000, 650_000),
+      shell: { meta: { bbVersion: "0.51.0", pluginSdkVersion: "0.6.216", sdkVersion: "0.6.216", artifactFormatVersion: 2 }, appJs: { bytes: 240_000, gzipBytes: 70_000, sha256: "a".repeat(64) }, appCss: { bytes: 80_000, gzipBytes: 12_000 }, chunks: [] },
+      genui: { meta: { bbVersion: "0.51.0", pluginSdkVersion: "0.6.216", sdkVersion: "0.6.216", artifactFormatVersion: 2 }, appJs: { bytes: 650_000, gzipBytes: 190_000, sha256: "b".repeat(64) }, appCss: { bytes: 83_000, gzipBytes: 12_500 }, chunks: [{ file: "chunks/ci-info-V6PAPRVH.js", bytes: 0 }] },
+      packs: [{ id: "core", version: "1.0.0", contracts: 3, descriptorBytes: 2_000 }],
+      separatePacks: [],
+    });
+    expect(text).toContain("410,000");
+    expect(text).toContain("headroom −10,000");
+    expect(text).toContain("FAIL");
+    expect(text).toContain("0123456789ab");
+  });
+});
