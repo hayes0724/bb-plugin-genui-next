@@ -4,7 +4,7 @@
 // openui-lang fence with Buttons, and the harness composer standing in for
 // the thread's message box. A click stages, nothing sends, and only a
 // submission folds the card. Each test loads a fresh module graph.
-import { act, fireEvent, waitFor } from "@testing-library/react";
+import { act, fireEvent } from "@testing-library/react";
 import { loadPluginApp, renderSlot, type RenderedSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,7 +26,11 @@ async function load() {
   const { activeStore } = await import("../active-store");
   const { fenceMemory } = await import("./fence-memory");
   const sdk = await import("@get-bb/plugin-sdk/app");
-  teardown.push(() => fenceMemory.clearAll());
+  // clearAll leaves sent answers pending; dispose drops that flush, which would otherwise land in the next test's storage.
+  teardown.push(() => {
+    fenceMemory.clearAll();
+    fenceMemory.dispose();
+  });
   const fenceReg = app.codeFenceRenderers.find((r) => r.id === "openui-fence")!;
   const syncReg = app.appOverlays.find((r) => r.id === "genui-sync")!;
   const Sync = syncReg.component;
@@ -100,9 +104,13 @@ beforeEach(() => {
   );
   vi.spyOn(XMLHttpRequest.prototype, "open").mockImplementation(() => void requests.push("xhr"));
 });
-afterEach(() => {
+/** Unmounts every slot and drops every memory's pending writes. */
+function tearDown() {
   for (const fn of teardown.reverse()) fn();
   teardown = [];
+}
+afterEach(() => {
+  tearDown();
   localStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -343,14 +351,39 @@ describe("a Button pick on the fake host", () => {
 
   it("disables the buttons while the fence streams", async () => {
     const host = await load();
-    host.overlay("Hi");
+    const overlay = host.overlay("Hi");
     host.admit(withButtons());
     const card = host.fence(QUESTION, "streaming");
     await flush();
-    const yes = button(card, "Deploy");
-    if (yes !== undefined) expect(yes.disabled).toBe(true);
+    const states = () => ["Deploy", "Wait"].map((label) => [button(card, label).disabled, button(card, label).getAttribute("data-gnx-answer-state")]);
+    // Streaming: both Buttons render, disabled, and a click stages nothing.
+    expect(states()).toEqual([[true, "idle"], [true, "idle"]]);
+    await click(button(card, "Deploy"));
+    expect(overlay.inspection.composer.draft.text).toBe("Hi");
+    // Closed: the same Buttons, enabled in the close's own render.
     card.update(QUESTION, "closed");
-    await waitFor(() => expect(button(card, "Deploy").disabled).toBe(false));
+    expect(states()).toEqual([[false, "idle"], [false, "idle"]]);
+  });
+
+  it("a test's teardown leaves no fence memory write for the next test's storage", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const host = await load();
+      const overlay = host.overlay("Hi");
+      host.admit(withButtons());
+      const card = host.fence(QUESTION);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      await click(button(card, "Deploy"));
+      await act(() => overlay.handle().submit());
+      expect(status(card)).toBe("Submitted answer · Yes, deploy it");
+      // The sent answer waits for the memory's flush; the next test starts after this teardown.
+      tearDown();
+      localStorage.clear();
+      await vi.advanceTimersByTimeAsync(FENCE_MEMORY.flushMs * 4);
+      expect(Object.keys(localStorage)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("refuses a pick when the Button was turned off after the card rendered", async () => {
