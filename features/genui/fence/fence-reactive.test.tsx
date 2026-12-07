@@ -16,6 +16,7 @@ import type { ActiveSetAnswer } from "../active-answer";
 import { scanFence } from "../fence-scan";
 import { componentPath } from "../paths";
 import { fenceCode } from "./fence-memory";
+import { component, pack } from "../test-fixtures";
 import { coreAnswer, REACTIVE_EXAMPLE } from "./fixtures";
 
 type Status = "streaming" | "closed" | "unclosed";
@@ -284,6 +285,31 @@ describe("kept state", () => {
       ["$a", 4],
     ]);
     expect(metrics(slot)).toEqual(["9"]);
+  });
+
+  it("binds an optional prop its contract lists in stateBindings", async () => {
+    const knob = pack(
+      "extra",
+      [
+        component("extra/knob@1", {
+          alias: "ExtraKnobV1",
+          props: [
+            { name: "label", type: { type: "string", maxLength: 80 }, optional: false },
+            { name: "min", type: { type: "number" }, optional: false },
+            { name: "max", type: { type: "number" }, optional: false },
+            { name: "value", type: { type: "number" }, optional: true },
+          ],
+          examples: [{ title: "One", props: { label: "K", min: 0, max: 10, value: 1 } }],
+          stateBindings: ["value"],
+          implementation: { kind: "native", implementationId: "extra.knob", rendererKey: "interactive.slider", version: "1.0.0" },
+        }),
+      ],
+      { minEngineVersion: "1.1.0" },
+    );
+    const text = program(["$k = 3", 'root = CoreCardV1("x", [ExtraKnobV1("K", 0, 10, $k), InteractiveMetricV1("M", $k)])']);
+    const { slot } = await shown(text, coreAnswer({}, [knob]));
+    press(range(slot), "ArrowRight");
+    expect([range(slot).value, metrics(slot)]).toEqual(["4", ["4"]]);
   });
 
   it("shares one entry between two Sliders on one variable", async () => {
