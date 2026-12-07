@@ -250,9 +250,14 @@ const box = (left: number, right: number) => ({ left, right, top: 0, bottom: 20,
  * `threadShift` also moves it sideways on each ArrowRight; `blurAtEnd` moves
  * focus to the composer when the grid reaches its end. `mouseFocus` focuses
  * without a keyboard focus ring; `pastEdge` keeps the last header or cell past
- * the scroller's edge.
+ * the scroller's right edge, or (`left`) the last header past its left edge.
+ * `card: null` moves the grid out of its card; `pageScrollX` scrolls
+ * the page sideways without making it wider.
  */
-function layOut(page: Record<string, unknown>, { scrollWidth = 700, arrows = true, card = 330, pageWidth = 0, threadShift = false, threadWidth = 390, blurAtEnd = false, mouseFocus = false, pastEdge = "" } = {}) {
+function layOut(
+  page: Record<string, unknown>,
+  { scrollWidth = 700, arrows = true, card = 330 as number | null, pageWidth = 0, pageScrollX = 0, threadShift = false, threadWidth = 390, blurAtEnd = false, mouseFocus = false, pastEdge = "" } = {},
+) {
   const scroller = document.querySelector<HTMLElement>('[role="group"]')!;
   Object.defineProperty(scroller, "clientWidth", { configurable: true, get: () => 300 });
   Object.defineProperty(scroller, "scrollWidth", { configurable: true, get: () => scrollWidth });
@@ -264,7 +269,12 @@ function layOut(page: Record<string, unknown>, { scrollWidth = 700, arrows = tru
   // A last header or cell that always runs past the scroller's right edge.
   if (pastEdge === "header") scroller.querySelector("thead th:last-child")!.getBoundingClientRect = () => box(lastAt(), 400);
   if (pastEdge === "cell") scroller.querySelector("tbody tr:last-child td:last-child")!.getBoundingClientRect = () => box(lastAt(), 400);
-  document.querySelector('[data-gnx-fence-view="core.card"]')!.getBoundingClientRect = () => box(0, card);
+  // A last header that fits on the right but starts left of the scroller.
+  if (pastEdge === "left") scroller.querySelector("thead th:last-child")!.getBoundingClientRect = () => box(lastAt() - 205, lastAt() + 100);
+  const cardElement = document.querySelector('[data-gnx-fence-view="core.card"]')!;
+  // No card around the grid: the titled card stays, and the grid sits after it.
+  if (card === null) cardElement.after(scroller.closest('[data-gnx-fence-view="core.table"]')!);
+  else cardElement.getBoundingClientRect = () => box(0, card);
   // The thread: the message column scrolls, 390 px wide.
   const thread = document.querySelector<HTMLElement>("[data-message-column]")!;
   thread.style.overflowY = "auto";
@@ -272,6 +282,7 @@ function layOut(page: Record<string, unknown>, { scrollWidth = 700, arrows = tru
   Object.defineProperty(thread, "clientWidth", { configurable: true, get: () => 390 });
   Object.defineProperty(thread, "scrollWidth", { configurable: true, get: () => threadWidth });
   Object.defineProperty(document.documentElement, "scrollWidth", { configurable: true, get: () => pageWidth });
+  Object.defineProperty(window, "scrollX", { configurable: true, get: () => pageScrollX });
   let keyboard = false;
   scroller.matches = (selector: string) => (selector === ":focus-visible" ? document.activeElement === scroller && keyboard : Element.prototype.matches.call(scroller, selector));
   page.keyboard = {
@@ -316,7 +327,12 @@ async function keyboardRun({ focusable = true, draw, loaded, params = { scheme: 
 }
 
 describe("keyboard", () => {
-  afterEach(() => void delete (document.documentElement as { scrollWidth?: number }).scrollWidth);
+  const scrollX = Object.getOwnPropertyDescriptor(window, "scrollX");
+  afterEach(() => {
+    delete (document.documentElement as { scrollWidth?: number }).scrollWidth;
+    if (scrollX === undefined) delete (window as { scrollX?: number }).scrollX;
+    else Object.defineProperty(window, "scrollX", scrollX);
+  });
 
   it("Tabs to the overflowing grid's scroller and scrolls it with ArrowRight until the last column shows, the page and thread staying put", async () => {
     const result = await keyboardRun();
@@ -345,6 +361,14 @@ describe("keyboard", () => {
     expect(checks(await keyboardRun({ card: 2000 }))).toEqual(["the card stays within the pane"]);
   });
 
+  it("fails a page scrolled sideways even when it is no wider than the window", async () => {
+    expect(checks(await keyboardRun({ pageScrollX: 40 }))).toEqual(["the page does not scroll sideways"]);
+  });
+
+  it("fails a grid with no card around it: the card check never passes on nothing", async () => {
+    expect(checks(await keyboardRun({ card: null }))).toEqual(["the card stays within the pane"]);
+  });
+
   it("fails when Tab or the keys scroll the thread sideways", async () => {
     expect(checks(await keyboardRun({ threadShift: true }))).toEqual(["the thread keeps its own sideways scroll position"]);
     expect(checks(await keyboardRun({ threadWidth: 500 }))).toEqual(["the thread keeps its own sideways scroll position"]);
@@ -354,6 +378,8 @@ describe("keyboard", () => {
     expect(checks(await keyboardRun({ mouseFocus: true }))).toEqual(["Tab reaches the grid's scroller, with a keyboard focus ring"]);
     expect(checks(await keyboardRun({ pastEdge: "header" }))).toEqual(["the last column shows inside the scroller"]);
     expect(checks(await keyboardRun({ pastEdge: "cell" }))).toEqual(["the last column shows inside the scroller"]);
+    // Its left edge counts too: a last column that starts left of the scroller doesn't show whole.
+    expect(checks(await keyboardRun({ pastEdge: "left" }))).toEqual(["the last column shows inside the scroller"]);
   });
 
   it("starts Tab from the card's title and leaves the title as it was", async () => {
