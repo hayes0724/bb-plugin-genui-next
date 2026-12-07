@@ -28,11 +28,16 @@
 //   open    Opens the thread; once the card (or its source) shows, checks
 //           `expect` and that for `quietMs` no request goes to the plugin's
 //           RPC, its own assets, another origin or the daemon (other than
-//           its status poll), and no data: or blob: URL loads.
+//           its status poll), and no data: or blob: URL loads. The backdrop's
+//           media is not the card's: a seeded backdrop video is fetched in
+//           ranges whenever the page plays it, so those requests are
+//           recorded apart, as backdropAfterCard.
 //   stage   Clicks the card's Button with the mouse: it is pressed, and the
 //           message box holds `answer`.
 //   look    Checks `expect` on the page as it is, after the runner's change.
 //   reload  Loads the page again (after a restart, say) and checks as open.
+// After its checks, open, look and reload scroll the summary's top into view,
+// so the runner's screenshot shows its counts and the table's first rows.
 //
 // Evaluates to JSON: { probe, phase, path, pass, failures: [{ check, expected, actual }], seen, … }.
 if (typeof BASE !== "string" || !/^https?:\/\//.test(BASE)) throw new Error("Prefix the script with const BASE = <BB server URL>;");
@@ -51,6 +56,8 @@ const EXPECT = PARAMS.expect ?? {};
 const TIMEOUT_MS = PARAMS.timeoutMs ?? 25000;
 const QUIET_MS = PARAMS.quietMs ?? 3000;
 const PLUGIN_HTTP = "/api/v1/plugins/genui-next/";
+/** The backdrop's media route (the appearance background), which the page streams on its own schedule. */
+const BACKDROP_MEDIA = `${PLUGIN_HTTP}http/background/media`;
 const OWN_ASSETS = typeof PARAMS.bundleHash === "string" ? `/plugin-app-assets/${PARAMS.bundleHash}/` : null;
 /** The plugin's one empty chunk (lang-core's ci-info orphan), which BB may fetch at any time. */
 const ORPHAN = /^chunks\/ci-info-[A-Z0-9]{8}\.js$/;
@@ -64,7 +71,7 @@ const expect = (check, ok, expected, actual) => {
 };
 const origin = new URL(BASE).origin;
 
-/** plugin (its RPC), own (its bundle), orphan, assets (other plugins'), server, daemon-status, daemon, data, blob or other. */
+/** backdrop (its background media), plugin (its RPC), own (its bundle), orphan, assets (other plugins'), server, daemon-status, daemon, data, blob or other. */
 const kindOf = (url) => {
   if (url.startsWith("data:")) return "data";
   if (url.startsWith("blob:")) return "blob";
@@ -75,6 +82,7 @@ const kindOf = (url) => {
     return "other";
   }
   if (parsed.origin === origin) {
+    if (parsed.pathname === BACKDROP_MEDIA) return "backdrop";
     if (parsed.pathname.startsWith(PLUGIN_HTTP)) return "plugin";
     if (OWN_ASSETS !== null && parsed.pathname.includes(OWN_ASSETS)) return ORPHAN.test(parsed.pathname.slice(parsed.pathname.indexOf(OWN_ASSETS) + OWN_ASSETS.length)) ? "orphan" : "own";
     return /plugin-app-assets\//.test(parsed.pathname) ? "assets" : "server";
@@ -91,12 +99,14 @@ const onRequest = (request) =>
   });
 
 /** The summary's fence as the page shows it. Runs in the page: self-contained. */
-const report = () => {
+const report = (scroll = false) => {
   const fences = [...document.querySelectorAll("[data-gnx-fence]")];
   const fence = fences.find((f) => f.textContent.includes("CustomTestsSummaryV1") || f.querySelector('[data-gnx-fence-view="interactive.button"]') !== null) ?? fences.at(-1) ?? null;
   const editor = document.querySelector('[data-app-composer] [contenteditable="true"]');
   const draft = editor === null ? null : editor.innerText.replace(/ /g, " ").replace(/\n+$/, "");
   if (fence === null) return { fence: null, draft };
+  // For the screenshot: the summary's top (its counts) at the top of the view, its first rows below.
+  if (scroll) fence.scrollIntoView({ block: "start" });
   const state = fence.getAttribute("data-gnx-fence-state");
   const button = fence.querySelector('[data-gnx-fence-view="interactive.button"]');
   const rows = [...fence.querySelectorAll('[data-gnx-fence-view="core.table"] tbody tr')].map((tr) => [...tr.children].map((td) => td.textContent));
@@ -225,6 +235,7 @@ try {
     judge(now);
     const after = requests.filter((r) => r.at >= shownAt && FORBIDDEN.includes(r.kind));
     result.requestsAfterCard = after.map((r) => `${r.kind} ${r.url}`);
+    result.backdropAfterCard = requests.filter((r) => r.at >= shownAt && r.kind === "backdrop").map((r) => r.url);
     expect("no request to the plugin, its own assets, another origin or the daemon after the card shows", after.length === 0, [], result.requestsAfterCard);
   } else if (PHASE === "stage") {
     const handle = await page.waitForSelector('[data-gnx-fence] [data-gnx-fence-view="interactive.button"]', { timeout: TIMEOUT_MS });
@@ -236,7 +247,8 @@ try {
   } else {
     judge(await until("the change", shows));
   }
-  result.seen = await seen();
+  // The last view, with the summary's top in view where the runner takes its screenshot.
+  result.seen = await page.evaluate(report, PHASE === "open" || PHASE === "look" || PHASE === "reload");
 } catch (error) {
   failures.push({
     check: "the phase ran",

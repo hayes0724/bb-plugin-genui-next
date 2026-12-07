@@ -19,6 +19,8 @@ type Result = {
   failures: Array<{ check: string; actual: unknown }>;
   seen?: Record<string, unknown>;
   listed?: string[];
+  requestsAfterCard?: string[];
+  backdropAfterCard?: string[];
 };
 
 /** Compiles the probe like the runner does, with its waits shortened 50 times. */
@@ -158,7 +160,16 @@ function settingsScript({ step = "new, revision 1", closes = true, manager = ["r
   };
 }
 
+/** The elements scrolled into view, and how, in order. */
+let scrolled: Array<{ fence: string | null; options: unknown }> = [];
 beforeAll(() => {
+  // jsdom lays nothing out; the probe scrolls the summary's top into view for the screenshot.
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    configurable: true,
+    value(this: Element, options: unknown) {
+      scrolled.push({ fence: this.getAttribute("data-gnx-fence-state"), options });
+    },
+  });
   // jsdom has no innerText; the probe reads the message box with it, as Chromium lays it out.
   Object.defineProperty(HTMLElement.prototype, "innerText", {
     configurable: true,
@@ -171,6 +182,7 @@ let script: Script | null = null;
 afterEach(() => {
   document.body.innerHTML = "";
   script = null;
+  scrolled = [];
   vi.unstubAllGlobals();
 });
 /** Opens the Generative UI tab, Add library…, and Add library by clicking in the stub DOM. */
@@ -245,9 +257,39 @@ describe("reports probe: open and reload", () => {
     ["another origin", "https://example.org/x.png"],
     ["the daemon, other than its status poll", `${DAEMON}/threads`],
     ["a data URL", "data:image/png;base64,AA=="],
+    ["the plugin's other background routes", `${BASE}/api/v1/plugins/genui-next/http/background/other`],
+    ["a route that only starts like the backdrop's media", `${BASE}/api/v1/plugins/genui-next/http/background/media-x`],
   ])("fails on a request to %s after the card shows", async (_, url) => {
     const { checks } = await run({ phase: "open", path: THREAD, expect: CARD }, { html: thread(card()), after: [url] });
     expect(checks).toEqual(["no request to the plugin, its own assets, another origin or the daemon after the card shows"]);
+  });
+
+  it("passes the backdrop's media (a video the page streams when it likes), and records it apart", async () => {
+    const media = `${BASE}/api/v1/plugins/genui-next/http/background/media?id=c655640a8bf12c5199da029b`;
+    const { checks, result } = await run({ phase: "open", path: THREAD, expect: CARD }, { html: thread(card()), after: [media] });
+    expect(checks).toEqual([]);
+    expect(result.requestsAfterCard).toEqual([]);
+    expect(result.backdropAfterCard).toEqual([media]);
+  });
+
+  it("scrolls the summary's top into view after its checks in open, look and reload, and not in stage", async () => {
+    // Another reply's fence first: the summary is the one scrolled, not the last or the first fence.
+    const other = '<div data-gnx-fence="" data-gnx-fence-state="source"><pre>root = CoreTextV1("x")</pre></div>';
+    const page = thread(card()).replace('<div data-message-column="">', `<div data-message-column="">${other}`);
+    for (const phase of ["open", "reload"]) {
+      scrolled = [];
+      expect((await run({ phase, path: THREAD, expect: CARD }, { html: page })).checks).toEqual([]);
+      expect(scrolled).toEqual([{ fence: "rendered", options: { block: "start" } }]);
+    }
+    scrolled = [];
+    document.body.innerHTML = page;
+    expect((await run({ phase: "look", path: THREAD, expect: CARD }, { html: "" })).checks).toEqual([]);
+    expect(scrolled).toEqual([{ fence: "rendered", options: { block: "start" } }]);
+    scrolled = [];
+    document.body.innerHTML = thread(card());
+    const staged = thread(card({ pressed: true, status: "Added to your message" }), ANSWER);
+    expect((await run({ phase: "stage", path: THREAD, answer: ANSWER }, { html: "", click: staged })).checks).toEqual([]);
+    expect(scrolled).toEqual([]);
   });
 
   it("lets its own empty orphan chunk load", async () => {
