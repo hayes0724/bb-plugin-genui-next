@@ -40,6 +40,7 @@ describe("the active set answer", () => {
       id: "core/card@1",
       alias: "Card",
       rendererKey: "core.card",
+      stateBindings: [],
       signature: {
         text: "Card(title: string, children?: Component[])",
         params: [
@@ -48,6 +49,15 @@ describe("the active set answer", () => {
         ],
       },
     });
+    expect(activeSetAnswerSchema.parse(answer)).toEqual(answer);
+  });
+
+  it("carries the props a callable contract binds to state", () => {
+    const binding = pack("binding", [component("binding/level@1", { alias: "Level", props: [{ name: "level", type: { type: "number" }, optional: false }], examples: [{ title: "One", props: { level: 1 } }], stateBindings: ["level"], implementation: { kind: "native", implementationId: "binding.level", rendererKey: "binding.level", version: "1.0.0" } })], { minEngineVersion: "1.1.0" });
+    const e = { ...env, nativeRenderers: new Set([...env.nativeRenderers, "binding.level"]) };
+    const catalog = catalogOf([...fixture, binding].map((p) => ({ op: "install" as const, pack: p })), emptyCatalog(), e);
+    const answer = projectActiveSet(source(catalog, { [LIBRARIES_PATH]: ["core", "binding"] }), []);
+    expect(answer.callable.find((c) => c.id === "binding/level@1")?.stateBindings).toEqual(["level"]);
     expect(activeSetAnswerSchema.parse(answer)).toEqual(answer);
   });
 

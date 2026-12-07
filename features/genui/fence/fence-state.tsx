@@ -63,3 +63,18 @@ export function useFenceState<T>(initial: T, options: FenceStateOptions = {}): [
   };
   return [value, set];
 }
+
+/**
+ * A $variable's value for the first render (F2): react-lang's store fills
+ * after the first commit, so until then a read falls back to the kept value
+ * the fence passed in, then the declared default. Null outside a fence's
+ * program.
+ */
+export const StateFallbackContext = createContext<((name: string) => unknown) | null>(null);
+
+/**
+ * Says a person finished an adjustment (a release, a keyup after repeats, an
+ * exact-entry commit): the fence then announces each Metric whose result
+ * changed. A no-op outside a fence's program.
+ */
+export const CommitContext = createContext<() => void>(() => {});

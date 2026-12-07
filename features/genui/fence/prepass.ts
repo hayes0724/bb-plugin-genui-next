@@ -5,14 +5,21 @@
 //    passes.
 // 2. Every component name must be one the library knows (callable or a
 //    stand-in); anything else refuses the whole fence.
-// 3. The normalized text is parsed with createStreamingParser, and the parse
+// 3. A $variable read but never declared refuses once the fence is
+//    complete; while it streams, the fence waits for the declaration.
+// 4. The normalized text is parsed with createStreamingParser, and the parse
 //    is walked: elements of known names, literals, arrays and plain objects
 //    only, and the same element limits again (a second check on the
-//    scanner). Its statement count must match the scanner's. A recipe call
-//    counts as its full expansion: its own nodes, plus each slot's content
-//    once per place the expansion puts it, at the depth it lands. Content
-//    of a slot it never places adds nothing but is still walked.
-// 4. Once the fence is complete (closed or unclosed), a parse error, a
+//    scanner). Its statement count and $variables must match the
+//    scanner's. A recipe call counts as its full expansion: its own nodes,
+//    plus each slot's content once per place the expansion puts it, at the
+//    depth it lands. Content of a slot it never places adds nothing but is
+//    still walked. A $variable or expression may only be the whole value of
+//    a number prop of a native or a stand-in (not yet of a recipe), and
+//    holds only declared variables, numbers, + - * / and negation. The walk
+//    also finds each variable's writers: callable native props in their
+//    contract's stateBindings, bound to the whole variable.
+// 5. Once the fence is complete (closed or unclosed), a parse error, a
 //    missing root, a child in a slot that does not take it (vocabulary.ts,
 //    also while streaming, since more text cannot fix it) or an unavailable
 //    root refuses the fence, in that order:
@@ -24,8 +31,9 @@ import type { FenceStatus } from "./library";
 import { slotProblems, type FenceVocabulary } from "./vocabulary";
 
 /**
- * A refusal. Past the scanner, `line` and `column` stay 1: the fence shows
- * these above the source without a position. `name` (a component name) and
+ * A refusal. Past the scanner, `line` and `column` stay 1, except a
+ * $variable or expression refusal on a call, which gives its statement's
+ * line: the fence shows these above the source. `name` (a component name) and
  * `statement` (a statement name) say what the refusal is about (with both:
  * that component as called in that statement), so the agent checker can
  * place it; the fence ignores them.
@@ -44,35 +52,110 @@ export type Prepass =
   | { kind: "refused"; diagnostics: PrepassDiagnostic[] }
   /** Nothing complete to render yet (streaming). */
   | { kind: "waiting" }
-  /** Render `text`, the normalized program, whose parse root is `root`. */
-  | { kind: "render"; text: string; root: ElementNode };
+  /**
+   * Render `text`, the normalized program, whose parse root is `root`.
+   * `state` holds each $variable's declared default; `writers` the writer
+   * signature of each variable something writes: its sorted, distinct
+   * `contract#prop` bindings. A variable without writers is a constant.
+   */
+  | { kind: "render"; text: string; root: ElementNode; state: Record<string, number>; writers: Record<string, string> };
 
 const at = (message: string, line = 1, column = 1): FenceDiagnostic => ({ line, column, message });
 
 const OVER = FENCE_LIMITS.elements + 1;
 
-/** Elements and nesting of a parse, memoized by node identity; a message for a value outside the allowlist. */
-function walk(root: unknown, known: (name: string) => boolean, recipes: FenceVocabulary["recipes"]): { elements: number; depth: number } | string {
+/** lang-core's AST discriminants (its isASTNode): an object with one of these as `k` is an expression, not a value. */
+const AST_KINDS = new Set(["Comp", "Ref", "StateRef", "RuntimeRef", "BinOp", "UnaryOp", "Ternary", "Member", "Index", "Assign", "Str", "Num", "Bool", "Null", "Arr", "Obj", "Ph"]);
+const isExpression = (value: object): value is { k: string } => !Array.isArray(value) && AST_KINDS.has((value as { k?: unknown }).k as string);
+
+const NUMBER_OPERATORS = new Set(["+", "-", "*", "/"]);
+
+/**
+ * Checks one expression a prop holds: only declared $variables, numbers, the
+ * four number operators and negation, within the part limit. Returns the
+ * variable when the expression is exactly one, a message when refused.
+ */
+function checkExpression(root: { k: string }, declared: Record<string, unknown>): { variable: string | null } | string {
+  let parts = 0;
+  const visit = (node: unknown, top: boolean): string | null => {
+    if (++parts > FENCE_LIMITS.expressionNodes) return `an expression of more than ${FENCE_LIMITS.expressionNodes} parts is not allowed`;
+    if (node === null || typeof node !== "object" || !isExpression(node)) return "a value of an unexpected kind is not allowed in an expression";
+    const e = node as Record<string, unknown> & { k: string };
+    switch (e.k) {
+      case "StateRef":
+        if (typeof e.n !== "string") return "a StateRef expression is not allowed";
+        return Object.hasOwn(declared, e.n) ? null : `${e.n} is read but never declared.`;
+      case "Num":
+        // A number on its own is a literal by the time lang-core is done; only an operand may be a Num.
+        return !top && typeof e.v === "number" && Number.isFinite(e.v) ? null : "a Num expression is not allowed";
+      case "BinOp":
+        if (typeof e.op !== "string" || !NUMBER_OPERATORS.has(e.op)) return `the ${String(e.op)} operator is not allowed`;
+        return visit(e.left, false) ?? visit(e.right, false);
+      case "UnaryOp":
+        if (e.op !== "-") return `the ${String(e.op)} operator is not allowed`;
+        return visit(e.operand, false);
+      default:
+        return `a ${e.k} expression is not allowed`;
+    }
+  };
+  const refused = visit(root, true);
+  if (refused !== null) return refused;
+  return { variable: root.k === "StateRef" ? (root as unknown as { n: string }).n : null };
+}
+
+interface WalkContext {
+  known: (name: string) => boolean;
+  shapes: FenceVocabulary["shapes"];
+  /** Callable recipes' expansions, which a recipe call counts as. */
+  recipes: FenceVocabulary["recipes"];
+  declared: Record<string, unknown>;
+  /** The source line of a statement, by name. */
+  lineOf: (statement: string) => number;
+}
+
+interface Walked {
+  elements: number;
+  depth: number;
+  /** Each variable's writers, as `contract#prop`. */
+  writers: Map<string, Set<string>>;
+}
+
+/**
+ * Elements and nesting of a parse, memoized by node identity, and who writes
+ * each variable; a diagnostic for a value outside the allowlist. A $variable
+ * or expression may only be the whole value of a number prop.
+ */
+function walk(root: unknown, ctx: WalkContext): Walked | PrepassDiagnostic {
   const memo = new Map<object, { elements: number; depth: number }>();
-  const visit = (node: unknown, nesting: number): { elements: number; depth: number } | string => {
+  const writers = new Map<string, Set<string>>();
+  const visit = (node: unknown, nesting: number): { elements: number; depth: number } | PrepassDiagnostic => {
     if (node === null || typeof node === "string" || typeof node === "number" || typeof node === "boolean") return { elements: 0, depth: 0 };
-    if (typeof node !== "object") return `a ${typeof node} value is not allowed`;
-    if (nesting > FENCE_LIMITS.valueDepth) return `values nested more than ${FENCE_LIMITS.valueDepth} deep`;
+    if (typeof node !== "object") return at(`a ${typeof node} value is not allowed`);
+    if (nesting > FENCE_LIMITS.valueDepth) return at(`values nested more than ${FENCE_LIMITS.valueDepth} deep`);
     const seen = memo.get(node);
     if (seen !== undefined) return seen;
+    if (isExpression(node)) return at("$variables and expressions can only be a component's argument.");
     let children: unknown[];
     let isElement = false;
     if (Array.isArray(node)) children = node;
     else if ((node as { type?: unknown }).type === "element") {
       const element = node as ElementNode;
-      if (!known(element.typeName)) return `${element.typeName} is not a known component`;
-      if (element.hasDynamicProps) return `${element.typeName} uses state or expressions, which fences do not allow`;
-      const expansion = recipes.get(element.typeName);
+      if (!ctx.known(element.typeName)) return at(`${element.typeName} is not a known component`);
+      const expansion = ctx.recipes.get(element.typeName);
       if (expansion !== undefined) {
+        // Recipes take no $variables yet: their expansion is drawn from literal props.
+        if (element.hasDynamicProps) {
+          const statement = typeof element.componentId === "string" ? element.componentId.split(".")[0]! : undefined;
+          return {
+            ...at(`${element.typeName} is a custom component: a $variable or expression cannot be its argument yet.`, statement === undefined ? 1 : ctx.lineOf(statement)),
+            name: element.typeName,
+            ...(statement === undefined ? {} : { statement }),
+          };
+        }
         const result = { elements: expansion.nodes, depth: expansion.depth };
         for (const [name, value] of Object.entries(element.props)) {
           const counted = visit(value, nesting + 1);
-          if (typeof counted === "string") return counted;
+          if ("message" in counted) return counted;
           const slot = expansion.slots[name];
           if (slot === undefined) {
             result.elements += counted.elements;
@@ -90,16 +173,40 @@ function walk(root: unknown, known: (name: string) => boolean, recipes: FenceVoc
         return result;
       }
       isElement = true;
-      children = Object.values(element.props);
+      children = [];
+      const shape = ctx.shapes.get(element.typeName);
+      const statement = typeof element.componentId === "string" ? element.componentId.split(".")[0]! : undefined;
+      const on = (message: string): PrepassDiagnostic => ({
+        ...at(message, statement === undefined ? 1 : ctx.lineOf(statement)),
+        name: element.typeName,
+        ...(statement === undefined ? {} : { statement }),
+      });
+      for (const [prop, value] of Object.entries(element.props)) {
+        if (value === null || typeof value !== "object" || !isExpression(value)) {
+          children.push(value);
+          continue;
+        }
+        const checked = checkExpression(value, ctx.declared);
+        if (typeof checked === "string") return on(checked);
+        const type = shape?.params.get(prop) ?? "unknown";
+        if (type !== "number") {
+          return on(`${element.typeName}'s ${prop} is a ${type} prop: a $variable or expression can only be the value of a number prop.`);
+        }
+        if (checked.variable !== null && shape !== undefined && shape.writes.has(prop)) {
+          const set = writers.get(checked.variable) ?? new Set<string>();
+          set.add(`${shape.contract}#${prop}`);
+          writers.set(checked.variable, set);
+        }
+      }
     } else if (Object.getPrototypeOf(node) === Object.prototype) {
-      if ("type" in node && typeof (node as { type?: unknown }).type === "string") return `a ${(node as { type: string }).type} value is not allowed`;
+      if ("type" in node && typeof (node as { type?: unknown }).type === "string") return at(`a ${(node as { type: string }).type} value is not allowed`);
       children = Object.values(node);
-    } else return "a value of an unexpected kind is not allowed";
+    } else return at("a value of an unexpected kind is not allowed");
     let elements = isElement ? 1 : 0;
     let depth = 0;
     for (const child of children) {
       const counted = visit(child, nesting + 1);
-      if (typeof counted === "string") return counted;
+      if ("message" in counted) return counted;
       elements = Math.min(elements + counted.elements, OVER);
       depth = Math.max(depth, counted.depth);
     }
@@ -107,7 +214,15 @@ function walk(root: unknown, known: (name: string) => boolean, recipes: FenceVoc
     memo.set(node, result);
     return result;
   };
-  return visit(root, 1);
+  const counted = visit(root, 1);
+  return "message" in counted ? counted : { ...counted, writers };
+}
+
+/** Whether lang-core's declarations are exactly the scanner's, each a finite number. */
+function sameState(declared: Record<string, unknown>, scanned: ReadonlyArray<{ name: string; value: number }>): boolean {
+  const names = Object.keys(declared);
+  if (names.length !== scanned.length) return false;
+  return scanned.every(({ name, value }) => Object.hasOwn(declared, name) && declared[name] === value && Number.isFinite(value));
 }
 
 export function prepass(code: string, status: FenceStatus, fence: FenceVocabulary): Prepass {
@@ -120,15 +235,24 @@ export function prepass(code: string, status: FenceStatus, fence: FenceVocabular
   if (unknown.length > 0) return { kind: "refused", diagnostics: unknown.map((name) => ({ ...at(`${name} is not a known component.`), name })) };
   if (scan.text === "") return complete ? { kind: "refused", diagnostics: [at("The block has no statements.")] } : { kind: "waiting" };
 
+  if (scan.undeclaredState.length > 0) {
+    // While the fence streams, a declaration may still be on its way.
+    if (!complete) return { kind: "waiting" };
+    return { kind: "refused", diagnostics: scan.undeclaredState.map((name) => at(`${name} is read but never declared.`)) };
+  }
+
   const parsed: ParseResult = createStreamingParser(fence.schema).set(scan.text, complete);
   if (parsed.meta.statementCount !== scan.statements.length) {
     return { kind: "refused", diagnostics: [at(`The scanner and the parser disagree (${scan.statements.length} and ${parsed.meta.statementCount} statements).`)] };
   }
-  if (parsed.rootExpression !== undefined || Object.keys(parsed.stateDeclarations).length > 0 || parsed.queryStatements.length > 0 || parsed.mutationStatements.length > 0) {
-    return { kind: "refused", diagnostics: [at("State, queries and expressions are not allowed in a fence.")] };
+  if (parsed.rootExpression !== undefined || parsed.queryStatements.length > 0 || parsed.mutationStatements.length > 0) {
+    return { kind: "refused", diagnostics: [at("Queries, mutations and top-level expressions are not allowed in a fence.")] };
   }
-  const counted = walk(parsed.root, known, fence.recipes);
-  if (typeof counted === "string") return { kind: "refused", diagnostics: [at(counted)] };
+  const declared = parsed.stateDeclarations as Record<string, unknown>;
+  if (!sameState(declared, scan.state)) return { kind: "refused", diagnostics: [at("The scanner and the parser disagree about the $variables.")] };
+  const lines = new Map(scan.statements.map((s) => [s.name, s.line]));
+  const counted = walk(parsed.root, { known, shapes: fence.shapes, recipes: fence.recipes, declared, lineOf: (name) => lines.get(name) ?? 1 });
+  if ("message" in counted) return { kind: "refused", diagnostics: [counted] };
   if (counted.elements > FENCE_LIMITS.elements || counted.depth > FENCE_LIMITS.elementDepth) {
     return { kind: "refused", diagnostics: [at("The block is larger than a fence may render.")] };
   }
@@ -166,5 +290,7 @@ export function prepass(code: string, status: FenceStatus, fence: FenceVocabular
   const rootName = parsed.root?.typeName;
   if (rootName !== undefined && fence.unavailable.has(rootName)) return { kind: "refused", diagnostics: [{ ...at(fence.unavailable.get(rootName)!), name: rootName, statement: "root" }] };
   if (parsed.root === null) return { kind: "waiting" };
-  return { kind: "render", text: scan.text, root: parsed.root };
+  const state = Object.fromEntries(scan.state.map(({ name, value }) => [name, value]));
+  const writers = Object.fromEntries([...counted.writers].map(([name, set]) => [name, [...set].sort().join(" ")]));
+  return { kind: "render", text: scan.text, root: parsed.root, state, writers };
 }

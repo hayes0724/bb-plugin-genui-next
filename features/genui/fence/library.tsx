@@ -3,7 +3,9 @@
 //
 // - A callable alias becomes a component with its real signature (props in
 //   call order, so positional arguments map) and the native view its
-//   renderer key names, wrapped in a per-node boundary.
+//   renderer key names, wrapped in a per-node boundary. Props its contract
+//   lists in stateBindings are reactive: a $variable passed whole arrives as
+//   react-lang's binding, which the view writes.
 // - A callable recipe becomes a component with its own signature that draws
 //   its template (recipe.tsx). Its call sits in a per-node boundary of its
 //   own, so a template that throws as it expands shows the call's note,
@@ -19,7 +21,7 @@
 // Each rendered node also says who it is for local state (fence-state.tsx):
 // lang-core's id for the call, which react-lang exposes only through
 // bindSource, and its contract.
-import { createLibrary, defineComponent, type BindSource, type Library } from "@openuidev/react-lang";
+import { createLibrary, defineComponent, reactive, type BindSource, type Library } from "@openuidev/react-lang";
 import { Component, createContext, type ComponentType, type ReactNode } from "react";
 import type { ActiveSetAnswer } from "../active-answer";
 import { NodePlaceContext, type NodePlace } from "./fence-state";
@@ -110,7 +112,7 @@ export function buildFenceLibrary(
   libraryKey: string,
   views: Readonly<Record<string, ComponentType<ViewProps>>> = FENCE_VIEWS,
 ): FenceLibrary {
-  const { entries, callable, unavailable, slots, recipes } = vocabularyOf(answer, (key) => views[key] !== undefined);
+  const { entries, callable, unavailable, slots, recipes, shapes } = vocabularyOf(answer, (key) => views[key] !== undefined, reactive);
   // What a template's contract IDs draw as: the callable natives with a view, and the drawable recipes.
   const targets = new Map<string, RecipeTarget>();
   for (const entry of entries) {
@@ -151,5 +153,5 @@ export function buildFenceLibrary(
     return defineComponent({ name: entry.alias, props: entry.props, description: entry.description, component: Node });
   });
   const library = createLibrary({ components });
-  return { library, schema: library.toJSONSchema(), callable, unavailable, slots, recipes };
+  return { library, schema: library.toJSONSchema(), callable, unavailable, slots, recipes, shapes };
 }

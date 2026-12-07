@@ -13,16 +13,16 @@
 // with the same program, the frame holds that height, empty and busy, until
 // the card or the source shows, for 3 s at most. The frame also tells the
 // nodes where their local state is kept.
-import { Renderer, useRenderNode } from "@openuidev/react-lang";
-import type { ElementNode } from "@openuidev/lang-core";
+import { Renderer, useDataSources, useRenderNode, type Library } from "@openuidev/react-lang";
+import { evaluateElementProps, type ElementNode } from "@openuidev/lang-core";
 import type { ExperimentalCodeFenceRendererProps } from "@get-bb/plugin-sdk/app";
-import { Component, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
+import { Component, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
 import { activeStore } from "../active-store";
 import { scanFence, type FenceDiagnostic } from "../fence-scan";
 import { fenceCode, fenceMemory } from "./fence-memory";
-import { FencePlaceContext } from "./fence-state";
+import { CommitContext, FencePlaceContext, StateFallbackContext, type FencePlace } from "./fence-state";
 import { FenceStatusContext, type FenceStatus } from "./library";
-import { prepass } from "./prepass";
+import { prepass, type Prepass } from "./prepass";
 
 /** How long a reservation may wait for the card or the source. */
 export const RESERVE_MS = 3_000;
@@ -78,12 +78,109 @@ class FenceBoundary extends Component<FenceBoundaryProps, { failed: boolean; res
 /**
  * The rendered tree, without react-lang's default content wrapper, which
  * writes inline styles. The root is the pre-pass's parse of the same
- * normalized text the Renderer holds; fences allow no state or expressions,
- * so its props need no evaluation.
+ * normalized text the Renderer holds, evaluated here against the program's
+ * $variables: react-lang's store, or before its first fill (it fills after
+ * the first commit) the kept value, then the declared default. Reading the
+ * store through useDataSources re-renders this on every change. A reactive
+ * prop comes out as react-lang's binding marker, which the view resolves.
  */
-function FenceContent({ root }: { root: ElementNode }) {
+function FenceContent({ root, library, read }: { root: ElementNode; library: Library; read: (name: string) => unknown }) {
   const renderNode = useRenderNode();
-  return <>{renderNode(root)}</>;
+  const sources = useDataSources();
+  const store = sources?.state;
+  const getState = useCallback((name: string) => store?.[name] ?? read(name), [store, read]);
+  const evaluated = evaluateElementProps(root, { ctx: { getState, resolveRef: () => undefined }, library: library as never, store: null, errors: [] });
+  return <StateFallbackContext.Provider value={getState}>{renderNode(evaluated)}</StateFallbackContext.Provider>;
+}
+
+type Rendered = Extract<Prepass, { kind: "render" }>;
+
+/**
+ * One program's Renderer, its store and its announcements. Keyed by the
+ * fence on the program's identity (settled code and writer signatures), so
+ * a different program never inherits this store.
+ *
+ * - Kept state comes in once, as initialState, the first time the fence has
+ *   a settled place; nothing is read or written while it streams.
+ * - Each change of a variable some component writes is copied to the fence
+ *   memory, under the variable's writer signature: numbers persist, any
+ *   other JSON value lives for the session.
+ * - After each commit, the status region (present, empty, from the first
+ *   render of a program with $variables) says "label, value" for each
+ *   Metric whose result changed since it last spoke, in document order.
+ */
+function FenceProgram({ decision, status, library }: { decision: Rendered; status: FenceStatus; library: Library }) {
+  const place = useContext(FencePlaceContext);
+  const { state: defaults, writers } = decision;
+
+  // Read once per mount, at the first settled place (I3, O1, O3).
+  const initial = useRef<Record<string, number> | null>(null);
+  if (initial.current === null && place !== null) {
+    const kept: Record<string, number> = {};
+    for (const [name, signature] of Object.entries(writers)) {
+      const value = place.memory.getState(place.key, place.code, name, signature);
+      if (typeof value === "number" && Number.isFinite(value)) kept[name] = value;
+    }
+    initial.current = kept;
+  }
+  const initialState = initial.current ?? undefined;
+
+  const latest = useRef<{ place: FencePlace | null; writers: Record<string, string> }>({ place, writers });
+  latest.current = { place, writers };
+  // What each written variable last held: a change is only a change against it (nothing is written on mount).
+  const written = useRef<Record<string, unknown>>({ ...defaults, ...initialState });
+  const onStateUpdate = useCallback((snapshot: Record<string, unknown>) => {
+    const { place, writers } = latest.current;
+    if (place === null) return;
+    for (const [name, signature] of Object.entries(writers)) {
+      if (!(name in snapshot) || Object.is(snapshot[name], written.current[name])) continue;
+      const value = snapshot[name];
+      written.current[name] = value;
+      place.memory.setState(place.key, place.code, name, signature, value, typeof value === "number");
+    }
+  }, []);
+
+  const read = useCallback((name: string) => initialState?.[name] ?? defaults[name], [initialState, defaults]);
+
+  // O11: commits bump a counter; the effect after its render reads the Metrics.
+  const [commits, setCommits] = useState(0);
+  const commit = useCallback(() => setCommits((n) => n + 1), []);
+  const [said, setSaid] = useState("");
+  const spoken = useRef<string[] | null>(null);
+  const tree = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const now = [...(tree.current?.querySelectorAll("[data-gnx-announce]") ?? [])].map((el) => el.getAttribute("data-gnx-announce") ?? "");
+    const before = spoken.current;
+    spoken.current = now;
+    if (commits === 0 || before === null) return;
+    const changed = now.filter((text, i) => before[i] !== text);
+    if (changed.length > 0) setSaid(changed.join(". "));
+  }, [commits]);
+
+  return (
+    <>
+      <Renderer
+        response={decision.text}
+        library={library}
+        isStreaming={status === "streaming"}
+        toolProvider={null}
+        publishObservability={false}
+        initialState={initialState}
+        onStateUpdate={onStateUpdate}
+      >
+        <CommitContext.Provider value={commit}>
+          <div ref={tree} data-gnx-fence-tree="">
+            <FenceContent root={decision.root} library={library} read={read} />
+          </div>
+        </CommitContext.Provider>
+      </Renderer>
+      {Object.keys(defaults).length > 0 ? (
+        <div role="status" aria-live="polite" aria-atomic="true" data-gnx-fence-announce="" className="sr-only">
+          {said}
+        </div>
+      ) : null}
+    </>
+  );
 }
 
 function FenceBody({ code, status, Original }: { code: string; status: FenceStatus; Original: ComponentType }) {
@@ -93,6 +190,16 @@ function FenceBody({ code, status, Original }: { code: string; status: FenceStat
     () => (answer !== null && library !== null && answer.enabled && answer.callable.length > 0 && answer.issues.length === 0 ? prepass(code, status, library) : null),
     [answer, library, code, status],
   );
+
+  // The program's identity beyond its code: who writes each variable (O7).
+  // Like the fence's generation, it moves only between settled programs, so
+  // the stream's close never remounts the store.
+  const signatures = decision?.kind === "render" && status !== "streaming" ? JSON.stringify(decision.writers) : null;
+  const program = useRef({ signatures: null as string | null, n: 0 });
+  if (signatures !== null) {
+    if (program.current.signatures !== null && program.current.signatures !== signatures) program.current.n += 1;
+    program.current.signatures = signatures;
+  }
 
   if (state.phase === "loading") return <WithSource notes={["Components are loading."]} Original={Original} />;
   if (answer === null || library === null) return <WithSource notes={["Components are unavailable right now."]} Original={Original} />;
@@ -108,15 +215,7 @@ function FenceBody({ code, status, Original }: { code: string; status: FenceStat
   return (
     <div data-gnx-fence="" data-gnx-fence-state="rendered" className="my-2">
       <FenceStatusContext.Provider value={status}>
-        <Renderer
-          response={decision.text}
-          library={library.library}
-          isStreaming={status === "streaming"}
-          toolProvider={null}
-          publishObservability={false}
-        >
-          <FenceContent root={decision.root} />
-        </Renderer>
+        <FenceProgram key={program.current.n} decision={decision} status={status} library={library.library} />
       </FenceStatusContext.Provider>
       {status === "unclosed" ? <Notes notes={["The reply ended before this block closed."]} /> : null}
     </div>

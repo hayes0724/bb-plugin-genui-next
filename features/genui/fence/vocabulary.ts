@@ -17,11 +17,25 @@
 // - A callable alias's slot that lists the contracts it accepts takes only
 //   their aliases, a recipe's own slots included; `slotProblems` is the one rule the fence and the agent
 //   checker both apply (the catalog's own `validateSlot`).
+// - `shapes` gives the pre-pass, per alias, its contract, prop types and the
+//   props a $variable binds two-way (stateBindings; none for a stand-in or,
+//   for now, a recipe).
+//   The app marks those props reactive through `bind`; the server, which
+//   only checks, does not need to.
 import type { ElementNode, LibraryJSONSchema } from "@openuidev/lang-core";
 import { z } from "zod";
 import type { ActiveSetAnswer, AnswerRecipe, AnswerSignature, UnavailableReason } from "../active-answer";
 import type { RecipeNode } from "../schema";
 import { validateSlot } from "../signature";
+
+/** What the pre-pass checks a $variable binding against: an alias's contract, prop types and the props it writes. */
+export interface AliasShape {
+  contract: string;
+  /** Each prop's declared type (`string`, `number`, `slot`, ...). */
+  params: ReadonlyMap<string, string>;
+  /** The props a $variable binds two-way: the contract's stateBindings when it renders, none for a stand-in. */
+  writes: ReadonlySet<string>;
+}
 
 /** What the pre-pass reads: the library's JSON schema and how each name is treated. */
 export interface FenceVocabulary {
@@ -30,6 +44,8 @@ export interface FenceVocabulary {
   callable: ReadonlySet<string>;
   /** Aliases that stand in, with the note they show. */
   unavailable: ReadonlyMap<string, string>;
+  /** Every alias the library knows, callable or a stand-in. */
+  shapes: ReadonlyMap<string, AliasShape>;
   /** Callable aliases' restricted slots: each one's prop and the aliases it accepts. */
   slots: ReadonlyMap<string, readonly SlotRule[]>;
   /** Callable recipe aliases and their expansions, which the pre-pass counts. */
@@ -76,14 +92,28 @@ export function zodOf(type: ParamType): z.ZodType {
   }
 }
 
-export const propsOf = (signature: AnswerSignature) =>
+/** Marks a prop's schema as one a $variable binds (react-lang's reactive); identity where nothing binds. */
+export type Bind = (schema: z.ZodType) => z.ZodType;
+
+/** A component's props schema, in call order. Props in `writes` go through `bind`. */
+export const propsOf = (signature: AnswerSignature, writes: ReadonlySet<string> = new Set(), bind: Bind = (schema) => schema) =>
   z.object(
     Object.fromEntries(
       [...signature.params]
         .sort((a, b) => a.position - b.position)
-        .map((param) => [param.name, param.optional ? zodOf(param.type).optional() : zodOf(param.type)]),
+        .map((param) => {
+          const type = param.optional ? zodOf(param.type).optional() : zodOf(param.type);
+          // lang-core knows a reactive prop by its schema's identity, so the mark goes on the outermost schema.
+          return [param.name, writes.has(param.name) ? bind(type) : type];
+        }),
     ),
   );
+
+const shapeOf = (contract: string, signature: AnswerSignature, writes: readonly string[]): AliasShape => ({
+  contract,
+  params: new Map(signature.params.map((p) => [p.name, typeof p.type.type === "string" ? p.type.type : "unknown"])),
+  writes: new Set(writes),
+});
 
 export const NOTES: Readonly<Record<UnavailableReason, (alias: string) => string>> = {
   "component-off": (alias) => `${alias} is turned off.`,
@@ -99,16 +129,17 @@ export type VocabularyEntry =
   | { kind: "recipe"; alias: string; id: string; recipe: AnswerRecipe; props: z.ZodObject; description: string }
   | { kind: "stand-in"; alias: string; id: string; props: z.ZodObject; description: string; note: string };
 
-export interface Vocabulary extends Pick<FenceVocabulary, "callable" | "unavailable" | "slots" | "recipes"> {
+export interface Vocabulary extends Pick<FenceVocabulary, "callable" | "unavailable" | "slots" | "recipes" | "shapes"> {
   /** The library's components, in definition order. */
   entries: VocabularyEntry[];
 }
 
 /**
  * Every name a fence may use under `answer`, and how: callable only when
- * `hasView(rendererKey)`.
+ * `hasView(rendererKey)`. A callable prop its contract binds to state goes
+ * through `bind`.
  */
-export function vocabularyOf(answer: ActiveSetAnswer, hasView: (rendererKey: string) => boolean): Vocabulary {
+export function vocabularyOf(answer: ActiveSetAnswer, hasView: (rendererKey: string) => boolean, bind?: Bind): Vocabulary {
   const entries: VocabularyEntry[] = [];
   const callable = new Set<string>();
   const unavailable = new Map<string, string>();
@@ -123,13 +154,15 @@ export function vocabularyOf(answer: ActiveSetAnswer, hasView: (rendererKey: str
     if (rules.length > 0) slots.set(alias, rules);
   };
   const aliasOf = new Map([...answer.callable, ...answer.recipes, ...answer.unavailable].map((entry) => [entry.id, entry.alias]));
+  const shapes = new Map<string, AliasShape>();
   for (const entry of answer.callable) {
     if (!hasView(entry.rendererKey)) {
       unavailable.set(entry.alias, NOTES["renderer-missing"](entry.alias));
       continue;
     }
     callable.add(entry.alias);
-    entries.push({ kind: "callable", alias: entry.alias, id: entry.id, rendererKey: entry.rendererKey, signature: entry.signature, props: propsOf(entry.signature), description: entry.signature.text });
+    shapes.set(entry.alias, shapeOf(entry.id, entry.signature, entry.stateBindings));
+    entries.push({ kind: "callable", alias: entry.alias, id: entry.id, rendererKey: entry.rendererKey, signature: entry.signature, props: propsOf(entry.signature, new Set(entry.stateBindings), bind), description: entry.signature.text });
     restrict(entry.alias, entry.signature);
   }
   const recipes = new Map<string, AnswerRecipe["expansion"]>();
@@ -137,6 +170,8 @@ export function vocabularyOf(answer: ActiveSetAnswer, hasView: (rendererKey: str
   for (const recipe of answer.recipes) {
     if (callable.has(recipe.alias) || unavailable.has(recipe.alias)) continue;
     const props = propsOf(recipe.signature);
+    // A recipe writes no $variable yet, whether it renders or stands in.
+    shapes.set(recipe.alias, shapeOf(recipe.id, recipe.signature, []));
     const blocker = blockers.get(recipe.id) ?? null;
     if (blocker !== null) {
       const name = aliasOf.get(blocker);
@@ -158,14 +193,16 @@ export function vocabularyOf(answer: ActiveSetAnswer, hasView: (rendererKey: str
     if (callable.has(entry.alias) || unavailable.has(entry.alias)) continue;
     const note = NOTES[entry.reason](entry.alias);
     unavailable.set(entry.alias, note);
+    shapes.set(entry.alias, shapeOf(entry.id, entry.signature, []));
     entries.push({ kind: "stand-in", alias: entry.alias, id: entry.id, props: propsOf(entry.signature), description: entry.signature.text, note });
   }
   // Callable entries whose view is missing still need a stand-in component.
   for (const entry of answer.callable) {
     if (callable.has(entry.alias)) continue;
+    shapes.set(entry.alias, shapeOf(entry.id, entry.signature, []));
     entries.push({ kind: "stand-in", alias: entry.alias, id: entry.id, props: propsOf(entry.signature), description: entry.signature.text, note: unavailable.get(entry.alias)! });
   }
-  return { entries, callable, unavailable, slots, recipes };
+  return { entries, callable, unavailable, slots, recipes, shapes };
 }
 
 /**

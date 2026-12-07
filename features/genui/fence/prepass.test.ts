@@ -4,7 +4,8 @@
 // - Real parses: what a model gets wrong most often (a root call with a
 //   missing, wrong-typed or extra argument, or a wrong-typed child) must
 //   report lang-core's own error, not "no root". Then the other refusals and
-//   the states while streaming.
+//   the states while streaming, and $variables: what binds where, and who
+//   writes each.
 // - Mocked parses: the second lines behind the scanner (statement count,
 //   expressions, state, queries, dynamic props, element limits). They are
 //   unreachable while the scanner is right, so each is driven by editing the
@@ -14,7 +15,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { FENCE_LIMITS } from "../fence-scan";
 import { componentPath } from "../paths";
 import type { CustomDefinition } from "../custom";
-import { BOX_PACK, coreAnswer, customAnswer, recipesAnswer } from "./fixtures";
+import { BOX_PACK, coreAnswer, customAnswer, recipesAnswer, REACTIVE_EXAMPLE } from "./fixtures";
 import { FENCE_VIEWS } from "./views";
 import { buildFenceLibrary } from "./library";
 import { prepass, type Prepass } from "./prepass";
@@ -43,6 +44,7 @@ afterEach(() => {
 });
 
 const core = buildFenceLibrary(coreAnswer(), "k1");
+const STATE_PROGRAM = REACTIVE_EXAMPLE;
 const run = (code: string, status: "streaming" | "closed" | "unclosed" = "closed", fence = core) => prepass(code, status, fence);
 const messages = (decision: Prepass) => (decision.kind === "refused" ? decision.diagnostics.map((d) => d.message) : []);
 const lines = (...rows: string[]) => rows.join("\n");
@@ -183,18 +185,78 @@ describe("the pre-pass on real parses", () => {
   });
 });
 
+describe("the pre-pass on $variables", () => {
+  it("renders a bound program with its defaults and the writer of each variable", () => {
+    const decision = run(STATE_PROGRAM);
+    expect(decision).toMatchObject({ kind: "render", state: { $level: 40 }, writers: { $level: "interactive/slider@1#value" } });
+  });
+
+  it("stores no variable that only components without a binding read", () => {
+    const decision = run('$k = 3\nroot = CoreCardV1("t", [InteractiveMetricV1("Twice", $k * 2), InteractiveSliderV1("Fixed", 4, 0, 10)])');
+    expect(decision).toMatchObject({ kind: "render", state: { $k: 3 }, writers: {} });
+  });
+
+  it("lists a writer once for two Sliders on one variable, and each writer of a variable sorted", () => {
+    const two = run('$a = 1\nroot = CoreCardV1("t", [InteractiveSliderV1("One", $a, 0, 10), InteractiveSliderV1("Two", $a, 0, 10)])');
+    expect(decision(two).writers).toEqual({ $a: "interactive/slider@1#value" });
+  });
+
+  it("does not count a binding to a stand-in as a writer", () => {
+    const off = buildFenceLibrary(coreAnswer({ [componentPath("interactive/slider@1")]: false }), "k2");
+    const decision = run(STATE_PROGRAM, "closed", off);
+    expect(decision).toMatchObject({ kind: "render", state: { $level: 40 }, writers: {} });
+  });
+
+  it("accepts every number operator and a negation, nested", () => {
+    expect(run('$a = 2\n$b = -1.5\nroot = InteractiveMetricV1("m", -($a + $b) * 3 / ($a - 1))').kind).toBe("render");
+  });
+
+  it.each([
+    ["a string prop", 'root = CoreTextV1($a)', "CoreTextV1's value is a string prop"],
+    ["an expression in a string prop", 'root = CoreTextV1($a + 1)', "CoreTextV1's value is a string prop"],
+    ["a label", 'root = InteractiveSliderV1($a, $a, 0, 10)', "InteractiveSliderV1's label is a string prop"],
+    ["a slot", 'root = CoreCardV1("t", $a)', "CoreCardV1's children is a slot prop"],
+  ])("refuses a variable in %s, with its line", (_, line, message) => {
+    const decision = run(`$a = 1\n${line}`);
+    refusedWith(decision, message, "can only be the value of a number prop");
+    if (decision.kind === "refused") expect(decision.diagnostics[0]).toMatchObject({ line: 2 });
+  });
+
+  it("refuses a variable read but never declared once complete, and waits while streaming", () => {
+    const code = 'root = CoreCardV1("t", [InteractiveMetricV1("m", $gone * 2)])';
+    expect(messages(run(code))).toEqual(["$gone is read but never declared."]);
+    expect(run(code, "unclosed").kind).toBe("refused");
+    expect(run(code, "streaming").kind).toBe("waiting");
+  });
+
+  it("refuses a comparison and a ternary in the scanner", () => {
+    expect(run('$a = 1\nroot = InteractiveMetricV1("m", $a > 1)').kind).toBe("refused");
+    expect(run('$a = 1\nroot = InteractiveMetricV1("m", $a > 1 ? 2 : 3)').kind).toBe("refused");
+  });
+});
+
+function decision(d: Prepass) {
+  if (d.kind !== "render") throw new Error(`expected render, got ${JSON.stringify(d)}`);
+  return d;
+}
+
 const element = (typeName: string, props: Record<string, unknown> = {}): ElementNode =>
   ({ type: "element", typeName, props, partial: false, hasDynamicProps: false }) as unknown as ElementNode;
 const VALID = 'root = CoreTextV1("a")';
+const QUERIES = "Queries, mutations and top-level expressions are not allowed in a fence.";
+const STATE_DISAGREE = "The scanner and the parser disagree about the $variables.";
+const ref = (n: string) => ({ k: "StateRef", n });
+const num = (v: unknown) => ({ k: "Num", v });
+/** The state program's parse with the Metric's value replaced. */
+const metricValue = (value: unknown) => (r: ParseResult): ParseResult => ({ ...r, root: element("InteractiveMetricV1", { label: "m", value }) });
 
 describe("the pre-pass's second lines, on edited parses", () => {
   it.each<[string, (result: ParseResult) => ParseResult, string]>([
     ["a statement count that disagrees with the scanner", (r) => ({ ...r, meta: { ...r.meta, statementCount: r.meta.statementCount + 1 } }), "The scanner and the parser disagree (1 and 2 statements)."],
-    ["a root expression", (r) => ({ ...r, rootExpression: { type: "x" } as never }), "State, queries and expressions are not allowed in a fence."],
-    ["a state declaration", (r) => ({ ...r, stateDeclarations: { $x: 1 } }), "State, queries and expressions are not allowed in a fence."],
-    ["a query", (r) => ({ ...r, queryStatements: [{} as never] }), "State, queries and expressions are not allowed in a fence."],
-    ["a mutation", (r) => ({ ...r, mutationStatements: [{} as never] }), "State, queries and expressions are not allowed in a fence."],
-    ["an element with dynamic props", (r) => ({ ...r, root: { ...r.root!, hasDynamicProps: true } }), "CoreTextV1 uses state or expressions, which fences do not allow"],
+    ["a root expression", (r) => ({ ...r, rootExpression: { type: "x" } as never }), QUERIES],
+    ["a query", (r) => ({ ...r, queryStatements: [{} as never] }), QUERIES],
+    ["a mutation", (r) => ({ ...r, mutationStatements: [{} as never] }), QUERIES],
+    ["a state declaration the scanner did not read", (r) => ({ ...r, stateDeclarations: { $x: 1 } }), STATE_DISAGREE],
     ["an element of an unknown name", (r) => ({ ...r, root: element("CoreCardV1", { children: [element("Sneaky")] }) }), "Sneaky is not a known component"],
     ["a value of an unexpected kind", (r) => ({ ...r, root: element("CoreTextV1", { value: { type: "ref", name: "x" } }) }), "a ref value is not allowed"],
     [
@@ -214,6 +276,35 @@ describe("the pre-pass's second lines, on edited parses", () => {
   ])("refuses %s", (_, change, message) => {
     edit.result = change;
     expect(messages(run(VALID))).toEqual([message]);
+  });
+
+  it.each<[string, (result: ParseResult) => ParseResult, string]>([
+    ["a default that is not a number", (r) => ({ ...r, stateDeclarations: { $level: "40" } }), STATE_DISAGREE],
+    ["a default the parser left out", (r) => ({ ...r, stateDeclarations: {} }), STATE_DISAGREE],
+    ["a read of an undeclared variable", metricValue(ref("$other")), "$other is read but never declared."],
+    ["a number node that holds a string", metricValue({ k: "BinOp", op: "+", left: ref("$level"), right: num("1") }), "a Num expression is not allowed"],
+    ["a comparison", metricValue({ k: "BinOp", op: ">", left: ref("$level"), right: num(1) }), "the > operator is not allowed"],
+    ["a logical not", metricValue({ k: "UnaryOp", op: "!", operand: ref("$level") }), "the ! operator is not allowed"],
+    ["a ternary", metricValue({ k: "Ternary", cond: ref("$level"), then: num(1), else: num(2) }), "a Ternary expression is not allowed"],
+    ["a member read", metricValue({ k: "Member", obj: ref("$level"), field: "x" }), "a Member expression is not allowed"],
+    ["a bare number node", metricValue(num(1)), "a Num expression is not allowed"],
+    [
+      `an expression of ${FENCE_LIMITS.expressionNodes + 1} nodes`,
+      metricValue(Array.from({ length: FENCE_LIMITS.expressionNodes / 2 }, () => 0).reduce<unknown>((left) => ({ k: "BinOp", op: "+", left, right: num(1) }), ref("$level"))),
+      `an expression of more than ${FENCE_LIMITS.expressionNodes} parts is not allowed`,
+    ],
+    ["a variable inside an array", (r) => ({ ...r, root: element("CoreCardV1", { title: "t", children: [ref("$level")] }) }), "$variables and expressions can only be a component's argument."],
+    ["a variable inside an object", (r) => ({ ...r, root: element("CoreCardV1", { title: "t", children: [{ a: ref("$level") }] }) }), "$variables and expressions can only be a component's argument."],
+  ])("refuses %s in a state program", (_, change, message) => {
+    edit.result = change;
+    expect(messages(run(STATE_PROGRAM))).toEqual([expect.stringContaining(message)]);
+  });
+
+  it("renders an expression of exactly the most parts", () => {
+    // A negation and 15 sums over one variable: 1 + 15 × 2 + 1 = 32 parts.
+    const sums = Array.from({ length: (FENCE_LIMITS.expressionNodes - 2) / 2 }, () => 0).reduce<unknown>((left) => ({ k: "BinOp", op: "+", left, right: num(1) }), ref("$level"));
+    edit.result = metricValue({ k: "UnaryOp", op: "-", operand: sums });
+    expect(run(STATE_PROGRAM).kind).toBe("render");
   });
 
   it("says 'no root' from the scanner's statements when lang-core does not", () => {
@@ -288,8 +379,9 @@ describe("the pre-pass on recipe calls: a call counts its full expansion", () =>
   it("adds nothing for an unplaced slot, but still walks it: a disallowed value there refuses", () => {
     expect(decide(element("CoreStackV1", { children: [element("UnusedV1", { line: "x", extra: texts(FENCE_LIMITS.elements) })] })).kind).toBe("render");
     expect(messages(decide(element("UnusedV1", { line: "x", extra: [element("Sneaky")] })))).toEqual(["Sneaky is not a known component"]);
-    expect(messages(decide(element("UnusedV1", { line: "x", extra: [{ ...element("CoreTextV1", { value: "a" }), hasDynamicProps: true }] })))).toEqual([
-      "CoreTextV1 uses state or expressions, which fences do not allow",
+    const sum = { k: "BinOp", op: "+", left: { k: "Num", v: 1 }, right: { k: "Num", v: 2 } };
+    expect(messages(decide(element("UnusedV1", { line: "x", extra: [element("CoreTextV1", { value: sum })] })))).toEqual([
+      "CoreTextV1's value is a string prop: a $variable or expression can only be the value of a number prop.",
     ]);
   });
 
