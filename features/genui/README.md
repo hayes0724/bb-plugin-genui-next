@@ -415,8 +415,10 @@ them, and deciding which threads may use them, is the caller's.
   genui service read and answers from it (`agent/context.ts`).
 - **The revision token, `rev`.** `<catalogRev>.<hash>`, where the hash covers
   the plugin version, the library key and the status key (`enabled` and the
-  issues a fence shows). It moves exactly when a fence could read a source
-  differently, and not for a style edit. It names a version of the list and
+  issues a fence shows). The hash alone decides whether a check is stale: it
+  moves exactly when a fence could read a source differently, and not for a
+  style edit or a catalog change (tags, purposes) that leaves the library
+  alone. The catalog revision before it is for reading. It names a version of the list and
   grants nothing.
 - **One vocabulary.** `fence/vocabulary.ts` decides what each name means
   (callable, a stand-in with its note, or unknown) for both the app's

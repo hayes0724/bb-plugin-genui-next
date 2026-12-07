@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { FENCE_LIMITS } from "../fence-scan";
 import { componentPath, DEFAULT_LIBRARIES, stylePath } from "../paths";
 import type { PackInput } from "../schema";
+import { applyCatalogChanges } from "../catalog";
+import { GENUI_ENGINE } from "../engine";
 import { component, pack } from "../test-fixtures";
 import { check, checkAnswer } from "./check";
 import { agentContextOf } from "./context";
@@ -96,6 +98,24 @@ describe("genui_check", () => {
       text: `refused: stale ${toggled.context.rev}\nThe component list changed since that rev. Look up again, or check again with this rev.`,
     });
     expect(checkAnswer(styled.context, styled.pool, source, before.context.rev).text.split("\n")[0]).toBe(`ok ${before.context.rev}`);
+  });
+
+  it("decides staleness on the hash alone: a catalog revision that leaves the library alone keeps the check passing", () => {
+    const env = { engineVersion: GENUI_ENGINE.engineVersion, nativeRenderers: new Set([...GENUI_ENGINE.nativeRenderers, "acme.gauge"]) };
+    const first = withBuiltins([GAUGE_PACK]);
+    const retagged = pack("acme", [component("acme/gauge@1", { alias: "AcmeGaugeV1", tags: ["dial"], purpose: "Show a dial." })], { revision: 2 });
+    const next = applyCatalogChanges(first, [{ op: "install", pack: retagged }], { expectedRevision: first.revision, env });
+    if (!next.ok) throw new Error(JSON.stringify(next.issues));
+    const libraries = [...DEFAULT_LIBRARIES, "acme"];
+    const before = agentContextOf(viewOf(first, libraries).source, []);
+    const after = agentContextOf(viewOf(next.snapshot, libraries).source, []);
+    expect(after.answer.catalogRev).toBe(before.answer.catalogRev + 1);
+    expect(after.rev.split(".")[1]).toBe(before.rev.split(".")[1]);
+    expect(checkAnswer(after, poolOf(after), 'root = CoreTextV1("x")', before.rev).text.split("\n")[0]).toBe(`ok ${after.rev}`);
+    // A malformed or foreign token is still stale.
+    for (const rev of ["", before.rev.split(".")[1]!, `${before.answer.catalogRev}.000000000000`, `x.${before.rev.split(".")[1]}.y`]) {
+      expect(checkAnswer(after, poolOf(after), 'root = CoreTextV1("x")', rev).text.split("\n")[0]).toBe(`refused: stale ${after.rev}`);
+    }
   });
 
   it("refuses while fences cannot render", () => {

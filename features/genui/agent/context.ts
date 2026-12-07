@@ -27,6 +27,18 @@ export interface AgentContext {
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
+const HASH = /^\d+\.([0-9a-f]{12})$/;
+
+/**
+ * Whether `given` names the same list as `current`. The hash alone decides:
+ * the catalog revision before it is for reading, and moves for catalog
+ * changes (tags, purposes, an engine rebase) that leave the library alone.
+ */
+export function sameRevision(given: string, current: string): boolean {
+  const a = HASH.exec(given)?.[1];
+  return a !== undefined && a === HASH.exec(current)?.[1];
+}
+
 /** The token for `answer` (uncapped) with the fence's `status` issues. */
 export function revisionOf(answer: ActiveSetAnswer, status: ReadonlyArray<{ code: string; message: string }>, version: string = PLUGIN_VERSION): string {
   const statusKey = statusKeyOf({ ...answer, issues: status.map(({ code, message }) => ({ code, message })) });

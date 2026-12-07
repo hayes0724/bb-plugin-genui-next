@@ -1,7 +1,7 @@
 // `genui_check`: would a fence render this source, against the component
 // list `rev` names? Server only. The steps, in order:
 //
-// 1. Stale: `rev` is not the current token. Refused with the current one;
+// 1. Stale: `rev` does not carry the current token's hash. Refused with the current one;
 //    no diagnostics, since the source was written against another list.
 // 2. Status: generative UI is off, or the list has an issue (`too_large`).
 //    Refused: a fence would show the source.
@@ -18,7 +18,7 @@ import type { ElementNode } from "@openuidev/lang-core";
 import { scanFence, type ScannedStatement } from "../fence-scan";
 import { prepass, type PrepassDiagnostic } from "../fence/prepass";
 import { compileSignature, validateSlot } from "../signature";
-import type { AgentContext } from "./context";
+import { sameRevision, type AgentContext } from "./context";
 import { didYouMean, suggestionsFor, type PoolEntry } from "./pool";
 import { answer, bytesOf, cutBytes, oneLine, refusal, ROW_MAX, TOOL_TEXT_MAX, type ToolAnswer } from "./text";
 
@@ -110,7 +110,7 @@ function prepassDiagnostic(d: PrepassDiagnostic, scanned: boolean, place: Return
 
 /** The check itself, before it is written as text. */
 export function check(context: AgentContext, pool: readonly PoolEntry[], source: string, rev: string): CheckResult {
-  if (rev !== context.rev) return { kind: "stale" };
+  if (!sameRevision(rev, context.rev)) return { kind: "stale" };
   if (!context.enabled) return { kind: "unavailable", code: "disabled", message: "Generative UI is off." };
   const issue = context.status[0];
   if (issue !== undefined) return { kind: "unavailable", code: issue.code, message: oneLine(issue.message) };
