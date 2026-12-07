@@ -1,10 +1,10 @@
-import { readFileSync, readdirSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { readdirSync } from "node:fs";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import ts from "typescript";
 import { getConfig } from "@testing-library/dom";
 import { describe, expect, it } from "vitest";
 import config from "../vitest.config";
+import { moduleRefs } from "../test/imports";
 import { describeRuntimeCheck } from "./test-limits-runtime";
 import {
   ASYNC_UTIL_TIMEOUT_MS,
@@ -62,58 +62,18 @@ const STARTS_PROCESS: Criterion = {
   locals: new Set(),
 };
 
-/** The repo's compiler options, so imports resolve as tsc resolves them (.js specifiers, directory indexes, paths). */
-const COMPILER_OPTIONS = (() => {
-  const path = join(ROOT, "tsconfig.json");
-  const { config: json, error } = ts.readConfigFile(path, ts.sys.readFile);
-  if (error !== undefined) throw new Error(ts.flattenDiagnosticMessageText(error.messageText, "\n"));
-  return ts.parseJsonConfigFileContent(json, ts.sys, ROOT, undefined, path).options;
-})();
-
-/** The local source file `specifier` resolves to from `from`, or null for a package or an unresolved import. */
-function resolveLocal(from: string, specifier: string): string | null {
-  const resolved = ts.resolveModuleName(specifier, from, COMPILER_OPTIONS, ts.sys).resolvedModule;
-  if (resolved === undefined || resolved.isExternalLibraryImport) return null;
-  return resolve(resolved.resolvedFileName);
-}
-
-/**
- * A file's imports: each specifier, and the local source file it resolves to
- * (null for a package or an unresolved import). Read once per run and shared
- * by every criterion and every file that reaches it, so the scan does one
- * read, one scan and one resolution per file however many test files import
- * it; on a busy host repeating that work per test file and criterion
- * outlasted the test's limit.
- */
-interface Imports {
-  specifiers: readonly string[];
-  locals: ReadonlyArray<string | null>;
-}
-const IMPORTS = new Map<string, Imports>();
-
-function importsOf(file: string): Imports {
-  let imports = IMPORTS.get(file);
-  if (imports === undefined) {
-    const specifiers = ts.preProcessFile(readFileSync(file, "utf8"), true, true).importedFiles.map(({ fileName }) => fileName);
-    imports = { specifiers, locals: specifiers.map((specifier) => resolveLocal(file, specifier)) };
-    IMPORTS.set(file, imports);
-  }
-  return imports;
-}
-
 /**
  * Whether `file` imports what `criterion` names, itself or through a local
  * module it imports (the migration harness, say). Imports are read with
- * TypeScript's own scanner, so commented-out imports do not count and dynamic
- * `import()` calls do.
+ * TypeScript's own parser, so commented-out imports do not count and dynamic
+ * `import()` calls do; type-only imports count too.
  */
 function importsAny(criterion: Criterion, file: string, seen = new Set<string>()): boolean {
   if (seen.has(file)) return false;
   seen.add(file);
-  const { specifiers, locals } = importsOf(file);
-  return specifiers.some((specifier, i) => {
+  // Each file's references are read once per run (test/imports.ts), so following them again is cheap.
+  return moduleRefs(file).some(({ specifier, local }) => {
     if (criterion.packages?.test(specifier) === true) return true;
-    const local = locals[i]!;
     return local !== null && (criterion.locals.has(local) || importsAny(criterion, local, seen));
   });
 }
