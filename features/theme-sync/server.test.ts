@@ -4,6 +4,7 @@
 // settings reaching the preset layer, and the engine's two static rules.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { experimental_BbHttpError } from "@get-bb/plugin-sdk";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import plugin from "../../server";
@@ -601,6 +602,19 @@ describe("theme preview of a palette BB does not have", () => {
     expect(JSON.parse(down.stdout)).toMatchObject({ ok: false, error: { code: "unavailable", message: expect.stringContaining("catalog down") } });
     bb.host.themeCatalog = catalog;
     expect((await host.harness.behavior.runCli(["theme", "preview", "nord", "--json"])).exitCode).toBe(0);
+  });
+
+  it("a lookup BB fails (HTTP 500) is refused as unavailable, not as an unknown palette", async () => {
+    const bb = world();
+    const host = await load(bb);
+    await until(async () => (await status(host)).identity === "plain:default", "the startup run");
+    bb.resolveTheme = async () => {
+      throw new experimental_BbHttpError({ status: 500, code: "internal", message: "lookup down", body: null });
+    };
+    const down = await host.harness.behavior.runCli(["theme", "preview", "nord", "--json"]);
+    expect(down.exitCode).toBe(1);
+    expect(JSON.parse(down.stdout)).toMatchObject({ ok: false, error: { code: "unavailable", message: expect.stringContaining("lookup down"), hint: "Try again in a moment." } });
+    await expect(rpc(host, "preview", { themeId: "nord" })).rejects.not.toMatchObject({ code: "not_found" });
   });
 });
 
