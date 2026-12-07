@@ -1,6 +1,7 @@
 // A fence's action dispatcher. App side.
 //
-// A view raises `(contract, action, payload)`, and the dispatcher checks, in
+// A view raises `(node, action, payload)`, where the node is its contract
+// and its place in the program, and the dispatcher checks, in
 // order, at the moment of the click:
 //
 // 1. the fence has settled (it has a place), since while it streams the
@@ -18,7 +19,7 @@ import { createContext } from "react";
 import { z } from "zod";
 import type { ActiveSetAnswer } from "../active-answer";
 import type { AnswersStore, PickOutcome } from "../answers/store";
-import type { FencePlace } from "./fence-state";
+import type { FencePlace, NodePlace } from "./fence-state";
 import { zodOf } from "./vocabulary";
 
 export type RaiseOutcome = PickOutcome | "streaming" | "refused";
@@ -36,7 +37,9 @@ export interface RaiseDeps {
 const payloadSchema = (fields: ActiveSetAnswer["callable"][number]["actions"][number]["payload"]) =>
   z.strictObject(Object.fromEntries(fields.map((f) => [f.name, f.optional ? zodOf(f.type).optional() : zodOf(f.type)])));
 
-export function raiseAction(deps: RaiseDeps, contract: string, action: string, payload: unknown): RaiseOutcome {
+/** `node` is the view that raised the action: its contract, and its place in the program. */
+export function raiseAction(deps: RaiseDeps, node: NodePlace, action: string, payload: unknown): RaiseOutcome {
+  const { contract } = node;
   const { place } = deps;
   if (place === null) return "streaming";
   const refuse = (kind: "refused" | "failed" = "refused") => {
@@ -51,7 +54,7 @@ export function raiseAction(deps: RaiseDeps, contract: string, action: string, p
     if (!parsed.success) return refuse();
     if (action !== "answer" || typeof parsed.data.text !== "string") return refuse();
     const text = parsed.data.text;
-    const outcome = deps.store.pick(deps.threadId, { fenceKey: place.key, code: place.code, text });
+    const outcome = deps.store.pick(deps.threadId, { fenceKey: place.key, code: place.code, source: node.componentId, text });
     if (outcome === "no-composer") {
       deps.offer(text);
       deps.store.say(place.key, place.code, "no-composer");
@@ -64,7 +67,7 @@ export function raiseAction(deps: RaiseDeps, contract: string, action: string, p
 
 /** What a view in a rendered fence can do: raise an action, and point at the card's status line. */
 export interface FenceActions {
-  raise(contract: string, action: string, payload: unknown): RaiseOutcome;
+  raise(node: NodePlace, action: string, payload: unknown): RaiseOutcome;
   /** The thread the fence's message belongs to. */
   threadId: string;
   /** The id of the card's polite status line, for `aria-describedby`. */

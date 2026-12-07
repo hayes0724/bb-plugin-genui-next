@@ -4,7 +4,8 @@
 import { describe, expect, it } from "vitest";
 import { EMPTY_SHEET, findBlock, isStaged, stage, type Draft, type Mention, type Sheet, type Slot } from "./sheet";
 
-const slot = (fenceKey: string, text: string, code = "c1"): Slot => ({ fenceKey, code, text });
+/** A pick from the fence's button `source`; by default each answer text is its own button. */
+const slot = (fenceKey: string, text: string, code = "c1", source = `b:${text}`): Slot => ({ fenceKey, code, source, text });
 const mention = (from: number, to: number, label = "@x"): Mention => ({ from, to, label, kind: "project", projectId: "p" });
 const draft = (text: string, mentions: Mention[] = []): Draft => ({ text, mentions });
 const pick = (s: Slot) => ({ kind: "pick", slot: s }) as const;
@@ -54,6 +55,18 @@ describe("stage: switch and withdraw", () => {
     const { draft: d, sheet } = run(draft("Hello"), pick(slot("f1", "Yes")), pick(slot("f1", "No")));
     expect(d.text).toBe("Hello\n\nNo");
     expect(sheet.slots).toEqual([slot("f1", "No")]);
+  });
+
+  it("moves the pick between two buttons with the same answer, without touching the draft", () => {
+    const { draft: d, sheet } = run(draft("Hello"), pick(slot("f1", "Yes", "c1", "a")), pick(slot("f1", "Yes", "c1", "b")));
+    expect(d.text).toBe("Hello\n\nYes");
+    expect(sheet.slots).toEqual([slot("f1", "Yes", "c1", "b")]);
+  });
+
+  it("takes a button's new answer when its computed text changed since the pick", () => {
+    const { draft: d, sheet } = run(draft("Hello"), pick(slot("f1", "Level 2", "c1", "a")), pick(slot("f1", "Level 3", "c1", "a")));
+    expect(d.text).toBe("Hello\n\nLevel 3");
+    expect(sheet.slots).toEqual([slot("f1", "Level 3", "c1", "a")]);
   });
 
   it("withdraws a pick picked again, and takes out the blank line it added", () => {

@@ -4,9 +4,10 @@
 //
 // A fence's sent entry is one fence-memory state entry, `@answer` (no
 // statement or `$variable` starts with `@`), under the Button's action
-// contract. It holds `{ sent: text }`, is written once at the fold for the
-// slot's fence and code, and is read only for that code, so a regenerated
-// program shows nothing sent.
+// contract. It holds `{ sent: text, source }`, the answer and the Button it
+// came from. It is written once at the fold for the slot's fence and code,
+// and is read only for that code, so a regenerated program shows nothing
+// sent.
 import { fenceMemory, type FenceMemory } from "../fence/fence-memory";
 import { composerFeed } from "./composers";
 import type { Slot } from "./sheet";
@@ -16,13 +17,14 @@ import { createAnswersStore, type AnswersStore } from "./store";
 export const SENT_STATE = { componentId: "@answer", contract: "interactive/button@1#answer" } as const;
 
 export function writeSent(memory: FenceMemory, slot: Slot): void {
-  memory.setState(slot.fenceKey, slot.code, SENT_STATE.componentId, SENT_STATE.contract, { sent: slot.text }, true);
+  memory.setState(slot.fenceKey, slot.code, SENT_STATE.componentId, SENT_STATE.contract, { sent: slot.text, source: slot.source }, true);
 }
 
-/** The text sent from this fence under this code, or null. */
-export function readSent(memory: FenceMemory, key: string, code: string): string | null {
-  const value = memory.getState(key, code, SENT_STATE.componentId, SENT_STATE.contract) as { sent?: unknown } | undefined;
-  return typeof value?.sent === "string" ? value.sent : null;
+/** What this fence submitted under this code, and from which Button (null if the entry does not say), or null. */
+export function readSent(memory: FenceMemory, key: string, code: string): { text: string; source: string | null } | null {
+  const value = memory.getState(key, code, SENT_STATE.componentId, SENT_STATE.contract) as { sent?: unknown; source?: unknown } | undefined;
+  if (typeof value?.sent !== "string") return null;
+  return { text: value.sent, source: typeof value.source === "string" ? value.source : null };
 }
 
 export const answersStore: AnswersStore = createAnswersStore({

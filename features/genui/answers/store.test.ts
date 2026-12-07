@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createComposerFeed, type ComposerHandle } from "./composers";
 import type { Slot } from "./sheet";
 import { createSheetStorage, type SheetStorage } from "./storage";
-import { createAnswersStore, type AnswersStore } from "./store";
+import { ANSWER_NOTES_MAX, createAnswersStore, type AnswersStore } from "./store";
 
 type Scope = ComposerHandle["scope"];
 type Snapshot = ComposerHandle["draft"];
@@ -70,7 +70,8 @@ class FakeComposer implements ComposerHandle {
   }
 }
 
-const slot = (fenceKey: string, text: string, code = "c1"): Slot => ({ fenceKey, code, text });
+/** A pick from the fence's button `source`; by default each answer text is its own button. */
+const slot = (fenceKey: string, text: string, code = "c1", source = `b:${text}`): Slot => ({ fenceKey, code, source, text });
 
 function memoryStorage(): SheetStorage {
   const data = new Map<string, string>();
@@ -96,7 +97,7 @@ function setup(options: { storage?: SheetStorage } = {}) {
   return { feed, store, sent, storage, detach, render };
 }
 
-const staged = (store: AnswersStore, fenceKey: string, code = "c1", thread = "t1") => store.staged(thread, fenceKey, code);
+const staged = (store: AnswersStore, fenceKey: string, code = "c1", thread = "t1") => store.staged(thread, fenceKey, code)?.text ?? null;
 
 describe("a pick lands in the matching thread's draft only", () => {
   it("stages into the thread composer, after the person's text and mentions", () => {
@@ -544,6 +545,26 @@ describe("notes", () => {
     expect(store.note("f1", "c1")!.seq).toBeGreaterThan(first.seq);
     expect(listener).toHaveBeenCalledTimes(2);
   });
+
+  it(`keep at most ${ANSWER_NOTES_MAX} for the session, dropping the least recently set`, () => {
+    const { store } = setup();
+    for (let i = 0; i < ANSWER_NOTES_MAX; i++) store.say(`f${i}`, "c1", "refused");
+    store.say("f0", "c1", "failed"); // set again: now the newest
+    store.say("new", "c1", "refused");
+    expect(store.note("f0", "c1")?.kind).toBe("failed");
+    expect(store.note("f1", "c1")).toBeNull();
+    expect(store.note("new", "c1")?.kind).toBe("refused");
+    expect(store.note(`f${ANSWER_NOTES_MAX - 1}`, "c1")?.kind).toBe("refused");
+  });
+
+  it("tell which of two buttons with the same answer is staged", () => {
+    const { store, render } = setup();
+    render(new FakeComposer(new DraftBox("Hi"), threadScope("t1")));
+    store.pick("t1", slot("f1", "Yes", "c1", "a"));
+    expect(store.staged("t1", "f1", "c1")?.source).toBe("a");
+    expect(store.pick("t1", slot("f1", "Yes", "c1", "b"))).toBe("switched");
+    expect(store.staged("t1", "f1", "c1")?.source).toBe("b");
+  });
 });
 
 describe("listeners and lifetimes (O6, I5)", () => {
@@ -598,10 +619,10 @@ describe("reload and remount (O9, B2)", () => {
     first.store.pick("t1", slot("f1", "Yes"));
     first.detach();
     const again = setup({ storage: createSheetStorage({ storage: () => (storage as unknown as { backing: Storage }).backing, now: () => 2 }) });
-    expect(again.store.staged("t1", "f1", "c1")).toBe("Yes");
+    expect(staged(again.store, "f1")).toBe("Yes");
     const h = new FakeComposer(box, threadScope("t1"));
     again.render(h);
-    expect(again.store.staged("t1", "f1", "c1")).toBe("Yes");
+    expect(staged(again.store, "f1")).toBe("Yes");
     expect(h.listeners.size).toBe(1);
   });
 
@@ -615,7 +636,30 @@ describe("reload and remount (O9, B2)", () => {
     box.clear();
     const again = setup({ storage: createSheetStorage({ storage: () => (storage as unknown as { backing: Storage }).backing, now: () => 2 }) });
     again.render(new FakeComposer(box, threadScope("t1")));
-    expect(again.store.staged("t1", "f1", "c1")).toBeNull();
+    expect(staged(again.store, "f1")).toBeNull();
+    expect(again.sent).toEqual([]);
+  });
+
+  it("after a reload, never marks a restored sheet submitted on a notice before its first check", () => {
+    const storage = memoryStorage();
+    const first = setup({ storage });
+    const box = new DraftBox("Hi");
+    first.render(new FakeComposer(box, threadScope("t1")));
+    first.store.pick("t1", slot("f1", "Yes"));
+    first.detach();
+    box.clear();
+    const again = setup({ storage: createSheetStorage({ storage: () => (storage as unknown as { backing: Storage }).backing, now: () => 2 }) });
+    expect(staged(again.store, "f1")).toBe("Yes"); // loaded, never checked against a draft
+    const h = new FakeComposer(box, threadScope("t1"));
+    again.feed.publish([h]);
+    expect(h.listeners.size).toBe(1);
+    // A send seen before any check: this window never saw the block in the draft, so it cannot tell the pick went with it.
+    h.notify();
+    expect(again.sent).toEqual([]);
+    expect(again.store.note("f1", "c1")).toBeNull();
+    // The first check then finds the draft cleared and withdraws the sheet.
+    again.render(h);
+    expect(staged(again.store, "f1")).toBeNull();
     expect(again.sent).toEqual([]);
   });
 
@@ -623,8 +667,8 @@ describe("reload and remount (O9, B2)", () => {
     const { store, render } = setup();
     render(new FakeComposer(new DraftBox(), threadScope("t1")));
     store.pick("t1", slot("f1", "Yes", "c1"));
-    expect(store.staged("t1", "f1", "c2")).toBeNull();
-    expect(store.staged("t1", "f1", "c1")).toBe("Yes");
+    expect(staged(store, "f1", "c2")).toBeNull();
+    expect(staged(store, "f1")).toBe("Yes");
   });
 
   it("writes the live sheet through to storage, and an empty one removes it", () => {

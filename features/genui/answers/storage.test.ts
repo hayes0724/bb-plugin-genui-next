@@ -31,7 +31,7 @@ class MemoryStorage {
 }
 
 const sheet = (...texts: string[]): Sheet => ({
-  slots: texts.map((text, i) => ({ fenceKey: `m#openui-lang#${i}`, code: "3:abc", text })),
+  slots: texts.map((text, i) => ({ fenceKey: `m#openui-lang#${i}`, code: "3:abc", source: "yes", text })),
   block: texts.join("\n"),
   separator: "\n\n",
 });
@@ -86,10 +86,11 @@ describe("sheet storage", () => {
   it.each([
     ["not JSON", "{"],
     ["another version", JSON.stringify({ v: 2, threads: { t1: { at: 1, ...sheet("Yes") } } })],
-    ["a slot with no text", JSON.stringify({ v: 1, threads: { t1: { at: 1, block: "Yes", separator: "", slots: [{ fenceKey: "f", code: "c" }] } } })],
-    ["a block that is not its slots", JSON.stringify({ v: 1, threads: { t1: { at: 1, block: "No", separator: "", slots: [{ fenceKey: "f", code: "c", text: "Yes" }] } } })],
-    ["an odd separator", JSON.stringify({ v: 1, threads: { t1: { at: 1, block: "Yes", separator: "x", slots: [{ fenceKey: "f", code: "c", text: "Yes" }] } } })],
-    ["two slots for one fence", JSON.stringify({ v: 1, threads: { t1: { at: 1, block: "A\nB", separator: "", slots: [{ fenceKey: "f", code: "c", text: "A" }, { fenceKey: "f", code: "c", text: "B" }] } } })],
+    ["a slot with no text", JSON.stringify({ v: 1, threads: { t1: { at: 1, block: "Yes", separator: "", slots: [{ fenceKey: "f", code: "c", source: "b" }] } } })],
+    ["a slot with no source", JSON.stringify({ v: 1, threads: { t1: { at: 1, block: "Yes", separator: "", slots: [{ fenceKey: "f", code: "c", text: "Yes" }] } } })],
+    ["a block that is not its slots", JSON.stringify({ v: 1, threads: { t1: { at: 1, block: "No", separator: "", slots: [{ fenceKey: "f", code: "c", source: "b", text: "Yes" }] } } })],
+    ["an odd separator", JSON.stringify({ v: 1, threads: { t1: { at: 1, block: "Yes", separator: "x", slots: [{ fenceKey: "f", code: "c", source: "b", text: "Yes" }] } } })],
+    ["two slots for one fence", JSON.stringify({ v: 1, threads: { t1: { at: 1, block: "A\nB", separator: "", slots: [{ fenceKey: "f", code: "c", source: "a", text: "A" }, { fenceKey: "f", code: "c", source: "b", text: "B" }] } } })],
   ])("ignores a stored entry with %s", (_, raw) => {
     const { storage } = setup(raw);
     expect(storage.load("t1")).toBeNull();

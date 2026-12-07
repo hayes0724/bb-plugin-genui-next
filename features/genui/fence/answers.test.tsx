@@ -212,6 +212,25 @@ describe("a Button pick on the fake host", () => {
     expect(requests).toEqual([]);
   });
 
+  it("presses only the clicked one of two buttons with the same answer, and moves the press between them", async () => {
+    const host = await load();
+    const overlay = host.overlay("Hi");
+    host.admit(withButtons());
+    const twins = 'root = CoreStackV1([now, go], "horizontal")\nnow = InteractiveButtonV1("Deploy now", "Yes")\ngo = InteractiveButtonV1("Go ahead", "Yes")';
+    const card = host.fence(twins);
+    await flush();
+    await click(button(card, "Deploy now"));
+    expect(button(card, "Deploy now").getAttribute("aria-pressed")).toBe("true");
+    expect(button(card, "Go ahead").getAttribute("aria-pressed")).toBe("false");
+    await click(button(card, "Go ahead"));
+    expect(overlay.inspection.composer.draft.text).toBe("Hi\n\nYes");
+    expect(button(card, "Deploy now").getAttribute("aria-pressed")).toBe("false");
+    expect(button(card, "Go ahead").getAttribute("aria-pressed")).toBe("true");
+    await act(() => overlay.handle().submit());
+    expect(button(card, "Go ahead").getAttribute("data-gnx-answer-state")).toBe("sent");
+    expect(button(card, "Deploy now").getAttribute("data-gnx-answer-state")).toBe("folded");
+  });
+
   it("shows nothing sent for the same fence once its program changes", async () => {
     const host = await load();
     const overlay = host.overlay("Hi");

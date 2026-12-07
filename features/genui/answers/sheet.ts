@@ -29,6 +29,11 @@ export interface Slot {
   fenceKey: string;
   /** The fence's settled code when it was picked. */
   code: string;
+  /**
+   * The Button picked: its statement in that code, or lang-core's `name.n`
+   * for a call inside one. Two Buttons with the same answer are two sources.
+   */
+  source: string;
   text: string;
 }
 
@@ -89,12 +94,15 @@ export function isStaged(sheet: Sheet, fenceKey: string, code: string, text: str
 }
 
 /** The slots after a pick: withdraw an identical one, else replace the fence's slot in place or append. */
+/** The same Button with the same answer under the same code: picking it again withdraws it. Anything else switches. */
+export const samePick = (a: Slot, b: Slot) => a.code === b.code && a.source === b.source && a.text === b.text;
+
 function slotsAfter(slots: readonly Slot[], change: PickChange): Slot[] {
   const { slot } = change;
   const index = slots.findIndex((s) => s.fenceKey === slot.fenceKey);
   if (index < 0) return [...slots, slot];
   const current = slots[index]!;
-  if (current.code === slot.code && current.text === slot.text) return slots.filter((_, i) => i !== index);
+  if (samePick(current, slot)) return slots.filter((_, i) => i !== index);
   return slots.map((s, i) => (i === index ? slot : s));
 }
 

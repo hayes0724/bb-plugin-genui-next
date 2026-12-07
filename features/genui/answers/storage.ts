@@ -42,9 +42,9 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 
 function parseSlot(value: unknown): Slot | null {
   if (!isRecord(value)) return null;
-  const { fenceKey, code, text } = value;
-  if (typeof fenceKey !== "string" || typeof code !== "string" || typeof text !== "string") return null;
-  return { fenceKey, code, text };
+  const { fenceKey, code, source, text } = value;
+  if (typeof fenceKey !== "string" || typeof code !== "string" || typeof source !== "string" || typeof text !== "string") return null;
+  return { fenceKey, code, source, text };
 }
 
 /** A stored sheet, or null when anything about it is off. */

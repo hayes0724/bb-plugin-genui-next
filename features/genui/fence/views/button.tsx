@@ -38,19 +38,21 @@ export function ButtonView({ props }: ViewProps) {
   const staged = place !== null && actions !== null ? answersStore.staged(actions.threadId, place.key, place.code) : null;
   const sent = place !== null ? readSent(place.memory, place.key, place.code) : null;
   const folded = sent !== null && staged === null;
-  const pressed = staged !== null && staged === answer;
+  // This Button, by its place in the program: another with the same answer is not pressed with it.
+  const mine = (pick: { source: string | null; text: string } | null) => pick !== null && node !== null && pick.source === node.componentId && pick.text === answer;
+  const pressed = mine(staged);
   const disabled = place === null || actions === null || node === null || folded || answer === "";
 
   return (
     <button
       type="button"
       data-gnx-fence-view="interactive.button"
-      data-gnx-answer-state={folded ? (sent === answer ? "sent" : "folded") : pressed ? "staged" : "idle"}
+      data-gnx-answer-state={folded ? (mine(sent) ? "sent" : "folded") : pressed ? "staged" : "idle"}
       aria-pressed={pressed}
       aria-describedby={actions?.statusId}
       disabled={disabled}
       onClick={() => {
-        if (!disabled) actions.raise(node.contract, "answer", { text: answer });
+        if (!disabled) actions.raise(node, "answer", { text: answer });
       }}
       className={ANSWER_BUTTON_CLASS}
     >

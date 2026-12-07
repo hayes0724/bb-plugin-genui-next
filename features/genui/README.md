@@ -711,7 +711,10 @@ its thread's message box. It never sends anything: the person sends.
   oldest first. Listeners are notified only when the set of handles changes,
   never on a keystroke.
 - **The sheet** (`answers/sheet.ts`). Each thread has one sheet, with one
-  slot per fence, in pick order. It writes one block at the end of the
+  slot per fence, in pick order. A slot names the Button it came from (its
+  statement in the program), so of two Buttons with the same answer only
+  the clicked one is pressed. Clicking it again withdraws the pick; clicking
+  the other moves it. It writes one block at the end of the
   draft through a functional `replace`, and keeps the person's text and
   mentions. If the person edits or deletes the block, their text stays, and
   every earlier pick is withdrawn. Sheets persist in `localStorage` under
@@ -721,7 +724,9 @@ its thread's message box. It never sends anything: the person sends.
   overlay renders. The block is present, or the draft is cleared after a
   check that found it, which is held as a possible submission, or it is
   withdrawn. A reported submission folds the held picks into each fence's
-  sent entry (`@answer`, read only for that fence's program). The fold runs
+  sent entry (`@answer`, read only for that fence's program). The card notes
+  are kept for the session, at most 64, the least recently set dropped
+  first. The fold runs
   once, however many handles report it. Each handle has one `onSubmitted`
   listener, and only while its thread has something staged or held.
 - **The click** (`fence/actions.tsx`). Before it stages anything, the fence

@@ -212,10 +212,10 @@ function Answers({ threadId, children }: { threadId: string; children: ReactNode
     () => ({
       threadId,
       statusId,
-      raise(contract, action, payload) {
+      raise(node, action, payload) {
         const outcome = raiseAction(
           { place, threadId, answer: () => activeStore.getState().answer, store: answersStore, offer: setOffer },
-          contract,
+          node,
           action,
           payload,
         );
@@ -227,7 +227,7 @@ function Answers({ threadId, children }: { threadId: string; children: ReactNode
   );
   const note = place === null ? null : answersStore.note(place.key, place.code);
   const sent = place === null ? null : readSent(place.memory, place.key, place.code);
-  const summary = place !== null && sent !== null && answersStore.staged(threadId, place.key, place.code) === null ? `Submitted answer · ${sent}` : null;
+  const summary = place !== null && sent !== null && answersStore.staged(threadId, place.key, place.code) === null ? `Submitted answer · ${sent.text}` : null;
   // The fold made here is announced: the status line shows the summary. A
   // fold restored on a later mount is shown beside it, outside any live
   // region, so nothing is announced; either way there is one summary.

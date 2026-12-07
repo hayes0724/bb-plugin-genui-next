@@ -22,7 +22,7 @@
 //   notice while it is pending drops it (M3).
 import type { ComposerMention } from "@get-bb/plugin-sdk/app";
 import type { ComposerFeed, ComposerHandle } from "./composers";
-import { EMPTY_SHEET, findBlock, stage, type Draft, type Mention, type Sheet, type Slot, type StageResult } from "./sheet";
+import { EMPTY_SHEET, findBlock, samePick, stage, type Draft, type Mention, type Sheet, type Slot, type StageResult } from "./sheet";
 import type { SheetStorage } from "./storage";
 
 export type PickOutcome = "added" | "switched" | "removed" | "failed" | "no-composer";
@@ -48,8 +48,8 @@ export interface AnswersStore {
   pick(threadId: string, slot: Slot): PickOutcome;
   /** The overlay's check of one listed draft, on every change. */
   check(threadId: string, draft: Snapshot): void;
-  /** The text staged for this fence and code (live, else held), or null. */
-  staged(threadId: string, fenceKey: string, code: string): string | null;
+  /** The pick staged for this fence and code (live, else held), or null. */
+  staged(threadId: string, fenceKey: string, code: string): Slot | null;
   /** The latest note for this fence under this code, or null. */
   note(fenceKey: string, code: string): Note | null;
   /** Set a note from outside the store: a refused click, or no composer. */
@@ -79,6 +79,9 @@ const isEmptyLikeBb = (text: string, d: Snapshot) => text.trim() === "" && d.men
 const asDraft = (d: Snapshot): Draft => ({ text: d.text, mentions: d.mentions as readonly Mention[] });
 const sameMentions = (a: readonly unknown[], b: readonly unknown[]) => a.length === b.length && a.every((m, i) => m === b[i]);
 
+/** The notes kept for the session, across every card: enough for the cards on screen, never unbounded. */
+export const ANSWER_NOTES_MAX = 64;
+
 export function createAnswersStore(deps: AnswersStoreDeps): AnswersStore {
   const threads = new Map<string, ThreadState>();
   const notes = new Map<string, Note>();
@@ -100,7 +103,13 @@ export function createAnswersStore(deps: AnswersStoreDeps): AnswersStore {
   }
 
   const noteKey = (fenceKey: string, code: string) => `${fenceKey}\u0000${code}`;
-  const setNote = (fenceKey: string, code: string, kind: NoteKind) => void notes.set(noteKey(fenceKey, code), { kind, seq: ++seq });
+  /** Sets a note as the newest; past the cap, the least recently set goes. */
+  function setNote(fenceKey: string, code: string, kind: NoteKind) {
+    const key = noteKey(fenceKey, code);
+    notes.delete(key);
+    notes.set(key, { kind, seq: ++seq });
+    if (notes.size > ANSWER_NOTES_MAX) notes.delete(notes.keys().next().value!);
+  }
 
   function setLive(threadId: string, t: ThreadState, sheet: Sheet) {
     t.live = sheet;
@@ -244,7 +253,7 @@ export function createAnswersStore(deps: AnswersStoreDeps): AnswersStore {
       checkState(threadId, t, handle.draft);
 
       const prior = t.live.slots.find((s) => s.fenceKey === slot.fenceKey);
-      const outcome: PickOutcome = prior === undefined ? "added" : prior.code === slot.code && prior.text === slot.text ? "removed" : "switched";
+      const outcome: PickOutcome = prior === undefined ? "added" : samePick(prior, slot) ? "removed" : "switched";
       const before = handle.draft;
       let result: StageResult | null = null;
       let noop = false;
@@ -286,7 +295,7 @@ export function createAnswersStore(deps: AnswersStoreDeps): AnswersStore {
     staged(threadId, fenceKey, code) {
       const t = stateOf(threadId, false);
       if (t === null) return null;
-      const match = (sheet: Sheet | null) => sheet?.slots.find((s) => s.fenceKey === fenceKey && s.code === code)?.text ?? null;
+      const match = (sheet: Sheet | null) => sheet?.slots.find((s) => s.fenceKey === fenceKey && s.code === code) ?? null;
       return match(t.live) ?? match(t.held);
     },
 
