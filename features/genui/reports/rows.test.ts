@@ -61,6 +61,10 @@ describe("the Tests table's rows", () => {
     expect(long[1]!.endsWith("…")).toBe(true);
     const rows = tableRows(runOf([test({ status: "failed", detail: "x".repeat(40), name: "n".repeat(300), file: `/work/acme/${"d/".repeat(80)}f.ts`, message: "m".repeat(400) })]), paths);
     expect(rows[0]!.map((cell) => Array.from(cell).length)).toEqual([ROW_LIMITS.status, ROW_LIMITS.test, ROW_LIMITS.where, ROW_LIMITS.message]);
+    // A long Where keeps its end (the file and line), a long Test or Message its start.
+    expect(rows[0]![2]).toBe(`…${"/d".repeat(37)}/f.ts`);
+    expect(rows[0]![1]).toBe(`${"n".repeat(ROW_LIMITS.test - 1)}…`);
+    expect(rows[0]![3]!.startsWith("m") && rows[0]![3]!.endsWith("…")).toBe(true);
   });
 
   it("keeps every cell within the contract's limit in UTF-16 units, astral characters included", () => {

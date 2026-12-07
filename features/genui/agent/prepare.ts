@@ -113,6 +113,10 @@ export function prepareAnswer(context: AgentContext, pool: readonly PoolEntry[],
     shown++;
   }
   let composed = compose(shown);
+  // A guard, not reached today: past the rows' own bytes (each counted with a separator, so over by 2),
+  // the answer grows by at most 6 from `shown = 0`: 2 digits in the head's count, 2 in the caption's,
+  // and 2 when the caption switches from "of f failures (t tests)" to "of t read, failures first".
+  // The 16 reserved above cover that; the guard keeps the answer within TOOL_TEXT_MAX if a caption grows.
   while (composed.bytes > TOOL_TEXT_MAX && shown > 0) composed = compose(--shown);
   // And more while they still fit (the estimate reserves room for the caption's digits).
   while (shown < Math.min(rows.length, ROW_LIMITS.rows)) {

@@ -124,6 +124,13 @@ describe("reading a report from the thread's roots", () => {
     expect(failed(await setUp({ environment: new Error("boom") }).read("out/r.json"))).toBe("unknown-environment");
   });
 
+  it("says why an absolute path cannot be placed when neither root resolves, the workspace's reason first", async () => {
+    const { read, reads } = setUp({ storage: new FakeHostError("host_disconnected", "gone", 502), environment: null });
+    expect(await read(join(work, "out", "r.json"))).toMatchObject({ ok: false, reason: "unknown-environment", source: { root: null } });
+    expect(reads).toEqual([]);
+    expect(failed(await setUp({ storage: new FakeHostError("host_disconnected", "gone", 502) }).read("/elsewhere/r.json"))).toBe("host-unavailable");
+  });
+
   it("says why thread storage cannot be resolved", async () => {
     expect(failed(await setUp({ storage: new Error("boom") }).read("$BB_THREAD_STORAGE/r.json"))).toBe("root-unavailable");
     expect(failed(await setUp({ storage: new FakeHostError("host_disconnected", "gone", 502) }).read("$BB_THREAD_STORAGE/r.json"))).toBe("host-unavailable");
