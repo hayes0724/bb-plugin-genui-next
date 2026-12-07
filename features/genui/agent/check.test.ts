@@ -74,7 +74,7 @@ describe("genui_check", () => {
   it("refuses a child a slot does not take", () => {
     const set = setOf([BOX_PACK], ["box"], {}, () => true);
     expect(run(lines('root = BoxBoxV1([CoreTextV1("ok"), n1])', 'n1 = CoreCardV1("no")'), set).text).toBe(
-      `diagnostics ${set.context.rev} 1\nline 1, column 8: BoxBoxV1 body[1]: does not take CoreCardV1; it takes CoreTextV1.`,
+      `diagnostics ${set.context.rev} 1\nline 1, column 8: Item 2 in BoxBoxV1.body is CoreCardV1. Use CoreTextV1 here.`,
     );
     expect(run('root = BoxBoxV1([CoreTextV1("ok")])', set).text.split("\n")[0]).toBe(`ok ${set.context.rev}`);
     expect(check(set.context, set.pool, 'root = BoxBoxV1([CoreTextV1("ok"), n1])\nn1 = CoreCardV1("no")', set.context.rev)).toMatchObject({ kind: "diagnostics", diagnostics: [{ rule: "slot" }] });
@@ -83,7 +83,7 @@ describe("genui_check", () => {
   it("places a slot refusal at the box's own call, inside an array statement too", () => {
     const set = setOf([BOX_PACK], ["box"], {}, () => true);
     const text = run(lines('x = [CoreTextV1("a"), BoxBoxV1([CoreTextV1("b")], CoreTextV1("no"))]', "root = CoreStackV1(x)"), set).text;
-    expect(text.split("\n")).toEqual([`diagnostics ${set.context.rev} 1`, "line 1, column 23: BoxBoxV1 aside: does not take CoreTextV1; it takes CoreCardV1."]);
+    expect(text.split("\n")).toEqual([`diagnostics ${set.context.rev} 1`, "line 1, column 23: BoxBoxV1.aside is CoreTextV1. Use CoreCardV1 here."]);
   });
 
   it("refuses a stale rev with the current one, and a style edit does not make it stale", () => {

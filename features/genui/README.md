@@ -432,7 +432,8 @@ never calls RPC, `fetch` or `import()`.
      allowlist, and a second count checks the scanner;
   4. once the fence is complete, a parse error or a missing root refuses it;
   5. a child placed in a slot that does not take it refuses it, saying
-     what the slot takes. A slot that lists the contracts it accepts takes
+     what the slot takes ("Item 2 in CoreStackV1.children is CoreCardV1.
+     Use CoreTextV1 here."; a single slot's note has no item number). A slot that lists the contracts it accepts takes
      only their aliases (`slotProblems` in `fence/vocabulary.ts`, the
      catalog's own `validateSlot`). A stand-in's children are not checked,
      since its note shows in their place. Once the child's statement is

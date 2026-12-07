@@ -170,28 +170,32 @@ export function eachElement(root: ElementNode, visit: (element: ElementNode, sta
   }
 }
 
-/** Every child of a callable alias placed in a slot that does not take it. */
+/** `A`, `A or B`, `A, B or C`. */
+const orList = (items: readonly string[]) => (items.length <= 1 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} or ${items[items.length - 1]}`);
+
+/**
+ * Every child of a callable alias placed in a slot that does not take it,
+ * each decided by the catalog's own `validateSlot` and said in prose:
+ * "Item 2 in CoreStackV1.children is CoreCardV1. Use CoreTextV1 here." A
+ * single slot's message has no item number.
+ */
 export function slotProblems(root: ElementNode, slots: FenceVocabulary["slots"]): SlotProblem[] {
   const problems: SlotProblem[] = [];
   eachElement(root, (element, statement) => {
     for (const rule of slots.get(element.typeName) ?? []) {
-      const children = elementsIn(element.props[rule.prop]).map((child) => ({ use: child.typeName, props: {} }));
-      if (children.length === 0) continue;
-      const path = `${element.typeName} ${rule.prop}`;
-      const single = !rule.multiple && children.length === 1;
-      const { messages } = validateSlot(
-        { type: "slot", multiple: !single, maxItems: children.length, accepts: [...rule.accepts] },
-        single ? children[0] : children,
-        path,
-      );
-      for (const message of messages) {
+      const children = elementsIn(element.props[rule.prop]);
+      const where = `${element.typeName}.${rule.prop}`;
+      children.forEach((child, i) => {
+        const { messages } = validateSlot({ type: "slot", multiple: false, accepts: [...rule.accepts] }, { use: child.typeName, props: {} }, where);
+        if (messages.length === 0) return;
+        const place = rule.multiple || children.length > 1 ? `Item ${i + 1} in ${where}` : where;
         problems.push({
           parent: element.typeName,
           statement,
           ...(element.componentId === undefined ? {} : { componentId: element.componentId }),
-          message: `${message}; it takes ${rule.accepts.join(", ")}.`,
+          message: `${place} is ${child.typeName}. Use ${orList(rule.accepts)} here.`,
         });
-      }
+      });
     }
   });
   return problems;
