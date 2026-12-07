@@ -16,6 +16,7 @@ import { loadPluginApp, renderSlot, type RenderedSlot } from "@get-bb/plugin-sdk
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActiveSetAnswer } from "../active-answer";
 import { liftPrepared, majorTwo, mixedReply, reportServer, reportsTwo, revisedSummary, SUMMARY, TABLE, type Prepared, type ReportServer } from "../report-world.fixture";
+import { loadedFenceMemory, releaseFenceMemories } from "./fence-memory.fixture";
 
 const message = { id: "m1", threadId: "t1", turnId: null, projectId: "p1" };
 type Status = "streaming" | "closed" | "unclosed";
@@ -24,13 +25,8 @@ type Status = "streaming" | "closed" | "unclosed";
 async function loadApp(answer: () => ActiveSetAnswer) {
   const app = await loadPluginApp(() => import("../../../app"));
   const { activeStore } = await import("../active-store");
-  const { fenceMemory } = await import("./fence-memory");
+  await loadedFenceMemory();
   const sdk = await import("@get-bb/plugin-sdk/app");
-  // A later row shares this jsdom: the page's memory is emptied, then disposed, so no flush it left pending lands in that row's storage.
-  teardown.push(() => {
-    fenceMemory.clearAll();
-    fenceMemory.dispose();
-  });
   const fenceReg = app.codeFenceRenderers.find((r) => r.id === "openui-fence")!;
   const Sync = app.appOverlays.find((r) => r.id === "genui-sync")!.component;
   const rpc = { "genui.activeSet": () => answer() };
@@ -103,6 +99,7 @@ beforeEach(() => {
 afterEach(async () => {
   for (const fn of teardown.reverse()) fn();
   teardown = [];
+  releaseFenceMemories();
   await Promise.all(servers.splice(0).map((s) => s.dispose()));
   localStorage.clear();
   vi.unstubAllGlobals();

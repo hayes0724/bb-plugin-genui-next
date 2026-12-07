@@ -14,6 +14,7 @@ import type { CustomDefinition } from "../custom";
 import { bindingPath, componentPath, componentStylePath, stylePath } from "../paths";
 import { component, pack } from "../test-fixtures";
 import { coreAnswer, customAnswer, RECIPES } from "./fixtures";
+import { loadedFenceMemory, releaseFenceMemories } from "./fence-memory.fixture";
 import { ANSWER_BUTTON_CLASS } from "./views/button";
 
 /** When on, the recipe expansion throws, outside any node it would draw. */
@@ -52,6 +53,7 @@ async function load(rpc: Record<string, () => unknown> = {}): Promise<Loaded> {
   const { activeStore } = await import("../active-store");
   const { FENCE_VIEWS } = await import("./views");
   const { useFenceState, NodePlaceContext } = await import("./fence-state");
+  await loadedFenceMemory();
   const registration = app.codeFenceRenderers.find((r) => r.id === "openui-fence")!;
   const props = (code: string, status: Status) => ({ code, status, language: "openui-lang", index: 0, message, Original: () => <Original code={code} /> });
   return {
@@ -105,6 +107,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   for (const slot of slots.splice(0)) slot.lifecycle.unmount();
+  releaseFenceMemories();
   expect(requests).toEqual([]);
   vi.useRealTimers();
   vi.restoreAllMocks();

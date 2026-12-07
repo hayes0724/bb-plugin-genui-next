@@ -9,6 +9,7 @@ import { act } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { coreAnswer } from "./fixtures";
+import { loadedFenceMemory, releaseFenceMemories } from "./fence-memory.fixture";
 
 const message = { id: "m1", threadId: "t1", turnId: null, projectId: null };
 const CARD = 'root = CoreTextV1("a")';
@@ -32,6 +33,7 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
+  releaseFenceMemories();
   vi.restoreAllMocks();
   localStorage.clear();
 });
@@ -39,7 +41,8 @@ afterEach(() => {
 async function load() {
   const app = await loadPluginApp(() => import("../../../app"));
   const { activeStore } = await import("../active-store");
-  const { fenceMemory, FENCE_MEMORY } = await import("./fence-memory");
+  const fenceMemory = await loadedFenceMemory();
+  const { FENCE_MEMORY } = await import("./fence-memory");
   const sync = app.appOverlays.find((r) => r.id === "genui-sync")!;
   const fence = app.codeFenceRenderers.find((r) => r.id === "openui-fence")!;
   const rpc = { "genui.activeSet": vi.fn(async () => coreAnswer()) } as never;
@@ -70,7 +73,6 @@ describe("turning the plugin off", () => {
     for (const slot of slots) slot.lifecycle.unmount();
     expect(storageListeners.size, "none once off").toBe(0);
     expect(host.hearsClear("2"), "no clear is heard once off").toBe(0);
-    host.fenceMemory.dispose();
   });
 
   it("listens again when it is turned back on with the same modules, and leaves none when turned off again", async () => {
@@ -80,6 +82,5 @@ describe("turning the plugin off", () => {
     expect([storageListeners.size, host.hearsClear("3")]).toEqual([1, 1]);
     for (const slot of slots) slot.lifecycle.unmount();
     expect(storageListeners.size).toBe(0);
-    host.fenceMemory.dispose();
   });
 });
