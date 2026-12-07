@@ -1,14 +1,16 @@
 // A radio group of segments with roving focus, shared by the editors: the
-// checked choice is the group's one tab stop, and the arrow keys, Home and
-// End move to a choice and select it, wrapping as native radios do. Each
+// checked choice is the group's one tab stop. The arrow keys move to the next
+// or previous choice and select it, wrapping as native radios do; Home and End
+// jump to the first and last choice (native radios do not handle them). Each
 // choice shows BB's focus ring. (Native radios would need BB's stylesheet to
 // ship a peer focus utility for the drawn segment; it ships the focus ring on
 // the button itself.)
 import { cn } from "../../lib/utils";
 
 /**
- * The choice a key moves to in a radio group of `count`, wrapping as native
- * radios do, or null for a key the group does not use.
+ * The choice a key moves to in a radio group of `count` (the arrow keys wrap,
+ * as native radios do; Home and End go to the ends), or null for a key the
+ * group does not use.
  */
 export function nextChoice(key: string, index: number, count: number): number | null {
   switch (key) {

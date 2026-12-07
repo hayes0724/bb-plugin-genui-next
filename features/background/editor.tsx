@@ -7,7 +7,7 @@
 // Settings saves are checked: each carries the revision its control was
 // showing when the person started editing it, so a save never overwrites a
 // change made elsewhere since. See useSettingsDraft.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
 import { Button } from "../../components/ui/button";
@@ -441,26 +441,54 @@ const leafProps = (leaf: Leaf): LeafProps =>
 const leafRange = (leaf: Leaf<NumberLeafSpec>) => ({ min: leaf.min, max: leaf.max, step: leaf.step });
 
 /** The note by a control whose save lost to a change made elsewhere. */
-function ConflictNote({ shown }: { shown: boolean | undefined }) {
+function ConflictNote({ shown, id }: { shown: boolean | undefined; id?: string | undefined }) {
   return shown === true ? (
-    <p role="status" className="text-xs text-muted-foreground">
+    <p id={id} role="status" className="text-xs text-muted-foreground">
       {CONFLICT_NOTE}
     </p>
   ) : null;
 }
 
-function Field({ path, label, hint, note, children }: LeafProps & { note?: boolean | undefined; children: ReactNode }) {
+function Field({
+  path,
+  label,
+  hint,
+  note,
+  hintId,
+  noteId,
+  children,
+}: LeafProps & { note?: boolean | undefined; hintId?: string; noteId?: string; children: ReactNode }) {
   return (
     <div data-gnx-leaf={path} className="flex flex-col gap-1.5 py-2">
       <div className="text-sm font-medium text-foreground">{label}</div>
       {children}
-      <ConflictNote shown={note} />
+      <ConflictNote shown={note} id={noteId} />
       {hint === undefined ? null : (
-        <p data-gnx-leaf-hint="" className="text-xs text-muted-foreground">
+        <p id={hintId} data-gnx-leaf-hint="" className="text-xs text-muted-foreground">
           {hint}
         </p>
       )}
     </div>
+  );
+}
+
+/**
+ * A choice leaf as the shared radio group, described by its hint and, while
+ * it shows, the conflict note, as the chat editor describes its groups.
+ */
+export function ChoiceField<T extends string>({
+  value,
+  options,
+  onChange,
+  ...field
+}: LeafProps & { note?: boolean | undefined; value: T; options: ReadonlyArray<{ value: T; label: string }>; onChange: (value: T) => void }) {
+  const hintId = useId();
+  const noteId = useId();
+  const described = [field.hint === undefined ? null : hintId, field.note === true ? noteId : null].filter((part) => part !== null).join(" ");
+  return (
+    <Field {...field} hintId={hintId} noteId={noteId}>
+      <RadioGroup label={field.label} value={value} options={options} onChange={onChange} describedBy={described === "" ? undefined : described} />
+    </Field>
   );
 }
 
@@ -893,14 +921,13 @@ export function BackgroundEditor() {
       </section>
 
       <section aria-label="Controls" className="flex flex-col divide-y divide-border">
-        <Field {...leafProps(leaves.scope)} note={notes.scope}>
-          <RadioGroup
-            label={leaves.scope.label}
-            value={settings.scope}
-            options={leaves.scope.choices}
-            onChange={(scope) => set("scope", scope)}
-          />
-        </Field>
+        <ChoiceField
+          {...leafProps(leaves.scope)}
+          note={notes.scope}
+          value={settings.scope}
+          options={leaves.scope.choices}
+          onChange={(scope) => set("scope", scope)}
+        />
         <CheckField
           {...leafProps(leaves.halfOnNewThread)}
           checked={settings.halfOnNewThread}
@@ -921,14 +948,13 @@ export function BackgroundEditor() {
           note={notes.glass}
           onChange={(value) => set("glass", value, SLIDER_DEBOUNCE_MS)}
         />
-        <Field {...leafProps(leaves.fit)} note={notes.fit}>
-          <RadioGroup
-            label={leaves.fit.label}
-            value={settings.fit}
-            options={leaves.fit.choices}
-            onChange={(fit) => set("fit", fit)}
-          />
-        </Field>
+        <ChoiceField
+          {...leafProps(leaves.fit)}
+          note={notes.fit}
+          value={settings.fit}
+          options={leaves.fit.choices}
+          onChange={(fit) => set("fit", fit)}
+        />
         <CheckField
           {...leafProps(leaves.pauseOnBlur)}
           checked={settings.pauseOnBlur}
