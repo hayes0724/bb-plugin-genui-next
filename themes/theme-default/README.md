@@ -4,9 +4,9 @@ A starting point for GenUI Next themes, and a theme you can install as is: a
 teal BB palette for light and dark mode.
 
 First install selects Sample. Colours work on their own. Install GenUI Next
-(<https://github.com/hayes0724/bb-plugin-genui-next>) for Sample’s optional background.
+(<https://github.com/hayes0724/bb-plugin-genui-next>) for Sample's optional background.
 Sample Plain uses the same colours and keeps your current look. If you switch
-from Sample to Sample Plain, Sample’s background stays. If your background was
+from Sample to Sample Plain, Sample's background stays. If your background was
 off, it stays off. Only the first install selects Sample;
 updating, reloading or reinstalling it never changes your theme.
 

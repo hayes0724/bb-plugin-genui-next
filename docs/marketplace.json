@@ -33,7 +33,7 @@
     {
       "id": "genui-theme-default",
       "displayName": "GenUI Theme Template",
-      "description": "A teal BB palette for light and dark mode. First install selects Sample. Colours work on their own. GenUI Next adds Sample’s optional background. Sample Plain uses the same colours and keeps your current background and other GenUI Next settings.",
+      "description": "A teal BB palette for light and dark mode. First install selects Sample. Colours work on their own. GenUI Next adds Sample's optional background. Sample Plain uses the same colours and keeps your current background and other GenUI Next settings.",
       "icon": {
         "url": "./icons/genui-theme-default.svg"
       },

@@ -126,7 +126,8 @@ describe("the install section", () => {
       ["sample", "running", "GenUI Next → Theme shows whether Sample's background applied.", false],
       ["sample", "absent", "Install GenUI Next to use Sample's background.", true],
       ["sample-plain", "running", "Choosing Sample Plain applies its BB colours and keeps your current background and other GenUI Next settings.", false],
-      ["sample-plain", "absent", "Choosing Sample Plain applies its BB colours and keeps your current background and other GenUI Next settings.", false],
+      ["sample-plain", "disabled", "Choosing Sample Plain applies its BB colours and keeps your current background and other GenUI Next settings.", false],
+      ["sample-plain", "absent", "Sample Plain applies its BB colours without GenUI Next.", false],
     ];
     it.each(rows)("%s selected, engine %s: %s", async (palette, engine, line, link) => {
       const slot = at(palette, ENGINES[engine]);
