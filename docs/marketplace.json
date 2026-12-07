@@ -60,7 +60,7 @@
     {
       "id": "theme-tokyo-night",
       "displayName": "Tokyo Night",
-      "description": "Always dark, in light mode too: a palette from the Tokyo Night colour scheme, with a night street in Shinjuku behind every thread. First install selects Tokyo Night. Colours work on their own. Install GenUI Next for the background, Inter and Fira Code. Tokyo Night Plain uses the same colours and keeps your current background and other GenUI Next settings.",
+      "description": "Tokyo Night stays dark in both BB appearance modes. First install selects Tokyo Night. Colours work on their own. GenUI Next adds a Shinjuku street at night, Inter for text and Fira Code for code and the terminal. Tokyo Night Plain uses the same colours and keeps your current background and other GenUI Next settings.",
       "icon": {
         "url": "./icons/theme-tokyo-night.svg"
       },
