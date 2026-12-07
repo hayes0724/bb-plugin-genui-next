@@ -57,6 +57,7 @@ export const INTEGRATION_FILES: readonly string[] = [
   "features/genui/server.test.ts",
   "features/genui/agent/tools.test.ts",
   "features/genui/availability.test.tsx",
+  "features/genui/clear-memory.test.tsx",
   "features/genui/server-agent.test.ts",
   "features/genui/server-import.test.ts",
   "features/genui/server-commands.test.ts",

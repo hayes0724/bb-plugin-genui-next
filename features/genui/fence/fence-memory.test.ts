@@ -6,7 +6,7 @@
 // snapshot after every mutation, so "a kill at any point" is checked by
 // looking at every snapshot.
 import { beforeEach, describe, expect, it } from "vitest";
-import { FENCE_MEMORY, createFenceMemory, fenceCode, type FenceMemoryDeps } from "./fence-memory";
+import { FENCE_MEMORY, createFenceMemory, fenceCode, sentKey, type FenceMemoryDeps } from "./fence-memory";
 
 const P = FENCE_MEMORY.prefix;
 const DAY = 24 * 60 * 60 * 1000;
@@ -21,24 +21,50 @@ class StubStorage implements Storage {
   quotaUnits: number | null = null;
   /** When set, every setItem throws a quota error. */
   full = false;
+  /** Keys whose removeItem throws, and keys whose removeItem does nothing. */
+  refuseRemove = new Set<string>();
+  ignoreRemove = new Set<string>();
+  /** Keys whose setItem throws a security error, and keys whose setItem does nothing. */
+  refuseSet = new Set<string>();
+  ignoreSet = new Set<string>();
+  /** When set, listing keys (length, key) throws. */
+  refuseList = false;
+  /** Called before each getItem with the key and how many reads of it came before; may throw. */
+  beforeGet: ((key: string, reads: number) => void) | null = null;
+  /** Called after each getItem of a key; may write through other windows. */
+  afterGet: ((key: string) => void) | null = null;
+  private reads = new Map<string, number>();
   private guard() {
     if (this.blocked) throw new DOMException("blocked", "SecurityError");
   }
   get length() {
     this.guard();
+    if (this.refuseList) throw new DOMException("refused", "SecurityError");
     return this.map.size;
   }
   key(i: number) {
     this.guard();
+    if (this.refuseList) throw new DOMException("refused", "SecurityError");
     return [...this.map.keys()][i] ?? null;
   }
   getItem(key: string) {
     this.guard();
-    return this.map.get(key) ?? null;
+    const reads = this.reads.get(key) ?? 0;
+    this.reads.set(key, reads + 1);
+    this.beforeGet?.(key, reads);
+    const value = this.map.get(key) ?? null;
+    this.afterGet?.(key);
+    return value;
+  }
+  /** Forgets read counts, so beforeGet counts from the next read. */
+  resetReads() {
+    this.reads.clear();
   }
   setItem(key: string, value: string) {
     this.guard();
     this.sets++;
+    if (this.refuseSet.has(key)) throw new DOMException("refused", "SecurityError");
+    if (this.ignoreSet.has(key)) return;
     if (this.full) throw new DOMException("full", "QuotaExceededError");
     if (this.quotaUnits !== null) {
       const next = new Map(this.map).set(key, value);
@@ -49,6 +75,8 @@ class StubStorage implements Storage {
   }
   removeItem(key: string) {
     this.guard();
+    if (this.refuseRemove.has(key)) throw new DOMException("refused", "SecurityError");
+    if (this.ignoreRemove.has(key)) return;
     this.map.delete(key);
     this.history.push(new Map(this.map));
   }
@@ -75,6 +103,10 @@ interface Harness {
   timers: Array<{ fn: () => void; ms: number; live: boolean }>;
   idles: Array<(deadline: { timeRemaining(): number }) => void>;
   hide: Array<() => void>;
+  /** The other windows' clear news: call each to deliver it. */
+  remote: Array<() => void>;
+  /** When refused, deps.storage() throws, as a blocked localStorage getter does. */
+  access: { refused: boolean };
   warnings: string[];
   runTimers(): void;
   runIdle(sliceMs?: number): void;
@@ -84,9 +116,14 @@ function harness(storage = new StubStorage(), clock = { t: 1_000 * DAY }): Harne
   const timers: Harness["timers"] = [];
   const idles: Harness["idles"] = [];
   const hide: Array<() => void> = [];
+  const remote: Array<() => void> = [];
   const warnings: string[] = [];
+  const access = { refused: false };
   const deps: FenceMemoryDeps = {
-    storage: () => storage,
+    storage: () => {
+      if (access.refused) throw new DOMException("blocked", "SecurityError");
+      return storage;
+    },
     now: () => clock.t,
     setTimer: (fn, ms) => {
       const timer = { fn, ms, live: true };
@@ -101,6 +138,10 @@ function harness(storage = new StubStorage(), clock = { t: 1_000 * DAY }): Harne
       hide.push(fn);
       return () => hide.splice(hide.indexOf(fn), 1);
     },
+    onRemoteClear: (fn) => {
+      remote.push(fn);
+      return () => remote.splice(remote.indexOf(fn), 1);
+    },
     warn: (message) => warnings.push(message),
   };
   return {
@@ -110,6 +151,8 @@ function harness(storage = new StubStorage(), clock = { t: 1_000 * DAY }): Harne
     timers,
     idles,
     hide,
+    remote,
+    access,
     warnings,
     runTimers() {
       for (const timer of timers.splice(0)) if (timer.live) timer.fn();
@@ -585,6 +628,325 @@ describe("clearAll", () => {
     expect([...h.storage.map.keys()]).toEqual(["bb.other"]);
     expect(memory.read(key(1))).toBeNull();
     expect(memory.heightFor(key(2), CODE, 640)).toBeNull();
+  });
+
+  it("counts each card once: stored, written but pending, or session-only state", () => {
+    const memory = createFenceMemory(h.deps);
+    expect(memory.clearAll()).toEqual({ outcome: "cleared", cards: 0 });
+    memory.settle(key(1), CODE, 640, 74);
+    memory.setState(key(1), CODE, "s", "c@1", 1, true);
+    memory.flush(); // key(1): stored and cached
+    h.storage.map.set(`${P}${key(2)}`, "not a record"); // key(2): stored only, even unreadable
+    memory.settle(key(3), CODE, 640, 74); // key(3): pending
+    memory.setState(key(4), CODE, "s", "c@1", "typed", false); // key(4): a record and session state
+    memory.read(key(5)); // key(5): read, nothing there
+    expect(memory.clearAll()).toEqual({ outcome: "cleared", cards: 4 });
+    expect(memory.clearAll()).toEqual({ outcome: "cleared", cards: 0 });
+  });
+
+  it("tells other windows by setting and removing a key outside the prefix, leaving nothing behind", () => {
+    h.storage.map.set("bb.other", "kept");
+    const memory = createFenceMemory(h.deps);
+    memory.settle(key(1), CODE, 640, 74);
+    memory.flush();
+    const before = h.storage.history.length;
+    memory.clearAll();
+    const steps = h.storage.history.slice(before).map((map) => [...map.keys()].sort());
+    expect(steps).toEqual([["bb.other"], ["bb.other", FENCE_MEMORY.clearKey].sort(), ["bb.other"]]);
+    expect(FENCE_MEMORY.clearKey.startsWith(P)).toBe(false);
+  });
+
+  it("goes up in clears() and tells each onClear listener, until it unsubscribes", () => {
+    const memory = createFenceMemory(h.deps);
+    const heard: number[] = [];
+    const stop = memory.onClear(() => heard.push(memory.clears()));
+    expect(memory.clears()).toBe(0);
+    memory.clearAll();
+    memory.clearAll();
+    stop();
+    memory.clearAll();
+    expect([heard, memory.clears()]).toEqual([[1, 2], 3]);
+  });
+
+  it("warns again about over-cap state after a clear", () => {
+    const memory = createFenceMemory(h.deps);
+    const big = "x".repeat(FENCE_MEMORY.stateMaxUnits);
+    memory.setState(key(1), CODE, "s", "c@1", big, true);
+    memory.clearAll();
+    memory.setState(key(1), CODE, "s", "c@1", big, true);
+    expect(h.warnings).toHaveLength(2);
+  });
+
+  it("still removes our keys after dispose, and writes nothing back", () => {
+    const memory = createFenceMemory(h.deps);
+    memory.settle(key(1), CODE, 640, 74);
+    memory.flush();
+    memory.settle(key(2), CODE, 640, 74);
+    memory.dispose();
+    expect(memory.clearAll()).toEqual({ outcome: "cleared", cards: 2 });
+    memory.settle(key(3), CODE, 640, 74);
+    memory.flush();
+    h.runTimers();
+    expect([...h.storage.map.keys()]).toEqual([]);
+  });
+});
+
+const ANSWER = ["@answer", "interactive/button@1#answer"] as const;
+const SENT = { sent: "Yes", source: "yes" };
+const card = (i: number) => `${P}${key(i)}`;
+const sentOf = (i: number) => `${P}${sentKey(key(i))}`;
+const freshReader = () => createFenceMemory(harness(h.storage, h.clock).deps);
+describe("sent answers in records of their own", () => {
+  it("keeps a sent answer under its own key, apart from the card's heights and state", () => {
+    const memory = createFenceMemory(h.deps);
+    memory.settle(key(1), CODE, 640, 74);
+    memory.setState(key(1), CODE, ...ANSWER, SENT, true);
+    memory.flush();
+    expect(JSON.parse(h.storage.map.get(card(1))!)).toMatchObject({ heights: [[640, 74]], state: {} });
+    expect(JSON.parse(h.storage.map.get(sentOf(1))!)).toMatchObject({ code: CODE, heights: [], state: { "@answer": { contract: ANSWER[1], value: SENT } } });
+    expect(freshReader().getState(key(1), CODE, ...ANSWER)).toEqual(SENT);
+  });
+
+  it("never touches a sent record in a clear, removes the card record, and counts the card", () => {
+    const memory = createFenceMemory(h.deps);
+    memory.settle(key(1), CODE, 640, 74);
+    memory.setState(key(1), CODE, "s", "c@1", 3, true);
+    memory.setState(key(1), CODE, ...ANSWER, SENT, true);
+    memory.flush();
+    const before = h.storage.map.get(sentOf(1));
+    const writes = h.storage.history.length;
+    expect(memory.clearAll()).toEqual({ outcome: "cleared", cards: 1 });
+    expect(h.storage.history.slice(writes).every((map) => map.get(sentOf(1)) === before)).toBe(true);
+    expect([...h.storage.map.keys()]).toEqual([sentOf(1)]);
+    expect([memory.getState(key(1), CODE, ...ANSWER), memory.getState(key(1), CODE, "s", "c@1"), memory.heightFor(key(1), CODE, 640)]).toEqual([SENT, undefined, null]);
+    expect(memory.clearAll()).toEqual({ outcome: "cleared", cards: 0 });
+  });
+
+  it("keeps a sent answer not yet written queued through a clear, and writes it after", () => {
+    const memory = createFenceMemory(h.deps);
+    memory.settle(key(1), CODE, 640, 74);
+    memory.setState(key(1), CODE, ...ANSWER, SENT, true); // pending
+    memory.clearAll();
+    expect(memory.getState(key(1), CODE, ...ANSWER)).toEqual(SENT);
+    h.runTimers();
+    expect([freshReader().getState(key(1), CODE, ...ANSWER), h.storage.map.has(card(1))]).toEqual([SENT, false]);
+  });
+
+  it("does not read back a card record whose read the clear was refused, once storage answers again", () => {
+    const writer = createFenceMemory(harness(h.storage, h.clock).deps);
+    writer.settle(key(1), CODE, 640, 74);
+    writer.flush();
+    const memory = createFenceMemory(h.deps);
+    h.storage.beforeGet = (k) => {
+      if (k === card(1)) throw new DOMException("refused", "SecurityError");
+    };
+    expect(memory.clearAll()).toMatchObject({ outcome: "incomplete", remaining: null });
+    h.storage.beforeGet = null;
+    expect(h.storage.map.has(card(1))).toBe(true); // left alone
+    expect(memory.heightFor(key(1), CODE, 640)).toBeNull();
+  });
+
+  it("counts a card with session-only state", () => {
+    const memory = createFenceMemory(h.deps);
+    memory.setState(key(1), CODE, "s", "c@1", "typed", false);
+    expect(memory.clearAll()).toEqual({ outcome: "cleared", cards: 1 });
+  });
+
+  it("evicts every card record before any sent record, so a card is not unfolded for room", () => {
+    const memory = createFenceMemory(h.deps);
+    memory.setState(key(0), CODE, ...ANSWER, SENT, true); // the oldest use of all
+    memory.flush();
+    for (let i = 1; i <= FENCE_MEMORY.maxRecords; i++) {
+      h.clock.t += 1;
+      memory.settle(key(i), CODE, 640, 74);
+    }
+    memory.flush();
+    expect(h.storage.map.has(sentOf(0))).toBe(true);
+    expect(count(h.storage.map)).toBeLessThanOrEqual(FENCE_MEMORY.maxRecords);
+    expect(freshReader().getState(key(0), CODE, ...ANSWER)).toEqual(SENT);
+  });
+});
+
+describe("the clear rule, across two windows and every refusal (storage now is the only truth)", () => {
+  type Refusal = (storage: StubStorage, access: (refused: boolean) => void) => void;
+
+  /**
+   * Stale: settled key(1) and key(2) (heights only) and caches key(1) without the answer.
+   * Writer: read key(1), then sent an answer for it and flushed. Storage: key(1) and key(2) card
+   * records with heights, and key(1)'s sent record.
+   */
+  function twoWindows() {
+    const stale = createFenceMemory(h.deps);
+    const hW = harness(h.storage, h.clock);
+    const writer = createFenceMemory(hW.deps);
+    stale.settle(key(1), CODE, 640, 74);
+    stale.settle(key(2), CODE, 640, 80);
+    stale.flush();
+    h.clock.t += 1_000;
+    writer.read(key(1));
+    writer.setState(key(1), CODE, ...ANSWER, SENT, true);
+    writer.flush();
+    expect(JSON.parse(h.storage.map.get(sentOf(1))!).state["@answer"].value).toEqual(SENT);
+    return { stale: { memory: stale, h }, writer: { memory: writer, h: hW } };
+  }
+
+  it.each<[string, Refusal, Record<string, unknown>]>([
+    ["nothing refused", () => {}, { outcome: "cleared", cards: 2 }],
+    ["storage access refused (the getter throws)", (_, access) => access(true), { outcome: "incomplete", remaining: null }],
+    ["the list refused", (s) => void (s.refuseList = true), { outcome: "incomplete", remaining: null }],
+    ["the read of the answered card's record refused", (s) => void (s.beforeGet = (k) => { if (k === card(1)) throw new DOMException("refused", "SecurityError"); }), { outcome: "incomplete", remaining: null }],
+    ["the removal of the answered card's record refused", (s) => void s.refuseRemove.add(card(1)), { outcome: "incomplete", remaining: 1 }],
+    ["the removal of the answered card's record ignored", (s) => void s.ignoreRemove.add(card(1)), { outcome: "incomplete", remaining: 1 }],
+    ["the removal of the other card's record refused", (s) => void s.refuseRemove.add(card(2)), { outcome: "incomplete", remaining: 1 }],
+    ["the read-back of the answered card's record refused", (s) => void (s.beforeGet = (k, reads) => { if (k === card(1) && reads >= 1) throw new DOMException("refused", "SecurityError"); }), { outcome: "incomplete", remaining: null }],
+    ["the notice refused", (s) => void s.refuseSet.add(FENCE_MEMORY.clearKey), { outcome: "unannounced", cards: 2 }],
+    ["every write and removal of the sent key refused", (s) => (s.refuseSet.add(sentOf(1)), s.refuseRemove.add(sentOf(1))), { outcome: "cleared", cards: 2 }],
+  ])("%s", (_, refuse, expected) => {
+    for (const clearer of ["stale", "writer"] as const) {
+      h = harness();
+      const windows = twoWindows();
+      const listener = windows[clearer === "stale" ? "writer" : "stale"];
+      const access = (refused: boolean) => {
+        windows.stale.h.access.refused = refused;
+        windows.writer.h.access.refused = refused;
+      };
+      const sentBefore = h.storage.map.get(sentOf(1));
+      refuse(h.storage, access);
+      h.storage.resetReads();
+      const before = h.storage.history.length;
+      expect(windows[clearer].memory.clearAll(), clearer).toMatchObject(expected);
+      // The listener hears only a notice that was written, and cleans up under the same refusals.
+      if (h.storage.history.slice(before).some((map) => map.has(FENCE_MEMORY.clearKey))) for (const deliver of listener.h.remote) deliver();
+      // The sent record is byte for byte what the writer wrote, at every step of the clear and the cleanup.
+      expect(h.storage.history.slice(before).every((map) => map.get(sentOf(1)) === sentBefore), clearer).toBe(true);
+      expect(windows.writer.memory.getState(key(1), CODE, ...ANSWER), clearer).toEqual(SENT);
+      // A reload with nothing refused still has the answer.
+      access(false);
+      h.storage.refuseList = false;
+      h.storage.beforeGet = null;
+      for (const set of [h.storage.refuseSet, h.storage.ignoreSet, h.storage.refuseRemove, h.storage.ignoreRemove]) set.clear();
+      expect(freshReader().getState(key(1), CODE, ...ANSWER), clearer).toEqual(SENT);
+      // A retry finishes: only the sent record is left, unchanged.
+      expect(windows[clearer].memory.clearAll(), clearer).toMatchObject({ outcome: "cleared" });
+      for (const deliver of listener.h.remote) deliver();
+      for (const w of [windows.stale, windows.writer]) w.h.runTimers();
+      const reader = freshReader();
+      expect([reader.getState(key(1), CODE, ...ANSWER), reader.heightFor(key(1), CODE, 640), reader.read(key(2))], clearer).toEqual([SENT, null, null]);
+      expect([[...h.storage.map.keys()], h.storage.map.get(sentOf(1)) === sentBefore], clearer).toEqual([[sentOf(1)], true]);
+    }
+  });
+
+  it("keeps an answer another window sends and writes between the clear's read and its removal, then closes, on a reload with no event", () => {
+    const clearer = createFenceMemory(h.deps);
+    const hW = harness(h.storage, h.clock);
+    const writer = createFenceMemory(hW.deps);
+    clearer.settle(key(1), CODE, 640, 74);
+    clearer.flush();
+    writer.read(key(1));
+    let landed = false;
+    h.storage.afterGet = (k) => {
+      if (k !== card(1) || landed) return;
+      landed = true;
+      writer.setState(key(1), CODE, ...ANSWER, SENT, true);
+      writer.flush();
+      writer.dispose(); // closes: it never hears of the clear
+    };
+    expect(clearer.clearAll()).toMatchObject({ outcome: "cleared" });
+    h.storage.afterGet = null;
+    expect(landed).toBe(true);
+    const reader = freshReader();
+    expect([reader.getState(key(1), CODE, ...ANSWER), reader.heightFor(key(1), CODE, 640)]).toEqual([SENT, null]);
+  });
+});
+
+describe("what a clear says when storage does not let it finish", () => {
+  const stored = (i: number) => `${P}${key(i)}`;
+  it.each<[string, (s: StubStorage) => void, unknown, string[]]>([
+    ["a key whose removal throws", (s) => s.refuseRemove.add(stored(1)), { outcome: "incomplete", cards: 2, remaining: 1 }, [stored(1)]],
+    ["a key whose removal does nothing", (s) => s.ignoreRemove.add(stored(2)), { outcome: "incomplete", cards: 2, remaining: 1 }, [stored(2)]],
+    ["the news refused", (s) => s.refuseSet.add(FENCE_MEMORY.clearKey), { outcome: "unannounced", cards: 2 }, []],
+    ["a key left and the news refused", (s) => (s.refuseRemove.add(stored(1)), s.refuseSet.add(FENCE_MEMORY.clearKey)), { outcome: "incomplete", cards: 2, remaining: 1 }, [stored(1)]],
+    ["the news's own removal refused (the news went out)", (s) => s.refuseRemove.add(FENCE_MEMORY.clearKey), { outcome: "cleared", cards: 2 }, [FENCE_MEMORY.clearKey]],
+    ["storage blocked", (s) => void (s.blocked = true), { outcome: "incomplete", cards: 2, remaining: null }, [stored(1), stored(2)]],
+  ])("%s", (_, refuse, result, left) => {
+    const memory = createFenceMemory(h.deps);
+    memory.settle(key(1), CODE, 640, 74);
+    memory.settle(key(2), CODE, 640, 74);
+    memory.flush();
+    refuse(h.storage);
+    expect(memory.clearAll()).toEqual(result);
+    expect([...h.storage.map.keys()].sort()).toEqual(left.sort());
+    // This window forgets either way, and its fences hear of it.
+    expect([memory.heightFor(key(1), CODE, 640), memory.clears()]).toEqual([null, 1]);
+  });
+
+  it("is finished with no storage at all: nothing kept, no window to tell", () => {
+    const memory = createFenceMemory({ ...h.deps, storage: () => null });
+    memory.settle(key(1), CODE, 640, 74);
+    expect(memory.clearAll()).toEqual({ outcome: "cleared", cards: 1 });
+  });
+
+  it("tells again after a marker its removal left behind, and finishes once storage lets it", () => {
+    const memory = createFenceMemory(h.deps);
+    h.storage.refuseRemove.add(FENCE_MEMORY.clearKey);
+    memory.clearAll();
+    const first = h.storage.map.get(FENCE_MEMORY.clearKey);
+    memory.clearAll();
+    expect(h.storage.map.get(FENCE_MEMORY.clearKey)).not.toBe(first);
+    h.storage.refuseRemove.clear();
+    memory.settle(key(1), CODE, 640, 74);
+    memory.flush();
+    h.storage.refuseRemove.add(`${P}${key(1)}`);
+    expect(memory.clearAll().outcome).toBe("incomplete");
+    h.storage.refuseRemove.clear();
+    expect(memory.clearAll()).toEqual({ outcome: "cleared", cards: 1 });
+    expect([...h.storage.map.keys()]).toEqual([]);
+  });
+});
+
+describe("a clear in another window", () => {
+  it("drops this window's cache, pending writes and session state, removes the keys it held, and goes up in clears()", () => {
+    const a = createFenceMemory(h.deps);
+    const hB = harness(h.storage, h.clock);
+    const b = createFenceMemory(hB.deps);
+    a.settle(key(1), CODE, 640, 74);
+    a.flush();
+    b.setState(key(2), CODE, "s", "c@1", 7, true);
+    b.setState(key(3), CODE, "s", "c@1", "typed", false);
+    b.flush();
+    b.settle(key(4), CODE, 640, 90); // pending in B
+    expect(a.clearAll()).toEqual({ outcome: "cleared", cards: 2 }); // key(1) and key(2), both stored
+    // B's flush lands after A's removal and before B hears of it: key(2) and key(4) come back.
+    b.setState(key(2), CODE, "s", "c@1", 8, true);
+    b.flush();
+    expect([...h.storage.map.keys()].sort()).toEqual([`${P}${key(2)}`, `${P}${key(4)}`]);
+    const heard: number[] = [];
+    b.onClear(() => heard.push(b.clears()));
+    for (const deliver of hB.remote) deliver();
+    expect([...h.storage.map.keys()]).toEqual([]);
+    expect([b.getState(key(2), CODE, "s", "c@1"), b.getState(key(3), CODE, "s", "c@1"), b.heightFor(key(4), CODE, 640)]).toEqual([undefined, undefined, null]);
+    hB.runTimers();
+    b.flush();
+    expect([...h.storage.map.keys()]).toEqual([]);
+    expect([heard, a.clears(), b.clears()]).toEqual([[1], 1, 1]);
+  });
+
+  it("leaves a key this window never held, and does not tell the other windows again", () => {
+    const hB = harness(h.storage, h.clock);
+    const b = createFenceMemory(hB.deps);
+    h.storage.map.set(`${P}${key(9)}`, "{}"); // written after the clear by a third window
+    b.read(key(1));
+    const before = h.storage.history.length;
+    for (const deliver of hB.remote) deliver();
+    expect(h.storage.map.has(`${P}${key(9)}`)).toBe(true);
+    expect(h.storage.history.slice(before).some((map) => map.has(FENCE_MEMORY.clearKey))).toBe(false);
+  });
+
+  it("is not heard after dispose", () => {
+    const memory = createFenceMemory(h.deps);
+    expect(h.remote).toHaveLength(1);
+    memory.dispose();
+    expect(h.remote).toHaveLength(0);
   });
 });
 
