@@ -1032,7 +1032,7 @@ features/fonts/               the fonts feature (table above)
 features/shared/              helpers more than one feature uses: the packaged-file reader (server), the synced-read hook (app)
 features/theme-sync/          theme sync: the service, the `theme` RPCs and CLI (section above)
 features/genui/               reserved for generative UI
-components/ui/, lib/          the vendored button, input, and checkbox the editor uses
+components/ui/, lib/          the vendored button, input, and checkbox the editor uses, and the editors' shared radio group
 skills/genui-next/SKILL.md    what an agent needs to drive the CLI
 PLUGIN_OVERVIEW.md            what the plugin does, for users
 assets/icon.svg               plugin icon (monochrome glyph)

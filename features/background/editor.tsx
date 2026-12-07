@@ -13,6 +13,7 @@ import { useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-
 import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
 import { Input } from "../../components/ui/input";
+import { RadioGroup } from "../../components/ui/radio-group";
 import { cn } from "../../lib/utils";
 import type { Leaf, NumberLeafSpec } from "../contract/descriptor";
 import {
@@ -497,40 +498,6 @@ function CheckField({
   );
 }
 
-function Segmented<T extends string>({
-  label,
-  value,
-  options,
-  onChange,
-}: {
-  label: string;
-  value: T;
-  options: ReadonlyArray<{ value: T; label: string }>;
-  onChange: (value: T) => void;
-}) {
-  return (
-    <div role="radiogroup" aria-label={label} className="inline-flex w-fit rounded-md border border-border p-0.5">
-      {options.map((option) => (
-        <button
-          key={option.value}
-          type="button"
-          role="radio"
-          aria-checked={option.value === value}
-          onClick={() => onChange(option.value)}
-          className={cn(
-            "cursor-pointer rounded px-3 py-1 text-xs font-medium transition-colors",
-            option.value === value
-              ? "bg-foreground text-background"
-              : "text-muted-foreground hover:text-foreground",
-          )}
-        >
-          {option.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
 function SliderField({
   path,
   label,
@@ -927,7 +894,7 @@ export function BackgroundEditor() {
 
       <section aria-label="Controls" className="flex flex-col divide-y divide-border">
         <Field {...leafProps(leaves.scope)} note={notes.scope}>
-          <Segmented
+          <RadioGroup
             label={leaves.scope.label}
             value={settings.scope}
             options={leaves.scope.choices}
@@ -955,7 +922,7 @@ export function BackgroundEditor() {
           onChange={(value) => set("glass", value, SLIDER_DEBOUNCE_MS)}
         />
         <Field {...leafProps(leaves.fit)} note={notes.fit}>
-          <Segmented
+          <RadioGroup
             label={leaves.fit.label}
             value={settings.fit}
             options={leaves.fit.choices}

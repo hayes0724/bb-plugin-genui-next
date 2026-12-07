@@ -630,6 +630,34 @@ describe("controls", () => {
     expect(slot.getByRole("radio", { name: "All screens" }).getAttribute("aria-checked")).toBe("false");
   });
 
+  // The Scope and Fit groups, by keyboard: one tab stop on the checked choice,
+  // and each key moves to a choice, selects it and saves it, wrapping.
+  it.each([
+    ["Where it shows", "All screens", "ArrowRight", "New thread only", { scope: "new-thread" }],
+    ["Where it shows", "All screens", "ArrowLeft", "New thread only", { scope: "new-thread" }],
+    ["Where it shows", "All screens", "End", "New thread only", { scope: "new-thread" }],
+    ["Fit", "Cover", "ArrowDown", "Contain", { fit: "contain" }],
+    ["Fit", "Cover", "ArrowUp", "Contain", { fit: "contain" }],
+    ["Fit", "Cover", "Home", "Cover", {}],
+  ] as const)("%s: from %s, %s moves to, selects and saves %s", async (group, from, key, to, saved) => {
+    const server = fakeServer();
+    const slot = await editor(server);
+    const radios = within(slot.getByRole("radiogroup", { name: group }));
+    const radio = (name: string) => radios.getByRole("radio", { name });
+    const stops = () => radios.getAllByRole("radio").map((choice) => [choice.textContent, choice.tabIndex]);
+    expect(stops().filter(([, stop]) => stop === 0)).toEqual([[from, 0]]);
+    radio(from).focus();
+    await act(async () => fireEvent.keyDown(radio(from), { key }));
+    await settle();
+    expect(document.activeElement).toBe(radio(to));
+    expect(radio(to).getAttribute("aria-checked")).toBe("true");
+    expect(stops().filter(([, stop]) => stop === 0)).toEqual([[to, 0]]);
+    expect(server.callsTo("updateSettings")).toEqual(Object.keys(saved).length === 0 ? [] : [saved]);
+    for (const choice of radios.getAllByRole("radio")) {
+      expect(choice.className.split(/\s+/)).toEqual(expect.arrayContaining(["focus-visible:outline-none", "focus-visible:ring-2", "focus-visible:ring-ring"]));
+    }
+  });
+
   it("reflects the stored settings", async () => {
     const server = fakeServer({
       settings: { ...DEFAULT_SETTINGS, scope: "new-thread", opacity: 0.4, glass: 0.25, fit: "contain", pauseOnBlur: false },
