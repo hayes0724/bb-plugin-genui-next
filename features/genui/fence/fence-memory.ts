@@ -102,6 +102,13 @@ export interface FenceMemory {
   read(key: string): Readonly<FenceRecord> | null;
   /** The settled height for this code at this width, or null. */
   heightFor(key: string, code: string, width: number): number | null;
+  /**
+   * Keeps `height` as the newest settled height at `width`. When the record
+   * already holds exactly that as its newest, nothing changes and nothing is
+   * written: a fence that mounts again, or is measured again at the same
+   * size, does not rewrite its record (its last use is kept lazily, as a
+   * read's is).
+   */
   settle(key: string, code: string, width: number, height: number): void;
   /** The kept value for this component under `contract`, only if it was kept for this `code`. */
   getState(key: string, code: string, componentId: string, contract: string): unknown;
@@ -679,9 +686,12 @@ export function createFenceMemory(deps: FenceMemoryDeps): FenceMemory {
       return record.heights.find(([pw]) => pw === w)?.[1] ?? null;
     },
     settle(key, code, width, height) {
-      const record = recordFor(key, code);
       const w = clamp(width, FENCE_MEMORY.width);
       const h = clamp(height, FENCE_MEMORY.height);
+      const current = read(key);
+      const newest = current !== null && current.code === code ? current.heights.at(-1) : undefined;
+      if (newest !== undefined && newest[0] === w && newest[1] === h) return;
+      const record = recordFor(key, code);
       record.heights = [...record.heights.filter(([pw]) => pw !== w), [w, h] as [number, number]].slice(-FENCE_MEMORY.maxWidths);
       record.at = deps.now();
       markDirty(key);
