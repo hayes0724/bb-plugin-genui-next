@@ -175,11 +175,17 @@ describe("after a swap", () => {
     expect(checks(await run(stub.browser, "after", "core.table-stacked"))).toContain("the Table shows through core.table-stacked");
   });
 
-  it("counts requests: exactly one activeSet read, and none to the plugin, its assets or another origin; the empty orphan chunk is allowed", async () => {
+  it("counts requests: exactly one activeSet read, at most one catch-up read per feature panel, and none other to the plugin, its assets or another origin; the empty orphan chunk is allowed", async () => {
     const cases: Array<[string[], string[]]> = [
       [[], ["one genui.activeSet read"]],
       [[ACTIVE_SET, ACTIVE_SET], ["one genui.activeSet read"]],
       [[ACTIVE_SET, `${BASE}/api/v1/plugins/genui-next/rpc/genui.import.preview`], ["no plugin request"]],
+      // theme-sync's catch-up: one re-read per feature panel of the seq the swap's write made.
+      [[ACTIVE_SET, ...["background.get", "chat.get", "fonts.get"].map((m) => `${BASE}/api/v1/plugins/genui-next/rpc/${m}`)], []],
+      [[ACTIVE_SET, `${BASE}/api/v1/plugins/genui-next/rpc/fonts.get`, `${BASE}/api/v1/plugins/genui-next/rpc/fonts.get`], ["at most one catch-up read per panel"]],
+      [[ACTIVE_SET, `${BASE}/api/v1/plugins/genui-next/rpc/background.updateSettings`], ["no plugin request"]],
+      [[ACTIVE_SET, `${BASE}/api/v1/plugins/genui-next/rpc/genui.get`], ["no plugin request"]],
+      [[ACTIVE_SET, `${BASE}/api/v1/plugins/genui-next/rpc/theme.get`], ["no plugin request"]],
       [[ACTIVE_SET, `${BASE}/api/v1/plugin-app-assets/${HASH}/app.js`], ["no own request"]],
       [[ACTIVE_SET, `${BASE}/api/v1/plugin-app-assets/${HASH}/chunks/ci-info-V6PAPRVH.js`], []],
       [[ACTIVE_SET, "https://example.invalid/x.png"], ["no other request"]],
