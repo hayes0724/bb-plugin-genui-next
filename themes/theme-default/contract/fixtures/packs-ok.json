@@ -1,0 +1,56 @@
+{
+  "envelopeVersion": 1,
+  "status": "ok",
+  "packs": [
+    {
+      "format": 1,
+      "id": "acme.reports",
+      "name": "Acme reports",
+      "owner": "Acme",
+      "version": "1.0.0",
+      "revision": 1,
+      "minEngineVersion": "1.0.0",
+      "components": [
+        {
+          "id": "acme.reports/summary@1",
+          "alias": "AcmeSummary",
+          "purpose": "Show a one-line summary.",
+          "props": [
+            {
+              "name": "text",
+              "type": {
+                "type": "string",
+                "maxLength": 200
+              },
+              "optional": false
+            }
+          ],
+          "implementation": {
+            "kind": "recipe",
+            "implementationId": "acme.summary",
+            "version": "1.0.0",
+            "template": {
+              "use": "core/text@1",
+              "props": {
+                "value": {
+                  "input": "text"
+                }
+              }
+            }
+          },
+          "dependencies": [
+            "core/text@1"
+          ],
+          "examples": [
+            {
+              "title": "Basic",
+              "props": {
+                "text": "All tests pass."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

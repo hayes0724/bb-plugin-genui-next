@@ -30,6 +30,7 @@
 import { z } from "zod";
 import { createPathLookup, type PathFamily, type PathLookup, type PathSpec } from "../appearance/lookup";
 import { invalidValues, type AnySettingsGroup, type Leaf } from "./descriptor";
+import { packsEnvelopeJsonSchema, packsInvalidSamples, packsOkSample } from "./packs";
 
 export const PRESET_VERSION = 2;
 export const ENVELOPE_VERSION = 1;
@@ -41,6 +42,9 @@ export const CONTRACT_FILES = [
   "contract/settings.json",
   "contract/fixtures/round-trip.json",
   "contract/fixtures/invalid.json",
+  "contract/packs-envelope.schema.json",
+  "contract/fixtures/packs-ok.json",
+  "contract/fixtures/packs-invalid.json",
 ] as const;
 
 export interface Preset {
@@ -751,6 +755,10 @@ export function contractFiles(
       ...Object.fromEntries(assets.map((asset) => [asset.key, asset.example])),
     }),
     "contract/fixtures/invalid.json": json(invalidPresetCases(groups, assets, sections)),
+    // packs.get: how another plugin offers component packs (packs.ts).
+    "contract/packs-envelope.schema.json": json(packsEnvelopeJsonSchema()),
+    "contract/fixtures/packs-ok.json": json(packsOkSample()),
+    "contract/fixtures/packs-invalid.json": json(packsInvalidSamples()),
   };
 }
 
