@@ -787,6 +787,10 @@ describe("the clear rule, across two windows and every refusal (storage now is t
     writer.setState(key(1), CODE, ...ANSWER, SENT, true);
     writer.flush();
     expect(JSON.parse(h.storage.map.get(sentOf(1))!).state["@answer"].value).toEqual(SENT);
+    // Both windows listen, as the plugin's overlay has them do.
+    stale.listen();
+    writer.listen();
+    expect([h.remote.length, hW.remote.length]).toEqual([1, 1]);
     return { stale: { memory: stale, h }, writer: { memory: writer, h: hW } };
   }
 
@@ -909,6 +913,7 @@ describe("a clear in another window", () => {
     const a = createFenceMemory(h.deps);
     const hB = harness(h.storage, h.clock);
     const b = createFenceMemory(hB.deps);
+    b.listen();
     a.settle(key(1), CODE, 640, 74);
     a.flush();
     b.setState(key(2), CODE, "s", "c@1", 7, true);
@@ -934,6 +939,7 @@ describe("a clear in another window", () => {
   it("leaves a key this window never held, and does not tell the other windows again", () => {
     const hB = harness(h.storage, h.clock);
     const b = createFenceMemory(hB.deps);
+    b.listen();
     h.storage.map.set(`${P}${key(9)}`, "{}"); // written after the clear by a third window
     b.read(key(1));
     const before = h.storage.history.length;
@@ -942,11 +948,83 @@ describe("a clear in another window", () => {
     expect(h.storage.history.slice(before).some((map) => map.has(FENCE_MEMORY.clearKey))).toBe(false);
   });
 
-  it("is not heard after dispose", () => {
+  it("is heard only while listen() is held: none at creation, one listener however many hold it, none after the last stop", () => {
     const memory = createFenceMemory(h.deps);
+    expect(h.remote).toHaveLength(0);
+    const a = memory.listen();
+    const b = memory.listen();
+    expect(h.remote).toHaveLength(1);
+    a();
+    a(); // a second stop of the same hold counts once
+    expect(h.remote).toHaveLength(1);
+    b();
+    expect(h.remote).toHaveLength(0);
+    // Fence attach is not a listen: it holds the hide listener only.
+    const detach = memory.attach();
+    expect([h.remote.length, h.hide.length]).toEqual([0, 1]);
+    detach();
+  });
+
+  it("is not heard after dispose, and a listen() after dispose adds nothing", () => {
+    const memory = createFenceMemory(h.deps);
+    memory.listen();
     expect(h.remote).toHaveLength(1);
     memory.dispose();
     expect(h.remote).toHaveLength(0);
+    memory.listen();
+    expect(h.remote).toHaveLength(0);
+  });
+
+  it("listening again rereads the card records taken from storage; a pending write, a card never stored, session state and sent answers stay", () => {
+    const memory = createFenceMemory(h.deps);
+    const stop = memory.listen();
+    memory.settle(key(1), CODE, 640, 74);
+    memory.setState(key(5), CODE, ...ANSWER, SENT, true);
+    memory.settle(key(6), CODE, 640, 60);
+    memory.flush();
+    memory.settle(key(6), CODE, 800, 50); // stored, with a write pending
+    memory.read(key(2)); // absent
+    memory.setState(key(3), CODE, "s", "c@1", "typed", false); // session only: a record made here, never stored
+    memory.setState(key(4), CODE, "s", "c@1", 5, true); // pending
+    stop();
+    // Unheard meanwhile: another window clears key(1), and a third writes key(2).
+    h.storage.removeItem(card(1));
+    h.storage.setItem(card(2), JSON.stringify({ v: 1, at: h.clock.t, code: CODE, heights: [[640, 90]], state: {} }));
+    memory.listen();
+    const reads: string[] = [];
+    h.storage.beforeGet = (k) => void reads.push(k);
+    expect([
+      memory.heightFor(key(1), CODE, 640),
+      memory.heightFor(key(2), CODE, 640),
+      memory.getState(key(3), CODE, "s", "c@1"),
+      memory.getState(key(4), CODE, "s", "c@1"),
+      memory.getState(key(5), CODE, ...ANSWER),
+      memory.heightFor(key(6), CODE, 800),
+    ]).toEqual([null, 90, "typed", 5, SENT, 50]);
+    expect(reads).toEqual([card(1), card(2)]);
+    // The card made here still holds: a second session value on it keeps the first.
+    memory.setState(key(3), CODE, "t", "c@1", "more", false);
+    expect(memory.getState(key(3), CODE, "s", "c@1")).toBe("typed");
+    h.runTimers();
+    expect(JSON.parse(h.storage.map.get(card(4))!).state.s.value).toBe(5);
+    expect(JSON.parse(h.storage.map.get(card(6))!).heights).toEqual([[640, 60], [800, 50]]);
+    expect(h.storage.map.has(card(1))).toBe(false);
+  });
+
+  it("the first listen rereads nothing, and in memory mode a later one keeps the cache", () => {
+    const memory = createFenceMemory(h.deps);
+    memory.settle(key(1), CODE, 640, 74);
+    memory.flush();
+    const reads: string[] = [];
+    h.storage.beforeGet = (k) => void reads.push(k);
+    memory.listen()();
+    expect([memory.heightFor(key(1), CODE, 640), reads]).toEqual([74, []]);
+    h.storage.blocked = true;
+    memory.settle(key(2), CODE, 640, 80);
+    memory.flush(); // refused: memory mode
+    expect(memory.mode).toBe("memory");
+    memory.listen();
+    expect([memory.heightFor(key(1), CODE, 640), memory.heightFor(key(2), CODE, 640)]).toEqual([74, 80]);
   });
 });
 

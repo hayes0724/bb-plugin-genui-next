@@ -29,6 +29,10 @@
 //   which mounted fences fold into their program's key, so they remount and
 //   read again. A window told of a clear also removes the card records it
 //   holds, in case its flush landed between the clear and the news of it.
+//   A window hears of other windows' clears only while the plugin's overlay
+//   holds listen() (features/genui/app.tsx), so turning the plugin off leaves
+//   no listener on the page. Listening again rereads the card records, since
+//   a clear may have come and gone meanwhile.
 
 export const FENCE_MEMORY = {
   prefix: "gnx.fence.v1:",
@@ -125,10 +129,19 @@ export interface FenceMemory {
   clears(): number;
   /** Calls `listener` after each clear this window sees; returns the unsubscribe. For useSyncExternalStore with clears(). */
   onClear(listener: () => void): () => void;
-  /** Test teardown: drops the pending flush and the hide and clear listeners. Nothing this memory is told afterwards reaches storage, except a clearAll, which still clears it. */
+  /** Teardown: drops the pending flush and the hide and other-window clear listeners. Nothing this memory is told afterwards reaches storage, except a clearAll, which still clears it. */
   dispose(): void;
   /** Listens for page hide while at least one fence is attached; returns the detach. */
   attach(): () => void;
+  /**
+   * Listens for other windows' clears until the returned stop; the plugin's
+   * overlay holds it while the plugin is on. Counted: the last stop drops the
+   * listener. A first listen after a stop rereads from storage every card
+   * record it had read or written there (not one with a write pending), as
+   * another window may have cleared meanwhile; sent answers and session state
+   * stay.
+   */
+  listen(): () => void;
   readonly mode: "storage" | "memory";
 }
 
@@ -226,6 +239,11 @@ export function createFenceMemory(deps: FenceMemoryDeps): FenceMemory {
   let timer: unknown = null;
   let attached = 0;
   let unlisten: (() => void) | null = null;
+  let listening = 0;
+  /** The other windows' clear listener, while listen() is held. */
+  let unlistenRemote: (() => void) | null = null;
+  /** Whether listen() was held before: a later first listen may follow a clear this window did not hear. */
+  let listenedBefore = false;
   const cache = new Map<string, CacheEntry>();
   const dirty = new Set<string>();
   /** Session-only state: refused over the cap, or not allowed to persist. */
@@ -632,7 +650,25 @@ export function createFenceMemory(deps: FenceMemoryDeps): FenceMemory {
     if (storage !== null && storage !== undefined) clearStored(storage, held);
     cleared();
   }
-  const unlistenRemote = deps.onRemoteClear(remoteClear);
+
+  /**
+   * A first listen after a stop: another window may have cleared while this
+   * one did not listen, so each card record this cache took from storage or
+   * wrote there (or found absent) is read again. One made this session and
+   * never stored, and one with a write pending, stay: no clear can have
+   * removed them. Sent answers, which a clear never touches, stay. In memory
+   * mode the cache is all there is, so it stays.
+   */
+  function rereadCards() {
+    if (mode !== "storage") return;
+    for (const [key, entry] of [...cache]) if (!isSent(key) && !dirty.has(key) && (entry.record === null || entry.storedAt !== null)) cache.delete(key);
+  }
+  function stopRemote() {
+    if (unlistenRemote !== null) {
+      unlistenRemote();
+      unlistenRemote = null;
+    }
+  }
 
   return {
     read,
@@ -735,7 +771,7 @@ export function createFenceMemory(deps: FenceMemoryDeps): FenceMemory {
         unlisten();
         unlisten = null;
       }
-      unlistenRemote();
+      stopRemote();
     },
     attach() {
       if (disposed) return () => {};
@@ -750,6 +786,22 @@ export function createFenceMemory(deps: FenceMemoryDeps): FenceMemory {
           unlisten();
           unlisten = null;
         }
+      };
+    },
+    listen() {
+      if (disposed) return () => {};
+      listening++;
+      if (listening === 1) {
+        if (listenedBefore) rereadCards();
+        listenedBefore = true;
+        unlistenRemote = deps.onRemoteClear(remoteClear);
+      }
+      let done = false;
+      return () => {
+        if (done) return;
+        done = true;
+        listening--;
+        if (listening === 0) stopRemote();
       };
     },
     get mode() {

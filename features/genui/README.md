@@ -639,6 +639,13 @@ never calls RPC, `fetch` or `import()`.
       values. Heights are kept again at the next real size change. Any
       `localStorage.clear()` on the origin counts as a clear too: every
       window's cards remount.
+    - A window listens for that event only while the plugin is on: the
+      Generative UI overlay holds `fenceMemory.listen()`, so turning the
+      plugin off leaves no `storage` listener on the page
+      (`fence/fence-listeners.test.tsx`). Turned back on, the window
+      rereads the card records it had taken from storage, since a clear may
+      have gone by unheard; pending writes, cards never stored, session
+      state and sent answers stay.
   - The result says whether storage let the clear finish. `cleared`: no card
     record is left and the notice went out; the section gives the count of
     cards (a card record, stored or in memory, or session state).

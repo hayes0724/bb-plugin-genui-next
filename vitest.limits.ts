@@ -70,6 +70,7 @@ export const INTEGRATION_FILES: readonly string[] = [
   "features/genui/style-section.test.tsx",
   "features/genui/settings.test.tsx",
   "features/genui/fence/fence-reactive.test.tsx",
+  "features/genui/fence/fence-listeners.test.tsx",
   "features/contract/surface.test.ts",
   "features/fonts/editor.test.tsx",
   "features/fonts/local-file.test.ts",
