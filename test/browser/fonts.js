@@ -5,9 +5,9 @@
 // Inputs (prefix the script with them):
 //   const BASE = "<BB server URL>";
 //   const PARAMS = {
-//     phase: "setup" | "set" | "glyphs" | "terminal" | "reset" | "restore",
+//     phase: "setup" | "set" | "glyphs" | "reset" | "restore" | …, // below
 //     path: "/settings/plugins/genui-next",   // the plugin's settings page
-//     threadPath: "/projects/…/threads/…",     // a thread, for the terminal phase
+//     threadPath: "/projects/…/threads/…",     // a thread, for the thread phases
 //     fontUrl: "https://…/x.woff2",            // a public font file, for setup
 //     timeoutMs: 20000,                        // optional
 //   };
@@ -23,12 +23,6 @@
 //   glyphs    (L4) The platform font Chrome drew each role's sample with, read
 //             over CDP: Lato, the library face (a custom font) and, for the
 //             missing family, the device's fallback. Also each role's status.
-//   terminal  (L3) Records whether an open terminal picks up a new terminal
-//             font: after the setting changes, after the colour scheme
-//             changes, and after the terminal is opened again. BB offers a
-//             terminal only on a thread with a running environment; on one
-//             without (an imported fixture thread) the phase records that it
-//             measured nothing (`skipped`).
 //   reset     (L2) Reset on the code font inherits it, and the token loses the
 //             alias; turning the switch off removes the overlay's elements.
 //   restore   Inherits every fonts setting and removes the added face.
@@ -53,6 +47,29 @@
 //             sans) and the code
 //             in PARAMS.expect.fallback (BB's own stack).
 //   on        Turns the fonts switch back on; the runner then runs preset.
+//
+// Theme font phase, for the fonts-theme run (a theme package with a packaged
+// face installed from a marketplace, its preset applied by the first-install
+// hook):
+//   theme-font (L5) The face was staged and promoted: fonts.get lists it in
+//             the library and resolves each of PARAMS.expect.roles to it from
+//             the preset, and the theme status's fonts.library leaf comes from
+//             the preset. Then what Chrome drew the Fonts view's samples and
+//             the thread's prose with: the packaged face for each role in
+//             PARAMS.expect.roles. PARAMS.expect: { family, roles }.
+//
+// Terminal phase, for the fonts-terminal run (a thread with an environment
+// and a terminal the runner created with `bb terminal create`):
+//   terminal  (L3) PARAMS.step "open": opens PARAMS.threadPath, the right
+//             panel and the terminal's tab (PARAMS.terminalTitle), then reads.
+//             "read": reads only. A read gives the --font-terminal token, the
+//             font string xterm last drew its canvas with (recorded as the page
+//             sets it, since xterm draws on canvas and has no text nodes to
+//             ask Chrome about), and whether that string draws the library
+//             face: a sample drawn with it is pixel-identical to one drawn with
+//             the face alone and differs from one drawn with BB's stack.
+//             PARAMS.expect: "bb" (xterm draws with BB's stack), "face" (with
+//             PARAMS.family's library face) or null (record only).
 //
 // Returns { probe, phase, pass, failures: [{ check, expected, actual }], ... }.
 if (typeof BASE !== "string" || !/^https?:\/\//.test(BASE)) throw new Error("Prefix the script with const BASE = <BB server URL>;");
@@ -238,58 +255,79 @@ async function checkOff(fallback) {
   expect(`the code block is in BB's own ${fallback}`, isDevice(out.thread.block, fallback), fallback, out.thread.block);
 }
 
-/** Opens the right panel if it is closed, then a terminal in it; records the controls seen when none matches. */
-async function openTerminal() {
-  const named = () =>
-    page.evaluate(() => [...document.querySelectorAll("button, [role=button], [role=tab], [role=menuitem]")].map((element) => (element.getAttribute("aria-label") ?? element.textContent ?? "").trim()).filter((name) => name !== ""));
-  const click = (pattern) =>
-    page.evaluate((source) => {
-      const pattern = new RegExp(source);
-      const target = [...document.querySelectorAll("button, [role=button], [role=tab], [role=menuitem]")].find((element) => pattern.test((element.getAttribute("aria-label") ?? element.textContent ?? "").trim()));
-      if (target === undefined) return null;
-      target.click();
-      return (target.getAttribute("aria-label") ?? target.textContent ?? "").trim();
-    }, pattern.source);
-  if (await page.evaluate(() => document.querySelector(".xterm") !== null)) return { clicked: "already open" };
-  const panel = await click(/^Show right panel/);
-  await sleep(1200);
-  for (const pattern of [/^(Open terminal|Show terminal|New terminal|Terminal)$/, /^(Open new tab|New tab|Add tab)/]) {
-    const clicked = await click(pattern);
-    if (clicked === null) continue;
-    await sleep(800);
-    if (await page.evaluate(() => document.querySelector(".xterm") !== null)) return { panel, clicked };
-    const inMenu = await click(/^(Open terminal|Terminal|New terminal|Start terminal)/);
-    if (inMenu !== null) return { panel, clicked: `${clicked} → ${inMenu}` };
-    return { panel, clicked: null, after: clicked, seen: [...new Set(await named())].slice(-40) };
-  }
-  return { panel, clicked: null, seen: [...new Set(await named())].slice(0, 120) };
+/**
+ * Records every font string the page sets on a 2D canvas context, in order. xterm draws on canvas,
+ * so its font is read from what it sets: once per page, before the page's scripts run.
+ */
+async function recordCanvasFonts() {
+  await page.evaluateOnNewDocument(() => {
+    if (window.__gnxProbeCanvasFonts !== undefined) return;
+    const seen = [];
+    window.__gnxProbeCanvasFonts = seen;
+    const font = Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype, "font");
+    Object.defineProperty(CanvasRenderingContext2D.prototype, "font", {
+      configurable: true,
+      get() { return font.get.call(this); },
+      set(value) {
+        if (seen.at(-1) !== value) seen.push(value);
+        if (seen.length > 500) seen.shift();
+        font.set.call(this, value);
+      },
+    });
+  });
 }
 
-/** The font family the open terminal measures with (xterm's measure element), or null. */
-const terminalFont = () =>
-  page.evaluate(() => {
-    const measure = document.querySelector(".xterm .xterm-char-measure-element");
-    return measure === null ? null : measure.style.fontFamily || getComputedStyle(measure).fontFamily;
-  });
+/** The first family of a CSS font-family list, unquoted. */
+const firstFamily = (stack) => (stack.split(",")[0] ?? "").trim().replace(/^"(.*)"$/, "$1");
 
-/** L3: the open terminal's font at open, after the setting changes, after a scheme change, and reopened. */
-async function measureTerminal() {
-  await until("a terminal", () => document.querySelector(".xterm") !== null);
-  out.atOpen = await terminalFont();
-  await rpc("fonts.updateSettings", { terminal: "DejaVu Sans Mono" });
-  await sleep(2500);
-  out.token = (await tokens()).terminal;
-  out.afterSet = await terminalFont();
-  await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }]);
-  await sleep(2500);
-  out.afterSchemeChange = await terminalFont();
-  await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "light" }]);
-  await page.reload({ waitUntil: "networkidle2" });
-  await sleep(1500);
-  out.reopened = await openTerminal();
-  await until("the terminal again", () => document.querySelector(".xterm") !== null);
-  out.afterReopen = await terminalFont();
-  expect("a terminal opened after the change uses the new font", (out.afterReopen ?? "").includes("DejaVu Sans Mono"), "DejaVu Sans Mono, …", out.afterReopen);
+/**
+ * The terminal now: its token, the font string xterm last drew with (the last monospace canvas
+ * font: xterm's are `<style> <weight> <size>px <family list>`, BB's terminal stacks end in
+ * monospace, and nothing else on these pages draws a monospace canvas font), and, given the
+ * library face's alias, whether that string draws the face (pixel-compared in a scratch canvas).
+ */
+async function readTerminal(alias) {
+  return page.evaluate(async (alias) => {
+    const token = getComputedStyle(document.documentElement).getPropertyValue("--font-terminal").trim();
+    const drawn = (window.__gnxProbeCanvasFonts ?? []).filter((font) => /\d+(\.\d+)?px .*monospace\s*$/.test(font));
+    const xtermFont = drawn.at(-1) ?? null;
+    const result = { token, xtermFont, xtermFonts: drawn.slice(-4), drawsFace: null };
+    if (xtermFont === null || alias === null) return result;
+    const size = xtermFont.match(/(\d+(?:\.\d+)?)px/)[1];
+    const stack = xtermFont.slice(xtermFont.indexOf("px ") + 3).trim();
+    const bbStack = stack.split(",").filter((family) => !family.includes("gnx-font-")).join(",").trim();
+    const faceOnly = `${size}px "${alias}"`;
+    await document.fonts.load(faceOnly, "Wg@#");
+    const pixels = (font) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 120;
+      canvas.height = 40;
+      const context = canvas.getContext("2d");
+      context.font = font;
+      context.fillText("Wg@#", 4, 28);
+      return Array.from(context.getImageData(0, 0, 120, 40).data).join(",");
+    };
+    const withXterm = pixels(`${size}px ${stack}`);
+    result.drawsFace = withXterm === pixels(faceOnly) && withXterm !== pixels(`${size}px ${bbStack}`);
+    result.faceLoaded = document.fonts.check(faceOnly, "Wg@#");
+    return result;
+  }, alias);
+}
+
+/** Opens the thread, its right panel and the terminal tab titled `title`. */
+async function openTerminalTab(title) {
+  await page.goto(`${origin}${PARAMS.threadPath}`, { waitUntil: "networkidle2" });
+  await until("the thread's right panel control", () => [...document.querySelectorAll("button")].some((button) => (button.getAttribute("aria-label") ?? "").startsWith("Show right panel") || (button.getAttribute("aria-label") ?? "").startsWith("Hide right panel")));
+  await page.evaluate(() => [...document.querySelectorAll("button")].find((button) => (button.getAttribute("aria-label") ?? "").startsWith("Show right panel"))?.click());
+  const tab = await until("the terminal's tab", (title) => {
+    const label = [...document.querySelectorAll("[role=toolbar] span")].find((span) => span.children.length === 0 && span.textContent.trim() === title);
+    const button = label?.closest("button");
+    if (!button) return false;
+    button.click();
+    return true;
+  }, title);
+  if (!tab) return false;
+  return (await until("the terminal", () => document.querySelector(".xterm canvas") !== null)) === true;
 }
 
 try {
@@ -346,16 +384,6 @@ try {
     expect("the code sample is drawn in the library face", first("mono")?.isCustomFont === true, "a custom font", first("mono"));
     expect("the terminal sample falls back to a device font", first("terminal") !== null && first("terminal").familyName !== MISSING_FAMILY && first("terminal").isCustomFont === false, "a device font", first("terminal"));
     expect("statuses", out.statuses.sans === "System font" && out.statuses.mono === "Loaded file" && out.statuses.terminal === "Not on this device, using BB default", "System font | Loaded file | Not on this device, using BB default", out.statuses);
-  } else if (PHASE === "terminal") {
-    // Records what an open terminal does when the token changes. BB opens a terminal in the
-    // thread's right panel: Show right panel, then the panel's terminal control.
-    await page.goto(`${origin}${PARAMS.threadPath}`, { waitUntil: "networkidle2" });
-    await sleep(1500);
-    out.opened = await openTerminal();
-    // BB offers a terminal only for a thread with a running environment; an imported fixture
-    // thread has none. Then nothing is measured, and the result says so.
-    if (out.opened.clicked === null) out.skipped = "no terminal control on this thread (no running environment); L3 not measured";
-    else await measureTerminal();
   } else if (PHASE === "reset") {
     await openFonts();
     await page.click('[aria-label="Reset Code font"]');
@@ -429,8 +457,77 @@ try {
     await rpc("fonts.updateSettings", { enabled: true });
     const after = await untilServer("the switch on", (s) => s.settings.enabled === true);
     out.settings = after?.settings;
+  } else if (PHASE === "theme-font") {
+    const { family, roles } = PARAMS.expect ?? {};
+    if (typeof family !== "string" || !Array.isArray(roles) || roles.length === 0) throw new Error("theme-font needs PARAMS.expect = { family, roles }");
+    await page.setViewport({ width: 1400, height: 900 });
+    await openFonts();
+    const snapshot = await rpc("fonts.get", null);
+    out.settings = snapshot.settings;
+    out.sources = snapshot.sources;
+    out.roles = Object.fromEntries(Object.entries(snapshot.roles).map(([role, r]) => [role, r.kind === "library" ? { kind: r.kind, alias: r.alias, faces: r.faces.length } : r]));
+    out.library = snapshot.library.map((face) => ({ family: face.family, weight: face.weight, style: face.style }));
+    expect("the packaged face is in the library (staged and promoted)", snapshot.library.some((face) => face.family === family), family, out.library);
+    for (const role of roles) {
+      expect(`${role} is the packaged face, from the preset`, snapshot.settings[role] === family && snapshot.sources[role] === "preset" && snapshot.roles[role]?.kind === "library", `${family}, preset, library`, { value: snapshot.settings[role], source: snapshot.sources[role], resolution: out.roles[role] });
+    }
+    const status = await rpc("theme.status", null);
+    const leaf = status.leaves?.["fonts.library"] ?? null;
+    out.libraryLeaf = leaf;
+    expect("the theme status's fonts.library comes from the preset", leaf?.source === "preset", "preset", leaf?.source ?? null);
+    await settled(true);
+    out.tokens = await tokens();
+    const samples = await drawnBy(Object.fromEntries(roles.map((role) => [role, { selector: `[data-gnx-font-sample="${role}"]` }])));
+    out.samples = Object.fromEntries(Object.entries(samples).map(([role, fonts]) => [role, brief(mostGlyphs(fonts))]));
+    out.samplesAll = samples;
+    for (const role of roles) expect(`the ${role} sample is drawn in the packaged face`, out.samples[role]?.familyName === family && out.samples[role]?.isCustomFont === true, family, out.samples[role]);
+    if (roles.includes("sans") && typeof PARAMS.threadPath === "string") {
+      await page.goto(`${origin}${PARAMS.threadPath}`, { waitUntil: "networkidle2" });
+      await until("the thread's text", () => document.body.innerText.includes("Paragraph 1 of answer 1."));
+      await settled(true);
+      const thread = await drawnBy({ prose: { text: "Paragraph 1 of answer 1." } });
+      out.thread = { prose: brief(mostGlyphs(thread.prose)) };
+      out.threadAll = thread;
+      expect("the thread's prose is drawn in the packaged face", out.thread.prose?.familyName === family && out.thread.prose?.isCustomFont === true, family, out.thread.prose);
+    }
+  } else if (PHASE === "terminal") {
+    const want = PARAMS.expect ?? null;
+    if (want !== null && want !== "bb" && want !== "kept" && want !== "face") throw new Error('terminal needs PARAMS.expect = "bb" | "kept" | "face" | null');
+    if (PARAMS.step === "open") {
+      if (typeof PARAMS.terminalTitle !== "string") throw new Error("terminal open needs PARAMS.terminalTitle");
+      await recordCanvasFonts();
+      await page.setViewport({ width: 1400, height: 900 });
+      out.opened = await openTerminalTab(PARAMS.terminalTitle);
+      expect("the terminal opened", out.opened === true, true, out.opened);
+      await sleep(1500);
+    } else if (PARAMS.step === "read") {
+      // A change reaches the page through the plugin's signal and BB's own events; give it time to land and draw.
+      await sleep(PARAMS.settleMs ?? 3000);
+    } else throw new Error('terminal needs PARAMS.step = "open" | "read"');
+    const snapshot = await page.evaluate(async () => {
+      const response = await fetch("/api/v1/plugins/genui-next/rpc/fonts.get", { method: "POST", headers: { "content-type": "application/json" }, body: "null" });
+      const body = await response.json();
+      return body.ok ? body.result : null;
+    });
+    const resolution = snapshot?.roles?.terminal ?? null;
+    out.setting = snapshot?.settings?.terminal ?? null;
+    out.alias = resolution?.kind === "library" ? resolution.alias : null;
+    out.terminal = await readTerminal(out.alias);
+    if (want === "bb") {
+      expect("xterm draws with BB's terminal stack", out.terminal.xtermFont !== null && !out.terminal.xtermFont.includes("gnx-font-"), "BB's stack", out.terminal.xtermFont);
+    } else if (want === "kept") {
+      // The token has the face, and the open terminal still draws BB's stack: the set landed and xterm did not re-read it.
+      expect("the terminal setting resolves to a library face", out.alias !== null, "an alias", out.alias);
+      expect("the token starts with the library face", out.alias !== null && firstFamily(out.terminal.token) === out.alias, out.alias, out.terminal.token);
+      expect("xterm still draws with BB's terminal stack", out.terminal.xtermFont !== null && !out.terminal.xtermFont.includes("gnx-font-"), "BB's stack", out.terminal.xtermFont);
+      expect("the drawn sample is not the library face's", out.terminal.drawsFace === false, false, out.terminal.drawsFace);
+    } else if (want === "face") {
+      expect("the token starts with the library face", out.alias !== null && firstFamily(out.terminal.token) === out.alias, out.alias, out.terminal.token);
+      expect("xterm draws with the library face first", out.alias !== null && out.terminal.xtermFont !== null && firstFamily(out.terminal.xtermFont.slice(out.terminal.xtermFont.indexOf("px ") + 3)) === out.alias, out.alias, out.terminal.xtermFont);
+      expect("the drawn sample is the library face's", out.terminal.drawsFace === true, true, out.terminal.drawsFace);
+    }
   } else {
-    expect("a known phase", false, "setup|set|glyphs|terminal|reset|restore|preset|off|on", PHASE);
+    expect("a known phase", false, "setup|set|glyphs|reset|restore|preset|off|on|theme-font|terminal", PHASE);
   }
 } catch (error) {
   expect("the phase ran", false, "no error", String(error && error.message ? error.message : error));

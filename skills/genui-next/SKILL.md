@@ -195,7 +195,7 @@ does fails with `invalid`.
 | `enabled` | boolean | `true` | Turns the three fonts below on or off at once. Off, BB's own fonts show. |
 | `sans` | family, or `default` | `default` | BB's interface and prose. |
 | `mono` | family, or `default` | `default` | Code blocks and inline code. |
-| `terminal` | family, or `default` | `default` | The terminal. A terminal already open may keep its old font until it is reopened. |
+| `terminal` | family, or `default` | `default` | The terminal. A terminal already open keeps its old font until it is reopened or the palette's colours change. |
 
 ### Limits and error codes
 

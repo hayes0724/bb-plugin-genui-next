@@ -934,13 +934,14 @@ recorded as `full` and kept staged for a retry.
 
 The overlay depends on BB's token names (`--font-sans`, `--font-mono`,
 `--font-terminal`), verified against BB 0.51.0, and on BB reading them where it
-draws. The terminal is drawn by xterm. BB 0.51.0 reads the computed
-`--font-terminal` when it creates a terminal, and again only when the
-terminal's theme inputs change; a font that finishes loading redraws it. So
-a terminal already open may keep its old font until the theme changes or it
-is reopened. This is read from BB's code; the live probe's terminal phase
-measures it only on a thread with a running environment, which the live
-runner's fixture thread does not have yet. A
+draws. The terminal is drawn by xterm, on canvas. BB 0.51.0 reads the
+computed `--font-terminal` when it creates a terminal, and again only when
+the terminal's theme inputs (its colours) change. Measured live on BB 0.51.0
+with a library face as the terminal font: a terminal already open keeps its
+old font after `fonts set terminal`, and after a switch to a palette with the
+same colours; it draws the new face after a palette change with other
+colours, and a terminal created afterwards draws it from the start. So set
+the terminal font before opening a terminal, or reopen it. A
 BB upgrade that renames a token makes that role silently fall back to BB's
 font; nothing else breaks. Re-check the names in `features/fonts/model.ts`
 (`ROLE_TOKENS`).
