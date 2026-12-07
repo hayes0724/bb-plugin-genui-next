@@ -1,6 +1,6 @@
 ---
 name: genui-next
-description: Drive the GenUI Next plugin's customizations from the `bb genui-next` CLI. Use when the user asks to set, change, check, or troubleshoot the animated background behind New thread and thread screens, to add, switch, rename, or remove a background video or image, to turn the chat restyle or one of its parts (such as the prompt bar, user bubbles or code chips) on or off, to set the interface, code or terminal font or add a font from a file or by URL, or to check, retry or reset how a theme plugin's preset is applied.
+description: Drive the GenUI Next plugin's customizations from the `bb genui-next` CLI. Use when the user asks to set, change, check, or troubleshoot the animated background behind New thread and thread screens, to add, switch, rename, or remove a background video or image, to turn the chat restyle or one of its parts (such as the prompt bar, user bubbles or code chips) on or off, to set the interface, code or terminal font or add a font from a file or by URL, or to check, retry or reset how a theme plugin's preset is applied, or to check generative UI fence source or print a component's examples as fence source.
 ---
 
 # GenUI Next
@@ -269,6 +269,8 @@ Binding one or the other changes only how tables look: replies, their
 | `bb genui-next genui status --thread <id> [--json]` | What agent setup last decided for one thread since the plugin loaded: allowed or why not, the project, the policy revision, and the length and SHA-256 of each section given. |
 | `bb genui-next genui enable [--project <id> \| --all] [--json]` | Turn agent use on: the master switch, or one project, or every project. |
 | `bb genui-next genui disable [--project <id> \| --all] [--json]` | Turn agent use off: the master switch, or one project, or clear the project list. |
+| `bb genui-next genui check <file> [--rev <rev>] [--json]` | Check fence source (the fence body, without the backtick lines; a file inside the current directory) as the agents' `genui_check` does: prints its answer, `ok <rev>` with the root and the components used, or `diagnostics <rev> <count>` with each problem's line and column (exit 1). Against the current list unless `--rev` names one; a stale rev is refused (`check_stale`, the current rev in the hint). JSON lists every diagnostic. |
+| `bb genui-next genui examples <id…> [--max <n>] [--json]` | One to five components' own examples as fence source to adapt (`--max` 1 to 4 per component, default 2), as the agents' `genui_examples` gives them; names that are all unknown are refused (`examples_unknown`) with suggestions. JSON gives every example asked for. |
 
 `--preview` (alias `--dry-run`) prints the preview and writes nothing. A
 refused import exits 1 and lists each issue on stderr with its code and where

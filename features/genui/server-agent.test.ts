@@ -1,9 +1,12 @@
 // Where agents may use generative UI, through the whole plugin on a fake
 // host: configure and contributeInstructions as BB calls them, the tools'
 // recheck on every call, and the genui.agent.* RPCs and `genui status`,
-// `genui enable` and `genui disable` commands.
+// `genui enable` and `genui disable` commands, and `genui check` and `genui
+// examples`, which answer as the genui_check and genui_examples tools do.
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { PluginAgentConfigurationContext } from "@get-bb/plugin-sdk";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, it } from "vitest";
@@ -249,5 +252,136 @@ describe("genui status, enable and disable", () => {
     const text = (await cli("status", "--thread", "t1")).stdout;
     expect(text).toContain("Decision for t1: allowed (ok), project p, policy revision 2");
     expect(text).toMatch(/Primer: \d+ characters, sha256 [0-9a-f]{64}/);
+  });
+});
+
+describe("genui check and genui examples: the tools' answers from the command line", () => {
+  let cwd = "";
+  afterEach(() => {
+    if (cwd !== "") rmSync(cwd, { recursive: true, force: true });
+    cwd = "";
+  });
+  /** A working directory holding `files`, and the cli run inside it. */
+  const inside = (files: Record<string, string>) => {
+    cwd = mkdtempSync(join(tmpdir(), "gnx-check-"));
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(cwd, name), text);
+    return cwd;
+  };
+  const OK = 't = CoreTextV1("Hi")\nroot = CoreCardV1("Status", [t])\n';
+  const BAD = 'root = CoreStackV1([a, b])\na = CoreTxtV1("x")\nb = CoreCardd("y")\n';
+  /** Agents on in project p, the cli in `dir`, and the current rev from a lookup. */
+  async function ready(dir: string) {
+    const loaded = await load();
+    await loaded.cli("enable", "--project", "p");
+    const rev = textOf(await loaded.tool("genui_catalog", { query: "core" })).split("\n")[0]!.replace(/^ok /, "");
+    const run = (...argv: string[]) => loaded.host.harness.behavior.runCli(["genui", ...argv], { cwd: dir });
+    return { ...loaded, rev, run };
+  }
+
+  it("check prints exactly what genui_check answers for a source that renders, and its JSON gives the same fields", async () => {
+    const { run, tool, rev } = await ready(inside({ "ok.genui": OK }));
+    const answered = textOf(await tool("genui_check", { source: OK, rev }));
+    const human = await run("check", "ok.genui");
+    expect(human).toMatchObject({ exitCode: 0, stdout: answered });
+    const json = await run("check", "ok.genui", "--json");
+    expect(json.exitCode).toBe(0);
+    const [head, root, uses] = answered.split("\n");
+    expect(JSON.parse(json.stdout)).toEqual({ code: "ok", rev, root: root!.replace("root: ", ""), uses: uses!.replace("uses: ", "").split(", ") });
+    expect(head).toBe(`ok ${rev}`);
+  });
+
+  it("check prints genui_check's diagnostics and exits 1; its JSON lists the same problems in the same order", async () => {
+    const { run, tool, rev } = await ready(inside({ "bad.genui": BAD }));
+    const answered = textOf(await tool("genui_check", { source: BAD, rev }));
+    expect(answered).toMatch(new RegExp(`^diagnostics ${rev} 2\n`));
+    expect(await run("check", "bad.genui")).toMatchObject({ exitCode: 1, stdout: answered });
+    const json = await run("check", "bad.genui", "--json");
+    expect(json.exitCode).toBe(1);
+    const shown = JSON.parse(json.stdout) as { code: string; rev: string; count: number; diagnostics: Array<{ line: number; column: number; message: string }> };
+    expect([shown.code, shown.rev, shown.count]).toEqual(["diagnostics", rev, 2]);
+    expect(shown.diagnostics.map((d) => (d.line === 0 ? `block: ${d.message}` : `line ${d.line}, column ${d.column}: ${d.message}`))).toEqual(answered.split("\n").slice(1));
+  });
+
+  it("check against a rev from another list is refused as genui_check refuses it, with the current rev in the hint", async () => {
+    const { run, tool, rev } = await ready(inside({ "ok.genui": OK }));
+    const stale = `${rev.slice(0, -4)}0000`;
+    const refused = textOf(await tool("genui_check", { source: OK, rev: stale }));
+    expect(refused).toBe(`refused: stale ${rev}\nThe component list changed since that rev. Look up again, or check again with this rev.`);
+    const human = await run("check", "ok.genui", "--rev", stale);
+    expect(human.exitCode).toBe(1);
+    expect(human.stderr).toContain(refused.split("\n")[1]);
+    const json = JSON.parse((await run("check", "ok.genui", "--rev", stale, "--json")).stdout);
+    expect(json).toMatchObject({ ok: false, error: { code: "check_stale", message: refused.split("\n")[1], hint: expect.stringContaining(rev) } });
+    expect(await run("check", "ok.genui", "--rev", rev)).toMatchObject({ exitCode: 0 });
+  });
+
+  it("check needs no agent setup: it answers for the person on a fresh install", async () => {
+    const dir = inside({ "ok.genui": OK });
+    const { host } = await load();
+    const result = await host.harness.behavior.runCli(["genui", "check", "ok.genui"], { cwd: dir });
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toMatch(/^ok \S+\nroot: CoreCardV1\nuses: /);
+  });
+
+  it("check refuses a file it cannot read, or one longer than genui_check takes, and never answers ok", async () => {
+    const dir = inside({ "big.genui": `root = CoreTextV1("${"x".repeat(32_768)}")\n` });
+    const { run } = await ready(dir);
+    for (const [argv, code] of [
+      [["check", "missing.genui"], "file_unreadable"],
+      [["check", "../outside.genui"], "file_unreadable"],
+      [["check", "big.genui"], "source_too_large"],
+    ] as const) {
+      const result = await run(...argv, "--json");
+      expect(result.exitCode, argv.join(" ")).toBe(1);
+      expect(JSON.parse(result.stdout), argv.join(" ")).toMatchObject({ ok: false, error: { code } });
+    }
+    expect((await run("check", "big.genui", "--rev", "x".repeat(65))).exitCode).toBe(2);
+  });
+
+  it("examples prints exactly what genui_examples answers, and its JSON gives the same components and sources", async () => {
+    const { run, tool, rev } = await ready(inside({}));
+    const answered = textOf(await tool("genui_examples", { ids: ["CoreCardV1", "core/text@1", "CoreTxtV1"], max: 1 }));
+    expect(await run("examples", "CoreCardV1", "core/text@1", "CoreTxtV1", "--max", "1")).toMatchObject({ exitCode: 0, stdout: answered });
+    const json = JSON.parse((await run("examples", "CoreCardV1", "core/text@1", "CoreTxtV1", "--max", "1", "--json")).stdout) as {
+      code: string;
+      rev: string;
+      items: Array<{ given: string; status: string; alias?: string; id?: string; total?: number; examples?: Array<{ title: string; source?: string }>; suggestions?: string[] }>;
+    };
+    expect([json.code, json.rev]).toEqual(["ok", rev]);
+    expect(json.items.map((i) => [i.given, i.status, i.alias, i.id])).toEqual([
+      ["CoreCardV1", "ok", "CoreCardV1", "core/card@1"],
+      ["core/text@1", "ok", "CoreTextV1", "core/text@1"],
+      ["CoreTxtV1", "unknown", undefined, undefined],
+    ]);
+    for (const item of json.items.filter((i) => i.status === "ok")) {
+      expect(answered).toContain(`${item.alias} (${item.id}): ${item.examples!.length} of ${item.total} example${item.total === 1 ? "" : "s"}`);
+      for (const example of item.examples!) expect(answered).toContain(`# ${example.title}\n${example.source}`);
+    }
+    expect(answered).toContain(`CoreTxtV1: unknown. Did you mean ${json.items[2]!.suggestions!.join(" or ")}?`);
+    // CoreTableV1 has two examples: --max 1 shows one, the default both, as the tool does.
+    const one = textOf(await tool("genui_examples", { ids: ["CoreTableV1"], max: 1 }));
+    const both = textOf(await tool("genui_examples", { ids: ["CoreTableV1"] }));
+    expect(one).toContain("CoreTableV1 (core/table@1): 1 of 2 examples");
+    expect(both).toContain("CoreTableV1 (core/table@1): 2 of 2 examples");
+    expect(await run("examples", "CoreTableV1", "--max", "1")).toMatchObject({ exitCode: 0, stdout: one });
+    expect(await run("examples", "CoreTableV1")).toMatchObject({ exitCode: 0, stdout: both });
+  });
+
+  it("examples of names that are all unknown is refused as genui_examples refuses it", async () => {
+    const { run, tool } = await ready(inside({}));
+    const refused = textOf(await tool("genui_examples", { ids: ["Nope", "Nada"] }));
+    expect(refused).toMatch(/^refused: unknown Nope\n/);
+    const json = await run("examples", "Nope", "Nada", "--json");
+    expect(json.exitCode).toBe(1);
+    expect(JSON.parse(json.stdout)).toMatchObject({ ok: false, error: { code: "examples_unknown", message: refused.split("\n").slice(1).join("\n") } });
+  });
+
+  it("examples takes one to five names and --max 1 to 4, as genui_examples does (usage errors exit 2)", async () => {
+    const { run } = await ready(inside({}));
+    expect((await run("examples", "a", "b", "c", "d", "e", "f")).exitCode).toBe(2);
+    expect((await run("examples", "CoreCardV1", "--max", "5")).exitCode).toBe(2);
+    expect((await run("examples", "CoreCardV1", "--max", "0")).exitCode).toBe(2);
+    expect((await run("examples", "CoreCardV1", "--max", "two")).exitCode).toBe(2);
+    expect((await run("examples", "CoreCardV1", "--max", "4")).exitCode).toBe(0);
   });
 });
