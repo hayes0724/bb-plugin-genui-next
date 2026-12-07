@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 //
-// The core views are total over partial props: while a fence streams, any
+// The native views are total over partial props: while a fence streams, any
 // prop may be missing, empty or the wrong type, and a view must not throw.
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { CORE_PACK } from "../engine";
+import { CORE_PACK, INTERACTIVE_PACK } from "../engine";
 import { FENCE_VIEWS } from "./views";
 
 afterEach(cleanup);
@@ -12,8 +12,16 @@ afterEach(cleanup);
 const renderNode = (value: unknown) => (typeof value === "string" ? value : null);
 const ODD = [undefined, null, "", 0, 7, true, [], {}, ["x"], [null, 3], { type: "element" }];
 
-describe("the core views", () => {
-  for (const descriptor of CORE_PACK.components!) {
+describe("the native views", () => {
+  // Every built-in component whose native view is here, but the Slider: it
+  // reads the fence's store and throws on a range that is not one, by design
+  // (its node says so); fence-reactive.test.tsx renders every prefix of its
+  // example inside a fence.
+  const shipped = [...CORE_PACK.components!, ...INTERACTIVE_PACK.components!].filter((d) => {
+    const key = (d.implementation as { rendererKey: string }).rendererKey;
+    return key in FENCE_VIEWS && key !== "interactive.slider";
+  });
+  for (const descriptor of shipped) {
     const key = (descriptor.implementation as { rendererKey: string }).rendererKey;
     const names = descriptor.props.map((p) => p.name);
     const example = descriptor.examples[0]!.props as Record<string, unknown>;

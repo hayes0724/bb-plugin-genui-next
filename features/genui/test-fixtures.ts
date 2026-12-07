@@ -60,7 +60,7 @@ export function envFor(packs: PackInput[], extraKeys: string[] = []): CatalogEnv
     }
     for (const b of p.bindings ?? []) keys.add(b.rendererKey);
   }
-  return { engineVersion: "1.1.0", nativeRenderers: keys };
+  return { engineVersion: "1.2.0", nativeRenderers: keys };
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");

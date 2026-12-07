@@ -4,7 +4,7 @@
 // it writes for what it accepts. Accepted rows are checked against
 // lang-core's own statement split, so the parser sees exactly the counted
 // statements.
-import { createStreamingParser, split, tokenize } from "@openuidev/lang-core";
+import { createStreamingParser, evaluate, parseExpression, split, tokenize } from "@openuidev/lang-core";
 import { describe, expect, it } from "vitest";
 import { FENCE_LIMITS, scanFence, type FenceScan } from "./fence-scan";
 import { FENCE_TEST_SCHEMA } from "./fence-test-library";
@@ -87,7 +87,16 @@ describe("the fence scanner refuses", () => {
     ["a $variable in an object", "a = CoreTextV1({ v: $b })", { line: 1, column: 21 }, /\$b can only be a component's argument/],
     ["an expression as a statement's value", "a = 1 + 2", { line: 1, column: 7 }, /"\+" after the end of the statement/],
     ["an expression in an array", "a = CoreStackV1([1 + 2])", { line: 1, column: 20 }, /"\+" where "," or "\]" should be/],
-    ["an operator on a string", 'a = CoreTextV1("x" + 1)', { line: 1, column: 20 }, /operators work on numbers and \$variables only/],
+    ["a string minus a number", 'a = CoreTextV1("x" - 1)', { line: 1, column: 20 }, /strings join with "\+" only/],
+    ["a string times a number", 'a = CoreTextV1("x" * 2)', { line: 1, column: 20 }, /strings join with "\+" only/],
+    ["a number taken from a joined string", 'a = CoreTextV1("x" + $b - 1)', { line: 1, column: 25 }, /strings join with "\+" only/],
+    ["a number minus a string", 'a = CoreTextV1(1 - "x")', { line: 1, column: 20 }, /operators work on numbers and \$variables only/],
+    ["a sum run into a string", 'a = CoreTextV1($a + $b + " units")', { line: 1, column: 24 }, /put the sum in parentheses/],
+    ["a negated string", 'a = CoreTextV1(-"x" + "y")', { line: 1, column: 17 }, /operators work on numbers and \$variables only/],
+    ["a joined string in an array", 'a = CoreStackV1(["x" + $b])', { line: 1, column: 22 }, /"\+" where "," or "\]" should be/],
+    ["a joined string as a statement's value", 'a = "x" + 1', { line: 1, column: 9 }, /"\+" after the end of the statement/],
+    ["a $variable whose default is a joined string", '$a = "x" + 1', { line: 1, column: 6 }, /\$a's default must be a number/],
+    ["a joined string in parentheses", 'a = CoreTextV1(("x" + $b))', { line: 1, column: 17 }, /operators work on numbers and \$variables only/],
     ["an operator on a call", 'a = CoreTextV1(CoreTextV1("x") * 2)', { line: 1, column: 32 }, /operators work on numbers and \$variables only/],
     ["an operator on a reference", "a = CoreTextV1(b * 2)", { line: 1, column: 18 }, /operators work on numbers and \$variables only/],
     ["a comparison", "a = CoreTextV1($b > 1)", { line: 1, column: 19 }, /">" is outside/],
@@ -289,6 +298,40 @@ describe("the fence scanner's $variables and expressions", () => {
     expect(accepted("$a = 4\nroot = CoreTextV1($a /", false)).toMatchObject({ text: "$a = 4", pending: true });
     expect(accepted("$a = 4\nroot = CoreTextV1($a *", false)).toMatchObject({ text: "$a = 4", pending: true });
     expect(accepted("$a = 4\nroot = CoreTextV1(($a", false)).toMatchObject({ text: "$a = 4", pending: true });
+  });
+});
+
+describe("the fence scanner's string joins", () => {
+  /** The single argument of `root = CoreTextV1(...)` in the normalized text, evaluated by lang-core. */
+  function joined(arg: string, state: Record<string, number> = { $level: 40, $a: 1, $b: 2 }) {
+    const declarations = Object.entries(state).map(([name, value]) => `${name} = ${value}`);
+    const result = accepted(lines(...declarations, `root = CoreTextV1(${arg})`));
+    const text = result.text.split("\n").at(-1)!.slice("root = CoreTextV1(".length, -1);
+    const value = evaluate(parseExpression(tokenize(text)), { getState: (name) => state[name], resolveRef: () => undefined });
+    return { text, value };
+  }
+
+  it.each([
+    ['"Level " + $level', '"Level " + $level', "Level 40"],
+    ['"Level " + $level * 2 + "%"', '("Level " + ($level * 2)) + "%"', "Level 80%"],
+    ['$level + " units"', '$level + " units"', "40 units"],
+    ['$level * 2 + " units"', '($level * 2) + " units"', "80 units"],
+    ['($a + $b) + " units"', '($a + $b) + " units"', "3 units"],
+    ['"Total " + ($a + $b)', '"Total " + ($a + $b)', "Total 3"],
+    ['"Set " + "it"', '"Set " + "it"', "Set it"],
+    ['"Level " + $level / 4', '"Level " + ($level / 4)', "Level 10"],
+  ])("accepts %s, written as %s, which lang-core joins to %s", (arg, text, value) => {
+    expect(joined(arg)).toEqual({ text, value });
+  });
+
+  it("counts every string and operation as a part: 16 joined strings, and refuses 17", () => {
+    const strings = (n: number) => Array.from({ length: n }, (_, i) => `"s${i}"`).join(" + ");
+    expect(joined(strings(16)).value).toBe(Array.from({ length: 16 }, (_, i) => `s${i}`).join(""));
+    expect(refused(`root = CoreTextV1(${strings(17)})`).message).toMatch(/more than 32 parts/);
+  });
+
+  it("holds back a join cut at its operator while streaming", () => {
+    expect(accepted('$a = 4\nroot = CoreTextV1("Level " +', false)).toMatchObject({ text: "$a = 4", pending: true });
   });
 });
 

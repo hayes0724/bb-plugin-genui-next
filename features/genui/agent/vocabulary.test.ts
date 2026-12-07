@@ -29,7 +29,7 @@ describe("the server's vocabulary", () => {
 
   it("has the states it claims: callable names, stand-ins of every kind", () => {
     const byName = new Map(parityScenarios().map((s) => [s.name, serverVocabulary(s.answer, (key) => s.views.has(key))]));
-    expect([...byName.get("core")!.callable].sort()).toEqual(["CoreCardV1", "CoreStackV1", "CoreTextV1", "InteractiveMetricV1", "InteractiveSliderV1"]);
+    expect([...byName.get("core")!.callable].sort()).toEqual(["CoreCardV1", "CoreStackV1", "CoreTextV1", "InteractiveButtonV1", "InteractiveMetricV1", "InteractiveSliderV1"]);
     expect(byName.get("core, Text off")!.unavailable.get("CoreTextV1")).toBe("CoreTextV1 is turned off.");
     expect(byName.get("a renderer missing")!.unavailable.get("AcmeGaugeV1")).toBe("AcmeGaugeV1 cannot be shown by this version.");
     expect(byName.get("a recipe")!.callable.has("MineStatusV1")).toBe(true);

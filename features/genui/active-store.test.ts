@@ -12,7 +12,7 @@ function answer(seq: number, overrides: Partial<ActiveSetAnswer> = {}): ActiveSe
     seq,
     catalogRev: 1,
     enabled: true,
-    callable: [{ id: "core/text@1", alias: "CoreTextV1", signature, rendererKey: "core.text", stateBindings: [] }],
+    callable: [{ id: "core/text@1", alias: "CoreTextV1", signature, rendererKey: "core.text", stateBindings: [], actions: [] }],
     recipes: [],
     unavailable: [],
     style: { shared: { density: "comfortable" }, perComponent: {} },
@@ -53,7 +53,15 @@ describe("the active set store", () => {
   it("rebuilds the library on a binding swap, which changes only a renderer key", () => {
     const { store, build } = setup();
     store.admit(answer(1));
-    store.admit(answer(2, { callable: [{ id: "core/text@1", alias: "CoreTextV1", signature, rendererKey: "core.text-alt", stateBindings: [] }] }));
+    store.admit(answer(2, { callable: [{ id: "core/text@1", alias: "CoreTextV1", signature, rendererKey: "core.text-alt", stateBindings: [], actions: [] }] }));
+    expect(build).toHaveBeenCalledTimes(2);
+  });
+
+  it("rebuilds the library when only a contract's declared actions change", () => {
+    const { store, build } = setup();
+    store.admit(answer(1));
+    const actions = [{ name: "answer", payload: [{ name: "text", type: { type: "string" }, optional: false }] }];
+    store.admit(answer(2, { callable: [{ id: "core/text@1", alias: "CoreTextV1", signature, rendererKey: "core.text", stateBindings: [], actions }] }));
     expect(build).toHaveBeenCalledTimes(2);
   });
 

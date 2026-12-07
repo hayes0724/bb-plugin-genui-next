@@ -140,9 +140,9 @@ describe("revisions", () => {
   });
 
   it("refuses a pack that needs a newer engine", () => {
-    const p = pack("core", [component("core/a@1")], { minEngineVersion: "1.1.1" });
+    const p = pack("core", [component("core/a@1")], { minEngineVersion: "1.2.1" });
     expect(refused(emptyCatalog(), apply(emptyCatalog(), [install(p)]))).toEqual(["engine-too-old"]);
-    expect(apply(emptyCatalog(), [install({ ...p, minEngineVersion: "1.1.0" })]).ok).toBe(true);
+    expect(apply(emptyCatalog(), [install({ ...p, minEngineVersion: "1.2.0" })]).ok).toBe(true);
   });
 
   it("reports pack format problems with the pack's position in the change", () => {
@@ -252,7 +252,7 @@ describe("chains of revisions", () => {
     optional: true,
   });
   const revision = (payload: Payload, revision: number) =>
-    pack("core", [component("core/a@1", { alias: "A", actions: [{ name: "go", payload }] })], { revision });
+    pack("core", [component("core/a@1", { alias: "A", actions: [{ name: "go", payload }] })], { revision, minEngineVersion: "1.2.0" });
   const env = envFor([revision([], 1)]);
   const step = (from: CatalogSnapshot, payload: Payload, rev: number, reinstall: boolean) =>
     apply(from, reinstall ? [remove("core"), install(revision(payload, rev))] : [install(revision(payload, rev))], env);

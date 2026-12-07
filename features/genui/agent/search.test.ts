@@ -60,7 +60,7 @@ describe("search order and rows", () => {
       ["WideW10V1", 2, ["t10"]],
     ]);
     expect(search(pool, "wide t2").map((m) => m.entry.alias)).toEqual(["WideW02V1", "WideW20V1", "WideW21V1", "WideW22V1", "WideW23V1", "WideW24V1", "WideW25V1", "WideW26V1", "WideW27V1", "WideW28V1", "WideW29V1"]);
-    expect(search(pool, "").length).toBe(35); // 30 wide, 3 core, 2 interactive
+    expect(search(pool, "").length).toBe(36); // 30 wide, 3 core, 3 interactive
     expect(search(pool, "nothing like this")).toEqual([]);
   });
 

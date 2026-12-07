@@ -228,12 +228,13 @@ missing is unavailable on its own while the canonical implementation keeps
 working. Under an engine that serves it again, the pack is available with no
 edit.
 
-A pack whose descriptors bind state (a non-empty `stateBindings`) needs
-engine 1.1.0, the first that honours bindings, and must say so in its
-`minEngineVersion`. `requiredEngine(pack)` in `catalog.ts` is the one rule:
-installing such a pack with a lower `minEngineVersion` is refused, and one
-already installed is unavailable at the next start (`buildSnapshot`), kept
-in the catalog.
+Each engine version names the capability it adds: 1.1.0 honours
+`stateBindings`, and 1.2.0 honours declared `actions`. `requiredEngine(pack)`
+in `catalog.ts` is the one rule: it raises a pack's `minEngineVersion` to the
+newest capability its components use, since an older engine would render
+them without it. An install asking for less is refused, and a pack already
+installed that asks for less is unavailable at the next start
+(`buildSnapshot`), with the reason, and kept in the catalog.
 
 ## The active set
 
@@ -527,11 +528,12 @@ never calls RPC, `fetch` or `import()`.
   A fence-level boundary catches anything outside the nodes, so nothing
   reaches the host's.
 - **The DOM:** views use only `div`, `section`, `header`, `h3`, `p`, `span`,
-  `ul` and `li`, and the Slider's `label` and inputs, with `class`, `role`,
-  `aria-*`, `data-*` and the inputs' own attributes. A prop only ever
-  becomes text. The tree is evaluated by the fence (`evaluateElementProps`)
-  and rendered through `useRenderNode` rather than react-lang's default
-  content, which writes inline styles.
+  `ul`, `li` and `button`, and the Slider's `label` and inputs, with `class`,
+  `role`, `aria-*`, `data-*` and the inputs' own attributes, a button's
+  `type` and `disabled`, and one `id` on a card's status line. A prop only
+  ever becomes text. The tree is evaluated by the fence
+  (`evaluateElementProps`) and rendered through `useRenderNode` rather than
+  react-lang's default content, which writes inline styles.
 - **Replay** (`fence/fence-memory.ts`, `fence/fence-state.tsx`): each fence
   is keyed by message id, language and ordinal, and remembers in
   `localStorage` (bounded, least recently used first) the normalized
@@ -698,3 +700,53 @@ them, and deciding which threads may use them, is the caller's.
   `stale`, `not-eligible`, `unavailable`, `bad-cursor`, `stale-cursor`,
   `unknown`). Every answer is at most 8,192 UTF-8 bytes; each part that
   could pass it says what it left out.
+
+## Button answers
+
+A Button (`InteractiveButtonV1`, `interactive/button@1`) stages an answer in
+its thread's message box. It never sends anything: the person sends.
+
+- **The composers** (`answers/composers.ts`). The `genui-sync` overlay calls
+  `useComposers()` once and publishes the thread-scope handles by thread,
+  oldest first. Listeners are notified only when the set of handles changes,
+  never on a keystroke.
+- **The sheet** (`answers/sheet.ts`). Each thread has one sheet, with one
+  slot per fence, in pick order. A slot names the Button it came from (its
+  statement in the program), so of two Buttons with the same answer only
+  the clicked one is pressed. Clicking it again withdraws the pick; clicking
+  the other moves it. It writes one block at the end of the
+  draft through a functional `replace`, and keeps the person's text and
+  mentions. If the person edits or deletes the block, their text stays, and
+  every earlier pick is withdrawn. Sheets persist in `localStorage` under
+  `genui-next:answers` (`answers/storage.ts`): at most 64 threads, least
+  recently used first, with 8 slots of 500 characters.
+- **The store** (`answers/store.ts`). It checks every listed draft after the
+  overlay renders. The block is present, or the draft is cleared after a
+  check that found it, which is held as a possible submission, or it is
+  withdrawn. A reported submission folds the held picks into each fence's
+  sent entry (`@answer`, read only for that fence's program). The card notes
+  are kept for the session, at most 64, the least recently set dropped
+  first. The fold runs
+  once, however many handles report it. Each handle has one `onSubmitted`
+  listener, and only while its thread has something staged or held.
+- **The click** (`fence/actions.tsx`). Before it stages anything, the fence
+  must have settled, the current active set must still make the contract
+  callable with `answer` declared, and the payload must parse. With no
+  message box for the thread, the card offers Copy answer and Open thread,
+  and says whether the copy worked.
+- **The card** (`fence/fence.tsx`). Under the fence, one polite status line
+  says what a click did. After the fold, the buttons are disabled and the
+  card shows one summary at normal contrast, "Submitted answer · <answer>".
+  It says submitted, not sent, because BB may have only queued the message.
+  A fold made in this window is announced through the status line. A fold
+  restored on a later load is shown outside any live region, so nothing is
+  announced.
+
+### Known limits
+
+- **L1: a second send during a hold.** Suppose the person picks while a send
+  is still waiting for BB to accept it, and sends that pick before the first
+  send is accepted. The store keeps one held set, so the second pick is
+  withdrawn when the first send folds. It never shows as submitted. It is never
+  marked sent early either. `store.test.ts` pins this, for one and two
+  composers.

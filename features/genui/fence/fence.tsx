@@ -15,13 +15,17 @@
 // nodes where their local state is kept.
 import { Renderer, useDataSources, useRenderNode, type Library } from "@openuidev/react-lang";
 import { evaluateElementProps, type ElementNode } from "@openuidev/lang-core";
-import type { ExperimentalCodeFenceRendererProps } from "@get-bb/plugin-sdk/app";
-import { Component, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
+import { experimental_copyToClipboard, useBbNavigate, type ExperimentalCodeFenceRendererProps } from "@get-bb/plugin-sdk/app";
+import { Component, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
 import { activeStore } from "../active-store";
+import { answersStore, readSent } from "../answers/live";
+import type { NoteKind } from "../answers/store";
 import { scanFence, type FenceDiagnostic } from "../fence-scan";
+import { FenceActionContext, raiseAction, type FenceActions } from "./actions";
 import { fenceCode, fenceMemory } from "./fence-memory";
 import { CommitContext, FencePlaceContext, StateFallbackContext, type FencePlace } from "./fence-state";
 import { FenceStatusContext, type FenceStatus } from "./library";
+import { ANSWER_BUTTON_CLASS } from "./views/button";
 import { prepass, type Prepass } from "./prepass";
 
 /** How long a reservation may wait for the card or the source. */
@@ -183,7 +187,107 @@ function FenceProgram({ decision, status, library }: { decision: Rendered; statu
   );
 }
 
-function FenceBody({ code, status, Original }: { code: string; status: FenceStatus; Original: ComponentType }) {
+const NOTE_TEXT: Readonly<Record<NoteKind, string>> = {
+  added: "Added to your message",
+  removed: "Removed from your message",
+  // BB may only have queued the message, so the card says submitted, not sent.
+  sent: "Submitted",
+  failed: "Couldn't add to your message",
+  refused: "This button can't be used now",
+  "no-composer": "There's no message box for this thread here",
+};
+
+/**
+ * The card's answer parts: the dispatcher its views raise through, the
+ * polite status line they point at, and the copy and open-thread offer
+ * where the thread has no message box. Rendered only around a settled or
+ * streaming program, never around the source.
+ */
+function Answers({ threadId, children }: { threadId: string; children: ReactNode }) {
+  const place = useContext(FencePlaceContext);
+  const statusId = useId();
+  const [offer, setOffer] = useState<string | null>(null);
+  useSyncExternalStore(answersStore.subscribe, answersStore.getVersion);
+  const actions = useMemo<FenceActions>(
+    () => ({
+      threadId,
+      statusId,
+      raise(node, action, payload) {
+        const outcome = raiseAction(
+          { place, threadId, answer: () => activeStore.getState().answer, store: answersStore, offer: setOffer },
+          node,
+          action,
+          payload,
+        );
+        if (outcome !== "no-composer" && outcome !== "streaming") setOffer(null);
+        return outcome;
+      },
+    }),
+    [place, threadId, statusId],
+  );
+  const note = place === null ? null : answersStore.note(place.key, place.code);
+  const sent = place === null ? null : readSent(place.memory, place.key, place.code);
+  const summary = place !== null && sent !== null && answersStore.staged(threadId, place.key, place.code) === null ? `Submitted answer · ${sent.text}` : null;
+  // The fold made here is announced: the status line shows the summary. A
+  // fold restored on a later mount is shown beside it, outside any live
+  // region, so nothing is announced; either way there is one summary.
+  const foldedHere = note?.kind === "sent" && summary !== null;
+  return (
+    <FenceActionContext.Provider value={actions}>
+      {children}
+      <p
+        id={statusId}
+        role="status"
+        aria-live="polite"
+        data-gnx-answer-status=""
+        className={foldedHere ? SUMMARY_CLASS : "mt-1 text-xs text-muted-foreground empty:mt-0"}
+      >
+        {foldedHere ? summary : note === null ? "" : NOTE_TEXT[note.kind]}
+      </p>
+      {summary !== null && !foldedHere ? (
+        <p data-gnx-answer-summary="" className={SUMMARY_CLASS}>
+          {summary}
+        </p>
+      ) : null}
+      {offer !== null && place !== null ? <Offer text={offer} threadId={threadId} /> : null}
+    </FenceActionContext.Provider>
+  );
+}
+
+/** The answer a fence submitted, at normal contrast and outside the disabled buttons. */
+const SUMMARY_CLASS = "mt-1 break-words text-sm text-foreground";
+
+const COPY_TEXT = { idle: "", copied: "Copied", failed: "Couldn't copy. Select the answer and copy it yourself." } as const;
+
+/** Where there is no message box for the thread: the answer, to copy or take to the thread. */
+function Offer({ text, threadId }: { text: string; threadId: string }) {
+  const navigate = useBbNavigate();
+  const [copy, setCopy] = useState<keyof typeof COPY_TEXT>("idle");
+  useEffect(() => setCopy("idle"), [text]);
+  const copyAnswer = () => {
+    void experimental_copyToClipboard({ text })
+      .catch(() => false)
+      .then((ok) => setCopy(ok ? "copied" : "failed"));
+  };
+  return (
+    <div data-gnx-answer-offer="" className="mt-2 flex flex-col gap-2 rounded-md border border-border p-2">
+      <p className="whitespace-pre-wrap break-words text-sm">{text}</p>
+      <div className="flex flex-row flex-wrap gap-2">
+        <button type="button" className={ANSWER_BUTTON_CLASS} onClick={copyAnswer}>
+          Copy answer
+        </button>
+        <button type="button" className={ANSWER_BUTTON_CLASS} onClick={() => navigate.toThread(threadId)}>
+          Open thread
+        </button>
+      </div>
+      <p role="status" aria-live="polite" className="text-xs text-muted-foreground empty:hidden">
+        {COPY_TEXT[copy]}
+      </p>
+    </div>
+  );
+}
+
+function FenceBody({ code, status, threadId, Original }: { code: string; status: FenceStatus; threadId: string; Original: ComponentType }) {
   const state = useSyncExternalStore(activeStore.subscribe, activeStore.getState);
   const { answer, library } = state;
   const decision = useMemo(
@@ -215,7 +319,9 @@ function FenceBody({ code, status, Original }: { code: string; status: FenceStat
   return (
     <div data-gnx-fence="" data-gnx-fence-state="rendered" className="my-2">
       <FenceStatusContext.Provider value={status}>
-        <FenceProgram key={program.current.n} decision={decision} status={status} library={library.library} />
+        <Answers threadId={threadId}>
+          <FenceProgram key={program.current.n} decision={decision} status={status} library={library.library} />
+        </Answers>
       </FenceStatusContext.Provider>
       {status === "unclosed" ? <Notes notes={["The reply ended before this block closed."]} /> : null}
     </div>
@@ -325,7 +431,7 @@ export function OpenUiFence({ code, status, language, index, message, Original }
       ) : (
         <FenceBoundary resetKey={`${status}|${libraryKey}|${code}`} Original={Original}>
           <FencePlaceContext.Provider value={place}>
-            <FenceBody key={generation.current.n} code={code} status={status} Original={Original} />
+            <FenceBody key={generation.current.n} code={code} status={status} threadId={message.threadId} Original={Original} />
           </FencePlaceContext.Provider>
         </FenceBoundary>
       )}

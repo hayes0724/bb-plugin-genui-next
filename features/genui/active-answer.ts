@@ -2,8 +2,9 @@
 // the genui service. Browser-safe: the schema is shared with the app.
 //
 // - `callable`: each callable native contract's signature, the native
-//   renderer that serves it, and the props it binds to state. Signatures
-//   only, never examples or descriptions.
+//   renderer that serves it, the props it binds to state, and the actions
+//   it declares (names and payload fields). Signatures only, never
+//   examples or descriptions.
 // - `recipes`: each callable recipe's signature, its template as stored (each
 //   `use` a contract ID that is callable in the same answer, native or
 //   recipe) and its expansion, which the fence's bounds count.
@@ -39,6 +40,13 @@ const signatureSchema = z.strictObject({
 });
 export type AnswerSignature = z.infer<typeof signatureSchema>;
 
+/** A declared action: its name and payload fields, typed as the pack declares them. */
+const answerActionSchema = z.strictObject({
+  name: z.string(),
+  payload: z.array(z.strictObject({ name: z.string(), type: z.record(z.string(), z.unknown()), optional: z.boolean() })),
+});
+export type AnswerAction = z.infer<typeof answerActionSchema>;
+
 export const UNAVAILABLE_REASONS = ["component-off", "pack-off", "dependency-off", "renderer-missing", "removed"] as const;
 export type UnavailableReason = (typeof UNAVAILABLE_REASONS)[number];
 
@@ -69,7 +77,14 @@ export const activeSetAnswerSchema = z.strictObject({
   enabled: z.boolean(),
   callable: z.array(
     // stateBindings: the props a reply's $variables may bind to (two-way); the fence stores what they write.
-    z.strictObject({ id: z.string(), alias: z.string(), signature: signatureSchema, rendererKey: z.string(), stateBindings: z.array(z.string()) }),
+    z.strictObject({
+      id: z.string(),
+      alias: z.string(),
+      signature: signatureSchema,
+      rendererKey: z.string(),
+      stateBindings: z.array(z.string()),
+      actions: z.array(answerActionSchema),
+    }),
   ),
   recipes: z.array(recipeSchema),
   unavailable: z.array(
@@ -87,7 +102,7 @@ export type ActiveSetAnswer = z.infer<typeof activeSetAnswerSchema>;
  */
 export const libraryKeyOf = (answer: ActiveSetAnswer): string =>
   JSON.stringify([
-    answer.callable.map((c) => [c.id, c.alias, c.signature, c.rendererKey]),
+    answer.callable.map((c) => [c.id, c.alias, c.signature, c.rendererKey, c.actions]),
     answer.recipes.map((r) => [r.id, r.alias, r.signature, r.stateBindings, r.template, r.expansion]),
     answer.unavailable.map((u) => [u.id, u.alias, u.signature, u.reason]),
   ]);
@@ -128,7 +143,11 @@ export function projectActiveSet(
     const descriptor = catalog.contracts.get(entry.id)!.descriptor;
     const signature = signatureOf(descriptor);
     if (entry.callable && entry.implementation.kind === "native" && entry.implementation.rendererKey !== undefined) {
-      callable.push({ id: entry.id, alias: entry.alias, signature, rendererKey: entry.implementation.rendererKey, stateBindings: [...descriptor.stateBindings] });
+      const actions = descriptor.actions.map((a) => ({
+        name: a.name,
+        payload: a.payload.map((f) => ({ name: f.name, type: f.type as Record<string, unknown>, optional: f.optional })),
+      }));
+      callable.push({ id: entry.id, alias: entry.alias, signature, rendererKey: entry.implementation.rendererKey, stateBindings: [...descriptor.stateBindings], actions });
       perComponent[entry.id] = { ...entry.style } as Record<string, string>;
     } else if (entry.callable && descriptor.implementation.kind === "recipe") {
       const summary = expand(descriptor)!;

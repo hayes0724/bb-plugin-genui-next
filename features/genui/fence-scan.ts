@@ -20,10 +20,13 @@
 //   value     = call | array | object | string | number
 //             | "true" | "false" | "null" | NAME
 //   call      = TYPE "(" [ arg { "," arg } [ "," ] ] ")"
-//   arg       = value | expr                ; only a call's argument may be an expression
+//   arg       = value | expr | join         ; only a call's argument may be an expression
 //   expr      = term { ("+" | "-") term }
 //   term      = factor { ("*" | "/") factor }
 //   factor    = number | STATE | "-" factor | "(" expr ")"
+//   join      = jfirst "+" jpart { "+" jpart }
+//   jfirst    = string | term "+" string    ; a string within the first two parts
+//   jpart     = string | term
 //   STATE     = "$" [a-z_][A-Za-z0-9_]*
 //   array     = "[" [ value { "," value } [ "," ] ] "]"
 //   object    = "{" [ key ":" value { "," key ":" value } [ "," ] ] "}"
@@ -38,8 +41,11 @@
 // (so any code fence), `@`, `?`, `.`, other operators, `/* */`, a lone
 // carriage return, a closing bracket without its opener, a TYPE that is not
 // called, a name defined twice, and the runtime's action and data names as
-// a TYPE. An expression is numbers only: an operator next to a string, call,
-// array, object, literal or NAME is refused, and so is a $variable anywhere
+// a TYPE. An expression is numbers only, except a join: strings joined with
+// "+" to each other and to number terms, so a string is never in "-", "*",
+// "/" or a sign, and a sum before a string must be in parentheses (lang-core
+// would add before it joins). An operator next to a call, array, object,
+// literal or NAME is refused, and so is a $variable anywhere
 // but a call's argument. Bounds: FENCE_LIMITS.stateVariables declarations,
 // and expressionNodes parts nested at most expressionDepth deep in each
 // argument. A $variable read but never declared is reported
@@ -405,26 +411,76 @@ function parseProgram(tokens: Token[]): { statements: Statement[]; incomplete: b
   const NUMBERS_ONLY = "operators work on numbers and $variables only";
   const startsExpression = (t: Token) => t.kind === "number" || t.kind === "state" || (t.kind === "op" && t.value === "-") || (t.kind === "punct" && t.value === "(");
 
-  /** A call's argument: a value, or an expression of numbers and $variables within the expression bounds. */
+  const STRINGS_JOIN = 'strings join with "+" only';
+  const JOIN_PARTS = "a string joins only strings, numbers and $variables";
+  const SUM_FIRST = 'a string after a sum: put the sum in parentheses, as ($a + $b) + " units"';
+  const isPlus = (t: Token) => t.kind === "op" && t.value === "+";
+
+  /** The token after the next one, inside brackets. */
+  function peekSecondInside(): Token {
+    let k = pos;
+    while (tokens[k]!.kind === "newline") k++;
+    k++;
+    while (tokens[k] !== undefined && tokens[k]!.kind === "newline") k++;
+    const token = tokens[k];
+    if (token === undefined || token.kind === "end") throw new Incomplete();
+    return token;
+  }
+
+  /**
+   * A call's argument: a value; an expression of numbers and $variables; or
+   * a string join, where a string comes first or second and the parts are
+   * joined by "+" only. All within the expression bounds.
+   */
   function argument(depth: number): Value {
     const first = peekInside();
-    if (!startsExpression(first)) {
+    let e: Value;
+    if (first.kind === "string") {
+      const v = value(depth, true);
+      const after = peekInside();
+      if (after.kind !== "op") return v;
+      if (!isPlus(after)) at(after, STRINGS_JOIN);
+      e = join(v, depth);
+    } else if (!startsExpression(first)) {
       const v = value(depth, true);
       const after = peekInside();
       if (after.kind === "op") at(after, NUMBERS_ONLY);
       return v;
+    } else {
+      const term = product(depth, 1);
+      e = isPlus(peekInside()) && peekSecondInside().kind === "string" ? join(term, depth) : sumFrom(term, depth, 1);
     }
-    const e = sum(depth, 1);
     if (parts(e) > FENCE_LIMITS.expressionNodes) at(first, `an expression with more than ${FENCE_LIMITS.expressionNodes} parts`);
     return e;
   }
 
+  /** The rest of a string join after its first part: "+" and a string or a number term, repeated. */
+  function join(left: Value, depth: number): Value {
+    for (;;) {
+      const op = peekInside();
+      if (op.kind !== "op") return left;
+      if (!isPlus(op)) at(op, STRINGS_JOIN);
+      next(true);
+      const part = peekInside();
+      let right: Value;
+      if (part.kind === "string") right = value(depth, true);
+      else if (startsExpression(part)) right = product(depth, 1);
+      else right = at(part, JOIN_PARTS);
+      left = { kind: "binary", op: "+", left, right };
+    }
+  }
+
   // `level` is 1 plus the parentheses around the current part.
   function sum(depth: number, level: number): Value {
-    let left = product(depth, level);
+    return sumFrom(product(depth, level), depth, level);
+  }
+
+  function sumFrom(first: Value, depth: number, level: number): Value {
+    let left = first;
     for (;;) {
       const op = peekInside();
       if (op.kind !== "op" || (op.value !== "+" && op.value !== "-")) return left;
+      if (level === 1 && isPlus(op) && peekSecondInside().kind === "string") at(op, SUM_FIRST);
       next(true);
       left = { kind: "binary", op: op.value, left, right: product(depth, level) };
     }

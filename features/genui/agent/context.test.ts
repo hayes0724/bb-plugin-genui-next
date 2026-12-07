@@ -33,7 +33,7 @@ describe("the revision token", () => {
     expect(tiny.status.map((issue) => issue.code)).toContain("too_large");
     expect(tiny.rev).not.toBe(agentContextOf(core(), []).rev);
     // The vocabulary is still the whole one: search and describe keep working.
-    expect([...tiny.vocabulary.callable].sort()).toEqual(["CoreCardV1", "CoreStackV1", "CoreTextV1", "InteractiveMetricV1", "InteractiveSliderV1"]);
+    expect([...tiny.vocabulary.callable].sort()).toEqual(["CoreCardV1", "CoreStackV1", "CoreTextV1", "InteractiveButtonV1", "InteractiveMetricV1", "InteractiveSliderV1"]);
   });
 
   it("includes the plugin version", () => {

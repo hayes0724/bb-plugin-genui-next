@@ -33,6 +33,7 @@ describe("genui.activeSet", () => {
       ["CoreTextV1", "core.text"],
       ["InteractiveSliderV1", "interactive.slider"],
       ["InteractiveMetricV1", "interactive.metric"],
+      ["InteractiveButtonV1", "interactive.button"],
     ]);
     expect(answer).toMatchObject({ enabled: true, unavailable: [], issues: [] });
     const view = await appearance(host);

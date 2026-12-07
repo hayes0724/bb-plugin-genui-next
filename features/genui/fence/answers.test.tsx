@@ -1,0 +1,349 @@
+// @vitest-environment jsdom
+//
+// Button answers on the fake host: the overlay's composer feed, an
+// openui-lang fence with Buttons, and the harness composer standing in for
+// the thread's message box. A click stages, nothing sends, and only a
+// submission folds the card. Each test loads a fresh module graph.
+import { act, fireEvent, waitFor } from "@testing-library/react";
+import { loadPluginApp, renderSlot, type RenderedSlot } from "@get-bb/plugin-sdk/testing/app";
+import type { PluginComposerApi } from "@get-bb/plugin-sdk/app";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ActiveSetAnswer } from "../active-answer";
+import { componentPath } from "../paths";
+import { coreAnswer } from "./fixtures";
+
+type Status = "streaming" | "closed" | "unclosed";
+const message = { id: "m1", threadId: "t1", turnId: null, projectId: "p1" };
+const KEY = "m1#openui-lang#0";
+const QUESTION = 'root = CoreCardV1("Deploy now?", [CoreStackV1([yes, no], "horizontal")])\nyes = InteractiveButtonV1("Deploy", "Yes, deploy it")\nno = InteractiveButtonV1("Wait")';
+
+const withButtons = (seq = 1): ActiveSetAnswer => coreAnswer({}, [], seq);
+
+async function load() {
+  const app = await loadPluginApp(() => import("../../../app"));
+  const { activeStore } = await import("../active-store");
+  const { fenceMemory } = await import("./fence-memory");
+  const sdk = await import("@get-bb/plugin-sdk/app");
+  teardown.push(() => fenceMemory.clearAll());
+  const fenceReg = app.codeFenceRenderers.find((r) => r.id === "openui-fence")!;
+  const syncReg = app.appOverlays.find((r) => r.id === "genui-sync")!;
+  const Sync = syncReg.component;
+  const props = (code: string, status: Status) => ({
+    code,
+    status,
+    language: "openui-lang",
+    index: 0,
+    message,
+    Original: () => <pre data-gnx-test-original="">{code}</pre>,
+  });
+  const rpc = vi.fn(() => withButtons());
+  let handles: readonly PluginComposerApi[] = [];
+  function Probe() {
+    handles = sdk.useComposers();
+    return null;
+  }
+  return {
+    fenceMemory,
+    rpc,
+    admit: (answer: ActiveSetAnswer) => act(() => activeStore.admit(answer)),
+    activeStore,
+    /** The overlay, with the thread's message box holding `text`. */
+    overlay(text = "", threadId = "t1") {
+      const slot = renderSlot(
+        {
+          component: () => (
+            <>
+              <Probe />
+              <Sync />
+            </>
+          ),
+        },
+        {},
+        { rpc: { "genui.activeSet": rpc } as never, context: { threadId, projectId: "p1" }, composer: { text } },
+      );
+      teardown.push(() => slot.lifecycle.unmount());
+      return Object.assign(slot, { handle: () => handles[0]! });
+    },
+    fence(code: string, status: Status = "closed", options: { experimental_copyToClipboard?: (content: unknown) => Promise<boolean> } = {}) {
+      const slot = renderSlot(fenceReg, props(code, status), { rpc: { "genui.activeSet": rpc } as never, ...options });
+      const Fence = fenceReg.component;
+      teardown.push(() => slot.unmount());
+      return Object.assign(slot, {
+        update: (next: string, nextStatus: Status = "closed") => slot.lifecycle.rerender(<Fence {...props(next, nextStatus)} />),
+      });
+    },
+  };
+}
+
+const flush = () => act(async () => void (await new Promise<void>((resolve) => setTimeout(resolve, 0))));
+const button = (slot: RenderedSlot, label: string) =>
+  [...slot.container.querySelectorAll<HTMLButtonElement>('[data-gnx-fence-view="interactive.button"]')].find((b) => b.textContent?.startsWith(label))!;
+const status = (slot: RenderedSlot) => slot.container.querySelector("[data-gnx-answer-status]")?.textContent ?? "";
+const summary = (slot: RenderedSlot) => slot.container.querySelector("[data-gnx-answer-summary]");
+const click = (el: Element) => act(() => void fireEvent.click(el));
+
+let requests: string[] = [];
+/** Every slot and memory this test made, so none outlives it: an old fence memory would flush into the next test's storage. */
+let teardown: Array<() => void> = [];
+beforeEach(() => {
+  vi.resetModules();
+  localStorage.clear();
+  requests = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => {
+      requests.push("fetch");
+      return Promise.reject(new Error("no requests"));
+    }),
+  );
+  vi.spyOn(XMLHttpRequest.prototype, "open").mockImplementation(() => void requests.push("xhr"));
+});
+afterEach(() => {
+  for (const fn of teardown.reverse()) fn();
+  teardown = [];
+  localStorage.clear();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("a Button pick on the fake host", () => {
+  it("stages the answer after the person's text, says so, and sends nothing", async () => {
+    const host = await load();
+    const overlay = host.overlay("Before I decide:");
+    host.admit(withButtons());
+    const card = host.fence(QUESTION);
+    await flush();
+    const yes = button(card, "Deploy");
+    expect(yes.getAttribute("aria-pressed")).toBe("false");
+    expect(yes.getAttribute("aria-describedby")).toBe(card.container.querySelector("[data-gnx-answer-status]")!.id);
+
+    await click(yes);
+    expect(overlay.inspection.composer.draft.text).toBe("Before I decide:\n\nYes, deploy it");
+    expect(button(card, "Deploy").getAttribute("aria-pressed")).toBe("true");
+    expect(status(card)).toBe("Added to your message");
+    expect(overlay.inspection.composer.submits).toEqual([]);
+    expect(requests).toEqual([]);
+  });
+
+  it("switches to another Button's answer, then withdraws it", async () => {
+    const host = await load();
+    const overlay = host.overlay("Hi");
+    host.admit(withButtons());
+    const card = host.fence(QUESTION);
+    await flush();
+    await click(button(card, "Deploy"));
+    await click(button(card, "Wait"));
+    expect(overlay.inspection.composer.draft.text).toBe("Hi\n\nWait");
+    expect(button(card, "Deploy").getAttribute("aria-pressed")).toBe("false");
+    expect(button(card, "Wait").getAttribute("aria-pressed")).toBe("true");
+    await click(button(card, "Wait"));
+    expect(overlay.inspection.composer.draft.text).toBe("Hi");
+    expect(status(card)).toBe("Removed from your message");
+  });
+
+  it("keeps what the person types after the pick, in the same draft", async () => {
+    const host = await load();
+    const overlay = host.overlay("Hi");
+    host.admit(withButtons());
+    const card = host.fence(QUESTION);
+    await flush();
+    await click(button(card, "Deploy"));
+    await overlay.behavior.setComposerText(`${overlay.inspection.composer.draft.text}\nthanks`);
+    await click(button(card, "Wait"));
+    expect(overlay.inspection.composer.draft.text).toBe("Hi\n\nWait\nthanks");
+  });
+
+  it("folds only once a queued submission is accepted, and stays folded when mounted again", async () => {
+    const host = await load();
+    const overlay = host.overlay("Hi");
+    host.admit(withButtons());
+    const card = host.fence(QUESTION);
+    await flush();
+    await click(button(card, "Deploy"));
+    expect(button(card, "Deploy").disabled).toBe(false);
+
+    // The person sends, scheduled so it queues: the harness clears the draft and reports it.
+    await act(() => overlay.handle().submit({ sendAt: Date.now() + 86_400_000 }));
+    expect(overlay.inspection.composer.submits).toHaveLength(1); // the person's own send only
+    expect(button(card, "Deploy").disabled).toBe(true);
+    expect(button(card, "Wait").disabled).toBe(true);
+    expect(button(card, "Deploy").getAttribute("data-gnx-answer-state")).toBe("sent");
+    // One summary at normal contrast, outside the disabled buttons; BB may only have queued it, so "Submitted".
+    expect(button(card, "Deploy").textContent).toBe("Deploy");
+    expect(status(card)).toBe("Submitted answer · Yes, deploy it");
+    expect(summary(card)).toBeNull();
+    expect(card.container.querySelector("[data-gnx-answer-status]")!.className).toContain("text-foreground");
+
+    // Mounted again in the same window: still folded, still one summary.
+    card.lifecycle.unmount();
+    const again = host.fence(QUESTION);
+    await flush();
+    expect(button(again, "Deploy").disabled).toBe(true);
+    expect(button(again, "Deploy").textContent).toBe("Deploy");
+    expect(`${status(again)}${summary(again)?.textContent ?? ""}`).toBe("Submitted answer · Yes, deploy it");
+    expect(requests).toEqual([]);
+  });
+
+  it("restores the summary silently after a reload, outside any live region", async () => {
+    const host = await load();
+    const overlay = host.overlay("Hi");
+    host.admit(withButtons());
+    const card = host.fence(QUESTION);
+    await flush();
+    await click(button(card, "Deploy"));
+    await act(() => overlay.handle().submit());
+    host.fenceMemory.flush();
+    card.lifecycle.unmount();
+    overlay.lifecycle.unmount();
+
+    // A new page: a fresh module graph over the same localStorage.
+    vi.resetModules();
+    const reloaded = await load();
+    reloaded.overlay("");
+    reloaded.admit(withButtons());
+    const restored = reloaded.fence(QUESTION);
+    await flush();
+    expect(button(restored, "Deploy").disabled).toBe(true);
+    expect(status(restored)).toBe("");
+    expect(summary(restored)?.textContent).toBe("Submitted answer · Yes, deploy it");
+    expect(summary(restored)?.closest("button, [role=status], [aria-live]")).toBeNull();
+    expect(summary(restored)?.className).toContain("text-foreground");
+    expect(restored.container.querySelectorAll("[data-gnx-answer-summary]")).toHaveLength(1);
+    expect(requests).toEqual([]);
+  });
+
+  it("presses only the clicked one of two buttons with the same answer, and moves the press between them", async () => {
+    const host = await load();
+    const overlay = host.overlay("Hi");
+    host.admit(withButtons());
+    const twins = 'root = CoreStackV1([now, go], "horizontal")\nnow = InteractiveButtonV1("Deploy now", "Yes")\ngo = InteractiveButtonV1("Go ahead", "Yes")';
+    const card = host.fence(twins);
+    await flush();
+    await click(button(card, "Deploy now"));
+    expect(button(card, "Deploy now").getAttribute("aria-pressed")).toBe("true");
+    expect(button(card, "Go ahead").getAttribute("aria-pressed")).toBe("false");
+    await click(button(card, "Go ahead"));
+    expect(overlay.inspection.composer.draft.text).toBe("Hi\n\nYes");
+    expect(button(card, "Deploy now").getAttribute("aria-pressed")).toBe("false");
+    expect(button(card, "Go ahead").getAttribute("aria-pressed")).toBe("true");
+    await act(() => overlay.handle().submit());
+    expect(button(card, "Go ahead").getAttribute("data-gnx-answer-state")).toBe("sent");
+    expect(button(card, "Deploy now").getAttribute("data-gnx-answer-state")).toBe("folded");
+  });
+
+  it("shows nothing sent for the same fence once its program changes", async () => {
+    const host = await load();
+    const overlay = host.overlay("Hi");
+    host.admit(withButtons());
+    const card = host.fence(QUESTION);
+    await flush();
+    await click(button(card, "Deploy"));
+    await act(() => overlay.handle().submit());
+    card.update(QUESTION.replace("Deploy now?", "Deploy later?"));
+    await flush();
+    expect(button(card, "Deploy").disabled).toBe(false);
+    expect(summary(card)).toBeNull();
+    expect(status(card)).not.toContain("Submitted");
+  });
+
+  it("shows nothing staged after the sheet empties while the card is away (B2)", async () => {
+    const host = await load();
+    const overlay = host.overlay("Hi");
+    host.admit(withButtons());
+    const card = host.fence(QUESTION);
+    await flush();
+    await click(button(card, "Deploy"));
+    card.lifecycle.unmount();
+    await overlay.behavior.setComposerText("Hi, something else");
+    const again = host.fence(QUESTION);
+    await flush();
+    expect(button(again, "Deploy").getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("restores a staged pick on a remount while its line is in the draft", async () => {
+    const host = await load();
+    host.overlay("Hi");
+    host.admit(withButtons());
+    const card = host.fence(QUESTION);
+    await flush();
+    await click(button(card, "Deploy"));
+    card.lifecycle.unmount();
+    const again = host.fence(QUESTION);
+    await flush();
+    expect(button(again, "Deploy").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("disables the buttons while the fence streams", async () => {
+    const host = await load();
+    host.overlay("Hi");
+    host.admit(withButtons());
+    const card = host.fence(QUESTION, "streaming");
+    await flush();
+    const yes = button(card, "Deploy");
+    if (yes !== undefined) expect(yes.disabled).toBe(true);
+    card.update(QUESTION, "closed");
+    await waitFor(() => expect(button(card, "Deploy").disabled).toBe(false));
+  });
+
+  it("refuses a pick when the Button was turned off after the card rendered", async () => {
+    const host = await load();
+    const overlay = host.overlay("Hi");
+    host.admit(withButtons());
+    const card = host.fence(QUESTION);
+    await flush();
+    const yes = button(card, "Deploy");
+    // The snapshot changes; the click lands before React re-renders the card.
+    host.activeStore.admit(coreAnswer({ [componentPath("interactive/button@1")]: false }, [], 2));
+    fireEvent.click(yes);
+    await flush();
+    expect(overlay.inspection.composer.draft.text).toBe("Hi");
+    expect(status(card)).toBe("This button can't be used now");
+    expect(card.container.querySelector("[data-gnx-fence-stand-in]")?.textContent).toContain("InteractiveButtonV1 is turned off.");
+  });
+
+  it("offers copy and open thread when the thread has no message box (embed)", async () => {
+    const host = await load();
+    host.overlay("", "t2"); // another thread's composer only
+    host.admit(withButtons());
+    const card = host.fence(QUESTION);
+    await flush();
+    await click(button(card, "Deploy"));
+    const offer = card.container.querySelector("[data-gnx-answer-offer]")!;
+    expect(offer).not.toBeNull();
+    expect(offer.textContent).toContain("Yes, deploy it");
+    expect(button(card, "Deploy").getAttribute("aria-pressed")).toBe("false");
+    const [copy, open] = [...offer.querySelectorAll("button")];
+    await click(copy!);
+    await click(open!);
+    expect(card.inspection.experimental_clipboardWrites).toEqual([{ text: "Yes, deploy it" }]);
+    expect(offer.querySelector("[role=status]")?.textContent).toBe("Copied");
+    expect(card.inspection.navigateCalls).toEqual([expect.objectContaining({ method: "toThread", threadId: "t1" })]);
+    expect(requests).toEqual([]);
+  });
+
+  it.each([
+    ["refuses", () => Promise.resolve(false)],
+    ["throws", () => Promise.reject(new Error("denied"))],
+  ])("says so in the offer when the copy %s", async (_, clipboard) => {
+    const host = await load();
+    host.admit(withButtons());
+    const card = host.fence(QUESTION, "closed", { experimental_copyToClipboard: clipboard });
+    await flush();
+    await click(button(card, "Deploy"));
+    const offer = card.container.querySelector("[data-gnx-answer-offer]")!;
+    const line = offer.querySelector("[role=status]")!;
+    expect(line.textContent).toBe("");
+    await click(offer.querySelector("button")!);
+    await flush();
+    expect(line.textContent).toBe("Couldn't copy. Select the answer and copy it yourself.");
+  });
+
+  it("offers the same with no overlay composer at all", async () => {
+    const host = await load();
+    host.admit(withButtons());
+    const card = host.fence(QUESTION);
+    await flush();
+    await click(button(card, "Wait"));
+    expect(card.container.querySelector("[data-gnx-answer-offer]")?.textContent).toContain("Wait");
+  });
+});

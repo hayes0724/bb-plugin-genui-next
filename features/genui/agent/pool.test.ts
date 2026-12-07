@@ -18,6 +18,7 @@ describe("the lookup pool", () => {
       { alias: "CoreCardV1", kind: "callable", reason: undefined, note: undefined },
       { alias: "CoreStackV1", kind: "callable", reason: undefined, note: undefined },
       { alias: "CoreTextV1", kind: "callable", reason: undefined, note: undefined },
+      { alias: "InteractiveButtonV1", kind: "callable", reason: undefined, note: undefined },
       { alias: "InteractiveMetricV1", kind: "callable", reason: undefined, note: undefined },
       { alias: "InteractiveSliderV1", kind: "callable", reason: undefined, note: undefined },
     ]);

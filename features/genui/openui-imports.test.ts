@@ -32,8 +32,9 @@ export const ALLOWED: Readonly<Record<string, readonly string[]>> = {
 export const EXEMPT: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
   // The positive control of the telemetry guard.
   "features/genui/telemetry.test.ts": { "@openuidev/lang-core": ["createParser"] },
-  // The scanner's tests compare its statements with lang-core's own split.
-  "features/genui/fence-scan.test.ts": { "@openuidev/lang-core": ["tokenize", "split"] },
+  // The scanner's tests compare its statements with lang-core's own split,
+  // and evaluate its string joins with lang-core's own expression evaluator.
+  "features/genui/fence-scan.test.ts": { "@openuidev/lang-core": ["tokenize", "split", "parseExpression", "evaluate"] },
   "features/genui/fence-scan.property.test.ts": { "@openuidev/lang-core": ["tokenize", "split"] },
 };
 
