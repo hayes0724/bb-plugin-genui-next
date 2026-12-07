@@ -26,7 +26,11 @@ async function loadApp(answer: () => ActiveSetAnswer) {
   const { activeStore } = await import("../active-store");
   const { fenceMemory } = await import("./fence-memory");
   const sdk = await import("@get-bb/plugin-sdk/app");
-  teardown.push(() => fenceMemory.clearAll());
+  // A later row shares this jsdom: the page's memory is emptied, then disposed, so no flush it left pending lands in that row's storage.
+  teardown.push(() => {
+    fenceMemory.clearAll();
+    fenceMemory.dispose();
+  });
   const fenceReg = app.codeFenceRenderers.find((r) => r.id === "openui-fence")!;
   const Sync = app.appOverlays.find((r) => r.id === "genui-sync")!.component;
   const rpc = { "genui.activeSet": () => answer() };
@@ -291,6 +295,8 @@ describe("a restart and a cold reload", () => {
     act(() => void window.dispatchEvent(new Event("pagehide")));
     card.lifecycle.unmount();
     overlay.lifecycle.unmount();
+    // The old page is gone: its memory writes nothing more.
+    (await import("./fence-memory")).fenceMemory.dispose();
     await server.restart();
     const answer = await server.answer();
     expect(answer.catalogRev).toBe(before);
