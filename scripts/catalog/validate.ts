@@ -471,7 +471,8 @@ export function validateCatalog(input: CatalogInput): Finding[] {
     }
 
     // Catalog screenshots: relative ones are files beside the catalog.
-    for (const shot of "screenshots" in entry ? (entry.screenshots ?? []) : []) {
+    // A v1 entry is strict and has no screenshots, so this reads undefined there.
+    for (const shot of (entry as { screenshots?: readonly string[] }).screenshots ?? []) {
       if (/^https:/i.test(shot)) continue;
       const file = inside(input.catalogDir, shot);
       const problem = "problem" in file ? file.problem : imageProblem(file.path, SCREENSHOT_USE);

@@ -75,6 +75,7 @@ export const INTEGRATION_FILES: readonly string[] = [
   "themes/shared/theme-server.test.ts",
   "themes/theme-default/template.test.ts",
   "scripts/supply-chain.test.ts",
+  "scripts/paired-build.gate.test.ts",
 ];
 
 /** Each project's effective limit; the setup file fails any test that runs with another. */

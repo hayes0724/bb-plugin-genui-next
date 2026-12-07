@@ -20,7 +20,8 @@
     },
     "noEmit": true,
     "skipLibCheck": false,
-    "resolveJsonModule": true
+    "resolveJsonModule": true,
+    "allowImportingTsExtensions": true
   },
   "include": [
     "server.ts",
@@ -32,6 +33,7 @@
     "features",
     "components",
     "lib",
-    "themes"
+    "themes",
+    "scripts"
   ]
 }

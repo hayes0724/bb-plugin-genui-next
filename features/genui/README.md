@@ -206,6 +206,55 @@ theme already holds an explicit list gets it installed but off.
   other names that merely start with `Core` are fine. Turning a built-in
   off is `genui.libraries`.
 
+## Bundle budget
+
+GenUI may add at most 400,000 raw bytes of JS to the shell: `dist/app.js`
+plus every chunk. The paired build measures that. Rerun it whenever a pack
+is added or grows, and before you merge anything that may change the
+bundle. Run it on a BB host, through the host's load gate, with Node 22.18
+or later (plain `node` runs the first step's TypeScript):
+
+```
+npm run paired-build
+```
+
+The script runs in two steps:
+
+1. `scripts/paired-build.run.ts` takes the committed `HEAD` and refuses a
+   checkout with tracked changes. It makes two copies with `git archive` and
+   installs dependencies once from the lockfile. The shell copy gets
+   `SHELL_EDITS`:
+   - `omitGenui` removes GenUI's app feature from `features/app.ts`;
+   - `omitGenuiSettings` removes GenUI's preset section from
+     `features/settings.ts`, which would otherwise keep GenUI's paths,
+     schema and built-in pack descriptors in the shell's `app.js`;
+   - `shellGitignore` adds `features/genui/` to `.gitignore`, because BB
+     builds `app.css` by scanning the whole plugin directory for Tailwind
+     classes, skipping ignored files.
+
+   Each edit throws if its file no longer has the expected shape. The other
+   copy stays as committed. Then it runs the host's `bb plugin build .` in
+   each.
+2. `scripts/paired-build.gate.test.ts` checks the results:
+   - both builds come from the checkout's current commit;
+   - none of GenUI's markers (its settings paths, the core pack, the OpenUI
+     runtime, the fence frame) is in the shell's `app.js`, and each is in
+     the GenUI build's; likewise a GenUI-only class in `app.css`;
+   - both builds report the same BB and SDK. The artifact format is recorded
+     but not compared: the builder writes 2 when it emits chunks, and only
+     the GenUI build has one, lang-core's empty `ci-info` orphan;
+   - the raw JS delta (`app.js` and chunks) is within the budget.
+
+   It records `app.js` (raw, gzip, sha256), `app.css`, every chunk, each
+   built-in pack's descriptor size and the packs delivered outside the
+   bundle. It writes `result.json` and `summary.md` beside the builds (in
+   `GNX_PAIRED_OUT`, or `gnx-paired-build` in the system temp directory).
+
+`scripts/paired-build.test.ts` fixes the budget check, the shell edits and
+the measurements in place, and `npm test` runs it. A pack delivered outside
+the bundle goes in the gate's `separatePacks`. Its bytes are recorded but do
+not count toward the delta.
+
 ## The OpenUI language runtime
 
 Fences are parsed and rendered with `@openuidev/react-lang` and
