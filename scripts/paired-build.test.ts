@@ -25,7 +25,9 @@ describe("the shell variant", () => {
       'import { registerGenuiApp } from "./genui/app";',
       expect.stringContaining("registerGenuiApp, registerSettingsShell"),
     ]);
-    expect(shell).toContain("appFeatures: readonly AppFeature[] = [registerBackgroundApp, registerChatApp, registerSettingsShell(settingsViews)]");
+    const features = shell.split("\n").find((line) => line.includes("appFeatures"));
+    expect(features).toMatch(/registerSettingsShell\(settingsViews\)\];$/);
+    expect(features).not.toContain("registerGenuiApp");
   });
 
   it("refuses a registry whose GenUI registration it cannot find exactly once", () => {
@@ -47,6 +49,8 @@ describe("the shell variant", () => {
   it("refuses a settings file whose GenUI section it cannot find exactly once", () => {
     expect(() => omitGenuiSettings(SETTINGS.replace('import { genuiSection } from "./genui/paths";\n', ""))).toThrow(/import/);
     expect(() => omitGenuiSettings(SETTINGS.replace("[genuiSection]", "[]"))).toThrow(/presetSections/);
+    // GenUI's section still referenced twice, but no longer all of presetSections.
+    expect(() => omitGenuiSettings(SETTINGS.replace("[genuiSection]", "[genuiSection, otherSection]"))).toThrow(/presetSections/);
     expect(() => omitGenuiSettings(`${SETTINGS}\nexport const again = genuiSection;\n`)).toThrow(/presetSections/);
   });
 
@@ -149,6 +153,8 @@ describe("gzip sizes", () => {
     expect(measureDist(dist).appJs.gzipBytes).toBe(gzipSync(text, { level: 9 }).length);
     expect(measureDist(dist).appCss).toBeNull();
     expect(measureDist(dist).chunks).toEqual([]);
+    writeFileSync(join(dist, "app.css"), text);
+    expect(measureDist(dist).appCss).toEqual({ bytes: Buffer.byteLength(text), gzipBytes: gzipSync(text, { level: 9 }).length });
   });
 });
 
