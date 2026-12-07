@@ -24,6 +24,8 @@ import { useIsStreaming, useStateField } from "@openuidev/react-lang";
 import { useContext, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { CommitContext, StateFallbackContext, useFenceState } from "../fence-state";
 import { formatNumber, pageLocale, parseNumber, snapToStep } from "../numbers";
+import { cn } from "../../../../lib/utils";
+import { ACCENT, CONTROL_BORDER, GAP, lookAttribute, valueOf } from "../look";
 import type { ViewProps } from "../views";
 
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
@@ -64,7 +66,7 @@ function allowed(value: number, { min, max, step }: Range): number {
   return snapped;
 }
 
-export function SliderView({ props }: ViewProps) {
+export function SliderView({ props, look }: ViewProps) {
   const range = rangeOf(props);
   const label = textOf(props.label);
   const streaming = useIsStreaming();
@@ -154,16 +156,16 @@ export function SliderView({ props }: ViewProps) {
   const id = useId();
   const noteId = `${id}-note`;
   return (
-    <div data-gnx-fence-view="interactive.slider" className="flex flex-col gap-1">
+    <div data-gnx-fence-view="interactive.slider" data-gnx-look={lookAttribute(look)} className="flex flex-col gap-1">
       <label htmlFor={`${id}-range`} className="text-sm font-medium">
         {label}
       </label>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className={cn("flex flex-wrap items-center", GAP[valueOf(look, "density")])}>
         <input
           ref={rangeRef}
           id={`${id}-range`}
           type="range"
-          className="min-w-32 flex-1 accent-primary"
+          className={cn("min-w-32 flex-1", ACCENT[valueOf(look, "accent")])}
           min={range.min}
           max={range.max}
           step={range.step}
@@ -183,7 +185,7 @@ export function SliderView({ props }: ViewProps) {
           aria-label={`${label}, exact value`}
           aria-invalid={problem === null ? undefined : true}
           aria-describedby={problem === null ? undefined : noteId}
-          className="w-24 rounded-md border border-input bg-background px-2 py-1 text-sm tabular-nums"
+          className={cn("w-24 rounded-md border border-input bg-background px-2 py-1 text-sm tabular-nums", CONTROL_BORDER[valueOf(look, "border")])}
           value={fieldText}
           disabled={streaming}
           onChange={(event) => {

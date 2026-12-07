@@ -42,7 +42,7 @@ describe("exact describe", () => {
         "params, in call order:",
         "- title: string, required",
         "- children: Component[], optional, at most 50, takes any component",
-        "style: none",
+        "style: density, radius, surface, border",
         "example:",
         "# A card with text",
         'root = CoreCardV1("Status", [n1])',

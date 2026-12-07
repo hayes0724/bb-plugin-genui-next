@@ -106,12 +106,93 @@ describe("shared style", () => {
   });
 });
 
+/** The look each view in the shared sample drew with, and the card's classes. */
+function sample() {
+  const root = document.querySelector("[data-gnx-style-sample]");
+  const card = root?.querySelector('[data-gnx-fence-view="core.card"]') ?? null;
+  const looks = Object.fromEntries([...(root?.querySelectorAll("[data-gnx-fence-view]") ?? [])].map((view) => [view.getAttribute("data-gnx-fence-view"), view.getAttribute("data-gnx-look")]));
+  return { looks, card: card?.getAttribute("class")?.split(" ") ?? [] };
+}
+
+describe("the shared sample", () => {
+  it("draws a shared change, lets a component's own value win, and goes back to the shared one when the override is removed", async () => {
+    const genui = service();
+    const view = await open(genui);
+    await waitFor(() => expect(sample().looks["core.card"]).toBe("density=comfortable radius=inherit surface=flat border=subtle"));
+    expect(sample().looks).toEqual({
+      "core.card": "density=comfortable radius=inherit surface=flat border=subtle",
+      "core.text": null,
+      "interactive.slider": "density=comfortable border=subtle accent=primary",
+      "interactive.button": "radius=inherit border=subtle",
+    });
+    expect(sample().card).toContain("p-3");
+
+    await click(within(screen.getByRole("radiogroup", { name: "Density" })).getByRole("radio", { name: "Compact" }));
+    await view.flush();
+    await waitFor(() => expect(sample().card).toContain("p-2"));
+    expect(sample().looks["interactive.slider"]).toBe("density=compact border=subtle accent=primary");
+
+    act(() => void fireEvent.change(screen.getByLabelText("Component"), { target: { value: "core/card@1" } }));
+    await act(async () => void fireEvent.change(screen.getByLabelText("Density", { selector: "select" }), { target: { value: "roomy" } }));
+    expect(genui.read().appearance.values[componentStylePath("core/card@1", "density")]).toBe("roomy");
+    await view.flush();
+    await waitFor(() => expect(sample().card).toContain("p-5"));
+    expect(sample().looks["interactive.slider"]).toBe("density=compact border=subtle accent=primary");
+    const own = document.querySelector("[data-gnx-style-component] [data-gnx-fence-view='core.card']");
+    expect(own?.getAttribute("data-gnx-look")).toBe("density=roomy radius=inherit surface=flat border=subtle");
+
+    await act(async () => void fireEvent.change(screen.getByLabelText("Density", { selector: "select" }), { target: { value: "" } }));
+    await view.flush();
+    await waitFor(() => expect(sample().card).toContain("p-2"));
+    expect(sample().looks["core.card"]).toBe("density=compact radius=inherit surface=flat border=subtle");
+  });
+
+  it("draws the accent on the slider and the border on the card, the slider and the button", async () => {
+    const genui = service();
+    const view = await open(genui);
+    await waitFor(() => expect(sample().looks["interactive.slider"]).toBe("density=comfortable border=subtle accent=primary"));
+    await click(within(screen.getByRole("radiogroup", { name: "Accent" })).getByRole("radio", { name: /Neutral/ }));
+    await click(within(screen.getByRole("radiogroup", { name: "Borders" })).getByRole("radio", { name: /Strong/ }));
+    await view.flush();
+    await waitFor(() => expect(sample().looks["interactive.slider"]).toBe("density=comfortable border=strong accent=neutral"));
+    expect(document.querySelector('[data-gnx-style-sample] input[type="range"]')?.getAttribute("class")).toContain("accent-foreground");
+    expect(sample().looks["interactive.button"]).toBe("radius=inherit border=strong");
+    expect(sample().card).toContain("border-foreground/50");
+  });
+});
+
+describe("the sample's preview", () => {
+  it("draws the card, text, slider and button with the interactive library off, and writes nothing", () => {
+    const genui = service();
+    write(genui, { [LIBRARIES_PATH]: ["core"] });
+    const before = genui.read().appearance.revision;
+    const shown = managerHandlers(genui, new Set(["core", "interactive"]))["genui.manager.preview"]({ sample: "style" });
+    if (!shown.ok) throw new Error(JSON.stringify(shown));
+    expect(shown.examples).toEqual([
+      {
+        title: "Sample",
+        code: 'root = CoreCardV1("Sample", [n1, n2, n3])\nn1 = CoreTextV1("How replies with components look.")\nn2 = InteractiveSliderV1("Level", 40, 0, 100, 5)\nn3 = InteractiveButtonV1("Choose")',
+        reason: null,
+      },
+    ]);
+    expect(Object.keys(shown.answer.style.perComponent)).toEqual(expect.arrayContaining(["core/card@1", "interactive/slider@1", "interactive/button@1"]));
+    expect(genui.read().appearance.revision).toBe(before);
+  });
+});
+
 describe("per component", () => {
   it("lists components with settings of their own, and offers only the settings it supports", async () => {
     const genui = service();
     const view = await open(genui);
     const picker = screen.getByLabelText("Component");
-    expect([...picker.querySelectorAll("option")].map((o) => o.textContent)).toEqual(["Choose a component", "Styled / StyledTileV1"]);
+    expect([...picker.querySelectorAll("option")].map((o) => o.textContent)).toEqual([
+      "Choose a component",
+      "Core / CoreCardV1",
+      "Core / CoreStackV1",
+      "Interactive / InteractiveSliderV1",
+      "Interactive / InteractiveButtonV1",
+      "Styled / StyledTileV1",
+    ]);
     act(() => void fireEvent.change(picker, { target: { value: "styled/tile@1" } }));
     const radius = screen.getByLabelText("Corner radius", { selector: "select" }) as HTMLSelectElement;
     expect(screen.queryByLabelText("Surface", { selector: "select" })).toBeNull();

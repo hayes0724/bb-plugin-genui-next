@@ -5,7 +5,7 @@ import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import { MIGRATIONS } from "../migrations";
 import { applyCatalogChanges, emptyCatalog, restoreCatalog, type CatalogEnvironment } from "./catalog";
-import { BUILTIN_PACKS, CORE_RENDERERS, GENUI_ENGINE, INTERACTIVE_RENDERERS } from "./engine";
+import { BUILTIN_PACKS, CORE_PACK, CORE_RENDERERS, GENUI_ENGINE, INTERACTIVE_PACK, INTERACTIVE_RENDERERS } from "./engine";
 import { resolveActiveSet } from "./active-set";
 import { DEFAULT_LIBRARIES, LIBRARIES_PATH } from "./paths";
 import { selectionFromValues } from "./selection";
@@ -48,6 +48,20 @@ describe("the core pack", () => {
     expect([...CORE_RENDERERS]).toEqual(["core.card", "core.stack", "core.text", "core.table", "core.table-stacked"]);
   });
 
+  it("declares the style leaves each view draws (fence/look.ts), with the interactive pack's", () => {
+    const style = [...CORE_PACK.components!, ...INTERACTIVE_PACK.components!].map((c) => [c.id, c.style ?? []]);
+    expect(style).toEqual([
+      ["core/card@1", ["density", "radius", "surface", "border"]],
+      ["core/stack@1", ["density"]],
+      ["core/text@1", []],
+      ["core/table@1", []],
+      ["interactive/slider@1", ["density", "border", "accent"]],
+      ["interactive/metric@1", []],
+      ["interactive/button@1", ["radius", "border"]],
+    ]);
+    expect(CORE_PACK).toMatchObject({ version: "1.2.0", revision: 3 });
+  });
+
   it("is on by default", () => {
     expect(DEFAULT_LIBRARIES).toContain("core");
     // A resolved view with no choice anywhere holds the path's default.
@@ -69,7 +83,7 @@ describe("the interactive pack", () => {
   };
 
   it("ships a slider, a metric and a button, the slider's value bound to state, the button's answer declared, on engine 1.2.0", () => {
-    expect(interactive).toMatchObject({ id: "interactive", name: "Interactive", owner: "GenUI Next", version: "1.1.0", revision: 2, minEngineVersion: "1.2.0" });
+    expect(interactive).toMatchObject({ id: "interactive", name: "Interactive", owner: "GenUI Next", version: "1.2.0", revision: 3, minEngineVersion: "1.2.0" });
     const snapshot = both();
     expect([...snapshot.contracts.values()].filter((c) => c.id.startsWith("interactive/")).map((c) => [c.id, c.alias, c.available])).toEqual([
       ["interactive/slider@1", "InteractiveSliderV1", true],

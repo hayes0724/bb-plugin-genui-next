@@ -12,7 +12,7 @@ import { buildFenceLibrary } from "./fence/library";
 import type { PreviewAnswer } from "./manager-preview";
 import type { rpcContract } from "./server";
 
-export type PreviewTarget = { id: string } | { definition: unknown };
+export type PreviewTarget = { id: string } | { definition: unknown } | { sample: "style" };
 
 /** Fetches and draws a preview; `refresh` changes when what it shows may have (a style edit, a save). */
 export function ComponentPreview({ target, refresh }: { target: PreviewTarget; refresh?: unknown }) {

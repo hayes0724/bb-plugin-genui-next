@@ -7,7 +7,7 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { CORE_PACK, INTERACTIVE_PACK } from "../engine";
-import type { DescriptorInput } from "../schema";
+import { STYLE_DEFAULTS, STYLE_LEAVES, type DescriptorInput } from "../schema";
 import { FENCE_VIEWS } from "./views";
 
 afterEach(cleanup);
@@ -174,4 +174,53 @@ describe.each(["core.table", "core.table-stacked"])("Table through %s", (key) =>
     const { container } = show({ columns: COLUMNS, rows: ROWS });
     expect(container.querySelector("[data-gnx-table-footer]")).toBeNull();
   });
+});
+
+describe("each view's look", () => {
+  // A component's resolved style (look.ts) changes what its view draws, leaf
+  // by leaf; the defaults draw what the view drew before style existed. The
+  // Slider is drawn with its look in style-section.test.tsx, in a fence.
+  const styled = [...CORE_PACK.components!, ...INTERACTIVE_PACK.components!].filter((d) => {
+    const key = (d.implementation as { rendererKey: string }).rendererKey;
+    return (d.style ?? []).length > 0 && key in FENCE_VIEWS && key !== "interactive.slider";
+  });
+  const classesOf = (element: Element | null) => [...(element?.querySelectorAll("*") ?? []), element].map((e) => e?.getAttribute("class") ?? "").join("|");
+
+  it("covers the built-ins that declare style", () => {
+    expect(styled.map((d) => d.id)).toEqual(["core/card@1", "core/stack@1", "interactive/button@1"]);
+  });
+
+  it("draws the card as before with no style set", () => {
+    const Card = FENCE_VIEWS["core.card"]!;
+    const { container } = render(<Card props={{ title: "T" }} renderNode={renderNode} />);
+    const card = container.querySelector('[data-gnx-fence-view="core.card"]')!;
+    expect(new Set(card.getAttribute("class")!.split(" "))).toEqual(new Set(["rounded-lg", "border", "border-border", "bg-card", "p-3", "text-card-foreground"]));
+    expect(card.hasAttribute("data-gnx-look")).toBe(false);
+  });
+
+  for (const descriptor of styled) {
+    const key = (descriptor.implementation as { rendererKey: string }).rendererKey;
+    const example = descriptor.examples[0]!.props as Record<string, unknown>;
+    const View = FENCE_VIEWS[key]!;
+    const draw = (look?: Record<string, string>) => {
+      const { container } = render(<View props={example} renderNode={renderNode} look={look} />);
+      const root = container.querySelector(`[data-gnx-fence-view="${key}"]`);
+      const drawn = { classes: classesOf(root), look: root?.getAttribute("data-gnx-look") ?? null };
+      cleanup();
+      return drawn;
+    };
+
+    it(`${key} draws its defaults as no style, and every other value of each leaf it supports differently`, () => {
+      const plain = draw();
+      const defaults = Object.fromEntries(descriptor.style!.map((leaf) => [leaf, STYLE_DEFAULTS[leaf]]));
+      expect(draw(defaults).classes).toBe(plain.classes);
+      for (const leaf of descriptor.style!) {
+        for (const value of STYLE_LEAVES[leaf].filter((v) => v !== STYLE_DEFAULTS[leaf])) {
+          const drawn = draw({ ...defaults, [leaf]: value });
+          expect(drawn.classes, `${leaf}=${value}`).not.toBe(plain.classes);
+          expect(drawn.look, `${leaf}=${value}`).toContain(`${leaf}=${value}`);
+        }
+      }
+    });
+  }
 });

@@ -226,8 +226,9 @@ service as the manager (`library import`, alias `add`, is `cli.ts`).
   dependants, implementations, examples and definition. `genui.style.set`
   writes one shared or per-component style leaf, or inherits it with `null`.
   `genui.manager.preview` (`manager-preview.ts`) answers the active set a
-  fence would render against with one component, or an unsaved definition
-  (`service.draftCatalog`, in memory), turned on with what it and its
+  fence would render against with one component, an unsaved definition
+  (`service.draftCatalog`, in memory) or the Style section's sample (a card
+  holding text, a slider and a button), turned on with what it and its
   examples need, plus each example as fence source. It writes nothing.
 - **Settings → Generative UI** shows the manager as two sections after
   Availability: Components (`components-section.tsx`) and Style
@@ -235,6 +236,14 @@ service as the manager (`library import`, alias `add`, is `cli.ts`).
   A preview draws through the fence's own body (`FencePreview`) against the
   preview's active set, with no fence place and no thread, so moving a
   Slider or pressing a Button in it keeps nothing and stages no answer.
+- **Style draws.** The answer's `style.perComponent` reaches the native views
+  through `FenceLookContext` (`fence/look.ts`), apart from the library, so a
+  style edit re-renders without a rebuild. Each view maps the leaves its
+  contract supports to classes (density: padding and gaps; radius: corners,
+  `inherit` following BB's; surface: a card's fill and elevation; border:
+  card, input and button outlines; accent: the slider's highlight) and names
+  what it applied in `data-gnx-look`. The defaults draw what the views drew
+  before style existed.
 
 ## When the engine cannot serve a pack
 
@@ -319,12 +328,14 @@ installed but off.
 
 - `core`: `CoreCardV1` (`core/card@1`), `CoreStackV1` (`core/stack@1`) and
   `CoreTextV1` (`core/text@1`), with the native renderers `core.card`,
-  `core.stack` and `core.text`.
+  `core.stack` and `core.text`. The card honours density, radius, surface
+  and border, and the stack density.
 - `interactive` (engine 1.1.0 or later): `InteractiveSliderV1`
   (`interactive/slider@1`: label, value, min, max, optional step; `value`
   binds state) and `InteractiveMetricV1` (`interactive/metric@1`: label,
   value, optional unit), with the native renderers `interactive.slider` and
-  `interactive.metric`. See "Reactive state" below.
+  `interactive.metric`. See "Reactive state" below. The slider honours
+  density, border and accent, and the button radius and border.
 
 - **Every start** (`persist.ts`, `prepare`) installs each built-in that is
   missing or older than shipped, leaves an identical or newer one alone, and

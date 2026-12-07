@@ -16,7 +16,7 @@ import { resolveActiveSet } from "./active-set";
 import { writeExample } from "./agent/examples";
 import type { CatalogSnapshot } from "./catalog";
 import { componentPath, DEFAULT_LIBRARIES, LIBRARIES_PATH } from "./paths";
-import type { ExampleNode } from "./schema";
+import type { Example, ExampleNode } from "./schema";
 import { selectionFromValues } from "./selection";
 import type { GenuiService, GenuiView } from "./service";
 
@@ -50,10 +50,34 @@ function usedByExamples(values: readonly Record<string, unknown>[]): string[] {
   return found;
 }
 
-/** The answer and examples for `id` in `catalog`, under the head's choices with it and what it needs turned on. */
-export function projectPreview(view: GenuiView, catalog: CatalogSnapshot, id: string): PreviewAnswer {
+/**
+ * The Style section's sample: a built-in card holding a slider and a button,
+ * so every shared style setting changes something it draws (fence/look.ts).
+ */
+export const STYLE_SAMPLE: { readonly id: string; readonly example: Example } = Object.freeze({
+  id: "core/card@1",
+  example: ({
+    title: "Sample",
+    props: {
+      title: "Sample",
+      children: [
+        { use: "core/text@1", props: { value: "How replies with components look." } },
+        { use: "interactive/slider@1", props: { label: "Level", value: 40, min: 0, max: 100, step: 5 } },
+        { use: "interactive/button@1", props: { label: "Choose" } },
+      ],
+    },
+  } as Example),
+});
+
+/**
+ * The answer and examples for `id` in `catalog`, under the head's choices
+ * with it and what it needs turned on. `examples` replaces the component's
+ * own (the style sample).
+ */
+export function projectPreview(view: GenuiView, catalog: CatalogSnapshot, id: string, examples?: readonly Example[]): PreviewAnswer {
   const contract = catalog.contracts.get(id);
   if (contract === undefined) return { ok: false, issues: [{ code: "unknown_component", path: "", message: `No component ${id} is installed.` }] };
+  const shown = examples ?? contract.descriptor.examples;
 
   // Itself, its dependencies (transitively), and what its examples use, with their own dependencies.
   const needed = new Set<string>();
@@ -65,7 +89,7 @@ export function projectPreview(view: GenuiView, catalog: CatalogSnapshot, id: st
     entry.descriptor.dependencies.forEach(need);
   };
   need(id);
-  usedByExamples(contract.descriptor.examples.map((example) => example.props)).forEach(need);
+  usedByExamples(shown.map((example) => example.props)).forEach(need);
 
   const { appearance } = view;
   const listed = (appearance.values[LIBRARIES_PATH] as readonly string[] | undefined) ?? DEFAULT_LIBRARIES;
@@ -83,16 +107,20 @@ export function projectPreview(view: GenuiView, catalog: CatalogSnapshot, id: st
     const entry = active.entries.get(other);
     return entry?.callable ? { alias: entry.alias, props: catalog.contracts.get(other)!.descriptor.props } : undefined;
   };
-  const examples = contract.descriptor.examples.map((example) => {
-    const written = writeExample(contract.descriptor, example, lookup);
-    return { title: example.title, code: written.ok ? written.source : null, reason: written.ok ? null : written.reason };
+  const written = shown.map((example) => {
+    const source = writeExample(contract.descriptor, example, lookup);
+    return { title: example.title, code: source.ok ? source.source : null, reason: source.ok ? null : source.reason };
   });
-  return { ok: true, id, active: view.active.entries.get(id)?.callable === true, answer, examples };
+  return { ok: true, id, active: view.active.entries.get(id)?.callable === true, answer, examples: written };
 }
 
-/** A preview of an installed component, or of a definition not yet saved. */
-export function previewOf(genui: GenuiService, input: { id: string } | { definition: unknown }): PreviewAnswer {
+/** What a preview draws: an installed component, a definition not yet saved, or the style sample. */
+export type PreviewInput = { id: string } | { definition: unknown } | { sample: "style" };
+
+/** A preview of an installed component, of a definition not yet saved, or the style sample. */
+export function previewOf(genui: GenuiService, input: PreviewInput): PreviewAnswer {
   const view = genui.read();
+  if ("sample" in input) return projectPreview(view, view.catalog, STYLE_SAMPLE.id, [STYLE_SAMPLE.example]);
   if ("id" in input) return projectPreview(view, view.catalog, input.id);
   const draft = genui.draftCatalog(input.definition);
   if (!draft.ok) return { ok: false, issues: draft.issues.map((issue) => ({ code: issue.code, path: issue.path ?? "", message: issue.message })) };

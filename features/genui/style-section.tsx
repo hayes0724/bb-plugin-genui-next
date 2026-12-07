@@ -10,6 +10,9 @@
 //   (…)". Radius `inherit` ("Follow BB radius") is a value of its own.
 // - Each change is one write (`genui.style.set`) against the revision shown.
 //   A refused one says so and shows what is saved.
+// - Under the shared settings, a sample (a card holding text, a slider and a
+//   button) drawn with the saved style, so each change shows where it lands;
+//   a component's own value wins over the shared one in it too.
 // - The preview under a chosen component draws it with the saved style.
 import { useId, useMemo, useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
@@ -26,6 +29,7 @@ import type { rpcContract } from "./server";
 
 const source = createSyncedSource<ManagerAnswer>();
 const SELECT = "h-9 rounded-md border border-input bg-transparent px-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
+const SAMPLE = { sample: "style" } as const;
 const STALE = "Style changed in another window, so this change was not saved. Here is what is saved now.";
 
 export function StyleSection() {
@@ -84,6 +88,9 @@ export function StyleSection() {
             </div>
           );
         })}
+        <div data-gnx-style-sample="">
+          <ComponentPreview target={SAMPLE} refresh={answer.seq} />
+        </div>
       </div>
 
       <div className="flex flex-col gap-3">
@@ -120,7 +127,9 @@ export function StyleSection() {
                 </label>
               );
             })}
-            <ComponentPreview target={{ id: chosen.id }} refresh={answer.seq} />
+            <div data-gnx-style-component="">
+              <ComponentPreview target={{ id: chosen.id }} refresh={answer.seq} />
+            </div>
           </div>
         )}
       </div>
