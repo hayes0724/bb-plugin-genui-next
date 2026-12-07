@@ -24,6 +24,14 @@
 //   elements it marks data-gnx-*, CSSOM rules nested in @media, @layer or
 //   @supports, adopted sheets) holds ":has("; BB's own count is reported only.
 //   Switch times are info: they count only under the runner's load limit.
+//   Then, outside the profile, `rounds` more switches to b each start its
+//   running step's loader afresh, in a different frame each time: after each,
+//   every gnx-chat-* animation on the icon holder (the loader's ::before and
+//   the verb's band) gives its start misalignment, -(startTime + the phase
+//   property for its period) modulo the period. Each must carry its phase
+//   property, and across the rounds the misalignment of each animation must
+//   spread by at most maxPhaseSpreadMs (17, a frame): loaders started in
+//   different frames move together.
 // running {path}: on R, the running step's icon holder (the header's first
 //   span's first span, found by position as markers.ts does) carries
 //   data-gnx-chat-icon, holds BB's icon as [data-icon], which computes to
@@ -334,6 +342,42 @@ if (PHASE === "switches") {
     }
   });
   const controlProfile = analyze(control.profile, bundles);
+  // Phase spread: each switch to b remounts its running step, so its loader starts in a new frame.
+  const MAX_SPREAD = PARAMS.maxPhaseSpreadMs ?? 17;
+  const phaseRead = () =>
+    page.evaluate(async () => {
+      const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+      for (let tries = 0; tries < 60; tries += 1) {
+        const holder = document.querySelector("[data-gnx-chat-icon]");
+        const animations = holder?.getAnimations({ subtree: true }).filter((animation) => /^gnx-chat-/.test(animation.animationName ?? "")) ?? [];
+        if (holder && animations.length > 0 && animations.every((animation) => animation.startTime !== null)) {
+          const style = getComputedStyle(holder);
+          return animations.map((animation) => {
+            const period = Number(animation.effect.getTiming().duration);
+            const raw = style.getPropertyValue(`--gnx-chat-phase-${period}`).trim();
+            const phase = raw === "" ? null : Number.parseFloat(raw);
+            const off = (((-(animation.startTime + (phase ?? 0))) % period) + period) % period;
+            return { name: animation.animationName, pseudo: animation.effect.pseudoElement ?? null, period, startTime: Math.round(animation.startTime * 10) / 10, phase, misalignmentMs: Math.round((off > period / 2 ? off - period : off) * 10) / 10 };
+          });
+        }
+        await frame();
+      }
+      return null;
+    });
+  const phaseRounds = [];
+  for (let round = 0; round < ROUNDS; round += 1) {
+    await switchTo(A, lastA);
+    await sleep(600);
+    await switchTo(B, lastB);
+    await sleep(300);
+    phaseRounds.push(await phaseRead());
+  }
+  const byName = {};
+  for (const reading of phaseRounds) for (const animation of reading ?? []) (byName[animation.name] ??= []).push(animation.misalignmentMs);
+  const spreads = Object.fromEntries(Object.entries(byName).map(([name, values]) => [name, Math.round((Math.max(...values) - Math.min(...values)) * 10) / 10]));
+  const maxSpread = Math.max(0, ...Object.values(spreads));
+  const unphased = phaseRounds.flatMap((reading) => (reading ?? []).filter((animation) => animation.phase === null).map((animation) => animation.name));
+  out.phase = { rounds: phaseRounds, spreadMsByAnimation: spreads, maxSpreadMs: maxSpread };
   const after = (await rpc("chat.get", null))?.settings?.loader ?? null;
   const scan = await hasScan();
   const median = (values) => {
@@ -348,6 +392,9 @@ if (PHASE === "switches") {
   expect("the control put chat.loader back", after === original, original, after);
   expect(`no plugin run over ${MAX_RUN} ms across the switches`, measured.longestPluginRunMs <= MAX_RUN, `<= ${MAX_RUN}`, measured.longestPluginRunMs);
   expect("the plugin adds a chat stylesheet", scan.plugin.sheets > 0, "> 0", scan.plugin.sheets);
+  expect("a running loader after every switch to b", phaseRounds.every((reading) => reading !== null), ROUNDS, phaseRounds.filter((reading) => reading !== null).length);
+  expect("every loader animation carries its phase property", unphased.length === 0, [], [...new Set(unphased)]);
+  expect(`loaders started in different frames share a phase within ${MAX_SPREAD} ms`, maxSpread <= MAX_SPREAD, `<= ${MAX_SPREAD}`, spreads);
   expect("no plugin rule holds :has(", scan.plugin.has.length === 0 && scan.plugin.styleText === 0 && scan.adopted.has === 0, 0, { rules: scan.plugin.has, styleText: scan.plugin.styleText, adopted: scan.adopted.has });
   Object.assign(out, {
     threads: { a: A, b: B, lastA, lastB },
