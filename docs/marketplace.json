@@ -86,6 +86,36 @@
           "range": "^1.0.0"
         }
       }
+    },
+    {
+      "id": "theme-matrix",
+      "displayName": "Matrix",
+      "description": "An always-dark BB palette with phosphor-green text on near-black. First install selects Matrix. Colours work on their own. GenUI Next adds animated code rain and JetBrains Mono. Matrix Plain uses the same colours and keeps your current background and other GenUI Next settings.",
+      "icon": {
+        "url": "./icons/theme-matrix.svg"
+      },
+      "category": "themes-and-appearance",
+      "screenshots": [
+        "./screenshots/theme-matrix/new-thread.jpg",
+        "./screenshots/theme-matrix/thread.jpg"
+      ],
+      "tags": [
+        "themes",
+        "appearance",
+        "palette",
+        "dark"
+      ],
+      "author": {
+        "name": "hayes0724",
+        "github": "hayes0724",
+        "url": "https://github.com/hayes0724"
+      },
+      "source": {
+        "git": {
+          "url": "https://github.com/hayes0724/bb-plugin-theme-matrix.git",
+          "range": "^1.0.0"
+        }
+      }
     }
   ]
 }

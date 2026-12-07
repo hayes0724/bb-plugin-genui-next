@@ -326,22 +326,26 @@ describe("the public catalog under docs/", () => {
     const catalog = JSON.parse(readFileSync(join(root, "docs/marketplace.json"), "utf8")) as { plugins: Array<{ id: string; source: { git: { url: string } } }> };
     return catalog.plugins.find((plugin) => plugin.id === id)?.source.git.url;
   };
-  // The checkout of Tokyo Night's own repository, when this run maps one.
-  const tokyoUrl = catalogUrl("theme-tokyo-night");
-  const tokyoMapped = tokyoUrl !== undefined && catalogResolver(root)({ git: { url: tokyoUrl, range: "^1.0.0" } }) !== null;
+  // The themes kept in their own repositories, in catalog order, and whether this run maps a checkout of each.
+  const SEPARATE = ["theme-tokyo-night", "theme-matrix"];
+  const mapped = (id: string) => {
+    const url = catalogUrl(id);
+    return url !== undefined && catalogResolver(root)({ git: { url, range: "^1.0.0" } }) !== null;
+  };
 
   it("passes, but for the theme packages kept in their own repositories", () => {
     const findings = validateCatalog({ catalogDir: join(root, "docs"), repoRoot: root, mode: "public", resolve: catalogResolver(root, {}) });
     // The engine is held to every rule, its licence included (package.json
     // "license" and a LICENSE file in its directory, the repository root).
-    // Tokyo Night lives in its own repository, so this checkout can't read
-    // its package; map a checkout of it in GENUI_CATALOG_CHECKOUTS to check it.
-    expect(codes(findings)).toEqual(["theme-tokyo-night unresolved"]);
+    // Tokyo Night and Matrix live in their own repositories, so this checkout
+    // can't read their packages; map a checkout of each in
+    // GENUI_CATALOG_CHECKOUTS to check it.
+    expect(codes(findings)).toEqual(SEPARATE.map((id) => `${id} unresolved`));
   });
 
-  it.runIf(tokyoMapped)("passes Tokyo Night against the checkout GENUI_CATALOG_CHECKOUTS maps", () => {
+  it.runIf(SEPARATE.some(mapped))("passes each theme against the checkout GENUI_CATALOG_CHECKOUTS maps; the others stay unresolved", () => {
     const findings = validateCatalog({ catalogDir: join(root, "docs"), repoRoot: root, mode: "public", resolve: catalogResolver(root) });
-    expect(codes(findings)).toEqual([]);
+    expect(codes(findings)).toEqual(SEPARATE.filter((id) => !mapped(id)).map((id) => `${id} unresolved`));
   });
 
   it("credits every listing screenshot: each docs/screenshots/<id>/ folder has a README that names a licence", () => {
@@ -358,6 +362,16 @@ describe("the public catalog under docs/", () => {
       return !existsSync(readme) || !/\b(CC0[- ]1\.0|CC BY(-SA)? \d\.\d|MIT|Apache-2\.0)\b/.test(readFileSync(readme, "utf8"));
     });
     expect(uncredited.map((dir) => relative(root, dir))).toEqual([]);
+  });
+
+  it("lists each separate theme from its own repository at ^1.0.0, with its icon and two screenshots", () => {
+    const catalog = JSON.parse(readFileSync(join(root, "docs/marketplace.json"), "utf8")) as { plugins: Array<{ id: string; icon: unknown; screenshots: unknown; source: unknown }> };
+    for (const id of SEPARATE) {
+      const plugin = catalog.plugins.find((p) => p.id === id);
+      expect(plugin?.source, id).toEqual({ git: { url: `https://github.com/hayes0724/bb-plugin-${id}.git`, range: "^1.0.0" } });
+      expect(plugin?.icon, id).toEqual({ url: `./icons/${id}.svg` });
+      expect(plugin?.screenshots, id).toEqual([`./screenshots/${id}/new-thread.jpg`, `./screenshots/${id}/thread.jpg`]);
+    }
   });
 
   it("names, in every public-owner repository link outside the tests, a repository the catalog lists", () => {
