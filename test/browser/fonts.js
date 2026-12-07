@@ -492,7 +492,7 @@ try {
     }
   } else if (PHASE === "terminal") {
     const want = PARAMS.expect ?? null;
-    if (want !== null && want !== "bb" && want !== "face") throw new Error('terminal needs PARAMS.expect = "bb" | "face" | null');
+    if (want !== null && want !== "bb" && want !== "kept" && want !== "face") throw new Error('terminal needs PARAMS.expect = "bb" | "kept" | "face" | null');
     if (PARAMS.step === "open") {
       if (typeof PARAMS.terminalTitle !== "string") throw new Error("terminal open needs PARAMS.terminalTitle");
       await recordCanvasFonts();
@@ -515,6 +515,12 @@ try {
     out.terminal = await readTerminal(out.alias);
     if (want === "bb") {
       expect("xterm draws with BB's terminal stack", out.terminal.xtermFont !== null && !out.terminal.xtermFont.includes("gnx-font-"), "BB's stack", out.terminal.xtermFont);
+    } else if (want === "kept") {
+      // The token has the face, and the open terminal still draws BB's stack: the set landed and xterm did not re-read it.
+      expect("the terminal setting resolves to a library face", out.alias !== null, "an alias", out.alias);
+      expect("the token starts with the library face", out.alias !== null && firstFamily(out.terminal.token) === out.alias, out.alias, out.terminal.token);
+      expect("xterm still draws with BB's terminal stack", out.terminal.xtermFont !== null && !out.terminal.xtermFont.includes("gnx-font-"), "BB's stack", out.terminal.xtermFont);
+      expect("the drawn sample is not the library face's", out.terminal.drawsFace === false, false, out.terminal.drawsFace);
     } else if (want === "face") {
       expect("the token starts with the library face", out.alias !== null && firstFamily(out.terminal.token) === out.alias, out.alias, out.terminal.token);
       expect("xterm draws with the library face first", out.alias !== null && out.terminal.xtermFont !== null && firstFamily(out.terminal.xtermFont.slice(out.terminal.xtermFont.indexOf("px ") + 3)) === out.alias, out.alias, out.terminal.xtermFont);
