@@ -573,6 +573,42 @@ never calls RPC, `fetch` or `import()`.
     stream's close is not a change.
   - Tests call `fenceMemory.dispose()` in teardown, so a test's pending
     flush never writes into the next test's storage.
+  - **Sent answers** have records of their own: a fence's `@` entries
+    (`@answer`) live under `gnx.fence.v1:@<fence key>`, apart from the card
+    record (heights and card state). Fence keys never start with `@`. The
+    census, budget, flush and expiry cover them as any record; eviction takes
+    every card record before any sent record.
+  - **Clearing it** (Settings → GenUI Next → Generative UI → Remembered card
+    data, `clear-memory.tsx`): one button, then an inline confirmation.
+    Clear runs `fenceMemory.clearAll()`. It drops this window's card records
+    (pending writes, cache, session state; a pending sent answer stays
+    queued), then works on storage as it is now:
+    - Every card record is listed and read fresh, removed, and read back.
+      A sent record is never read, written or removed, so an answer another
+      window sends at any moment of a clear survives it, whether or not that
+      window lives to hear of the clear: an answered card stays answered.
+    - Any refused step (storage access, including a localStorage getter
+      that throws; the list; a read; a removal; the read-back) makes the
+      clear incomplete, and a key that cannot be read is left alone.
+    - It then sets and at once removes `gnx.fence-clear.v1`. Every other
+      open window hears a `storage` event and removes the card records it
+      holds the same way, undoing a flush of its that landed between the
+      clear and the news. The notice is one-way: the clearing window knows
+      it sent it, not that the others finished.
+    - Each window's `clears()` then goes up; a mounted fence keys its
+      program on it, so its store and views read again and show the starting
+      values. Heights are kept again at the next real size change. Any
+      `localStorage.clear()` on the origin counts as a clear too: every
+      window's cards remount.
+  - The result says whether storage let the clear finish. `cleared`: no card
+    record is left and the notice went out; the section gives the count of
+    cards (a card record, stored or in memory, or session state).
+    `incomplete`: `remaining` card records are still stored, or null when a
+    refusal hid what is there. `unannounced`: done, but the notice could not
+    be written. The last two show an alert saying what happened, with no
+    count, and Clear again retries. `fence-memory.test.ts` pins the clear in
+    one table of every refusal, run with each of two windows clearing, which
+    checks the sent record byte for byte at every step.
 
 ## Reactive state
 

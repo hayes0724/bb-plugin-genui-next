@@ -453,6 +453,58 @@ describe("exact entry", () => {
   });
 });
 
+describe("a clear of remembered card data", () => {
+  const clearNews = () => new StorageEvent("storage", { key: "gnx.fence-clear.v1", oldValue: null, newValue: "1", storageArea: localStorage });
+
+  it("puts a mounted bound Slider at 45 back to 40 and its Metric to 80%, with nothing stored and an empty announcement", async () => {
+    const { host, slot } = await shown();
+    press(range(slot), "ArrowRight");
+    quiet();
+    expect([range(slot).value, metrics(slot), stored()?.state.$level?.value]).toEqual(["45", ["90%"], 45]);
+    let result: unknown;
+    act(() => void (result = host.memory.clearAll()));
+    expect(result).toEqual({ outcome: "cleared", cards: 1 });
+    expect([range(slot).value, entry(slot).value, metrics(slot), announced(slot)]).toEqual(["40", "40", ["80%"], ""]);
+    quiet();
+    expect(stored()).toBeNull();
+  });
+
+  it("keeps a write after the clear as usual", async () => {
+    const { host, slot } = await shown();
+    press(range(slot), "ArrowRight");
+    quiet();
+    act(() => void host.memory.clearAll());
+    press(range(slot), "ArrowRight");
+    quiet();
+    expect([range(slot).value, metrics(slot), announced(slot)]).toEqual(["45", ["90%"], "Doubled, 90%"]);
+    expect(stored()?.state).toEqual({ $level: expect.objectContaining({ contract: WRITER, value: 45 }) });
+  });
+
+  it("puts a literal-valued Slider's node state back to its literal", async () => {
+    const text = 'root = InteractiveSliderV1("Fixed", 3, 0, 10)';
+    const { host, slot } = await shown(text);
+    press(range(slot), "ArrowRight");
+    quiet();
+    expect(range(slot).value).toBe("4");
+    act(() => void host.memory.clearAll());
+    expect(range(slot).value).toBe("3");
+    quiet();
+    expect(stored()).toBeNull();
+  });
+
+  it("follows a clear in another window, and removes the record this window wrote meanwhile", async () => {
+    const { host, slot } = await shown();
+    press(range(slot), "ArrowRight");
+    quiet();
+    // This window's flush landed after the other window's removal: the record is back until the news arrives.
+    expect(stored()?.state.$level?.value).toBe(45);
+    act(() => void window.dispatchEvent(clearNews()));
+    expect([range(slot).value, metrics(slot), host.memory.clears()]).toEqual(["40", ["80%"], 1]);
+    quiet();
+    expect(stored()).toBeNull();
+  });
+});
+
 describe("the settled announcement", () => {
   it("is empty on mount and restore, speaks once after held keys are released, and not for an unchanged result", async () => {
     const { slot } = await shown();

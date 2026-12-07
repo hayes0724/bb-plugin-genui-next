@@ -316,6 +316,14 @@ another exits 1 (`agent_stale`); run it again. `--project` with `--all`
 exits 2, as does a project ID that is empty or over 128 characters, or a
 list already holding 1,024 projects (`agent_invalid`).
 
+Cards in replies remember their size and the values a person set in them
+(such as a Slider's position) in the browser. To forget them all, in every
+open window of that browser, the person uses Settings → GenUI Next →
+Generative UI → Remembered card data; there is no command for it. Cards on
+screen go back to their starting values; answered cards stay answered. If the section
+says storage kept some data or other windows were not told, clearing again
+retries.
+
 ## Procedure
 
 1. Run `bb genui-next background status` before you change anything.

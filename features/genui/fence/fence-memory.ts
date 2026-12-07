@@ -19,9 +19,21 @@
 // - Any refusal (no storage, blocked, quota after one eviction and retry)
 //   leaves the store on its cache for the session. Nothing here throws into
 //   rendering, and nothing makes a request.
+// - A sent answer ("@" entries) has a record of its own, `@<fence key>`,
+//   apart from the card record (heights and card state). Eviction takes card
+//   records before any sent record.
+// - clearAll (Settings → Generative UI) empties the card records' cache,
+//   pending writes and session state, removes the card records, and says so
+//   to other windows by setting and removing one key outside the prefix. A
+//   clear never touches a sent record. Every window then bumps clears(),
+//   which mounted fences fold into their program's key, so they remount and
+//   read again. A window told of a clear also removes the card records it
+//   holds, in case its flush landed between the clear and the news of it.
 
 export const FENCE_MEMORY = {
   prefix: "gnx.fence.v1:",
+  /** Set and removed at once by a clear: the other windows' storage event. Outside the prefix, so no census counts it. */
+  clearKey: "gnx.fence-clear.v1",
   maxRecords: 300,
   /** 192 KiB at 2 bytes per UTF-16 code unit. */
   maxUnits: 98_304,
@@ -64,8 +76,22 @@ export interface FenceMemoryDeps {
   idle(fn: (deadline: { timeRemaining(): number }) => void): void;
   /** Calls `fn` on page hide and on the tab turning hidden; returns the unsubscribe. */
   onHide(fn: () => void): () => void;
+  /** Calls `fn` when another window clears fence memory (sets FENCE_MEMORY.clearKey) or empties the storage; returns the unsubscribe. */
+  onRemoteClear(fn: () => void): () => void;
   warn(message: string): void;
 }
+
+/**
+ * What a clear did. "cleared": no card record is left in storage and the
+ * other windows were told (or there is no storage). "incomplete": `remaining`
+ * card records are still stored, or null when storage could not be read.
+ * "unannounced": no card record is left, but the news for other windows
+ * could not be written.
+ */
+export type ClearResult =
+  | { outcome: "cleared"; cards: number }
+  | { outcome: "incomplete"; cards: number; remaining: number | null }
+  | { outcome: "unannounced"; cards: number };
 
 export interface FenceMemory {
   /** The record for `key`, or null. Marks the first fence mount (census, sweep). */
@@ -85,8 +111,21 @@ export interface FenceMemory {
    */
   watch(key: string, code: string, componentId: string, contract: string, listener: (value: unknown) => void): () => void;
   flush(): void;
-  clearAll(): void;
-  /** Test teardown: drops the pending flush and the hide listener; nothing this memory is told afterwards reaches storage. */
+  /**
+   * Forgets every card: the card records' pending writes, cache, session
+   * state and keys in storage, whatever the mode, and tells the other
+   * windows. Sent answers (their own records, `sentKey`) are never touched.
+   * Says how many cards (fence keys) had a card record, stored or in
+   * memory, or session state, and whether storage let it finish. This window
+   * forgets either way; watch() hears nothing; clears() goes up here and in
+   * the windows told.
+   */
+  clearAll(): ClearResult;
+  /** How many clears this window has seen, its own and other windows'. */
+  clears(): number;
+  /** Calls `listener` after each clear this window sees; returns the unsubscribe. For useSyncExternalStore with clears(). */
+  onClear(listener: () => void): () => void;
+  /** Test teardown: drops the pending flush and the hide and clear listeners. Nothing this memory is told afterwards reaches storage, except a clearAll, which still clears it. */
   dispose(): void;
   /** Listens for page hide while at least one fence is attached; returns the detach. */
   attach(): () => void;
@@ -162,6 +201,16 @@ function parseRecord(text: string): FenceRecord | null {
   return raw as FenceRecord;
 }
 
+/**
+ * A fence's own entries ("@…", a sent answer) are kept in a record of their
+ * own, under this key: `gnx.fence.v1:@<fence key>`. Fence keys never start
+ * with "@". A clear never reads, writes or removes it, so a submission that
+ * lands at any moment of a clear, from any window, is untouched: nothing for
+ * an answer is ever read and then rewritten.
+ */
+export const sentKey = (key: string): string => `@${key}`;
+const isSent = (key: string): boolean => key.startsWith("@");
+
 interface CacheEntry {
   record: FenceRecord | null;
   /** The last use as stored, or null when not in storage. */
@@ -185,6 +234,10 @@ export function createFenceMemory(deps: FenceMemoryDeps): FenceMemory {
   const listeners = new Map<string, Set<(value: unknown) => void>>();
   const entryOf = (key: string, code: string, componentId: string, contract: string) => JSON.stringify([key, code, componentId, contract]);
   let disposed = false;
+  let clearCount = 0;
+  /** This window's clear notices, so each marker value differs. */
+  let notices = 0;
+  const clearListeners = new Set<() => void>();
 
   const toMemory = () => {
     mode = "memory";
@@ -323,7 +376,7 @@ export function createFenceMemory(deps: FenceMemoryDeps): FenceMemory {
     return used + growth <= units && sizes.size + added <= count;
   }
 
-  /** Least recent first: our stored keys (parsed) and the dirty records, by last use. */
+  /** Card records least recent first, then sent records likewise: our stored keys (parsed) and the dirty records, by last use. */
   function evict(storage: Storage, sizes: Map<string, number>, pending: Map<string, string>, targetUnits: number, targetCount: number) {
     const now = deps.now();
     const lastUse = new Map<string, number>();
@@ -346,7 +399,8 @@ export function createFenceMemory(deps: FenceMemoryDeps): FenceMemory {
       }
     }
     for (const key of pending.keys()) if (!lastUse.has(key)) lastUse.set(key, cache.get(key)?.record?.at ?? 0);
-    const order = [...lastUse.entries()].sort((a, b) => a[1] - b[1]).map(([key]) => key);
+    // Card records go first, least recent first; a sent record (one per fence, small) only after every card record.
+    const order = [...lastUse.entries()].sort((a, b) => Number(isSent(a[0])) - Number(isSent(b[0])) || a[1] - b[1]).map(([key]) => key);
     for (const key of order) {
       if (fits(sizes, pending, targetUnits, targetCount)) break;
       if (sizes.has(P + key)) {
@@ -409,7 +463,8 @@ export function createFenceMemory(deps: FenceMemoryDeps): FenceMemory {
   }
 
   /** setState's work for a JSON value, before listeners hear of it. */
-  function keep(key: string, code: string, componentId: string, contract: string, json: Json, persist: boolean): "kept" | "memory" {
+  function keep(fenceKey: string, code: string, componentId: string, contract: string, json: Json, persist: boolean): "kept" | "memory" {
+    const key = componentId.startsWith("@") ? sentKey(fenceKey) : fenceKey;
     const record = recordFor(key, code);
     const keepInSession = () => {
       let entries = volatile.get(key);
@@ -473,6 +528,112 @@ export function createFenceMemory(deps: FenceMemoryDeps): FenceMemory {
     return step;
   }
 
+  // ---- Clear --------------------------------------------------------------------------
+  /**
+   * Drops the card records' pending writes, cache, session state and size
+   * warnings. Sent records stay, a pending write of one still queued. Storage
+   * is the caller's.
+   */
+  function forget() {
+    if (timer !== null) {
+      deps.clearTimer(timer);
+      timer = null;
+    }
+    for (const key of [...dirty]) if (!isSent(key)) dirty.delete(key);
+    for (const key of [...cache.keys()]) if (!isSent(key)) cache.delete(key);
+    for (const key of [...volatile.keys()]) if (!isSent(key)) volatile.delete(key);
+    for (const key of [...warned]) if (!isSent(key)) warned.delete(key);
+    if (dirty.size > 0 && !disposed) timer = deps.setTimer(flush, FENCE_MEMORY.flushMs);
+  }
+
+  function cleared() {
+    clearCount++;
+    for (const listener of [...clearListeners]) listener();
+  }
+
+  /**
+   * The clear, over storage as it is now, never over what this window
+   * believes is stored. It touches card records only: a sent record
+   * (`sentKey`) is never read, written or removed, so no answer can be lost
+   * to a clear whatever another window does meanwhile. Each card key is
+   * listed and read fresh, removed, and read back; it is done when gone. A
+   * key that cannot be read is left alone and makes the result unknown, as
+   * does a refused list or read-back. `keys` is "all" or the keys to clear.
+   * A key done is read fresh from storage from then on; one not done is
+   * cached as empty, so this window reads back none of what it cleared.
+   */
+  function clearStored(storage: Storage, keys: "all" | readonly string[]): { had: Set<string>; left: number; unknown: boolean } {
+    const had = new Set<string>();
+    let left = 0;
+    let unknown = false;
+    let names: string[] = [];
+    if (keys === "all") {
+      try {
+        names = ourKeys(storage)
+          .map((name) => name.slice(P.length))
+          .filter((key) => !isSent(key));
+      } catch {
+        unknown = true;
+      }
+    } else names = keys.filter((key) => !isSent(key));
+    for (const key of names) {
+      const name = P + key;
+      let text: string | null;
+      try {
+        text = storage.getItem(name);
+      } catch {
+        unknown = true;
+        cache.set(key, { record: null, storedAt: null });
+        continue;
+      }
+      if (text === null) continue;
+      had.add(key);
+      try {
+        storage.removeItem(name);
+      } catch {
+        // refused: the read-back says what is left
+      }
+      let after: string | null;
+      try {
+        after = storage.getItem(name);
+      } catch {
+        unknown = true;
+        cache.set(key, { record: null, storedAt: null });
+        continue;
+      }
+      if (after === null) cache.delete(key);
+      else {
+        left++;
+        cache.set(key, { record: null, storedAt: null });
+      }
+    }
+    return { had, left, unknown };
+  }
+
+  /** Storage for a clear: null when there is none (no window), undefined when it was refused. */
+  const clearStorage = (): Storage | null | undefined => {
+    try {
+      return deps.storage();
+    } catch {
+      return undefined;
+    }
+  };
+
+  /**
+   * Another window cleared. Our flush may have landed between its clear and
+   * this news, so the keys this window held are cleared again by the same
+   * rule (a card used afresh in a third window meanwhile loses only that use).
+   */
+  function remoteClear() {
+    if (disposed) return;
+    const held = [...cache.keys()].filter((key) => !isSent(key));
+    forget();
+    const storage = clearStorage();
+    if (storage !== null && storage !== undefined) clearStored(storage, held);
+    cleared();
+  }
+  const unlistenRemote = deps.onRemoteClear(remoteClear);
+
   return {
     read,
     heightFor(key, code, width) {
@@ -490,14 +651,17 @@ export function createFenceMemory(deps: FenceMemoryDeps): FenceMemory {
       markDirty(key);
     },
     getState(key, code, componentId, contract) {
-      const session = volatile.get(key)?.get(componentId);
-      if (session !== undefined && session.code === code && session.contract === contract) return session.value;
-      const record = read(key);
-      if (record === null || record.code !== code) return undefined;
-      const entry = record.state[componentId];
-      if (entry === undefined || entry.contract !== contract) return undefined;
-      entry.at = deps.now();
-      return entry.value;
+      const lookup = (where: string) => {
+        const session = volatile.get(where)?.get(componentId);
+        if (session !== undefined && session.code === code && session.contract === contract) return session.value;
+        const record = read(where);
+        if (record === null || record.code !== code) return undefined;
+        const entry = record.state[componentId];
+        if (entry === undefined || entry.contract !== contract) return undefined;
+        entry.at = deps.now();
+        return entry.value;
+      };
+      return lookup(componentId.startsWith("@") ? sentKey(key) : key);
     },
     setState(key, code, componentId, contract, value, persist) {
       const json = asJson(value);
@@ -519,20 +683,46 @@ export function createFenceMemory(deps: FenceMemoryDeps): FenceMemory {
     },
     flush,
     clearAll() {
-      if (timer !== null) {
-        deps.clearTimer(timer);
-        timer = null;
-      }
-      dirty.clear();
-      cache.clear();
-      volatile.clear();
+      const cards = new Set<string>();
+      for (const [key, entry] of cache) if (entry.record !== null && !isSent(key) && (entry.record.heights.length > 0 || Object.keys(entry.record.state).length > 0)) cards.add(key);
+      for (const [key, entries] of volatile) if (entries.size > 0 && !isSent(key)) cards.add(key);
+      forget();
       // Straight to storage, whatever the mode: memory-only mode may have come from a passing refusal.
-      try {
-        const storage = deps.storage();
-        if (storage !== null) for (const name of ourKeys(storage)) storage.removeItem(name);
-      } catch {
-        // storage refused: nothing of ours can be read back either
+      const storage = clearStorage();
+      let result: ClearResult;
+      if (storage === null) {
+        // No storage in this environment: nothing kept, and no window to tell through it.
+        result = { outcome: "cleared", cards: cards.size };
+      } else if (storage === undefined) {
+        result = { outcome: "incomplete", cards: cards.size, remaining: null };
+      } else {
+        const done = clearStored(storage, "all");
+        for (const key of done.had) cards.add(key);
+        // The news for other windows, sent even when data remains: they still drop what they hold.
+        // A value of its own each time, so a marker a failed removal left behind still changes.
+        let told = false;
+        try {
+          storage.setItem(FENCE_MEMORY.clearKey, `${deps.now()}:${++notices}`);
+          told = true;
+          storage.removeItem(FENCE_MEMORY.clearKey);
+        } catch {
+          // a refused removal leaves the marker: outside the prefix, so no census counts it, and the next clear overwrites it
+        }
+        if (done.unknown) result = { outcome: "incomplete", cards: cards.size, remaining: null };
+        else if (done.left > 0) result = { outcome: "incomplete", cards: cards.size, remaining: done.left };
+        else if (!told) result = { outcome: "unannounced", cards: cards.size };
+        else result = { outcome: "cleared", cards: cards.size };
       }
+      cleared();
+      return result;
+    },
+    clears: () => clearCount,
+    onClear(listener) {
+      const own = () => listener();
+      clearListeners.add(own);
+      return () => {
+        clearListeners.delete(own);
+      };
     },
     dispose() {
       disposed = true;
@@ -545,6 +735,7 @@ export function createFenceMemory(deps: FenceMemoryDeps): FenceMemory {
         unlisten();
         unlisten = null;
       }
+      unlistenRemote();
     },
     attach() {
       if (disposed) return () => {};
@@ -569,13 +760,8 @@ export function createFenceMemory(deps: FenceMemoryDeps): FenceMemory {
 
 function browserDeps(): FenceMemoryDeps {
   return {
-    storage: () => {
-      try {
-        return typeof window === "undefined" ? null : window.localStorage;
-      } catch {
-        return null;
-      }
-    },
+    // No window: no storage. A getter that throws (storage blocked) throws on, so a clear can tell refused from absent.
+    storage: () => (typeof window === "undefined" ? null : window.localStorage),
     now: () => Date.now(),
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
@@ -594,6 +780,22 @@ function browserDeps(): FenceMemoryDeps {
         window.removeEventListener("pagehide", fn);
         document.removeEventListener("visibilitychange", onVisibility);
       };
+    },
+    onRemoteClear: (fn) => {
+      if (typeof window === "undefined") return () => {};
+      // Another window's clear sets the key (the removal after it is ignored); a key of null is storage.clear().
+      const onStorage = (event: StorageEvent) => {
+        let local: Storage | null = null;
+        try {
+          local = window.localStorage;
+        } catch {
+          return;
+        }
+        if (event.storageArea !== local) return;
+        if (event.key === null || (event.key === FENCE_MEMORY.clearKey && event.newValue !== null)) fn();
+      };
+      window.addEventListener("storage", onStorage);
+      return () => window.removeEventListener("storage", onStorage);
     },
     warn: (message) => console.warn(message),
   };

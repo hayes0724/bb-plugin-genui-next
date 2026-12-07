@@ -309,6 +309,10 @@ function FenceBody({ code, status, threadId, Original }: { code: string; status:
     if (program.current.signatures !== null && program.current.signatures !== signatures) program.current.n += 1;
     program.current.signatures = signatures;
   }
+  // A clear of the remembered card data (Settings → Generative UI, here or in
+  // another window) remounts the program, so its store and every view read
+  // the memory again instead of showing what was cleared.
+  const clears = useSyncExternalStore(fenceMemory.onClear, fenceMemory.clears);
 
   if (state.phase === "loading") return <WithSource notes={["Components are loading."]} Original={Original} />;
   if (answer === null || library === null) return <WithSource notes={["Components are unavailable right now."]} Original={Original} />;
@@ -326,7 +330,7 @@ function FenceBody({ code, status, threadId, Original }: { code: string; status:
       <FenceStatusContext.Provider value={status}>
         <FenceViewsContext.Provider value={library.views}>
           <Answers threadId={threadId}>
-            <FenceProgram key={program.current.n} decision={decision} status={status} library={library.library} shapes={library.shapes} />
+            <FenceProgram key={`${clears}:${program.current.n}`} decision={decision} status={status} library={library.library} shapes={library.shapes} />
           </Answers>
         </FenceViewsContext.Provider>
       </FenceStatusContext.Provider>

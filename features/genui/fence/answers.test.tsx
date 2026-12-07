@@ -10,6 +10,8 @@ import type { PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActiveSetAnswer } from "../active-answer";
 import { componentPath } from "../paths";
+import { scanFence } from "../fence-scan";
+import { createFenceMemory, fenceCode, FENCE_MEMORY, type FenceMemory } from "./fence-memory";
 import { coreAnswer } from "./fixtures";
 
 type Status = "streaming" | "closed" | "unclosed";
@@ -181,6 +183,39 @@ describe("a Button pick on the fake host", () => {
     expect(button(again, "Deploy").disabled).toBe(true);
     expect(button(again, "Deploy").textContent).toBe("Deploy");
     expect(`${status(again)}${summary(again)?.textContent ?? ""}`).toBe("Submitted answer · Yes, deploy it");
+    expect(requests).toEqual([]);
+  });
+
+  it("stays folded through a clear of remembered card data, here and after a reload: the answer cannot be sent twice", async () => {
+    const host = await load();
+    const overlay = host.overlay("Hi");
+    host.admit(withButtons());
+    const card = host.fence(QUESTION);
+    await flush();
+    await click(button(card, "Deploy"));
+    await act(() => overlay.handle().submit());
+    expect(status(card)).toBe("Submitted answer · Yes, deploy it");
+
+    let result: unknown;
+    act(() => void (result = host.fenceMemory.clearAll()));
+    await flush();
+    expect(result).toMatchObject({ outcome: "cleared" });
+    expect([button(card, "Deploy").disabled, button(card, "Wait").disabled, button(card, "Deploy").getAttribute("data-gnx-answer-state")]).toEqual([true, true, "sent"]);
+    expect(`${status(card)}${summary(card)?.textContent ?? ""}`).toBe("Submitted answer · Yes, deploy it");
+    await click(button(card, "Wait"));
+    expect(overlay.inspection.composer.submits).toHaveLength(1);
+
+    // A reload: page hide (which writes what is pending), then a fresh module graph.
+    act(() => void window.dispatchEvent(new Event("pagehide")));
+    card.lifecycle.unmount();
+    overlay.lifecycle.unmount();
+    vi.resetModules();
+    const reloaded = await load();
+    reloaded.overlay("");
+    reloaded.admit(withButtons());
+    const restored = reloaded.fence(QUESTION);
+    await flush();
+    expect([button(restored, "Deploy").disabled, summary(restored)?.textContent]).toEqual([true, "Submitted answer · Yes, deploy it"]);
     expect(requests).toEqual([]);
   });
 
@@ -379,4 +414,70 @@ describe("a Button pick on the fake host", () => {
     await click(button(card, "Wait"));
     expect(card.container.querySelector("[data-gnx-answer-offer]")?.textContent).toContain("Wait");
   });
+});
+
+describe("a sent answer and a clear in another window, on the fake host", () => {
+  const CARD = `${FENCE_MEMORY.prefix}${KEY}`;
+  const CONTRACT = "interactive/button@1#answer";
+  const DEPLOY = { sent: "Yes, deploy it", source: "yes" };
+  const codeOf = () => {
+    const scan = scanFence(QUESTION, { complete: true });
+    if (!scan.ok) throw new Error("the question does not scan");
+    return fenceCode(scan.text);
+  };
+  /** Another window's memory on this localStorage. It never hears a clear: it stands for a window that is closed or about to close. */
+  const otherWindow = (): FenceMemory =>
+    createFenceMemory({
+      storage: () => localStorage,
+      now: () => Date.now(),
+      setTimer: () => null,
+      clearTimer: () => {},
+      idle: () => {},
+      onHide: () => () => {},
+      onRemoteClear: () => () => {},
+      warn: () => {},
+    });
+  /** Runs `fn` once, right after the next read of the card's record. */
+  function afterCardRead(fn: () => void) {
+    const get = Storage.prototype.getItem;
+    let done = false;
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, name: string) {
+      const value = get.call(this, name);
+      if (name === CARD && !done) {
+        done = true;
+        fn();
+      }
+      return value;
+    });
+  }
+  /** A reload: a fresh module graph on the same storage, with the card shown again. */
+  async function reloaded() {
+    vi.resetModules();
+    const host = await load();
+    host.overlay("");
+    host.admit(withButtons());
+    const card = host.fence(QUESTION);
+    await flush();
+    return card;
+  }
+  const folded = (card: RenderedSlot) => [button(card, "Deploy").disabled, button(card, "Wait").disabled, `${status(card)}${summary(card)?.textContent ?? ""}`];
+  /** A window that sends `answer` for the card, writes it and closes. */
+  const sendAndClose = (answer: unknown) => {
+    const writer = otherWindow();
+    writer.setState(KEY, codeOf(), "@answer", CONTRACT, answer, true);
+    writer.flush();
+    writer.dispose();
+  };
+
+  it("shows the answer a window sent and wrote mid-clear before closing, after a reload with no clear event", async () => {
+    const clearer = otherWindow();
+    clearer.settle(KEY, codeOf(), 640, 74);
+    clearer.flush();
+    afterCardRead(() => sendAndClose(DEPLOY));
+    expect(clearer.clearAll()).toMatchObject({ outcome: "cleared" });
+    vi.restoreAllMocks();
+    expect(localStorage.getItem(CARD)).toBeNull();
+    expect(folded(await reloaded())).toEqual([true, true, "Submitted answer · Yes, deploy it"]);
+  });
+
 });

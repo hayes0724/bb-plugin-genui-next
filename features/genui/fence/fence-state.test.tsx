@@ -18,6 +18,7 @@ function memoryWithoutStorage(): FenceMemory {
     clearTimer: () => {},
     idle: () => {},
     onHide: () => () => {},
+    onRemoteClear: () => () => {},
     warn: () => {},
   });
 }
