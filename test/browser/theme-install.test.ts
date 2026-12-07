@@ -80,7 +80,12 @@ const CANVAS = { light: "#eef6f5", dark: "#12201f" };
 /** BB's own default canvas, which a page shows when the palette never applies. */
 const DEFAULT_CANVAS = "oklch(100% 0 0)";
 
-function threadPage({ canvasAfter, imageAfter, canvas = CANVAS.light, loaded = true, outsidePanel = false, video = false }: { canvasAfter: number | null; imageAfter: number | null; canvas?: string; loaded?: boolean; outsidePanel?: boolean; video?: boolean }) {
+/**
+ * `decoded`: when a loaded image's decode() settles, in ms after it is asked on the virtual clock: 0 at
+ * once (the default), null never, "fails" rejects. Chromium paints an async-decoded image only once it
+ * has decoded, so a loaded image can still be unpainted.
+ */
+function threadPage({ canvasAfter, imageAfter, canvas = CANVAS.light, loaded = true, outsidePanel = false, video = false, decoded = 0 }: { canvasAfter: number | null; imageAfter: number | null; canvas?: string; loaded?: boolean; outsidePanel?: boolean; video?: boolean; decoded?: number | null | "fails" }) {
   return () => {
     document.documentElement.className = "light";
     document.body.innerHTML = '<div id="thread-detail-timeline-panel"></div><div id="elsewhere"></div>';
@@ -96,6 +101,16 @@ function threadPage({ canvasAfter, imageAfter, canvas = CANVAS.light, loaded = t
         else {
           Object.defineProperty(media, "complete", { value: loaded });
           Object.defineProperty(media, "naturalWidth", { value: loaded ? 640 : 0 });
+          Object.defineProperty(media, "decode", {
+            value: () => {
+              decodes.asked += 1;
+              if (decoded === 0) return Promise.resolve();
+              if (decoded === "fails") return Promise.reject(new Error("EncodingError"));
+              return new Promise<void>((resolve) => {
+                if (decoded !== null) later(decoded, resolve);
+              });
+            },
+          });
         }
         layer.append(media);
         document.getElementById(outsidePanel ? "elsewhere" : "thread-detail-timeline-panel")!.append(layer);
@@ -104,9 +119,15 @@ function threadPage({ canvasAfter, imageAfter, canvas = CANVAS.light, loaded = t
   };
 }
 
+/** How often the probe asked the image to decode. */
+const decodes = { asked: 0 };
+
 beforeEach(() => {
   clock.now = START;
   clock.due = [];
+  decodes.asked = 0;
+  // jsdom paints nothing: a frame is the next turn.
+  globalThis.requestAnimationFrame = (callback: FrameRequestCallback) => setTimeout(() => callback(0), 0) as unknown as number;
 });
 
 it("the probe's Date reads the virtual clock, with or without new", () => {
@@ -209,6 +230,37 @@ describe("theme-install visible", () => {
     clock.due = [];
     const loaded = await run(params, threadPage({ canvasAfter: 0, imageAfter: 0, video }));
     expect(loaded.result.failures).toEqual([]);
+  });
+
+  it("does not count an image that has loaded but is not painted: it waits for its decode", async () => {
+    const { result } = await run({ ...base, since: START, background: true, gateMs: 200, timeoutMs: 300 }, threadPage({ canvasAfter: 0, imageAfter: 0, decoded: null }));
+    expect(result.failures.map((f) => f.check)).toEqual(["visible: the background shows"]);
+    expect(result.failures[0]).toMatchObject({ expected: "a painted image or video frame in the thread's engine layer", actual: { media: "img", loaded: true, painted: false } });
+    expect(result.timings!.background).toBeNull();
+    expect(decodes.asked, "one decode per image, not one per read").toBe(1);
+  });
+
+  it("times the background from its paint, so a still that paints after the gate fails it", async () => {
+    const { result } = await run({ ...base, since: START, background: true, gateMs: 2000, timeoutMs: 30_000 }, threadPage({ canvasAfter: 0, imageAfter: 1000, decoded: 1500 }));
+    expect(result.failures.map((f) => f.check)).toEqual(["visible: the background shows within the gate"]);
+    // Loaded at 1000, decoded at 2500, then two frames: counted a read or two later, never before.
+    expect(result.timings!.background).toBeGreaterThanOrEqual(2500);
+    expect(result.timings!.background).toBeLessThanOrEqual(2800);
+  });
+
+  it.each([
+    ["an image", false],
+    ["a video", true],
+  ])("counts %s only once two animation frames have passed: none come, it does not count", async (_name, video) => {
+    globalThis.requestAnimationFrame = () => 0;
+    const { result } = await run({ ...base, since: START, background: true, gateMs: 200, timeoutMs: 300 }, threadPage({ canvasAfter: 0, imageAfter: 0, video }));
+    expect(result.failures.map((f) => f.check)).toEqual(["visible: the background shows"]);
+    expect(result.failures[0]).toMatchObject({ actual: { media: video ? "video" : "img", loaded: true, painted: false } });
+  });
+
+  it("does not count an image whose decode fails", async () => {
+    const { result } = await run({ ...base, since: START, background: true, gateMs: 200, timeoutMs: 300 }, threadPage({ canvasAfter: 0, imageAfter: 0, decoded: "fails" }));
+    expect(result.failures.map((f) => f.check)).toEqual(["visible: the background shows"]);
   });
 
   it.each([
