@@ -1,12 +1,21 @@
 // The fonts feature over a fake host, through the root server entry: the
-// /fonts/file route is registered for GET and HEAD with the default (local)
-// auth, and serves a library file's exact bytes by content address.
+// /fonts/file route, the `fonts.*` RPC and the `bb genui-next fonts` CLI.
+// Every change commits a new seq before its signals, a library add or remove
+// included (design §7, R1), so a client showing the old seq reads again.
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { defineCli } from "@get-bb/plugin-sdk";
 import type Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import plugin from "../../server";
+import { APPEARANCE_CHANGED_CHANNEL } from "../appearance/model";
+import { ensureAppearanceHead } from "../appearance/server";
+import { fetchStub, lookupStub, ok } from "../background/test-helpers";
 import { assetIdentity } from "../contract/digest";
+import { runMigrations } from "../migrations";
+import { MAX_FONT_FILES } from "./format";
 import { addFontBytes } from "./library";
+import { FONTS_CHANGED_CHANNEL, type FontsSnapshot, type FontsUpdateReply } from "./model";
+import { registerFontsServer } from "./server";
 import { woff2 } from "./test-helpers";
 
 type Host = ReturnType<typeof createFakePluginHost>;
@@ -15,6 +24,10 @@ afterEach(async () => {
   await Promise.all(hosts.splice(0).map((host) => host.harness.lifecycle.dispose()));
 });
 
+const URL_A = "https://fonts.example/inter-400.woff2";
+const BYTES_A = woff2(1200, 7);
+
+/** The whole plugin, as BB loads it. */
 async function load() {
   const host = createFakePluginHost({ pluginId: "genui-next" });
   hosts.push(host);
@@ -22,7 +35,38 @@ async function load() {
   return host;
 }
 
-describe("fonts server", () => {
+/** The fonts feature alone, with a stubbed network, its CLI registered as server.ts does. */
+function loadWithNetwork(routes: Parameters<typeof fetchStub>[0] = { [URL_A]: () => ok(BYTES_A) }) {
+  const host = createFakePluginHost({ pluginId: "genui-next" });
+  hosts.push(host);
+  runMigrations(host.bb);
+  ensureAppearanceHead(host.bb);
+  const fetch = fetchStub(routes);
+  let clock = 1_000;
+  const feature = registerFontsServer(host.bb, {}, { download: { fetch, lookup: lookupStub(), timeoutMs: 2000 }, now: () => (clock += 1) });
+  host.bb.cli.register(defineCli({ name: "genui-next", summary: "GenUI Next", commands: feature.commands }));
+  return Object.assign(host, { fetch });
+}
+
+const rpc = <T = FontsSnapshot>(host: Host, method: string, input: unknown = null) =>
+  host.harness.behavior.callRpc(`fonts.${method}`, input) as Promise<T>;
+const run = (host: Host, ...argv: string[]) => host.harness.behavior.runCli(["fonts", ...argv]);
+const json = async (host: Host, ...argv: string[]) => JSON.parse((await run(host, ...argv, "--json")).stdout);
+const signals = (host: Host, channel: string) =>
+  host.harness.inspection.realtimeSignals.filter((signal) => signal.channel === channel).map((signal) => signal.payload as { seq: number });
+
+async function refusal(promise: Promise<unknown>): Promise<{ code: string; issues?: Array<{ message: string }> }> {
+  try {
+    await promise;
+  } catch (error) {
+    return error as { code: string; issues?: Array<{ message: string }> };
+  }
+  throw new Error("Expected a refusal.");
+}
+
+const db = (host: Host) => host.bb.storage.database() as unknown as Database.Database;
+
+describe("fonts server: route", () => {
   it("registers GET and HEAD /fonts/file with the local auth", async () => {
     const host = await load();
     const routes = host.harness.registrations.httpRoutes.filter((route) => route.path === "/fonts/file");
@@ -32,14 +76,7 @@ describe("fonts server", () => {
   it("serves a library file's exact bytes, a 304 on its tag, and a 404 for an unknown address", async () => {
     const host = await load();
     const bytes = woff2(1200, 7);
-    addFontBytes(host.bb.storage.database() as unknown as Database.Database, {
-      family: "Inter",
-      weight: 400,
-      style: "normal",
-      bytes,
-      source: "url",
-      sourceUrl: null,
-    });
+    addFontBytes(db(host), { family: "Inter", weight: 400, style: "normal", bytes, source: "url", sourceUrl: null });
     const content = assetIdentity(bytes);
     const path = `/fonts/file?content=${content}`;
 
@@ -57,5 +94,219 @@ describe("fonts server", () => {
 
     const unknown = await host.harness.behavior.fetchHttp("GET", `/fonts/file?content=sha256:${"0".repeat(64)}`, { method: "GET" });
     expect(unknown.status).toBe(404);
+  });
+});
+
+describe("fonts server: RPC", () => {
+  it("starts with the overlay on, every role BB's own and an empty library", async () => {
+    const host = await load();
+    const snapshot = await rpc(host, "get");
+    expect(snapshot).toMatchObject({
+      settings: { enabled: true, sans: null, mono: null, terminal: null },
+      sources: { enabled: "default", sans: "default", mono: "default", terminal: "default" },
+      roles: { sans: { kind: "bb" }, mono: { kind: "bb" }, terminal: { kind: "bb" } },
+      library: [],
+    });
+  });
+
+  it("sets each role independently, resolves it, and signals the new seq on both channels after the commit", async () => {
+    const host = await load();
+    const before = await rpc(host, "get");
+    const after = await rpc<FontsUpdateReply>(host, "updateSettings", { mono: "Menlo" });
+    expect(after.settings).toMatchObject({ sans: null, mono: "Menlo", terminal: null });
+    // With no theme active a plain edit folds into base.
+    expect(after.sources.mono).toBe("base");
+    expect(after.roles.mono).toEqual({ kind: "system", family: "Menlo", declared: false });
+    expect(after.seq).toBeGreaterThan(before.seq);
+    expect(signals(host, FONTS_CHANGED_CHANNEL).map((signal) => signal.seq)).toEqual([after.seq]);
+    expect(signals(host, APPEARANCE_CHANGED_CHANNEL).map((signal) => signal.seq)).toEqual([after.seq]);
+
+    const terminal = await rpc<FontsUpdateReply>(host, "updateSettings", { terminal: "Iosevka" });
+    expect(terminal.settings).toMatchObject({ sans: null, mono: "Menlo", terminal: "Iosevka" });
+  });
+
+  it("signals nothing for a write that changes nothing", async () => {
+    const host = await load();
+    await rpc(host, "updateSettings", { mono: "Menlo" });
+    const count = signals(host, FONTS_CHANGED_CHANNEL).length;
+    await rpc(host, "updateSettings", { mono: "Menlo" });
+    expect(signals(host, FONTS_CHANGED_CHANNEL)).toHaveLength(count);
+  });
+
+  it("answers a write on a stale basis with the conflict and the current values, writing nothing", async () => {
+    const host = await load();
+    const basis = await rpc(host, "get");
+    await rpc(host, "updateSettings", { mono: "Menlo" });
+    const reply = await rpc<FontsUpdateReply>(host, "updateSettings", {
+      mono: "Courier New",
+      expected: { epoch: basis.epoch, revision: basis.revision },
+    });
+    expect(reply.conflict?.conflicts.map((conflict) => conflict.path)).toEqual(["fonts.mono"]);
+    expect(reply.settings.mono).toBe("Menlo");
+  });
+
+  it("refuses a family name the overlay could not write safely", async () => {
+    const host = await load();
+    const error = await refusal(rpc(host, "updateSettings", { mono: 'Evil"; } body { color: red' }));
+    expect(error.code).toBe("invalid_input");
+    expect((await rpc(host, "get")).settings.mono).toBeNull();
+  });
+
+  it("adds a font from a URL in a new seq, then a role naming its family resolves to the library with its file", async () => {
+    const host = loadWithNetwork();
+    const before = await rpc(host, "get");
+    const added = await rpc<FontsSnapshot & { outcome: string; face: { id: string; family: string } }>(host, "addFromUrl", {
+      url: URL_A,
+      family: "Inter",
+    });
+    expect(added.outcome).toBe("added");
+    expect(added.face).toMatchObject({ family: "Inter", weight: "400", style: "normal", sourceUrl: URL_A, origin: null });
+    expect(added.library.map((face) => face.id)).toEqual([added.face.id]);
+    expect(added.seq).toBeGreaterThan(before.seq);
+    expect(signals(host, FONTS_CHANGED_CHANNEL).map((signal) => signal.seq)).toEqual([added.seq]);
+
+    // Matched without ASCII case, as CSS matches; the role keeps its own spelling.
+    const set = await rpc<FontsUpdateReply>(host, "updateSettings", { sans: "inter" });
+    const content = assetIdentity(BYTES_A);
+    expect(set.roles.sans).toMatchObject({
+      kind: "library",
+      family: "inter",
+      faces: [{ content, url: `/api/v1/plugins/genui-next/http/fonts/file?content=${content}`, weight: "400", style: "normal", format: "woff2" }],
+    });
+  });
+
+  it("answers the same face again as already there, in no new seq", async () => {
+    const host = loadWithNetwork();
+    const first = await rpc<FontsSnapshot & { outcome: string }>(host, "addFromUrl", { url: URL_A, family: "Inter" });
+    const again = await rpc<FontsSnapshot & { outcome: string }>(host, "addFromUrl", { url: URL_A, family: "Inter" });
+    expect(again.outcome).toBe("exists");
+    expect(again.seq).toBe(first.seq);
+    expect(signals(host, FONTS_CHANGED_CHANNEL)).toHaveLength(1);
+  });
+
+  it("refuses a failed download with its reason, writing nothing and committing no seq", async () => {
+    const host = loadWithNetwork({});
+    const before = await rpc(host, "get");
+    const error = await refusal(rpc(host, "addFromUrl", { url: URL_A, family: "Inter" }));
+    expect([error.code, error.issues?.[0]?.message]).toEqual(["invalid", "fetch_failed"]);
+    const after = await rpc(host, "get");
+    expect([after.library, after.seq]).toEqual([[], before.seq]);
+    expect(signals(host, FONTS_CHANGED_CHANNEL)).toHaveLength(0);
+  });
+
+  it("refuses a font past the library's limits as a conflict, with its reason", async () => {
+    const host = loadWithNetwork();
+    for (let seed = 0; seed < MAX_FONT_FILES; seed += 1) {
+      addFontBytes(db(host), { family: `Mine ${seed}`, weight: 400, style: "normal", bytes: woff2(900, 100 + seed), source: "url", sourceUrl: null });
+    }
+    const error = await refusal(rpc(host, "addFromUrl", { url: URL_A, family: "Inter" }));
+    expect([error.code, error.issues?.[0]?.message]).toEqual(["conflict", "full"]);
+  });
+
+  it("removes a face in a new seq, and the role naming it falls to the device", async () => {
+    const host = loadWithNetwork();
+    const added = await rpc<FontsSnapshot & { face: { id: string } }>(host, "addFromUrl", { url: URL_A, family: "Inter" });
+    await rpc(host, "updateSettings", { sans: "Inter" });
+    const shown = await rpc(host, "get");
+    const removed = await rpc(host, "remove", { id: added.face.id });
+    expect(removed.library).toEqual([]);
+    expect(removed.seq).toBeGreaterThan(shown.seq);
+    expect(removed.roles.sans).toEqual({ kind: "system", family: "Inter", declared: false });
+    expect(signals(host, FONTS_CHANGED_CHANNEL).at(-1)?.seq).toBe(removed.seq);
+  });
+
+  it("refuses to remove an unknown face as not found", async () => {
+    const host = await load();
+    expect((await refusal(rpc(host, "remove", { id: "nope" }))).code).toBe("not_found");
+  });
+});
+
+describe("fonts server: CLI", () => {
+  it("sets sans, mono and terminal independently, and `default` returns a role to BB's", async () => {
+    const host = await load();
+    expect((await run(host, "set", "sans", "Georgia")).stdout).toBe("sans = Georgia → system font");
+    await run(host, "set", "mono", "Menlo");
+    await run(host, "set", "terminal", "Iosevka Term");
+    expect((await json(host, "status")).settings).toMatchObject({ sans: "Georgia", mono: "Menlo", terminal: "Iosevka Term" });
+    expect((await run(host, "set", "mono", "default")).stdout).toBe("mono = BB default → BB default");
+    expect((await json(host, "status")).settings).toMatchObject({ sans: "Georgia", mono: null, terminal: "Iosevka Term" });
+  });
+
+  it("resets one role through `theme inherit`, leaving the others", async () => {
+    const host = await load();
+    await run(host, "set", "sans", "Georgia");
+    await run(host, "set", "mono", "Menlo");
+    const inherited = await host.harness.behavior.runCli(["theme", "inherit", "fonts.mono"]);
+    expect(inherited.exitCode).toBe(0);
+    const status = await json(host, "status");
+    expect(status.settings).toMatchObject({ sans: "Georgia", mono: null });
+    expect(status.sources).toMatchObject({ sans: "base", mono: "default" });
+  });
+
+  it("turns the overlay off and on, keeping each role", async () => {
+    const host = await load();
+    await run(host, "set", "mono", "Menlo");
+    expect((await run(host, "disable")).stdout).toBe("Fonts disabled.");
+    expect((await json(host, "status")).settings).toMatchObject({ enabled: false, mono: "Menlo" });
+    await run(host, "set", "enabled", "on");
+    expect((await json(host, "status")).settings).toMatchObject({ enabled: true, mono: "Menlo" });
+    await run(host, "disable");
+    expect((await json(host, "enable")).settings.enabled).toBe(true);
+  });
+
+  it("shows each role, its source and what it resolves to, and the library's use", async () => {
+    const host = await load();
+    await run(host, "set", "mono", "Menlo");
+    expect((await run(host, "status")).stdout).toBe(
+      [
+        "Fonts: enabled",
+        "sans: BB default (default) → BB default",
+        "mono: Menlo (base) → system font",
+        "terminal: BB default (default) → BB default",
+        "Library: 0 of 256 faces, 0 of 24 files",
+      ].join("\n"),
+    );
+  });
+
+  it("refuses an unknown setting and a bad family, with a hint for the first", async () => {
+    const host = await load();
+    const unknown = await run(host, "set", "serif", "Georgia");
+    expect(unknown.exitCode).toBe(1);
+    expect(unknown.stderr).toContain("Valid settings: enabled, sans, mono, terminal.");
+    const bad = await run(host, "set", "mono", "A{B}");
+    expect(bad.exitCode).toBe(1);
+    expect((await json(host, "status")).settings.mono).toBeNull();
+  });
+
+  it("adds, lists and removes a face, each change in a new seq a client at the old one reads again and resolves anew", async () => {
+    const host = loadWithNetwork();
+    await run(host, "set", "sans", "Inter");
+    const start = (await rpc(host, "get")).seq;
+    expect((await json(host, "status")).roles.sans.kind).toBe("system");
+
+    const added = await json(host, "add", URL_A, "--family", "Inter", "--weight", "100 900");
+    expect(added).toMatchObject({ outcome: "added", face: { family: "Inter", weight: "100 900" } });
+    const afterAdd = (await rpc(host, "get")).seq;
+    expect(afterAdd).toBeGreaterThan(start);
+    expect(signals(host, FONTS_CHANGED_CHANNEL).at(-1)?.seq).toBe(afterAdd);
+    expect((await rpc(host, "get")).roles.sans).toMatchObject({ kind: "library", family: "Inter" });
+
+    const listed = await json(host, "list");
+    expect(listed.map((face: { id: string }) => face.id)).toEqual([added.face.id]);
+    expect((await run(host, "list")).stdout).toContain(`${added.face.id}  Inter  100 900 normal  woff2`);
+
+    expect((await run(host, "remove", added.face.id)).stdout).toBe(`Removed ${added.face.id}.`);
+    const afterRemove = (await rpc(host, "get")).seq;
+    expect(afterRemove).toBeGreaterThan(afterAdd);
+    expect(signals(host, FONTS_CHANGED_CHANNEL).at(-1)?.seq).toBe(afterRemove);
+    expect((await rpc(host, "get")).roles.sans).toEqual({ kind: "system", family: "Inter", declared: false });
+    expect((await run(host, "list")).stdout).toBe("The font library is empty.");
+  });
+
+  it("refuses removing an unknown face with a hint to list the ids", async () => {
+    const host = await load();
+    const result = await run(host, "remove", "nope");
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("fonts list");
   });
 });

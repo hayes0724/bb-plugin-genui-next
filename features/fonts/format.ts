@@ -4,6 +4,7 @@
 // receives bytes only from the plugin's own route.
 //
 // Shared by the server and the app bundle: no Node imports.
+import { z } from "zod";
 
 export const FONT_FORMATS = ["woff2", "woff", "ttf", "otf"] as const;
 export type FontFormat = (typeof FONT_FORMATS)[number];
@@ -88,6 +89,47 @@ export function familyError(family: string): string | null {
   return null;
 }
 
+/**
+ * `familyError`'s character rule as one pattern, for JSON Schema: no control
+ * character and none of `"\;{}<>`, with at least one character that is not
+ * blank. The length limit is `maxLength`, which JSON Schema counts in code
+ * points, as familyError does.
+ */
+export const FAMILY_PATTERN = /^[^\u0000-\u001f\u007f-\u009f"\\;{}<>]*[^\s\u0000-\u001f\u007f-\u009f"\\;{}<>][^\u0000-\u001f\u007f-\u009f"\\;{}<>]*$/;
+
+/** A family name as Zod checks it: exactly `familyError`. */
+export const familySchema = z.string().refine((value) => familyError(value) === null, { message: "Not a usable family name." });
+
+/** A family name as JSON Schema checks it: the same rule as `familySchema`. */
+export const FAMILY_JSON = { type: "string", minLength: 1, maxLength: MAX_FAMILY_LENGTH, pattern: FAMILY_PATTERN.source } as const;
+
+/**
+ * The CSS generic family keywords. A role naming one is written unquoted, so
+ * the browser picks its own font of that kind; every other name is quoted as
+ * a family. Keywords match without ASCII case, as CSS matches them.
+ */
+export const CSS_GENERIC_FAMILIES = [
+  "serif",
+  "sans-serif",
+  "monospace",
+  "cursive",
+  "fantasy",
+  "system-ui",
+  "ui-serif",
+  "ui-sans-serif",
+  "ui-monospace",
+  "ui-rounded",
+  "math",
+  "emoji",
+  "fangsong",
+] as const;
+
+/** The generic keyword `family` names, or null for a family name. */
+export function genericFamily(family: string): (typeof CSS_GENERIC_FAMILIES)[number] | null {
+  const lower = family.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  return CSS_GENERIC_FAMILIES.find((keyword) => keyword === lower) ?? null;
+}
+
 export const FONT_STYLES = ["normal", "italic"] as const;
 export type FontStyle = (typeof FONT_STYLES)[number];
 
@@ -109,14 +151,4 @@ export function canonicalWeight(weight: unknown): string | null {
   if (match[2] === undefined) return String(low);
   const high = Number(match[2]);
   return inRange(high) && low < high ? `${low} ${high}` : null;
-}
-
-/**
- * The family name a face's @font-face is declared under: derived from its
- * content, so a file declared as "Arial" or as BB's UI family cannot shadow
- * that family page-wide, and two themes cannot collide on a name. The
- * declared family is the label the role pickers show.
- */
-export function fontAlias(content: `sha256:${string}`): string {
-  return `gnx-font-${content.slice("sha256:".length, "sha256:".length + 16)}`;
 }

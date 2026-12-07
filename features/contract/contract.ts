@@ -387,6 +387,8 @@ function leafJsonSchema(leaf: Leaf): JsonObject {
       return { type: "string", enum: leaf.choices.map((choice) => choice.value), ...common };
     case "number":
       return { type: "number", minimum: leaf.min, maximum: leaf.max, ...common };
+    case "family":
+      return { oneOf: [{ type: "null" }, { ...leaf.name.json }], ...common };
   }
 }
 

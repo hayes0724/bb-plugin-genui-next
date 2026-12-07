@@ -54,8 +54,8 @@
     "preset": { "version": 2, "themeId": "paper", "settings": { "palette": { "loader": "bb" } } }
   },
   {
-    "mistake": "font declarations, which this contract version does not have",
-    "path": "fonts",
-    "preset": { "version": 2, "themeId": "paper", "fonts": [{ "family": "Georgia", "system": true }] }
+    "mistake": "a font family that names neither files nor system",
+    "path": "fonts.0",
+    "preset": { "version": 2, "themeId": "paper", "fonts": [{ "family": "Georgia" }] }
   }
 ]

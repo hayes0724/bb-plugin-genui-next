@@ -1,14 +1,14 @@
 ---
 name: genui-next
-description: Drive the GenUI Next plugin's customizations from the `bb genui-next` CLI. Use when the user asks to set, change, check, or troubleshoot the animated background behind New thread and thread screens, to add, switch, rename, or remove a background video or image, to turn the chat restyle or one of its parts (such as the prompt bar, user bubbles or code chips) on or off, or to check, retry or reset how a theme plugin's preset is applied.
+description: Drive the GenUI Next plugin's customizations from the `bb genui-next` CLI. Use when the user asks to set, change, check, or troubleshoot the animated background behind New thread and thread screens, to add, switch, rename, or remove a background video or image, to turn the chat restyle or one of its parts (such as the prompt bar, user bubbles or code chips) on or off, to set the interface, code or terminal font or add a font by URL, or to check, retry or reset how a theme plugin's preset is applied.
 ---
 
 # GenUI Next
 
 GenUI Next is a BB plugin for UI customizations. Each customization is a
 feature with its own `bb genui-next <feature>` command group and its own view
-on the GenUI Next settings page (Settings → Installed plugins → GenUI Next). Two
-features ship today: **background** and **chat**. The **theme** commands show
+on the GenUI Next settings page (Settings → Installed plugins → GenUI Next). Three
+features ship today: **background**, **chat** and **fonts**. The **theme** commands show
 and steer how a theme plugin's preset is applied to them; the settings page
 opens on the matching Theme view, which shows each setting's source and resets
 it.
@@ -155,6 +155,52 @@ nothing showing, the restyle leaves BB's page exactly as it is.
 
 More parts arrive as BB elements for them are confirmed; `status` lists the
 parts this build has.
+
+## Fonts
+
+Three fonts, each set on its own: the interface (`sans`, BB's `--font-sans`),
+code (`mono`, `--font-mono`) and the terminal (`terminal`,
+`--font-terminal`). A role names a family. A family in the font library is
+loaded from this BB server; any other name is looked up on the device, and if
+the device lacks it, BB's own font shows. A CSS generic keyword (`serif`,
+`sans-serif`, `monospace`, `cursive`, `fantasy`, `system-ui`, `ui-serif`,
+`ui-sans-serif`, `ui-monospace`, `ui-rounded`, `math`, `emoji`, `fangsong`)
+picks the browser's own font of that kind. An unset role is BB's own font, and
+it follows the palette as BB's does. One switch turns all three off at once.
+
+### Commands
+
+| Command | Effect |
+| --- | --- |
+| `bb genui-next fonts status` | The switch, each role's family, where it comes from (edit, preset, base, default) and what it resolves to (a library file, a system font, BB default), and the library's use. |
+| `bb genui-next fonts set <role> <family>` | Set `sans`, `mono` or `terminal` to a family; `default` sets it back to BB's. `set enabled on/off` is the switch. |
+| `bb genui-next fonts enable` | Turn the fonts on. Each role keeps its family. |
+| `bb genui-next fonts disable` | Turn them off; BB's own fonts show. Each role keeps its family. |
+| `bb genui-next fonts list` | The library's faces: id, family, weight, style, format, size, and whether it is yours or the theme's. |
+| `bb genui-next fonts add <url> --family <name> [--weight <w>] [--style normal\|italic]` | Download a WOFF2, WOFF, TTF or OTF file (up to 8 MiB) into the library. Weight is 1–1000 or a range such as `"100 900"` (default 400); style defaults to `normal`. Adding does not set a role. |
+| `bb genui-next fonts remove <id>` | Remove one face. A role naming its family then looks for it on the device. |
+
+To give one role back to the theme (or to BB), use
+`bb genui-next theme inherit fonts.<role>`. A family name may not contain
+quotes, backslashes, `;`, `{}` or `<>`, and is at most 120 characters; one that
+does fails with `invalid`.
+
+### Settings
+
+| Key | Values | Default | Effect |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `true` | Turns the three fonts below on or off at once. Off, BB's own fonts show. |
+| `sans` | family, or `default` | `default` | BB's interface and prose. |
+| `mono` | family, or `default` | `default` | Code blocks and inline code. |
+| `terminal` | family, or `default` | `default` | The terminal. A terminal already open may keep its old font until it is reopened. |
+
+### Limits and error codes
+
+The library holds at most 256 faces over 24 files; a theme's fonts count
+against the same limits. `add` fails with `full` (remove a face first),
+`too_large`, `unsupported_type`, `invalid_face` (a bad family, weight or style),
+`invalid_url`, `blocked_host` (a private network address), `fetch_failed` or
+`timeout`. `remove` of an unknown id fails with `not_found`.
 
 ## Theme
 

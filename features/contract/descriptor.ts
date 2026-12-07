@@ -51,8 +51,21 @@ export interface NumberLeafSpec extends LeafCommon<number> {
   step: number;
 }
 
+/**
+ * A family name, or null for BB's own stack. The feature supplies the name
+ * rule twice, as Zod and as the same rule in JSON Schema, so the descriptor
+ * stays free of any one feature's rules.
+ */
+export interface FamilyLeafSpec extends LeafCommon<string | null> {
+  kind: "family";
+  name: { schema: z.ZodType<string>; json: Readonly<Record<string, unknown>> };
+}
+
+/** The CLI text that sets a family leaf to null, BB's own stack. */
+export const FAMILY_DEFAULT_TEXT = "default";
+
 /** A leaf as a feature declares it. Adding a kind means one more case in each switch below. */
-export type LeafSpec = BooleanLeafSpec | ChoiceLeafSpec | NumberLeafSpec;
+export type LeafSpec = BooleanLeafSpec | ChoiceLeafSpec | NumberLeafSpec | FamilyLeafSpec;
 
 export type LeafValue<L extends LeafSpec> = L["default"];
 
@@ -71,6 +84,11 @@ export function choiceLeaf<const C extends string>(
 /** A number in an inclusive range; the editor shows a slider with `step`. */
 export function numberLeaf(spec: Omit<NumberLeafSpec, "kind">): NumberLeafSpec {
   return { kind: "number", ...spec };
+}
+
+/** A family name or null (BB's stack); the editor shows a combobox of families. */
+export function familyLeaf(spec: Omit<FamilyLeafSpec, "kind">): FamilyLeafSpec {
+  return { kind: "family", ...spec };
 }
 
 /** A leaf bound to its group: what every consumer of the registry reads. */
@@ -128,7 +146,7 @@ export interface SettingsGroup<Leaves extends LeafRecord = LeafRecord> {
   command(key: string, value: string): string[];
   /**
    * Turns a CLI argument into the value to validate: booleans and numbers are
-   * coerced, choices pass through as text. The range and the choice list are
+   * coerced, choices pass through as text, and a family's `default` is null. The range and the choice list are
    * the schema's to check, so its message is the one people see.
    */
   parseText(key: string, raw: string): ParsedText;
@@ -151,6 +169,8 @@ function leafSchema(leaf: LeafSpec): z.ZodType {
       return z.enum(leaf.choices.map((choice) => choice.value) as [string, ...string[]]);
     case "number":
       return z.number().min(leaf.min).max(leaf.max);
+    case "family":
+      return leaf.name.schema.nullable();
   }
 }
 
@@ -230,6 +250,8 @@ function parseLeafText(leaf: Leaf, raw: string): ParsedText {
     }
     case "choice":
       return { ok: true, value: raw };
+    case "family":
+      return { ok: true, value: raw === FAMILY_DEFAULT_TEXT ? null : raw };
   }
 }
 
@@ -242,6 +264,8 @@ export function leafValuesText(leaf: LeafSpec): string {
       return leaf.choices.map((choice) => `\`${choice.value}\``).join(", ");
     case "number":
       return `number ${leaf.min}–${leaf.max}`;
+    case "family":
+      return "family name, or null for BB's stack";
   }
 }
 
@@ -260,6 +284,8 @@ export function invalidValues(leaf: LeafSpec): unknown[] {
     }
     case "number":
       return [tidy(leaf.min - leaf.step), tidy(leaf.max + leaf.step), String(leaf.default), null];
+    case "family":
+      return ["", 'A"B', 7, false];
   }
 }
 
@@ -272,5 +298,7 @@ export function invalidTexts(leaf: LeafSpec): string[] {
       return invalidValues(leaf).filter((value): value is string => typeof value === "string" && value.trim() === value);
     case "number":
       return ["abc", String(tidy(leaf.min - leaf.step)), String(tidy(leaf.max + leaf.step))];
+    case "family":
+      return ["", 'A"B'];
   }
 }

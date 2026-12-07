@@ -340,6 +340,58 @@
       "editor": "chat",
       "default": true,
       "cli": "bb genui-next chat set unreadMarker <value>"
+    },
+    {
+      "path": "fonts.enabled",
+      "owner": "fonts",
+      "key": "enabled",
+      "kind": "boolean",
+      "label": "Use these fonts",
+      "hint": "Turns the three fonts below on or off at once. Off, BB's own fonts show.",
+      "scope": "app",
+      "surface": "font overlay",
+      "editor": "fonts",
+      "default": true,
+      "cli": "bb genui-next fonts set enabled <value>"
+    },
+    {
+      "path": "fonts.sans",
+      "owner": "fonts",
+      "key": "sans",
+      "kind": "family",
+      "label": "Interface font",
+      "hint": "BB's interface and prose. Empty uses BB's default.",
+      "scope": "app",
+      "surface": "BB UI stack (--font-sans)",
+      "editor": "fonts",
+      "default": null,
+      "cli": "bb genui-next fonts set sans <value>"
+    },
+    {
+      "path": "fonts.mono",
+      "owner": "fonts",
+      "key": "mono",
+      "kind": "family",
+      "label": "Code font",
+      "hint": "Code blocks and inline code. Empty uses BB's default.",
+      "scope": "app",
+      "surface": "code stack (--font-mono)",
+      "editor": "fonts",
+      "default": null,
+      "cli": "bb genui-next fonts set mono <value>"
+    },
+    {
+      "path": "fonts.terminal",
+      "owner": "fonts",
+      "key": "terminal",
+      "kind": "family",
+      "label": "Terminal font",
+      "hint": "The terminal. Empty uses BB's default.",
+      "scope": "app",
+      "surface": "terminal stack (--font-terminal)",
+      "editor": "fonts",
+      "default": null,
+      "cli": "bb genui-next fonts set terminal <value>"
     }
   ],
   "assets": [
@@ -348,6 +400,12 @@
       "owner": "background",
       "title": "Background clip",
       "description": "The image or video to show: a name and exactly one of file (./-relative, inside the theme package) or url (http or https). Null clears the active media; omitted, it inherits."
+    },
+    {
+      "key": "fonts",
+      "owner": "fonts",
+      "title": "Fonts",
+      "description": "The font families the theme declares: each a system family ({ family, system: true }) or { family, files }, each file exactly one of file (./-relative, inside the theme package) or url (http or https), with weight (1–1000, or a range such as \"100 900\") and style (normal or italic). WOFF2, WOFF, TTF or OTF, up to 8 MiB each, and at most 24 files across all families (the JSON Schema cannot count across families; the reader refuses more). Null declares none; omitted, it inherits."
     }
   ],
   "sections": [

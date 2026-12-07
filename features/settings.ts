@@ -23,11 +23,13 @@ import type { AnySettingsGroup } from "./contract/descriptor";
 import { backgroundSettings } from "./background/model";
 import { backgroundClip } from "./background/preset";
 import { chatSettings } from "./chat/model";
+import { fontsSettings } from "./fonts/model";
+import { fontsAsset } from "./fonts/preset";
 import { genuiSection } from "./genui/paths";
 
-export const settingsGroups: readonly AnySettingsGroup[] = [backgroundSettings, chatSettings];
+export const settingsGroups: readonly AnySettingsGroup[] = [backgroundSettings, chatSettings, fontsSettings];
 
-export const presetAssets: readonly PresetAsset[] = [backgroundClip];
+export const presetAssets: readonly PresetAsset[] = [backgroundClip, fontsAsset];
 
 export const presetSections: readonly PresetSection[] = [genuiSection];
 

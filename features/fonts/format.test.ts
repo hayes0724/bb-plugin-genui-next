@@ -2,13 +2,15 @@
 // catches a truncated, padded or mislabelled file. Also the family name rule,
 // the canonical weight, and the alias each face is declared under.
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
+  FAMILY_JSON,
   FONT_MIME,
   MAX_FONT_FILE_BYTES,
   canonicalWeight,
   checkFontFile,
-  fontAlias,
   familyError,
+  familySchema,
   sniffFontFormat,
 } from "./format";
 import { otf, ttf, ttfTrue, woff, woff2 } from "./test-helpers";
@@ -131,9 +133,25 @@ describe("faces", () => {
     expect(canonicalWeight(weight)).toBe(canonical);
   });
 
-  it("aliases a face by its content, never by the declared family", () => {
-    const content = `sha256:${"ab".repeat(32)}` as const;
-    expect(fontAlias(content)).toBe(`gnx-font-${"ab".repeat(8)}`);
-    expect(fontAlias(`sha256:${"cd".repeat(32)}`)).not.toBe(fontAlias(content));
+  it("states familyError once more for JSON Schema: FAMILY_JSON and familySchema accept exactly the same names", () => {
+    const fromJson = z.fromJSONSchema(FAMILY_JSON as never);
+    const backslash = String.fromCharCode(92);
+    const names = [
+      "Inter",
+      " Inter ",
+      "Noto Sans 日本語",
+      "x".repeat(120),
+      "😀".repeat(120),
+      "",
+      "   ",
+      "x".repeat(121),
+      "😀".repeat(121),
+      ...['"', backslash, ";", "{", "}", "<", ">", "\n", "\u0000", "\u007f", "\u0085"].map((c) => `A${c}B`),
+    ];
+    for (const name of names) {
+      const expected = familyError(name) === null;
+      expect([familySchema.safeParse(name).success, fromJson.safeParse(name).success], JSON.stringify(name)).toEqual([expected, expected]);
+    }
+    expect(names.filter((name) => familyError(name) === null)).toEqual(["Inter", " Inter ", "Noto Sans 日本語", "x".repeat(120), "😀".repeat(120)]);
   });
 });

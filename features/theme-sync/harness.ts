@@ -12,6 +12,7 @@ import { backgroundCopy } from "../background/legacy-copy";
 import { MIGRATIONS } from "../migrations";
 import { commitRow, startMediaHasher } from "../background/hasher";
 import { createStager } from "../background/stage";
+import { createFontStager, type FontStagerDeps } from "../fonts/stage";
 import { createAssetStep, type AssetStep } from "./assets";
 import type { Fault } from "./commit";
 import type { PluginRow, Timers } from "./observe";
@@ -220,7 +221,7 @@ export interface World {
    */
   restartService(options?: { fault?: Fault }): Promise<void>;
   head(): AppearanceView;
-  /** With `stage`: each clip stage's result, `via` for staged bytes (library, stage, fetched) or the failure code. */
+  /** With `stage`: each stage's result, `via` for staged bytes (library, stage, fetched) or the failure code; a font file's prefixed `font:`. */
   stageLog: string[];
   edit(set: Record<string, unknown>): void;
   generation(): number;
@@ -288,8 +289,10 @@ export interface WorldOptions {
   clock?: FakeClock;
   fault?: Fault;
   assets?: AssetStep;
-  /** Stage the presets' clips for real (the 29.3 stager over this world's store) instead of `noAssets`. */
+  /** Stage the presets' clips and font files for real (the stagers over this world's store) instead of `noAssets`. */
   stage?: boolean;
+  /** The font stager's network seams, when a preset names a font by URL. */
+  fontDownload?: FontStagerDeps["download"];
   /** Wraps the asset step (a test reaching into the publish's promoter). */
   wrapAssets?: (step: AssetStep) => AssetStep;
 }
@@ -318,10 +321,16 @@ export function world(options: WorldOptions = {}): World {
       },
     });
     const stager = createStager({ db, store, hasher, now: clock.now });
+    const fontStager = createFontStager({ db, store, now: clock.now, ...(options.fontDownload === undefined ? {} : { download: options.fontDownload }) });
     assets = createAssetStep({
       stageClip: async (request) => {
         const outcome = await stager.stageClip(request);
         stageLog.push(outcome.ok ? outcome.via : outcome.code);
+        return outcome;
+      },
+      stageFont: async (request) => {
+        const outcome = await fontStager.stageFont(request);
+        stageLog.push(outcome.ok ? `font:${outcome.via}` : `font:${outcome.code}`);
         return outcome;
       },
       now: clock.now,

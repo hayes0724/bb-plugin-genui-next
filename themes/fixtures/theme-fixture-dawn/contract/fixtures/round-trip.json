@@ -28,6 +28,12 @@
       "shimmer": false,
       "unreadMarker": false
     },
+    "fonts": {
+      "enabled": false,
+      "sans": "Georgia",
+      "mono": "Courier New",
+      "terminal": "Iosevka Term"
+    },
     "genui": {
       "libraries": [
         "core",
@@ -58,5 +64,26 @@
   "clip": {
     "name": "Round trip",
     "file": "./assets/round-trip.mp4"
-  }
+  },
+  "fonts": [
+    {
+      "family": "Round Trip Sans",
+      "files": [
+        {
+          "file": "./fonts/round-trip-sans.woff2",
+          "weight": "100 900",
+          "style": "normal"
+        },
+        {
+          "url": "https://example.com/fonts/round-trip-sans-italic.woff2",
+          "weight": 400,
+          "style": "italic"
+        }
+      ]
+    },
+    {
+      "family": "Georgia",
+      "system": true
+    }
+  ]
 }

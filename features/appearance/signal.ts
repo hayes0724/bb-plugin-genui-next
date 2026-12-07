@@ -6,9 +6,10 @@
 // a channel this list lacks. Server only by use; imports browser-safe models.
 import { BACKGROUND_CHANGED_CHANNEL } from "../background/model";
 import { CHAT_CHANGED_CHANNEL } from "../chat/model";
+import { FONTS_CHANGED_CHANNEL } from "../fonts/model";
 import { APPEARANCE_CHANGED_CHANNEL, type ChangeSignal } from "./model";
 
-export const FEATURE_CHANNELS = [APPEARANCE_CHANGED_CHANNEL, BACKGROUND_CHANGED_CHANNEL, CHAT_CHANGED_CHANNEL] as const;
+export const FEATURE_CHANNELS = [APPEARANCE_CHANGED_CHANNEL, BACKGROUND_CHANGED_CHANNEL, CHAT_CHANGED_CHANNEL, FONTS_CHANGED_CHANNEL] as const;
 
 /**
  * Publishes the commit's `{seq, epoch}` on every feature channel. A panel

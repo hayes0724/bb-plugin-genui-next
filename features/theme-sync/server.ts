@@ -16,6 +16,7 @@ import type { ReviewedTheme } from "../appearance/store";
 import { signalAll } from "../appearance/signal";
 import { createStager } from "../background/stage";
 import { presetAnswerSchema } from "../contract/envelope";
+import { createFontStager } from "../fonts/stage";
 import { createAssetStep } from "./assets";
 import {
   themeInheritInputSchema,
@@ -64,10 +65,15 @@ export function registerThemeServer(
   const store = openAppearanceStore(bb, db);
   const host = syncHostOf(bb);
   const stager = createStager({ db, store, hasher: shared.mediaHasher });
+  const fontStager = createFontStager({ db, store });
   const sync = createThemeSync({
     host,
     store,
-    assets: createAssetStep({ stageClip: (request) => stager.stageClip(request), ...(options.now === undefined ? {} : { now: options.now }) }),
+    assets: createAssetStep({
+      stageClip: (request) => stager.stageClip(request),
+      stageFont: (request) => fontStager.stageFont(request),
+      ...(options.now === undefined ? {} : { now: options.now }),
+    }),
     signal: (view) => signalAll(bb, view),
     log: (message) => bb.log.warn(message),
     ...options,

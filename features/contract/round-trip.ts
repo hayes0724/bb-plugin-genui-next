@@ -8,8 +8,9 @@
 // label, holds the control and, when the descriptor has a hint, shows it in an
 // element marked `data-gnx-leaf-hint`. A boolean is a checkbox whose name
 // starts with the label, a choice is a radiogroup named by the label with one
-// radio per choice label in order, and a number is a slider named by the label
-// with the descriptor's min, max and step.
+// radio per choice label in order, a number is a slider named by the label
+// with the descriptor's min, max and step, and a family is a combobox named by
+// the label whose text is the family, empty for null, committed on blur.
 //
 // Each fixture also gives a surface table: for every leaf, the elements that
 // consume it and what each shows at the default and at the sample, read from
@@ -147,6 +148,8 @@ function control(slot: SettingsSlot, leaf: Leaf): HTMLElement {
       return scope.getByRole("radiogroup", { name: leaf.label });
     case "number":
       return scope.getByRole("slider", { name: leaf.label });
+    case "family":
+      return scope.getByRole("combobox", { name: leaf.label });
   }
 }
 
@@ -175,6 +178,8 @@ export function expectLeafControl(slot: SettingsSlot, leaf: Leaf): void {
       ]);
       break;
     }
+    case "family":
+      break;
   }
 }
 
@@ -193,6 +198,10 @@ export function readLeafInEditor(slot: SettingsSlot, leaf: Leaf): unknown {
     }
     case "number":
       return Number((element as HTMLInputElement).value);
+    case "family": {
+      const text = (element as HTMLInputElement).value;
+      return text === "" ? null : text;
+    }
   }
 }
 
@@ -217,6 +226,10 @@ export async function writeLeafInEditor(
       }
       case "number":
         fireEvent.change(element, { target: { value: String(value) } });
+        break;
+      case "family":
+        fireEvent.change(element, { target: { value: value === null ? "" : String(value) } });
+        fireEvent.blur(element);
         break;
     }
   });

@@ -205,7 +205,7 @@ describe("theme status in each phase, over RPC and the CLI", () => {
     // The first channel's publish threw (signalAll still tried the others); the guard signalled the head again as the edit ended, so every channel has it.
     const seq = reply.status.seq;
     const channels = host.harness.inspection.realtimeSignals.filter((signal) => (signal.payload as { seq?: number } | null)?.seq === seq).map((signal) => signal.channel);
-    expect([...new Set(channels)].sort()).toEqual(["appearance:changed", "background:changed", "chat:changed"]);
+    expect([...new Set(channels)].sort()).toEqual(["appearance:changed", "background:changed", "chat:changed", "fonts:changed"]);
   });
 });
 

@@ -4,5 +4,6 @@
 import type { SettingsFixture } from "./contract/round-trip";
 import { backgroundFixture } from "./background/settings.fixture";
 import { chatFixture } from "./chat/settings.fixture";
+import { fontsFixture } from "./fonts/settings.fixture";
 
-export const settingsFixtures: readonly SettingsFixture[] = [backgroundFixture, chatFixture];
+export const settingsFixtures: readonly SettingsFixture[] = [backgroundFixture, chatFixture, fontsFixture];
