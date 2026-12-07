@@ -24,7 +24,8 @@
 //            it. Nothing is written: no fence record in localStorage and no
 //            write method called.
 //   confirm  Saves a custom definition that draws with the Core card (so it
-//            depends on it), selects the card and asks to turn it off: the
+//            depends on it) and turns the Custom library on, selects the
+//            card and asks to turn it off: the
 //            panel, left open for the screenshot, names both and says the
 //            other one needs the card. Nothing is written.
 //   batch    Escape closes that panel, writes nothing and gives focus back.
@@ -52,7 +53,8 @@
 //
 // Returns { probe, phase, path, pass, failures: [{ check, expected, actual }], ... }.
 // Writes the Metric's choice, the Table's binding, the Density style, the
-// card's Density and one custom definition, and restores them all.
+// card's Density, one custom definition and the Custom library's choice,
+// and restores them all.
 if (typeof BASE !== "string" || !/^https?:\/\//.test(BASE)) throw new Error("Prefix the script with const BASE = <BB server URL>;");
 if (typeof PARAMS !== "object" || PARAMS === null || typeof PARAMS.phase !== "string") throw new Error("Prefix the script with const PARAMS = { phase, path };");
 const PHASE = PARAMS.phase;
@@ -110,7 +112,7 @@ async function until(what, fn, arg = null, ms = TIMEOUT_MS) {
   }
 }
 
-/** Counts the page's calls to the plugin's write methods from now on. */
+/** Counts the page's calls to the plugin's write methods from now on; a preview (`preview: true`) is not a write. */
 const countWrites = () =>
   page.evaluate((writes) => {
     window.__genuiProbeWrites = [];
@@ -120,7 +122,13 @@ const countWrites = () =>
       window.fetch = (input, init) => {
         const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         const method = writes.find((m) => url.endsWith(`/rpc/${m}`));
-        if (method !== undefined) window.__genuiProbeWrites.push(method);
+        let body = null;
+        try {
+          body = JSON.parse(typeof init?.body === "string" ? init.body : "null");
+        } catch {
+          body = null;
+        }
+        if (method !== undefined && body?.preview !== true) window.__genuiProbeWrites.push(method);
         return original(input, init);
       };
     }
@@ -186,15 +194,32 @@ const scrollTo = (selector) => page.evaluate((selector) => document.querySelecto
 const SAMPLE = "[data-gnx-style-sample]";
 const OWN = "[data-gnx-style-component]";
 const cardDensity = async () => (await manager()).style.perComponent[CARD]?.density ?? null;
-/** Saves the custom definition through the plugin's commands, unless it is saved already. */
+/** Previews and commits a selection intent, as a person confirming it would. */
+async function apply(intent) {
+  const shown = await rpc("genui.selection", { intent, preview: true });
+  if (shown.ok) await rpc("genui.selection", { intent, preview: false, expect: shown.value.token });
+  return shown;
+}
+/**
+ * Saves the custom definition through the plugin's commands, unless it is
+ * saved already, and turns the Custom library on so it is active (a save
+ * does not turn the library on). Whether Custom was on is kept in the
+ * page's sessionStorage for restore.
+ */
 async function saveProbeCard() {
   const answer = await manager();
+  const on = answer.libraries.find((l) => l.origin === "custom")?.on === true;
+  await page.evaluate((on) => sessionStorage.getItem("gnxProbeCustomWasOn") ?? sessionStorage.setItem("gnxProbeCustomWasOn", String(on)), on);
   if (answer.components.some((c) => c.id === PROBE_CARD)) return;
   const expected = answer.libraries.find((l) => l.origin === "custom")?.revision ?? null;
   const shown = await rpc("genui.custom.preview", { definition: PROBE_DEFINITION, expected });
   if (!shown.ok) throw new Error(`custom.preview: ${JSON.stringify(shown.issues ?? shown)}`);
   const done = await rpc("genui.custom.save", { definition: PROBE_DEFINITION, expected, preview: shown.preview });
   if (!done.ok) throw new Error(`custom.save: ${JSON.stringify(done.issues ?? done)}`);
+  const after = await manager();
+  if (after.libraries.find((l) => l.origin === "custom")?.on !== true) await apply({ kind: "enable", packs: ["custom"] });
+  const active = await settle(() => status(PROBE_CARD), (s) => s === "callable");
+  if (active !== "callable") throw new Error(`the custom definition is ${active}, not callable`);
 }
 
 try {
@@ -394,10 +419,6 @@ try {
   } else if (PHASE === "restore") {
     let answer = await manager();
     const basis = () => ({ epoch: answer.stamp.epoch, revision: answer.stamp.revision });
-    const apply = async (intent) => {
-      const shown = await rpc("genui.selection", { intent, preview: true });
-      if (shown.ok) await rpc("genui.selection", { intent, preview: false, expect: shown.value.token });
-    };
     if (answer.components.find((c) => c.id === METRIC)?.status === "component-off") await apply({ kind: "components", ids: [METRIC], on: true });
     if ((await rpc("genui.manager.details", { id: TABLE }))?.binding != null) await apply({ kind: "bind", id: TABLE, implementation: "canonical" });
     answer = await manager();
@@ -410,6 +431,8 @@ try {
       const shown = await rpc("genui.custom.previewRemove", { contractId: PROBE_CARD, expected });
       if (shown.ok) await rpc("genui.custom.remove", { contractId: PROBE_CARD, expected, preview: shown.preview });
     }
+    const wasOn = await page.evaluate(() => sessionStorage.getItem("gnxProbeCustomWasOn"));
+    if (wasOn === "false" && (await manager()).libraries.find((l) => l.origin === "custom")?.on === true) await apply({ kind: "disable", packs: ["custom"] });
     const after = await manager();
     const binding = (await rpc("genui.manager.details", { id: TABLE }))?.binding ?? null;
     out.restored = {
@@ -418,12 +441,14 @@ try {
       card: after.style.perComponent[CARD]?.density ?? null,
       binding,
       custom: after.components.some((c) => c.id === PROBE_CARD),
+      customLibrary: { wasOn, on: (await manager()).libraries.find((l) => l.origin === "custom")?.on ?? null },
     };
     expect("the Metric back on", out.restored.metric === "callable", "callable", out.restored.metric);
     expect("Density inherited", out.restored.density.own === false, false, out.restored.density);
     expect("the card's Density inherited", out.restored.card === null || out.restored.card.own === false, "not own", out.restored.card);
     expect("the Table unbound", binding === null, null, binding);
     expect("the custom definition removed", out.restored.custom === false, false, out.restored.custom);
+    expect("the Custom library as it was", wasOn === null || out.restored.customLibrary.on !== true || wasOn === "true", wasOn, out.restored.customLibrary);
   } else {
     expect("a known phase", false, "open|filter|preview|confirm|batch|swap|swap-back|style|override|inherit|narrow|restore", PHASE);
   }
