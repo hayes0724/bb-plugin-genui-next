@@ -110,6 +110,7 @@ export function parityScenarios(): Scenario[] {
   return [
     builtin("core", withBuiltins(), DEFAULT_LIBRARIES),
     builtin("core, Text off", withBuiltins(), DEFAULT_LIBRARIES, { [componentPath("core/text@1")]: false }),
+    builtin("core, Interactive off", withBuiltins(), DEFAULT_LIBRARIES.filter((id) => id !== "interactive")),
     builtin("a renderer missing", withBuiltins([GAUGE_PACK]), [...DEFAULT_LIBRARIES, "acme"]),
     builtin("a recipe", withBuiltins([RECIPE_PACK]), [...DEFAULT_LIBRARIES, "mine"]),
     builtin("a recipe with a restricted slot", withBuiltins([PANEL_RECIPE_PACK]), [...DEFAULT_LIBRARIES, "panel"]),

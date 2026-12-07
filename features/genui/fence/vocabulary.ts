@@ -124,9 +124,18 @@ const shapeOf = (contract: string, signature: AnswerSignature, writes: readonly 
   ),
 });
 
-export const NOTES: Readonly<Record<UnavailableReason, (alias: string) => string>> = {
+/**
+ * What a stand-in says, for the person and (the same words) for an agent. A
+ * component off on its own is "turned off"; one whose whole library is off
+ * names the library and the command that turns it on, since turning the
+ * component on cannot help while its library is off.
+ */
+export const NOTES: Readonly<Record<UnavailableReason, (alias: string, library?: string) => string>> = {
   "component-off": (alias) => `${alias} is turned off.`,
-  "pack-off": (alias) => `${alias} is turned off.`,
+  "pack-off": (alias, library) =>
+    library === undefined
+      ? `${alias} is off because its library is off.`
+      : `${alias} is off because its library ${library} is off. \`bb genui-next genui library enable ${library}\` turns it on.`,
   "dependency-off": (alias) => `${alias} needs a component that is turned off.`,
   "renderer-missing": (alias) => `${alias} cannot be shown by this version.`,
   removed: (alias) => `${alias} is no longer installed.`,
@@ -207,7 +216,7 @@ export function vocabularyOf(answer: ActiveSetAnswer, hasView: (rendererKey: str
   }
   for (const entry of answer.unavailable) {
     if (callable.has(entry.alias) || unavailable.has(entry.alias)) continue;
-    const note = NOTES[entry.reason](entry.alias);
+    const note = NOTES[entry.reason](entry.alias, entry.library);
     unavailable.set(entry.alias, note);
     shapes.set(entry.alias, shapeOf(entry.id, entry.signature, []));
     entries.push({ kind: "stand-in", alias: entry.alias, id: entry.id, props: propsOf(entry.signature), description: entry.signature.text, note });

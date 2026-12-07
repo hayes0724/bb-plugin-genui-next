@@ -138,6 +138,16 @@ describe("genui_examples", () => {
     expect(examplesAnswer(context, pool, ["MixRowV1"], 1).text).toContain("MixRowV1 (mix/row@1): 1 of 2 examples\n# Count only\nroot = MixRowV1(null, 2)");
   });
 
+  it("tells a component turned off on its own from one whose library is off: only the second names the library and its command", () => {
+    const own = agentContextOf(viewOf(withBuiltins(), DEFAULT_LIBRARIES, { [componentPath("interactive/button@1")]: false }).source, []);
+    const library = agentContextOf(viewOf(withBuiltins(), DEFAULT_LIBRARIES.filter((id) => id !== "interactive")).source, []);
+    const row = (context: typeof own) => examplesAnswer(context, poolOf(context), ["InteractiveButtonV1"], 1).text.split("\n").find((line) => line.startsWith("InteractiveButtonV1"))?.replace(/ Did you mean .*$/, "");
+    expect(row(own)).toBe("InteractiveButtonV1 (interactive/button@1): unavailable: InteractiveButtonV1 is turned off.");
+    expect(row(library)).toBe(
+      "InteractiveButtonV1 (interactive/button@1): unavailable: InteractiveButtonV1 is off because its library interactive is off. `bb genui-next genui library enable interactive` turns it on.",
+    );
+  });
+
   it("refuses when every name is unknown, with suggestions", () => {
     expect(examplesAnswer(core.context, core.pool, ["CoreTxtV1", "Nope"], 2)).toEqual({
       refused: true,

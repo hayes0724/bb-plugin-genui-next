@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { libraryKeyOf } from "../active-answer";
 import { GENUI_ENGINE } from "../engine";
 import { buildFenceLibrary } from "../fence/library";
+import { NOTES } from "../fence/vocabulary";
 import { FENCE_VIEWS } from "../fence/views";
 import { appViews } from "./app-views.fixture";
 import { parityScenarios } from "./scenarios.fixture";
@@ -31,6 +32,13 @@ describe("the server's vocabulary", () => {
     const byName = new Map(parityScenarios().map((s) => [s.name, serverVocabulary(s.answer, (key) => s.views.has(key))]));
     expect([...byName.get("core")!.callable].sort()).toEqual(["CoreCardV1", "CoreStackV1", "CoreTableV1", "CoreTextV1", "InteractiveButtonV1", "InteractiveMetricV1", "InteractiveSliderV1"]);
     expect(byName.get("core, Text off")!.unavailable.get("CoreTextV1")).toBe("CoreTextV1 is turned off.");
+    // A component off with its whole library: the library and the command that turns it on, not "turned off".
+    expect(byName.get("core, Interactive off")!.unavailable.get("InteractiveButtonV1")).toBe(
+      "InteractiveButtonV1 is off because its library interactive is off. `bb genui-next genui library enable interactive` turns it on.",
+    );
+    expect(byName.get("core, Interactive off")!.callable.has("CoreTextV1")).toBe(true);
+    // An answer that does not name the library still says it is the library that is off.
+    expect(NOTES["pack-off"]("XV1")).toBe("XV1 is off because its library is off.");
     expect(byName.get("a renderer missing")!.unavailable.get("AcmeGaugeV1")).toBe("AcmeGaugeV1 cannot be shown by this version.");
     expect(byName.get("a recipe")!.callable.has("MineStatusV1")).toBe(true);
     expect(byName.get("a recipe")!.recipes.get("MineStatusV1")).toEqual({ nodes: 2, depth: 2, slots: {} });

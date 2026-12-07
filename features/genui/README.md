@@ -488,8 +488,9 @@ service for rendering (`active-answer.ts`):
   answer) and expansion (`nodes`, `depth`, and per slot input its
   `placements` through any forwarding and the level its content lands at);
 - every installed contract that is not callable, with its reason
-  (`component-off`, `pack-off`, `dependency-off` or `renderer-missing`),
-  plus removed contracts the ledger knows (`removed`);
+  (`component-off`, `pack-off`, `dependency-off` or `renderer-missing`;
+  a `pack-off` one also names its `library`), plus removed contracts the
+  ledger knows (`removed`);
 - the resolved style, apart from the library;
 - the built-ins' issues.
 
@@ -523,7 +524,13 @@ never calls RPC, `fetch` or `import()`.
   - a callable recipe gets its own signature and draws its template
     (`fence/recipe.tsx`), inside a per-node boundary of its own;
   - an unavailable alias gets a stand-in with the same signature, saying
-    why it is not shown, with its siblings rendered around it.
+    why it is not shown, with its siblings rendered around it. A component
+    off on its own says "`<Alias>` is turned off."; one whose whole library
+    is off says "`<Alias>` is off because its library `<id>` is off.
+    `` `bb genui-next genui library enable <id>` `` turns it on.", since
+    turning the component on cannot help while its library is off. The
+    agent tools (`genui_catalog`, `genui_examples`, `genui_check`) use the
+    same words.
 - **The pre-pass** (`fence/prepass.ts`) runs on every chunk:
   1. the scanner;
   2. unknown names refuse the whole fence;
