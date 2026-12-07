@@ -11,6 +11,13 @@ import type { ActiveSetAnswer } from "../active-answer";
 import { bindingPath, componentPath } from "../paths";
 import { component, pack } from "../test-fixtures";
 import { coreAnswer } from "./fixtures";
+import { DEFAULT_LIBRARIES } from "../paths";
+import { agentContextOf } from "../agent/context";
+import { poolOf } from "../agent/pool";
+import { prepareAnswer, type PrepareOutcome } from "../agent/prepare";
+import { viewOf as serverView, withBuiltins } from "../agent/scenarios.fixture";
+import TESTS_FIXTURE from "../reports/tests.fixture.json";
+import { readTestReport } from "../reports/tests";
 
 const parserCalls = vi.hoisted(() => ({ count: 0 }));
 const rendered = vi.hoisted(() => ({ responses: [] as Array<string | null> }));
@@ -413,6 +420,83 @@ describe("what a fence puts in the page", () => {
     slot.update(CARD, "closed");
     await flush();
     expect(text(slot)).toContain("Second line");
+    expect(calls).toEqual([]);
+    expect(rpc).not.toHaveBeenCalled();
+  });
+});
+
+describe("a block genui_prepare wrote", () => {
+  /** The block `genui_prepare` answers for `outcome`, as the server writes it. */
+  const prepared = (outcome: PrepareOutcome) => {
+    const context = agentContextOf(serverView(withBuiltins(), DEFAULT_LIBRARIES).source, []);
+    const { text, refused } = prepareAnswer(context, poolOf(context), outcome);
+    expect(refused).toBe(false);
+    return text.slice(text.indexOf("\nroot = ") + 1);
+  };
+  const run = () => {
+    const result = readTestReport(JSON.stringify(TESTS_FIXTURE));
+    if (!result.ok) throw new Error(result.reason);
+    return result.run;
+  };
+
+  /** Every way a page can make a request, recorded. */
+  function blockRequests(): string[] {
+    const calls: string[] = [];
+    const spy = (name: string) =>
+      vi.fn(function (this: unknown) {
+        calls.push(name);
+      });
+    vi.stubGlobal("fetch", spy("fetch"));
+    vi.spyOn(XMLHttpRequest.prototype, "open").mockImplementation(() => void calls.push("xhr"));
+    vi.stubGlobal("WebSocket", spy("WebSocket"));
+    vi.stubGlobal("EventSource", spy("EventSource"));
+    vi.stubGlobal("RTCPeerConnection", spy("RTCPeerConnection"));
+    vi.stubGlobal("Worker", spy("Worker"));
+    vi.stubGlobal("SharedWorker", spy("SharedWorker"));
+    Object.defineProperty(navigator, "sendBeacon", { value: spy("sendBeacon"), configurable: true });
+    Object.defineProperty(navigator, "serviceWorker", { value: { register: spy("serviceWorker.register") }, configurable: true });
+    return calls;
+  }
+
+  it("renders the run's rows from the block alone, with no request of any kind", async () => {
+    const block = prepared({ kind: "run", run: run(), source: { root: "thread storage", path: "reports/vitest.json" }, paths: { rootPath: "/work/acme", reportDir: "/work/acme" } });
+    const calls = blockRequests();
+    const rpc = vi.fn(() => coreAnswer());
+    const host = await load({ "genui.activeSet": rpc });
+    host.admit(coreAnswer());
+    const slot = host.fence(block);
+    await flush();
+    const table = slot.container.querySelector("table")!;
+    expect(table).not.toBeNull();
+    expect([...table.querySelectorAll("thead th")].map((th) => th.textContent)).toEqual(["Status", "Test", "Where", "Message"]);
+    const rows = [...table.querySelectorAll("tbody tr")];
+    expect(rows).toHaveLength(38);
+    expect([...rows[0]!.querySelectorAll("td, th")].map((cell) => cell.textContent)).toEqual([
+      "failed",
+      "invoice › applies a credit note to the right lines",
+      "src/invoice.test.ts:33",
+      "AssertionError: expected 120.5 to equal 118",
+    ]);
+    expect(table.querySelector("caption")!.textContent).toBe("Showing 38 of 38, failures first.");
+    expect(text(slot)).toContain("4 failed, 32 passed, 2 skipped of 38, in 325 ms.");
+    expect(text(slot)).toContain("Source: thread storage reports/vitest.json");
+    expect(text(slot)).toContain('names "reverse charge" on the line, not C:\\notes');
+    expect(original(slot)).toBeNull();
+    expect(calls).toEqual([]);
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("renders the reason a report is not shown, and its Source, with no request of any kind", async () => {
+    const block = prepared({ kind: "reason", reason: "outside-root", source: { root: null, path: "../secret.json" } });
+    const calls = blockRequests();
+    const rpc = vi.fn(() => coreAnswer());
+    const host = await load({ "genui.activeSet": rpc });
+    host.admit(coreAnswer());
+    const slot = host.fence(block);
+    await flush();
+    expect(text(slot)).toContain("The report isn't shown: this path is outside the thread's storage and workspace.");
+    expect(text(slot)).toContain("Source: ../secret.json");
+    expect(original(slot)).toBeNull();
     expect(calls).toEqual([]);
     expect(rpc).not.toHaveBeenCalled();
   });

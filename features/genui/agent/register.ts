@@ -1,6 +1,6 @@
 // Where agents may use generative UI, wired into BB. Server only.
 //
-// Registers the three tools once, the one `configure` callback this plugin
+// Registers the four tools once, the one `configure` callback this plugin
 // has and its contribution provider (gate.ts), and the genui.agent.* RPCs and
 // `genui status | enable | disable` commands over the policy (policy.ts).
 // BB allows one configure callback per plugin load: a second feature that
@@ -18,6 +18,7 @@ import { CHECK_INSTRUCTIONS, contributedSection, EXAMPLES_INSTRUCTIONS, PRIMER, 
 import { AGENT_CHANGED_CHANNEL, APPLY_NOTE, COEXISTENCE_NOTICE, COEXISTING_PLUGIN } from "./model";
 import { readPolicy, updatePolicy, type AgentPolicy, type PolicyChange, type PolicyOutcome } from "./policy";
 import { poolOf } from "./pool";
+import type { ReportHost } from "../reports/source";
 import { genuiAgentTools } from "./tools";
 
 export { AGENT_CHANGED_CHANNEL, APPLY_NOTE, COEXISTENCE_NOTICE, COEXISTING_PLUGIN } from "./model";
@@ -59,6 +60,33 @@ export interface AgentDeps {
   issues(): ReadonlyArray<{ code: string; message: string }>;
 }
 
+/** Where `genui_prepare` reads reports: BB's thread storage location, the thread's environment, and host file reads. */
+export function bbReportHost(bb: BbPluginApi): ReportHost {
+  return {
+    storage: async (threadId, signal) => {
+      const { hostId, storageRootPath } = await bb.sdk.threads.storageLocation({ threadId, signal });
+      return { hostId, rootPath: storageRootPath };
+    },
+    environment: async (threadId, signal) => {
+      const thread = await bb.sdk.threads.get({ threadId, include: "environment", signal });
+      const environment = "environment" in thread ? thread.environment : null;
+      if (environment === null || environment === undefined) return null;
+      return {
+        path: environment.path ?? null,
+        hostId: environment.hostId,
+        projectId: environment.projectId,
+        status: environment.status,
+        phase: environment.lifecycle.phase,
+        hostLifecycle: environment.hostLifecycle,
+      };
+    },
+    read: async ({ hostId, rootPath, path, signal }) => {
+      const read = await bb.sdk.files.read({ hostId, rootPath, path, signal });
+      return { content: read.content, contentEncoding: read.contentEncoding, sizeBytes: read.sizeBytes };
+    },
+  };
+}
+
 export function registerAgent(bb: BbPluginApi, deps: AgentDeps) {
   let warned = false;
   const policy = (): AgentPolicy =>
@@ -79,10 +107,11 @@ export function registerAgent(bb: BbPluginApi, deps: AgentDeps) {
     },
     metadata: async (threadId, signal) => (await bb.sdk.threads.getPluginMetadata({ threadId, signal })) as Readonly<Record<string, unknown>>,
   });
-  const tools = genuiAgentTools({ read: deps.read, issues: deps.issues, eligible });
+  const tools = genuiAgentTools({ read: deps.read, issues: deps.issues, eligible, reports: bbReportHost(bb) });
   bb.agents.registerTool(tools.catalog);
   bb.agents.registerTool(tools.examples);
   bb.agents.registerTool(tools.check);
+  bb.agents.registerTool(tools.prepare);
   bb.agents.configure(gate.configure);
   bb.agents.contributeInstructions(gate.contribute);
 

@@ -1,17 +1,22 @@
-// The three agent tools, as definitions for `bb.agents.registerTool`. Server
+// The four agent tools, as definitions for `bb.agents.registerTool`. Server
 // only. Nothing here registers them: the caller does, with its own gate.
 //
 // Each call checks the gate, makes exactly one genui service read and answers
 // from it. Answers are plain text whose first line is a stable code, at most
 // TOOL_TEXT_MAX bytes. A refusal (`refused: …`) is an error result; a check
-// that finds problems is not, since the agent fixes the source.
-import type { PluginAgentToolContext, PluginAgentToolResult } from "@get-bb/plugin-sdk";
+// that finds problems is not, since the agent fixes the source, and neither
+// is a report that cannot be shown, since its answer still has a block to
+// send. `genui_prepare` also reads one file, after the gate and the read.
+import { experimental_getHostPathDirname as getHostPathDirname, type PluginAgentToolContext, type PluginAgentToolResult } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import type { AnswerSource } from "../active-answer";
 import { REV_MAX, SOURCE_MAX, checkAnswer } from "./check";
 import { agentContextOf } from "./context";
 import { describeAnswer } from "./describe";
 import { examplesAnswer } from "./examples";
+import { missingVocabulary, prepareAnswer, type PrepareOutcome } from "./prepare";
+import { readReport, type ReportHost } from "../reports/source";
+import { readTestReport } from "../reports/tests";
 import { CHECK_INSTRUCTIONS, EXAMPLES_INSTRUCTIONS } from "./instructions";
 import { poolOf } from "./pool";
 import { CURSOR_MAX, LIMIT_DEFAULT, LIMIT_MAX, QUERY_MAX, searchAnswer } from "./search";
@@ -24,7 +29,12 @@ export interface GenuiToolDeps {
   issues(): ReadonlyArray<{ code: string; message: string }>;
   /** Whether this thread may use the tools; decided on every call. */
   eligible(ctx: PluginAgentToolContext): boolean | Promise<boolean>;
+  /** Where `genui_prepare` reads reports from. */
+  reports: ReportHost;
 }
+
+/** The longest report path `genui_prepare` takes. */
+export const PREPARE_PATH_MAX = 1_024;
 
 const REV_NOTE = "A rev names one version of the component list; it grants nothing.";
 
@@ -43,6 +53,15 @@ export const examplesParameters = z.strictObject({
 export const checkParameters = z.strictObject({
   source: z.string().max(SOURCE_MAX).describe("The fence body, without the backtick lines."),
   rev: z.string().max(REV_MAX).describe("The rev from the lookup the source was written against."),
+});
+
+export const prepareParameters = z.strictObject({
+  kind: z.enum(["tests"]).describe("What the file is. Only test reports for now."),
+  path: z
+    .string()
+    .min(1)
+    .max(PREPARE_PATH_MAX)
+    .describe("The report: $BB_THREAD_STORAGE/<path> in thread storage, a path relative to the workspace, or an absolute path inside either."),
 });
 
 const result = ({ text, refused }: ToolAnswer): PluginAgentToolResult => (refused ? { content: [{ type: "text", text }], isError: true } : text);
@@ -92,5 +111,34 @@ export function genuiAgentTools(deps: GenuiToolDeps) {
     execute: (params: z.output<typeof checkParameters>, ctx: PluginAgentToolContext) => run(ctx, (context, pool) => checkAnswer(context, pool, params.source, params.rev)),
   };
 
-  return { catalog, examples, check };
+  const prepare = {
+    name: "genui_prepare",
+    description: [
+      "Before a reply that shows a test run, prepare it: reads a vitest or jest JSON report (--reporter=json) and answers with a block to send, the rows inline.",
+      "The first line is `ok <rev>`, or `unavailable <rev> <reason>` with a block that tells the person why.",
+      REV_NOTE,
+    ].join(" "),
+    parameters: prepareParameters,
+    execute: async (params: z.output<typeof prepareParameters>, ctx: PluginAgentToolContext) => {
+      if (!(await deps.eligible(ctx))) return result(refusal("not-eligible\nGenerative UI tools are not available in this thread."));
+      const context = agentContextOf(deps.read(), deps.issues());
+      const pool = poolOf(context);
+      const missing = missingVocabulary(pool);
+      if (missing.length > 0) return result(refusal(`vocabulary-missing\n${missing.join(", ")}\nA prepared block is written with these components; turn them on to prepare one.`));
+      const read = await readReport(deps.reports, ctx, params.path);
+      if (ctx.signal.aborted) return result(refusal("cancelled\nThe call was cancelled; nothing was read."));
+      let outcome: PrepareOutcome;
+      if (!read.ok) outcome = { kind: "reason", reason: read.reason, source: read.source, ...(read.size === undefined ? {} : { size: read.size }) };
+      else {
+        const parsed = readTestReport(read.text);
+        const reportDir = getHostPathDirname(read.filePath) ?? read.rootPath;
+        outcome = parsed.ok
+          ? { kind: "run", run: parsed.run, source: read.source, paths: { rootPath: read.rootPath, reportDir } }
+          : { kind: "reason", reason: parsed.reason, source: read.source };
+      }
+      return result(prepareAnswer(context, pool, outcome));
+    },
+  };
+
+  return { catalog, examples, check, prepare };
 }
