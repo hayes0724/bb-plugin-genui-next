@@ -127,8 +127,16 @@ describe("open and look", () => {
     expect(result.seen!.fences.map((f) => [f.state, f.views])).toEqual([["rendered", ["core.card", "core.text"]], ["rendered", ["core.table"]], ["source", []]]);
   });
 
+  it("open passes the backdrop's media (a video the page streams when it likes), and records it apart", async () => {
+    const media = `${BASE}/api/v1/plugins/genui-next/http/background/media?id=c655640a8bf12c5199da029b`;
+    const { result } = await run({ phase: "open", path: THREAD, expect: { fences: want } }, { pages: { [THREAD]: ten }, after: [media] });
+    expect(result.failures).toEqual([]);
+    expect(result.requestsAfterFences).toEqual([]);
+    expect((result as { backdropAfterFences?: string[] }).backdropAfterFences).toEqual([media]);
+  });
+
   it("open fails on a request to the plugin, its own assets, another origin or the daemon after the fences show", async () => {
-    for (const url of [`${BASE}/api/v1/plugins/genui-next/rpc/genui.activeSet`, `${BASE}/plugin-app-assets/${HASH}/app.js`, "https://example.com/x", "http://127.0.0.1:41001/v1/x", "data:text/plain,x"]) {
+    for (const url of [`${BASE}/api/v1/plugins/genui-next/rpc/genui.activeSet`, `${BASE}/api/v1/plugins/genui-next/http/background/other`, `${BASE}/api/v1/plugins/genui-next/http/background/media-x`, `${BASE}/plugin-app-assets/${HASH}/app.js`, "https://example.com/x", "http://127.0.0.1:41001/v1/x", "data:text/plain,x"]) {
       const { checks } = await run({ phase: "open", path: THREAD, expect: { fences: want } }, { pages: { [THREAD]: ten }, after: [url] });
       expect(checks, url).toEqual(["no request to the plugin, its own assets, another origin or the daemon after the fences show"]);
     }

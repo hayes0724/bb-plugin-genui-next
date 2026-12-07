@@ -24,7 +24,10 @@
 //            stand-in, or "source" with a note naming `note`. Once the page
 //            shows them, for `quietMs` no request may go to the plugin's RPC,
 //            its own assets, another origin or the daemon (other than its
-//            status poll), and no data: or blob: URL loads.
+//            status poll), and no data: or blob: URL loads. The backdrop's
+//            media is not the fences': a seeded backdrop video is fetched in
+//            ranges whenever the page plays it. Those requests are answered
+//            apart, as backdropAfterFences.
 //   look     The same expectation on the page as it is, after the runner's
 //            change; it opens the thread first when the page is elsewhere.
 //            With expect.sameLoad, the page must still be the load an earlier
@@ -45,6 +48,8 @@ const EXPECT = PARAMS.expect;
 const TIMEOUT_MS = PARAMS.timeoutMs ?? 25000;
 const QUIET_MS = PARAMS.quietMs ?? 3000;
 const PLUGIN_HTTP = "/api/v1/plugins/genui-next/";
+/** The backdrop's media route (the appearance background), which the page streams on its own schedule. */
+const BACKDROP_MEDIA = `${PLUGIN_HTTP}http/background/media`;
 const OWN_ASSETS = typeof PARAMS.bundleHash === "string" ? `/plugin-app-assets/${PARAMS.bundleHash}/` : null;
 /** The plugin's one empty chunk (lang-core's ci-info orphan), which BB may fetch at any time. */
 const ORPHAN = /^chunks\/ci-info-[A-Z0-9]{8}\.js$/;
@@ -60,7 +65,7 @@ const expect = (check, ok, expected, actual) => {
 };
 const origin = new URL(BASE).origin;
 
-/** plugin (its RPC), own (its bundle), orphan, assets (other plugins'), server, daemon-status, daemon, data, blob or other. */
+/** backdrop (its background media), plugin (its RPC), own (its bundle), orphan, assets (other plugins'), server, daemon-status, daemon, data, blob or other. */
 const kindOf = (url) => {
   if (url.startsWith("data:")) return "data";
   if (url.startsWith("blob:")) return "blob";
@@ -71,6 +76,7 @@ const kindOf = (url) => {
     return "other";
   }
   if (parsed.origin === origin) {
+    if (parsed.pathname === BACKDROP_MEDIA) return "backdrop";
     if (parsed.pathname.startsWith(PLUGIN_HTTP)) return "plugin";
     if (OWN_ASSETS !== null && parsed.pathname.includes(OWN_ASSETS)) return ORPHAN.test(parsed.pathname.slice(parsed.pathname.indexOf(OWN_ASSETS) + OWN_ASSETS.length)) ? "orphan" : "own";
     return /plugin-app-assets\//.test(parsed.pathname) ? "assets" : "server";
@@ -160,6 +166,7 @@ try {
       await sleep(QUIET_MS);
       const after = requests.filter((r) => r.at >= shownAt && FORBIDDEN.includes(r.kind));
       result.requestsAfterFences = after.map((r) => `${r.kind} ${r.url}`);
+      result.backdropAfterFences = requests.filter((r) => r.at >= shownAt && r.kind === "backdrop").map((r) => r.url);
       expect("no request to the plugin, its own assets, another origin or the daemon after the fences show", after.length === 0, [], result.requestsAfterFences);
     }
   }
