@@ -78,6 +78,30 @@ function resolveLocal(from: string, specifier: string): string | null {
 }
 
 /**
+ * A file's imports: each specifier, and the local source file it resolves to
+ * (null for a package or an unresolved import). Read once per run and shared
+ * by every criterion and every file that reaches it, so the scan does one
+ * read, one scan and one resolution per file however many test files import
+ * it; on a busy host repeating that work per test file and criterion
+ * outlasted the test's limit.
+ */
+interface Imports {
+  specifiers: readonly string[];
+  locals: ReadonlyArray<string | null>;
+}
+const IMPORTS = new Map<string, Imports>();
+
+function importsOf(file: string): Imports {
+  let imports = IMPORTS.get(file);
+  if (imports === undefined) {
+    const specifiers = ts.preProcessFile(readFileSync(file, "utf8"), true, true).importedFiles.map(({ fileName }) => fileName);
+    imports = { specifiers, locals: specifiers.map((specifier) => resolveLocal(file, specifier)) };
+    IMPORTS.set(file, imports);
+  }
+  return imports;
+}
+
+/**
  * Whether `file` imports what `criterion` names, itself or through a local
  * module it imports (the migration harness, say). Imports are read with
  * TypeScript's own scanner, so commented-out imports do not count and dynamic
@@ -86,10 +110,10 @@ function resolveLocal(from: string, specifier: string): string | null {
 function importsAny(criterion: Criterion, file: string, seen = new Set<string>()): boolean {
   if (seen.has(file)) return false;
   seen.add(file);
-  const { importedFiles } = ts.preProcessFile(readFileSync(file, "utf8"), true, true);
-  return importedFiles.some(({ fileName }) => {
-    if (criterion.packages?.test(fileName) === true) return true;
-    const local = resolveLocal(file, fileName);
+  const { specifiers, locals } = importsOf(file);
+  return specifiers.some((specifier, i) => {
+    if (criterion.packages?.test(specifier) === true) return true;
+    const local = locals[i]!;
     return local !== null && (criterion.locals.has(local) || importsAny(criterion, local, seen));
   });
 }
