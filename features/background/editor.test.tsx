@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { SLIDER_DEBOUNCE_MS, UPLOAD_ACCEPT } from "./editor";
+import { ChoiceField, CONFLICT_NOTE, SLIDER_DEBOUNCE_MS, UPLOAD_ACCEPT } from "./editor";
 import { MAX_CHUNK_BYTES } from "./model";
 import {
   DEFAULT_SETTINGS,
@@ -628,6 +628,62 @@ describe("controls", () => {
     });
     expect(slot.getByRole("radio", { name: "New thread only" }).getAttribute("aria-checked")).toBe("true");
     expect(slot.getByRole("radio", { name: "All screens" }).getAttribute("aria-checked")).toBe("false");
+  });
+
+  // The Scope and Fit groups, by keyboard: one tab stop on the checked choice,
+  // and each key moves to a choice, selects it and saves it, wrapping.
+  it.each([
+    ["Where it shows", "All screens", "ArrowRight", "New thread only", { scope: "new-thread" }],
+    ["Where it shows", "All screens", "ArrowLeft", "New thread only", { scope: "new-thread" }],
+    ["Where it shows", "All screens", "End", "New thread only", { scope: "new-thread" }],
+    ["Fit", "Cover", "ArrowDown", "Contain", { fit: "contain" }],
+    ["Fit", "Cover", "ArrowUp", "Contain", { fit: "contain" }],
+    ["Fit", "Cover", "Home", "Cover", {}],
+  ] as const)("%s: from %s, %s moves to, selects and saves %s", async (group, from, key, to, saved) => {
+    const server = fakeServer();
+    const slot = await editor(server);
+    const radios = within(slot.getByRole("radiogroup", { name: group }));
+    const radio = (name: string) => radios.getByRole("radio", { name });
+    const stops = () => radios.getAllByRole("radio").map((choice) => [choice.textContent, choice.tabIndex]);
+    expect(stops().filter(([, stop]) => stop === 0)).toEqual([[from, 0]]);
+    radio(from).focus();
+    await act(async () => fireEvent.keyDown(radio(from), { key }));
+    await settle();
+    expect(document.activeElement).toBe(radio(to));
+    expect(radio(to).getAttribute("aria-checked")).toBe("true");
+    expect(stops().filter(([, stop]) => stop === 0)).toEqual([[to, 0]]);
+    expect(server.callsTo("updateSettings")).toEqual(Object.keys(saved).length === 0 ? [] : [saved]);
+    for (const choice of radios.getAllByRole("radio")) {
+      expect(choice.className.split(/\s+/)).toEqual(expect.arrayContaining(["focus-visible:outline-none", "focus-visible:ring-2", "focus-visible:ring-ring"]));
+    }
+  });
+
+  /** A group's accessible description: the text of the elements its aria-describedby names, in order. */
+  const description = (group: HTMLElement) =>
+    (group.getAttribute("aria-describedby") ?? "")
+      .split(/\s+/)
+      .filter((id) => id !== "")
+      .map((id) => document.getElementById(id)?.textContent ?? `<missing ${id}>`)
+      .join(" ");
+
+  it("describes a choice group with its hint, and with the conflict note while it shows, as the chat editor does", () => {
+    const options = [
+      { value: "cover", label: "Cover" },
+      { value: "contain", label: "Contain" },
+    ] as const;
+    const { rerender, getByRole } = render(
+      <ChoiceField path="fit" label="Fit" hint="How the clip fills the screen." note={undefined} value="cover" options={options} onChange={() => {}} />,
+    );
+    expect(description(getByRole("radiogroup", { name: "Fit" }))).toBe("How the clip fills the screen.");
+    rerender(<ChoiceField path="fit" label="Fit" hint="How the clip fills the screen." note value="cover" options={options} onChange={() => {}} />);
+    expect(description(getByRole("radiogroup", { name: "Fit" }))).toBe(`How the clip fills the screen. ${CONFLICT_NOTE}`);
+    rerender(<ChoiceField path="fit" label="Fit" note value="cover" options={options} onChange={() => {}} />);
+    expect(description(getByRole("radiogroup", { name: "Fit" }))).toBe(CONFLICT_NOTE);
+  });
+
+  it("gives the editor's choice groups no description while they have no hint and no note", async () => {
+    const slot = await editor(fakeServer());
+    for (const name of ["Where it shows", "Fit"]) expect(slot.getByRole("radiogroup", { name }).hasAttribute("aria-describedby"), name).toBe(false);
   });
 
   it("reflects the stored settings", async () => {
