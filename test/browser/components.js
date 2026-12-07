@@ -297,7 +297,8 @@ try {
     out.confirm = { panel, ...shown };
     expect("the panel names both", panel === "Turn off 2 components", "Turn off 2 components", panel);
     expect("it lists the card and its dependant", JSON.stringify(shown.items) === JSON.stringify(["CoreCardV1", "ProbeCardV1"]), ["CoreCardV1", "ProbeCardV1"], shown.items);
-    expect("it says the other one needs it", shown.text.includes("1 other component needs what this turns off"), "1 other component needs what this turns off", shown.text);
+    const said = "1 other component needs what this turns off, so it turns off too. Turning the original component back on won’t turn its dependant back on.";
+    expect("it says the other one needs it, and what changing back does", shown.text.includes(said), said, shown.text);
     expect("nothing written yet", (await writesSeen()).length === 0, [], await writesSeen());
     expect("the card still on", (await status(CARD)) === "callable", "callable", await status(CARD));
     await scrollTo("[data-gnx-manager-panel]");

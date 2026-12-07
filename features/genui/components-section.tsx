@@ -604,7 +604,9 @@ function PanelFor({
         <Panel title={title} onClose={cancel} tone={turnedOff.length > 0 ? "warn" : "default"}>
           {turnedOff.length > 0 ? (
             <p className="text-sm">
-              {plural(turnedOff.length, "other component")} need{turnedOff.length === 1 ? "s" : ""} what this turns off, so {turnedOff.length === 1 ? "it turns" : "they turn"} off too, and stay off if you change back.
+              {plural(turnedOff.length, "other component")} need{turnedOff.length === 1 ? "s" : ""} what this turns off, so {turnedOff.length === 1 ? "it turns" : "they turn"} off too.{" "}
+              {lost.length - turnedOff.length === 1 ? "Turning the original component back on won’t turn its" : "Turning the original components back on won’t turn their"}{" "}
+              {turnedOff.length === 1 ? "dependant" : "dependants"} back on.
             </p>
           ) : null}
           {gained.length > 0 ? <Effect label={`Become active (${gained.length})`} names={gained.map(alias)} /> : null}

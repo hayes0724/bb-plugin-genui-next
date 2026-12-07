@@ -190,7 +190,9 @@ describe("batch turn off", () => {
     await selectReportsHead();
     await click(screen.getByRole("button", { name: "Turn off selected" }));
     const panel = await screen.findByRole("group", { name: "Turn off 4 components" });
-    expect(within(panel).getByText(/2 other components need what this turns off/)).toBeTruthy();
+    expect(within(panel).getByText(/2 other components need what this turns off/).textContent).toBe(
+      "2 other components need what this turns off, so they turn off too. Turning the original components back on won’t turn their dependants back on.",
+    );
     expect(within(panel).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["DashBoardV1", "DeepPanelV1", "ReportsView00V1", "ReportsView01V1"]);
     expect(document.activeElement).toBe(within(panel).getByText("Turn off 4 components", { selector: "p" }));
     expect(revision(view.genui)).toBe(before);
