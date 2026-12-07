@@ -44,6 +44,22 @@ export type CatalogIssueCode =
   | "too-large"
   /** A custom recipe changed without raising its definition revision (its version minor). */
   | "definition-revision"
+  /** An imported file is not JSON. */
+  | "invalid-json"
+  /** A provider tried to install the local Custom pack. */
+  | "local-pack"
+  /** The named plugin has no packs.get. */
+  | "no-provider-method"
+  /** A provider's packs.get answer is not a supported envelope. */
+  | "invalid-provider-answer"
+  /** The provider or the host refused the packs.get call. */
+  | "provider-refused"
+  /** The provider is not loaded, failed or did not answer. */
+  | "provider-unreachable"
+  /** The provider serves no packs now. */
+  | "provider-none"
+  /** The provider answered unavailable, with its own reason. */
+  | "provider-unavailable"
   /** Saved catalog state does not have the expected shape. */
   | "invalid-state";
 
