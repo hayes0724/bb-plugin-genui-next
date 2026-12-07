@@ -102,7 +102,8 @@ describe("the example writer", () => {
       }
     }
     expect(examples).toBeGreaterThan(100);
-    expect(unwritable).toEqual(["core, Text off: CoreCardV1", "core, Text off: CoreStackV1"]);
+    // Table's footer example uses Text too.
+    expect(unwritable).toEqual(["core, Text off: CoreCardV1", "core, Text off: CoreStackV1", "core, Text off: CoreTableV1"]);
   });
 });
 

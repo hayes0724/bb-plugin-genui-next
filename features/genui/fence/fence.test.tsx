@@ -3,12 +3,12 @@
 // An openui-lang fence on the fake host: the states of §6.5, stand-ins for
 // unavailable components, boundaries, the DOM allowlist and zero requests.
 // Each test loads a fresh module graph, so the window's store starts empty.
-import { act } from "@testing-library/react";
+import { act, fireEvent } from "@testing-library/react";
 import { loadPluginApp, renderSlot, type RenderedSlot } from "@get-bb/plugin-sdk/testing/app";
-import type { ComponentType } from "react";
+import { useState, type ComponentType } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActiveSetAnswer } from "../active-answer";
-import { componentPath } from "../paths";
+import { bindingPath, componentPath } from "../paths";
 import { component, pack } from "../test-fixtures";
 import { coreAnswer } from "./fixtures";
 
@@ -244,6 +244,61 @@ describe("an openui-lang fence", () => {
   });
 });
 
+describe("a binding swap on a mounted fence", () => {
+  const SWAP = 'root = CoreStackV1([CoreTextV1("Note"), CoreTableV1(["Check", "Result"], [["Lint", "Passed"]], "Checks")])';
+  const bound = (seq: number) => coreAnswer({ [bindingPath("core/table@1")]: "core.table-stacked" }, [], seq);
+  const viewOf = (slot: RenderedSlot, key: string) => slot.container.querySelector(`[data-gnx-fence-view="${key}"]`);
+
+  it("re-renders only the swapped node: every other node keeps its DOM, its focus and its view-local draft", async () => {
+    const host = await load();
+    // A Text that keeps a draft in view-local state, as the Slider's exact value does.
+    host.views["core.text"] = ({ props }) => {
+      const [draft, setDraft] = useState(String(props.value));
+      return <input aria-label={String(props.value)} value={draft} onChange={(event) => setDraft(event.target.value)} />;
+    };
+    host.admit(coreAnswer());
+    const slot = host.fence(SWAP);
+    const stack = viewOf(slot, "core.stack")!;
+    const input = slot.container.querySelector("input")!;
+    const grid = viewOf(slot, "core.table")!;
+    expect(grid).not.toBeNull();
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: "47" } });
+
+    host.admit(bound(2));
+    expect(viewOf(slot, "core.table")).toBeNull();
+    expect(viewOf(slot, "core.table-stacked")).not.toBeNull();
+    expect(grid.isConnected).toBe(false);
+    expect(viewOf(slot, "core.stack")).toBe(stack);
+    expect(slot.container.querySelector("input")).toBe(input);
+    expect(input.value).toBe("47");
+    expect(document.activeElement).toBe(input);
+
+    host.admit(coreAnswer({}, [], 3));
+    expect(viewOf(slot, "core.table")).not.toBeNull();
+    expect(viewOf(slot, "core.stack")).toBe(stack);
+    expect(slot.container.querySelector("input")).toBe(input);
+    expect(input.value).toBe("47");
+    expect(document.activeElement).toBe(input);
+  });
+
+  it("retries a node that failed under one implementation once the other serves it", async () => {
+    const host = await load();
+    host.views["core.table"] = () => {
+      throw new Error("grid failed");
+    };
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    host.admit(coreAnswer());
+    const slot = host.fence(SWAP);
+    expect(text(slot)).toContain("CoreTableV1 could not be shown.");
+    expect(text(slot)).toContain("Note");
+    host.admit(bound(2));
+    expect(text(slot)).not.toContain("could not be shown");
+    expect(viewOf(slot, "core.table-stacked")).not.toBeNull();
+    expect(text(slot)).toContain("Lint");
+  });
+});
+
 describe("a fence's states before it can render", () => {
   it("shows the source with a loading note before the first answer", async () => {
     const host = await load();
@@ -295,26 +350,33 @@ describe("a fence's states before it can render", () => {
 });
 
 describe("what a fence puts in the page", () => {
-  const TAGS = new Set(["DIV", "SECTION", "HEADER", "H3", "P", "SPAN", "UL", "LI", "BUTTON"]);
-  // A button's type and disabled, and the one id on the card's status line, which aria-describedby names.
+  const TAGS = new Set(["DIV", "SECTION", "HEADER", "H3", "P", "SPAN", "UL", "LI", "BUTTON", "TABLE", "CAPTION", "THEAD", "TBODY", "TR", "TH", "TD"]);
+  // A button's type and disabled, the one id on the card's status line, which aria-describedby names,
+  // a header cell's scope, and the grid's sideways scroller, the only element that takes focus.
   const allowedAttribute = (name: string, element: Element) =>
     name === "class" ||
     name === "role" ||
     name.startsWith("aria-") ||
     name.startsWith("data-") ||
     (element.tagName === "BUTTON" && (name === "type" || name === "disabled")) ||
-    (name === "id" && element.hasAttribute("data-gnx-answer-status"));
+    (name === "id" && element.hasAttribute("data-gnx-answer-status")) ||
+    (name === "scope" && element.tagName === "TH" && element.getAttribute("scope") === "col") ||
+    (name === "tabindex" && element.getAttribute("tabindex") === "0" && element.parentElement?.getAttribute("data-gnx-fence-view") === "core.table");
   const ADVERSARIAL = ["javascript:alert(1)", "https://example.invalid/x.png", "url(https://example.invalid/a)", "<img src=x onerror=alert(1)>", '"><script>alert(1)</script>'];
 
-  it("uses only the allowed tags and attributes, whatever the props hold", async () => {
+  it.each(["core.table", "core.table-stacked"])("uses only the allowed tags and attributes, whatever the props hold, with Table bound to %s", async (table) => {
     const host = await load();
-    host.admit(coreAnswer({ [componentPath("core/stack@1")]: true }));
+    host.admit(coreAnswer({ [componentPath("core/stack@1")]: true, [bindingPath("core/table@1")]: table }));
     const cases = [
       CARD,
       'root = CoreStackV1([InteractiveButtonV1("Yes", "Yes, go"), InteractiveButtonV1("No")])',
       ...ADVERSARIAL.map((value) => `root = InteractiveButtonV1(${JSON.stringify(value.slice(0, 80))}, ${JSON.stringify(value)})`),
       'root = CoreStackV1([CoreTextV1("a"), CoreTextV1("b")], "horizontal")',
       ...ADVERSARIAL.map((value) => `root = CoreCardV1(${JSON.stringify(value)}, [CoreTextV1(${JSON.stringify(value)})])`),
+      ...ADVERSARIAL.map((v) => {
+        const value = JSON.stringify(v);
+        return `root = CoreTableV1([${value}, "b"], [[${value}, ${value}], ["c"]], ${value}, CoreTextV1(${value}))`;
+      }),
     ];
     for (const code of cases) {
       const slot = host.fence(code);

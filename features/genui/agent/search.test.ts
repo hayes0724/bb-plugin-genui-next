@@ -52,7 +52,7 @@ describe("search order and rows", () => {
     const { pool } = setOf([WIDE], ["wide"]);
     expect(search(pool, "corecardv1").map((m) => m.entry.alias)).toEqual(["CoreCardV1"]);
     expect(search(pool, "core/text@1").map((m) => m.entry.alias)).toEqual(["CoreTextV1"]);
-    expect(search(pool, "CORE").map((m) => m.entry.alias)).toEqual(["CoreCardV1", "CoreStackV1", "CoreTextV1"]);
+    expect(search(pool, "CORE").map((m) => m.entry.alias)).toEqual(["CoreCardV1", "CoreStackV1", "CoreTableV1", "CoreTextV1"]);
     expect(search(core.pool, "text").map((m) => [m.entry.alias, m.rank])).toEqual([["CoreTextV1", 3]]);
     expect(search(core.pool, "corec").map((m) => [m.entry.alias, m.rank])).toEqual([["CoreCardV1", 1]]);
     expect(search(pool, "t1").slice(0, 2).map((m) => [m.entry.alias, m.rank, m.tags])).toEqual([
@@ -60,7 +60,7 @@ describe("search order and rows", () => {
       ["WideW10V1", 2, ["t10"]],
     ]);
     expect(search(pool, "wide t2").map((m) => m.entry.alias)).toEqual(["WideW02V1", "WideW20V1", "WideW21V1", "WideW22V1", "WideW23V1", "WideW24V1", "WideW25V1", "WideW26V1", "WideW27V1", "WideW28V1", "WideW29V1"]);
-    expect(search(pool, "").length).toBe(36); // 30 wide, 3 core, 3 interactive
+    expect(search(pool, "").length).toBe(37); // 30 wide, 4 core, 3 interactive
     expect(search(pool, "nothing like this")).toEqual([]);
   });
 
@@ -101,9 +101,14 @@ describe("search pages", () => {
   it("says the count and the range, and ends with `end`", () => {
     const text = searchAnswer(core.context, core.pool, { query: "core", limit: 2 }).text;
     expect(pageOf(text).first).toBe(`ok ${core.context.rev}`);
-    expect(pageOf(text).count).toBe("3 matches, showing 1-2:");
+    expect(pageOf(text).count).toBe("4 matches, showing 1-2:");
     const second = searchAnswer(core.context, core.pool, { cursor: pageOf(text).next! }).text;
-    expect(second.split("\n").slice(1)).toEqual(["3 matches, showing 3-3:", "CoreTextV1 (core/text@1): A paragraph of plain text.", "end"]);
+    expect(second.split("\n").slice(1)).toEqual([
+      "4 matches, showing 3-4:",
+      "CoreTableV1 (core/table@1): Rows and columns, with headings, for comparing values.",
+      "CoreTextV1 (core/text@1): A paragraph of plain text.",
+      "end",
+    ]);
     expect(searchAnswer(core.context, core.pool, { query: "zebra" }).text).toBe(`ok ${core.context.rev}\n0 matches.\nend`);
   });
 
@@ -115,14 +120,14 @@ describe("search pages", () => {
     expect(pageOf(alone.text).rows).toEqual(["CoreStackV1 (core/stack@1): Lays out its children in a column or a row."]);
     expect(searchAnswer(core.context, core.pool, { cursor: first.next!, query: "text" })).toMatchObject({ refused: true, text: expect.stringMatching(/^refused: bad-cursor\n/) });
     // limit given with a cursor overrides the cursor's page size
-    expect(pageOf(searchAnswer(core.context, core.pool, { cursor: first.next!, limit: 5 }).text).rows).toHaveLength(2);
+    expect(pageOf(searchAnswer(core.context, core.pool, { cursor: first.next!, limit: 5 }).text).rows).toHaveLength(3);
   });
 
   it("refuses a malformed cursor or a tampered offset as bad-cursor", () => {
     const k = listKeyOf(core.pool);
     const bad = (cursor: string) => expect(searchAnswer(core.context, core.pool, { cursor }).text.split("\n")[0]).toBe("refused: bad-cursor");
-    for (const o of [-1, 0, 1.5, 3, 4]) bad(encodeCursor({ k, q: "core", o, n: 1 }));
-    expect(pageOf(searchAnswer(core.context, core.pool, { cursor: encodeCursor({ k, q: "core", o: 2, n: 1 }) }).text).rows).toHaveLength(1);
+    for (const o of [-1, 0, 1.5, 4, 5]) bad(encodeCursor({ k, q: "core", o, n: 1 }));
+    expect(pageOf(searchAnswer(core.context, core.pool, { cursor: encodeCursor({ k, q: "core", o: 3, n: 1 }) }).text).rows).toHaveLength(1);
     for (const n of [0, 26, 2.5]) bad(encodeCursor({ k, q: "", o: 1, n }));
     bad(encodeCursor({ k, q: "x".repeat(201), o: 1, n: 1 }));
     bad("not base64!");
@@ -172,6 +177,6 @@ describe("search pages", () => {
   it("says when fences cannot render, and still searches", () => {
     const tiny = agentContextOf(viewOf(withBuiltins(), DEFAULT_LIBRARIES).source, [], { maxBytes: 100 });
     const text = searchAnswer(tiny, poolOf(tiny), { query: "core" }).text;
-    expect(text.split("\n").slice(0, 3)).toEqual([`ok ${tiny.rev}`, "3 matches, showing 1-3:", "Fences cannot render right now (too_large)."]);
+    expect(text.split("\n").slice(0, 3)).toEqual([`ok ${tiny.rev}`, "4 matches, showing 1-4:", "Fences cannot render right now (too_large)."]);
   });
 });

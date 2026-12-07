@@ -89,14 +89,17 @@ const LITERALS = ["null", '"x"', "1", "true", "[]", "{}", "-2.5"];
 /**
  * A child statement's alias swapped for another callable one: often a child
  * its slot does not take. `swaps` leaves out aliases with a required number
- * prop (the interactive Slider and Metric): the child's arguments never
- * supply one, so the call would fail validation before its slot is judged.
+ * or array prop (the interactive Slider and Metric, Core's Table): the
+ * child's arguments never supply one, so the call would fail validation
+ * before its slot is judged. Swapping in the child's own alias is no swap.
  */
 function swapChild(r: Rng, lines: Line[], swaps: readonly string[]): Line[] {
   const children = lines.filter((l) => l.name !== "root");
   if (children.length === 0) return lines;
   const child = r.pick(children);
-  return lines.map((l) => (l === child ? { ...l, alias: r.pick(swaps) } : l));
+  const others = swaps.filter((alias) => alias !== child.alias);
+  if (others.length === 0) return lines;
+  return lines.map((l) => (l === child ? { ...l, alias: r.pick(others) } : l));
 }
 
 /** A slot by its argument position: single or a list of at most `maxItems`. */
@@ -214,7 +217,7 @@ function setUp(scenario: Scenario) {
     .flatMap((written) => (written.ok ? [written.source] : []));
   const standIns = pool.filter((e) => e.kind === "stand-in").map((e) => e.alias);
   const callable = pool.filter((e) => e.kind === "callable");
-  const swaps = callable.filter((e) => !e.descriptor.props.some((p) => !p.optional && p.type.type === "number")).map((e) => e.alias);
+  const swaps = callable.filter((e) => !e.descriptor.props.some((p) => !p.optional && (p.type.type === "number" || p.type.type === "array"))).map((e) => e.alias);
   // Restricted parents only, so the core answers keep their own mix of inputs.
   const parents = [...context.vocabulary.slots].filter(([, rules]) => rules.some((rule) => rule.accepts !== undefined)).map(([alias]) => alias);
   const slotted = examples.filter((source) => parents.some((alias) => source.includes(`${alias}(`)));

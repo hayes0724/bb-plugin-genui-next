@@ -21,8 +21,18 @@
 // Each rendered node also says who it is for local state (fence-state.tsx):
 // lang-core's id for the call, which react-lang exposes only through
 // bindSource, and its contract.
+//
+// A rebuild keeps every node mounted. Each alias and contract has one Node
+// component for the whole session (nodeFor), and every library built after
+// points at it; a new function would be a new component type to React, and
+// every node in a mounted fence would remount, losing view-local drafts and
+// focus. What a Node draws (a view, a recipe's template or a stand-in), the
+// templates' targets and its boundary's reset key come from the library
+// being rendered, through FenceViewsContext, read at render time. So a
+// binding swap changes only the swapped node's view, and a node that failed
+// under one view retries under the next.
 import { createLibrary, defineComponent, reactive, type BindSource, type Library } from "@openuidev/react-lang";
-import { Component, createContext, type ComponentType, type ReactNode } from "react";
+import { Component, createContext, useContext, type ComponentType, type ReactNode } from "react";
 import type { ActiveSetAnswer } from "../active-answer";
 import { NodePlaceContext, type NodePlace } from "./fence-state";
 import { expandTemplate, type Expansion, type RecipeTarget } from "./recipe";
@@ -35,9 +45,23 @@ export type FenceStatus = "streaming" | "closed" | "unclosed";
 /** The fence's status, for the node boundaries. */
 export const FenceStatusContext = createContext<FenceStatus>("closed");
 
-/** The rendering library, and the names the pre-pass reads (vocabulary.ts). */
+/** What one alias draws under a library: a native view, a recipe's template, or a stand-in with its note. */
+type Rendering = { kind: "view"; View: ComponentType<ViewProps> } | { kind: "recipe"; recipe: AnswerRecipe } | { kind: "stand-in"; note: string };
+
+/** What every alias draws under one library, what templates' contract IDs draw as, and the library's key. */
+export interface FenceViews {
+  libraryKey: string;
+  byAlias: ReadonlyMap<string, Rendering>;
+  targets: ReadonlyMap<string, RecipeTarget>;
+}
+
+/** The views of the library being rendered, which the fence provides around its Renderer. */
+export const FenceViewsContext = createContext<FenceViews | null>(null);
+
+/** The rendering library, its views, and the names the pre-pass reads (vocabulary.ts). */
 export interface FenceLibrary extends FenceVocabulary {
   library: Library;
+  views: FenceViews;
 }
 
 /** A short, stable digest of a node's props, so a boundary retries when they change. */
@@ -93,10 +117,15 @@ function componentIdOf(bindSource: BindSource | undefined): string | null {
   return typeof id === "string" && id !== "" ? id : null;
 }
 
-/** One drawn node: its view in its own boundary, saying who it is. */
+/**
+ * One drawn node: its view in its own boundary, saying who it is. Keyed by
+ * its contract, so a node a template now draws under another contract (a
+ * nested recipe swapped at the same path) is a new node, with none of the
+ * other's local state; a rebuild alone keeps it mounted.
+ */
 function drawn(alias: string, libraryKey: string, place: NodePlace | null, props: Record<string, unknown>, body: ReactNode): ReactNode {
   return (
-    <NodeBoundary alias={alias} resetKey={`${libraryKey}|${digest(props)}`}>
+    <NodeBoundary key={place?.contract ?? alias} alias={alias} resetKey={`${libraryKey}|${digest(props)}`}>
       <NodePlaceContext.Provider value={place}>{body}</NodePlaceContext.Provider>
     </NodeBoundary>
   );
@@ -107,6 +136,44 @@ function RecipeBody({ recipe, props, callId, expansion }: { recipe: AnswerRecipe
   return <>{expandTemplate(recipe, props, callId, expansion)}</>;
 }
 
+type NodeProps = ViewProps & { bindSource?: BindSource };
+type FenceNodeComponent = ((props: NodeProps) => ReactNode) & { displayName?: string };
+
+const nodes = new Map<string, FenceNodeComponent>();
+
+/**
+ * The one Node for `alias` under `contract`, made on first use. It closes
+ * over nothing a rebuild changes: what it draws and its reset key are read
+ * from the library being rendered. An alias reused for another contract is
+ * another Node, and remounts.
+ */
+function nodeFor(alias: string, contract: string): FenceNodeComponent {
+  const id = `${alias}\n${contract}`;
+  const known = nodes.get(id);
+  if (known !== undefined) return known;
+  function FenceNode({ props, renderNode, bindSource }: NodeProps) {
+    const views = useContext(FenceViewsContext);
+    // A library draws only where its views are provided: the fence does, around its Renderer.
+    if (views === null) throw new Error(`${alias} rendered without FenceViewsContext`);
+    const rendering = views.byAlias.get(alias);
+    if (rendering === undefined) return null;
+    if (rendering.kind === "stand-in") return <StandIn note={rendering.note} />;
+    const callId = componentIdOf(bindSource);
+    const place = callId === null ? null : { componentId: callId, contract };
+    if (rendering.kind === "view") return drawn(alias, views.libraryKey, place, props, <rendering.View props={props} renderNode={renderNode} />);
+    const expansion: Expansion = {
+      targets: views.targets,
+      renderNode,
+      drawNative: (target, _contractId, nodeProps, nodePlace, render) =>
+        drawn(target.alias, views.libraryKey, nodePlace, nodeProps, <target.View props={nodeProps} renderNode={render} />),
+    };
+    return drawn(alias, views.libraryKey, place, props, <RecipeBody recipe={rendering.recipe} props={props} callId={callId} expansion={expansion} />);
+  }
+  FenceNode.displayName = `FenceNode(${alias})`;
+  nodes.set(id, FenceNode);
+  return FenceNode;
+}
+
 export function buildFenceLibrary(
   answer: ActiveSetAnswer,
   libraryKey: string,
@@ -115,43 +182,22 @@ export function buildFenceLibrary(
   const { entries, callable, unavailable, slots, recipes, shapes } = vocabularyOf(answer, (key) => views[key] !== undefined, reactive);
   // What a template's contract IDs draw as: the callable natives with a view, and the drawable recipes.
   const targets = new Map<string, RecipeTarget>();
+  const byAlias = new Map<string, Rendering>();
   for (const entry of entries) {
-    if (entry.kind === "callable") targets.set(entry.id, { kind: "native", alias: entry.alias, signature: entry.signature, View: views[entry.rendererKey]! });
-    else if (entry.kind === "recipe") targets.set(entry.id, { kind: "recipe", recipe: entry.recipe });
+    if (entry.kind === "callable") {
+      const View = views[entry.rendererKey]!;
+      targets.set(entry.id, { kind: "native", alias: entry.alias, signature: entry.signature, View });
+      byAlias.set(entry.alias, { kind: "view", View });
+    } else if (entry.kind === "recipe") {
+      targets.set(entry.id, { kind: "recipe", recipe: entry.recipe });
+      byAlias.set(entry.alias, { kind: "recipe", recipe: entry.recipe });
+    } else {
+      byAlias.set(entry.alias, { kind: "stand-in", note: entry.note });
+    }
   }
-  const components = entries.map((entry) => {
-    if (entry.kind === "stand-in") {
-      const note = entry.note;
-      return defineComponent({ name: entry.alias, props: entry.props, description: entry.description, component: () => <StandIn note={note} /> });
-    }
-    if (entry.kind === "recipe") {
-      const recipe = entry.recipe;
-      const Node = ({ props, renderNode, bindSource }: ViewProps & { bindSource?: BindSource }) => {
-        const callId = componentIdOf(bindSource);
-        const expansion: Expansion = {
-          targets,
-          renderNode,
-          drawNative: (target, contractId, nodeProps, place, render) =>
-            drawn(target.alias, libraryKey, place, nodeProps, <target.View props={nodeProps} renderNode={render} />),
-        };
-        return drawn(
-          recipe.alias,
-          libraryKey,
-          callId === null ? null : { componentId: callId, contract: recipe.id },
-          props,
-          <RecipeBody recipe={recipe} props={props} callId={callId} expansion={expansion} />,
-        );
-      };
-      return defineComponent({ name: entry.alias, props: entry.props, description: entry.description, component: Node });
-    }
-    const View = views[entry.rendererKey]!;
-    const contract = entry.id;
-    const Node = ({ props, renderNode, bindSource }: ViewProps & { bindSource?: BindSource }) => {
-      const componentId = componentIdOf(bindSource);
-      return drawn(entry.alias, libraryKey, componentId === null ? null : { componentId, contract }, props, <View props={props} renderNode={renderNode} />);
-    };
-    return defineComponent({ name: entry.alias, props: entry.props, description: entry.description, component: Node });
-  });
+  const components = entries.map((entry) =>
+    defineComponent({ name: entry.alias, props: entry.props, description: entry.description, component: nodeFor(entry.alias, entry.id) }),
+  );
   const library = createLibrary({ components });
-  return { library, schema: library.toJSONSchema(), callable, unavailable, slots, recipes, shapes };
+  return { library, schema: library.toJSONSchema(), callable, unavailable, slots, recipes, shapes, views: { libraryKey, byAlias, targets } };
 }

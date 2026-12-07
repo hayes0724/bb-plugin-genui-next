@@ -31,6 +31,7 @@ describe("genui.activeSet", () => {
       ["CoreCardV1", "core.card"],
       ["CoreStackV1", "core.stack"],
       ["CoreTextV1", "core.text"],
+      ["CoreTableV1", "core.table"],
       ["InteractiveSliderV1", "interactive.slider"],
       ["InteractiveMetricV1", "interactive.metric"],
       ["InteractiveButtonV1", "interactive.button"],
