@@ -1,9 +1,9 @@
 // The catalog validator over a throwaway repository: a theme package that
 // passes every rule, and one row per way a catalog or package can break one.
 // Then the real public catalog under docs/.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { png, webp } from "./test-images";
@@ -342,6 +342,21 @@ describe("the public catalog under docs/", () => {
   it.runIf(tokyoMapped)("passes Tokyo Night against the checkout GENUI_CATALOG_CHECKOUTS maps", () => {
     const findings = validateCatalog({ catalogDir: join(root, "docs"), repoRoot: root, mode: "public", resolve: catalogResolver(root) });
     expect(codes(findings)).toEqual([]);
+  });
+
+  it("credits every listing screenshot: each docs/screenshots/<id>/ folder has a README that names a licence", () => {
+    const catalog = JSON.parse(readFileSync(join(root, "docs/marketplace.json"), "utf8")) as { plugins: Array<{ bbMarketplace?: { screenshots?: string[] } }> };
+    const listed = new Set(catalog.plugins.flatMap((plugin) => (plugin.bbMarketplace?.screenshots ?? []).map((shot) => dirname(join(root, "docs", shot)))));
+    const folders = readdirSync(join(root, "docs/screenshots"), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => join(root, "docs/screenshots", entry.name));
+    expect(folders.length).toBeGreaterThan(0);
+    expect([...listed].filter((dir) => !folders.includes(dir))).toEqual([]);
+    const uncredited = folders.filter((dir) => {
+      const readme = join(dir, "README.md");
+      return !existsSync(readme) || !/\b(CC0[- ]1\.0|CC BY(-SA)? \d\.\d|MIT|Apache-2\.0)\b/.test(readFileSync(readme, "utf8"));
+    });
+    expect(uncredited.map((dir) => relative(root, dir))).toEqual([]);
   });
 
   it("names, in every public-owner repository link outside the tests, a repository the catalog lists", () => {

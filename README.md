@@ -1171,4 +1171,6 @@ MIT: see [`LICENSE`](LICENSE). The theme template in `themes/theme-default/`
 is CC0-1.0, so a theme made from it carries no notice of ours. Ported work
 keeps its own notice beside it: `features/chat/LICENSE-beautiful-ui` (MIT)
 and `features/genui/LICENSE-bb-plugin-genui` (Apache-2.0, for
-`features/genui/reports/tests.ts`).
+`features/genui/reports/tests.ts`). The catalog's listing screenshots in
+`docs/screenshots/<id>/` show other works: each folder's README credits them
+and names their licences (Tokyo Night's background is a CC BY 2.0 photo).
