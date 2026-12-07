@@ -805,9 +805,9 @@ Three fonts, each set on its own: the interface (`fonts.sans`, BB's
 (`fonts.terminal`, `--font-terminal`), with one switch (`fonts.enabled`). A
 role names a family, or is null for BB's own stack. A family is resolved on
 the server against the font library: a family with faces there is loaded from
-this plugin; any other is looked up on the device. Font files a person adds by
-URL, or a theme declares, are kept in the plugin's SQLite database and served
-to BB's own pages.
+this plugin; any other is looked up on the device. Font files a person adds
+(from a file or by URL), or a theme declares, are kept in the plugin's SQLite
+database and served to BB's own pages.
 
 | File | Job |
 | --- | --- |
@@ -822,13 +822,31 @@ to BB's own pages.
 | `features/fonts/paths.ts` | The `fonts.library` appearance path. Server only. |
 | `features/fonts/store.ts` | Font files and faces, and every change to who holds a file. The only writer of the `fonts_` tables. Server only. |
 | `features/fonts/library.ts` | Downloading a face, adding one by URL or from bytes, and removing one. Server only. |
+| `features/fonts/local-file.ts` | Reading a font file the CLI names, inside the command's working directory, with the package files' reader. Server only. |
 | `features/fonts/stage.ts` | Staging a theme's font file under a claim: containment, guards, dedupe, quota. Server only. |
 | `features/fonts/promote.ts` | Turning staged fonts into library faces inside a publish. Server only. |
 | `features/fonts/route.ts` | The `/fonts/file` response. Server only. |
-| `features/fonts/server.ts` | The route, the RPC contract (`fonts.get`, `fonts.updateSettings`, `fonts.addFromUrl`, `fonts.remove`) and the `bb genui-next fonts` CLI. |
+| `features/fonts/server.ts` | The route, the RPC contract (`fonts.get`, `fonts.updateSettings`, `fonts.addFromUrl`, `fonts.addFromFile`, `fonts.remove`) and the `bb genui-next fonts` CLI. |
 | `features/fonts/preset.ts` | The preset's `fonts` asset declaration. Shared by server and app. |
 | `features/fonts/settings.fixture.ts` | Test-only: the settings round-trip fixture and its surface table. |
-| `features/shared/package-file.ts` | Opening a file inside a theme package: containment, the opened descriptor, size, and changed-while-read. Used by the clip's and the fonts' stagers. Server only. |
+| `features/shared/package-file.ts` | Opening a file inside a root (a theme package, or the fonts CLI's working directory): containment, the opened descriptor, size, and changed-while-read. Used by the clip's and the fonts' stagers and by `fonts add --file`. Server only. |
+
+**Adding a font file.** Every add goes through the library's bytes path
+(`addFontBytes`): the format sniff and structure checks, the 8 MiB and
+24-file caps, content addressing, and one transaction with a new seq. The
+Fonts view reads a chosen or dropped file in the browser and sends it whole
+as base64 in one `fonts.addFromFile` call (about 11 MB of JSON at the cap; BB
+accepts that body). `bb genui-next fonts add --file <path>` has the plugin
+server read the path, since a plugin CLI command runs there: the path is read
+on the machine running BB's server, relative to the command's working
+directory, with the theme packages' reader rooted at that directory (the
+path must resolve inside it, the final component is opened without following
+a symlink, the descriptor must be the file checked, a regular file within
+the cap, the bytes exactly those checked). The working directory is chosen by
+the caller, so this containment is a guard against slips (a `../`, a stray
+absolute path), not a security boundary; what keeps anything but a font out
+of the library is the file checks and the sniff, and a refused file's bytes
+are never stored or echoed.
 
 **Settings and commits.** The roles and the switch live in the appearance
 store, so each change is one revision, published on `fonts:changed` and

@@ -444,7 +444,7 @@ describe("the Fonts view", () => {
     const list = screen.getByRole("list", { name: "Font library" });
     expect(within(list).getByText("100 900 normal · WOFF2 · 2 KB · Yours")).toBeTruthy();
     await act(async () => fireEvent.click(within(list).getByRole("button", { name: "Remove Inter 100 900 normal" })));
-    await screen.findByText("No fonts yet. Add one by URL below.");
+    await screen.findByText("No fonts yet. Add one below.");
     expect((await call(host, "fonts.get")).library).toEqual([]);
   });
 
@@ -474,10 +474,80 @@ describe("the Fonts view", () => {
     expect(calls.filter((entry) => entry.method === "fonts.remove")).toHaveLength(1);
   });
 
+  describe("adding a font file", () => {
+    const FONT = woff2(1400, 41);
+    const fileOf = (name: string, bytes: Uint8Array, size?: number) => {
+      const file = new File([new Uint8Array(bytes)], name, { type: "font/woff2" });
+      if (size !== undefined) Object.defineProperty(file, "size", { value: size });
+      return file;
+    };
+    const form = () => screen.getByRole("form", { name: "Add a font" });
+    const pick = (file: File) => act(async () => fireEvent.change(within(form()).getByLabelText("Choose a font file"), { target: { files: [file] } }));
+    const familyInput = () => within(form()).getByLabelText<HTMLInputElement>("Family");
+    const submit = () => act(async () => fireEvent.submit(form()));
+
+    it("starts on File, fills the family from the file name, and adds the file's exact bytes to the library", async () => {
+      const host = await load();
+      const { calls } = await renderEditor(host);
+      expect(within(form()).getByRole("radio", { name: "File" }).getAttribute("aria-checked")).toBe("true");
+      await pick(fileOf("Inter-Regular.woff2", FONT));
+      expect(familyInput().value).toBe("Inter");
+      expect(within(form()).getByText("Inter-Regular.woff2 · 2 KB")).toBeTruthy();
+      await submit();
+      await within(form()).findByText("Added Inter.");
+      const sent = calls.find((entry) => entry.method === "fonts.addFromFile")?.input as { base64: string; family: string; weight: string; style: string };
+      expect(Buffer.from(sent.base64, "base64").equals(Buffer.from(FONT))).toBe(true);
+      expect(sent).toMatchObject({ family: "Inter", weight: "400", style: "normal" });
+      expect((await call(host, "fonts.get")).library.map((face) => [face.family, face.sourceUrl])).toEqual([["Inter", null]]);
+      expect(within(screen.getByRole("list", { name: "Font library" })).getByText("Inter")).toBeTruthy();
+      // The form is ready for the next file.
+      expect(within(form()).getByText("WOFF2, WOFF, TTF or OTF, up to 8 MB, or drop it here")).toBeTruthy();
+    });
+
+    it("keeps a family the person typed when another file is chosen, and refills one it filled", async () => {
+      await renderEditor(await load());
+      await pick(fileOf("Inter-Regular.woff2", FONT));
+      await pick(fileOf("Lora_Italic.ttf", FONT));
+      expect(familyInput().value).toBe("Lora");
+      await act(async () => fireEvent.change(familyInput(), { target: { value: "My Lora" } }));
+      await pick(fileOf("Inter-Bold.woff2", FONT));
+      expect(familyInput().value).toBe("My Lora");
+    });
+
+    it("refuses a file past 8 MB before reading or sending it, and asks for a file when none is chosen", async () => {
+      const { calls } = await renderEditor(await load());
+      await act(async () => fireEvent.change(familyInput(), { target: { value: "Big" } }));
+      await submit();
+      expect(within(form()).getByRole("alert").textContent).toBe("Choose a font file first.");
+      await pick(fileOf("Huge.woff2", FONT, 8 * 1024 * 1024 + 1));
+      expect(within(form()).getByRole("alert").textContent).toBe("Huge.woff2 is larger than the 8 MB limit.");
+      await submit();
+      expect(calls.some((entry) => entry.method === "fonts.addFromFile")).toBe(false);
+    });
+
+    it("shows the library's refusal of a file that is not a font, adding nothing", async () => {
+      const host = await load();
+      await renderEditor(host);
+      await pick(fileOf("notes.woff2", new TextEncoder().encode("not a font")));
+      await submit();
+      const alert = await within(form()).findByRole("alert");
+      expect(alert.textContent).toContain("isn't a supported font");
+      expect((await call(host, "fonts.get")).library).toEqual([]);
+    });
+
+    it("takes a file dropped on the chooser", async () => {
+      await renderEditor(await load());
+      const zone = within(form()).getByRole("button", { name: "Choose a font file" }).parentElement!;
+      await act(async () => fireEvent.drop(zone, { dataTransfer: { files: [fileOf("Mono-Regular.otf", FONT)] } }));
+      expect(familyInput().value).toBe("Mono");
+    });
+  });
+
   it("shows the library's refusal when a font cannot be added", async () => {
     const host = await load();
     await renderEditor(host);
     const form = screen.getByRole("form", { name: "Add a font" });
+    await act(async () => fireEvent.click(within(form).getByRole("radio", { name: "URL" })));
     await act(async () => {
       fireEvent.change(within(form).getByLabelText(/Font file URL/), { target: { value: "ftp://example.com/a.woff2" } });
       fireEvent.change(within(form).getByLabelText("Family"), { target: { value: "Inter" } });

@@ -18,11 +18,13 @@ import { useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-
 import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
 import { Input } from "../../components/ui/input";
+import { RadioGroup } from "../../components/ui/radio-group";
+import { cn } from "../../lib/utils";
 import type { Conflict } from "../appearance/model";
 import { createSnapshotOrder } from "../background/order";
 import type { FamilyLeafSpec, Leaf } from "../contract/descriptor";
 import type { rpcContract as themeRpcContract } from "../theme-sync/server";
-import { FONT_STYLES, familyError, genericFamily } from "./format";
+import { FONT_STYLES, MAX_FONT_FILE_BYTES, familyError, genericFamily } from "./format";
 import {
   FONTS_CHANGED_CHANNEL,
   FONT_ROLES,
@@ -273,7 +275,7 @@ function Samples() {
 const faceLabel = (face: LibraryFace) => `${face.family} ${face.weight} ${face.style}`;
 
 function LibraryList({ library, onRemove }: { library: readonly LibraryFace[]; onRemove: (face: LibraryFace) => void }) {
-  if (library.length === 0) return <p className="text-sm text-muted-foreground">No fonts yet. Add one by URL below.</p>;
+  if (library.length === 0) return <p className="text-sm text-muted-foreground">No fonts yet. Add one below.</p>;
   return (
     <ul aria-label="Font library" className="flex flex-col divide-y divide-border">
       {library.map((face) => (
@@ -293,28 +295,90 @@ function LibraryList({ library, onRemove }: { library: readonly LibraryFace[]; o
   );
 }
 
-function AddFont({ onAdd }: { onAdd: (input: { url: string; family: string; weight: string; style: string }) => Promise<string | null> }) {
+/** What the add form sends: a URL the server downloads, or a file the browser read. */
+export type AddInput = { family: string; weight: string; style: string } & ({ source: "url"; url: string } | { source: "file"; base64: string });
+
+type Source = "file" | "url";
+const SOURCES: ReadonlyArray<{ value: Source; label: string }> = [
+  { value: "file", label: "File" },
+  { value: "url", label: "URL" },
+];
+export const FONT_FILE_ACCEPT = ".woff2,.woff,.ttf,.otf,font/woff2,font/woff,font/ttf,font/otf";
+const MiB = 1024 * 1024;
+
+/** A family to start from, from a file name: before its extension and any `-` or `_` suffix ("Inter-Bold.woff2" is Inter). */
+export function familyFromFileName(name: string): string {
+  const stem = name.replace(/\.[^.]*$/, "");
+  const family = (stem.split(/[-_]/)[0] ?? "").trim();
+  return family !== "" && familyError(family) === null ? family : "";
+}
+
+const sizeText = (bytes: number) => (bytes < MiB ? `${Math.max(1, Math.ceil(bytes / 1024))} KB` : `${(bytes / MiB).toFixed(1)} MB`);
+
+/** The file's bytes as base64, in pieces small enough for String.fromCharCode. */
+async function base64Of(file: Blob): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+  return btoa(binary);
+}
+
+function AddFont({ onAdd }: { onAdd: (input: AddInput) => Promise<string | null> }) {
+  const [source, setSource] = useState<Source>("file");
   const [url, setUrl] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [over, setOver] = useState(false);
   const [family, setFamily] = useState("");
+  /** The family last filled in from a file name; replaced by the next file's until the person edits it. */
+  const prefilled = useRef("");
   const [weight, setWeight] = useState("400");
   const [style, setStyle] = useState<string>("normal");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ kind: "error" | "status"; text: string } | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const fileHintId = useId();
+
+  const choose = (next: File) => {
+    setMessage(null);
+    if (next.size > MAX_FONT_FILE_BYTES) {
+      setFile(null);
+      setMessage({ kind: "error", text: `${next.name} is larger than the ${MAX_FONT_FILE_BYTES / MiB} MB limit.` });
+      return;
+    }
+    setFile(next);
+    if (family === "" || family === prefilled.current) {
+      const guess = familyFromFileName(next.name);
+      prefilled.current = guess;
+      setFamily(guess);
+    }
+  };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    const problem = familyError(family);
+    if (source === "file" && file === null) {
+      setMessage({ kind: "error", text: "Choose a font file first." });
+      return;
+    }
+    const problem = familyError(family.trim());
     if (problem !== null) {
       setMessage({ kind: "error", text: problem });
       return;
     }
     setBusy(true);
     setMessage(null);
-    const error = await onAdd({ url: url.trim(), family: family.trim(), weight: weight.trim(), style });
+    const face = { family: family.trim(), weight: weight.trim(), style };
+    let error: string | null;
+    try {
+      error = await onAdd(source === "file" ? { ...face, source, base64: await base64Of(file!) } : { ...face, source, url: url.trim() });
+    } catch {
+      error = "The file could not be read. Choose it again.";
+    }
     setBusy(false);
     if (error === null) {
       setUrl("");
-      setMessage({ kind: "status", text: `Added ${family.trim()}.` });
+      setFile(null);
+      prefilled.current = "";
+      setMessage({ kind: "status", text: `Added ${face.family}.` });
     } else {
       setMessage({ kind: "error", text: error });
     }
@@ -322,10 +386,60 @@ function AddFont({ onAdd }: { onAdd: (input: { url: string; family: string; weig
 
   return (
     <form aria-label="Add a font" onSubmit={submit} className="flex flex-col gap-2">
-      <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-        Font file URL (WOFF2, WOFF, TTF or OTF)
-        <Input type="url" required value={url} onChange={(event) => setUrl(event.target.value)} className="h-8 text-sm" />
-      </label>
+      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        <span aria-hidden="true">Add from</span>
+        <RadioGroup
+          label="Add from"
+          value={source}
+          options={SOURCES}
+          onChange={(next) => {
+            setSource(next);
+            setMessage(null);
+          }}
+        />
+      </div>
+      {source === "file" ? (
+        <div
+          onDragOver={(event) => {
+            event.preventDefault();
+            if (!busy) setOver(true);
+          }}
+          onDragLeave={() => setOver(false)}
+          onDrop={(event) => {
+            event.preventDefault();
+            setOver(false);
+            const dropped = event.dataTransfer?.files?.[0];
+            if (dropped !== undefined && !busy) choose(dropped);
+          }}
+          className={cn("flex flex-wrap items-center gap-2 rounded-lg border border-dashed px-3 py-3 text-sm", over ? "border-foreground bg-muted" : "border-border")}
+        >
+          <Button type="button" size="sm" variant="outline" disabled={busy} aria-describedby={fileHintId} onClick={() => picker.current?.click()}>
+            {file === null ? "Choose a font file" : "Choose another"}
+          </Button>
+          <span id={fileHintId} className="min-w-0 truncate text-xs text-muted-foreground">
+            {file === null ? "WOFF2, WOFF, TTF or OTF, up to 8 MB, or drop it here" : `${file.name} · ${sizeText(file.size)}`}
+          </span>
+          <input
+            ref={picker}
+            type="file"
+            aria-label="Choose a font file"
+            accept={FONT_FILE_ACCEPT}
+            disabled={busy}
+            className="sr-only"
+            tabIndex={-1}
+            onChange={(event) => {
+              const chosen = event.target.files?.[0];
+              event.target.value = "";
+              if (chosen !== undefined) choose(chosen);
+            }}
+          />
+        </div>
+      ) : (
+        <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+          Font file URL (WOFF2, WOFF, TTF or OTF)
+          <Input type="url" required value={url} onChange={(event) => setUrl(event.target.value)} className="h-8 text-sm" />
+        </label>
+      )}
       <div className="flex flex-wrap gap-2">
         <label className="flex min-w-40 flex-1 flex-col gap-1 text-xs text-muted-foreground">
           Family
@@ -576,12 +690,14 @@ export function FontsEditor() {
     );
   };
 
-  const add = async (input: { url: string; family: string; weight: string; style: string }): Promise<string | null> => {
+  const add = async (input: AddInput): Promise<string | null> => {
     const ticket = orderRef.current.send();
+    const face = { family: input.family, weight: input.weight, style: input.style };
     try {
-      const { outcome, face, ...answer } = await rpc.call("fonts.addFromUrl", input);
+      const { outcome, face: added, ...answer } =
+        input.source === "file" ? await rpc.call("fonts.addFromFile", { ...face, base64: input.base64 }) : await rpc.call("fonts.addFromUrl", { ...face, url: input.url });
       if (live.current && ticket.admit(answer)) show(answer);
-      return outcome === "exists" ? `${faceLabel(face)} is already in the library.` : null;
+      return outcome === "exists" ? `${faceLabel(added)} is already in the library.` : null;
     } catch (cause) {
       return messageOf(cause, "Could not add the font.");
     }
