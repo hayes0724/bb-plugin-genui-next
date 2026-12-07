@@ -118,6 +118,13 @@ describe("Generative UI → Availability", () => {
     await waitFor(async () => expect(await policyOf(host)).toEqual({ enabled: true, projects: [], revision: 3 }));
   });
 
+  it("names each checkbox by its title alone, its hints described", async () => {
+    await renderView(passThrough(await load()));
+    expect(screen.getByRole("checkbox", { name: ALL })).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: MASTER })).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "Payroll" })).toBeTruthy();
+  });
+
   it("says beside All projects what turning it on and off does", async () => {
     await renderView(passThrough(await load()));
     expect(screen.getByText(ALL_HINT)).toBeTruthy();

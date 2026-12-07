@@ -43,7 +43,7 @@ const TIMEOUT_MS = PARAMS.timeoutMs ?? 20000;
 const MASTER = "Let agents use generative UI";
 const ALL = "All projects";
 const WAITS = "Applies when agent use is on";
-const UNREAD = "The list of projects could not be loaded. Projects already chosen are shown by their ID.";
+const UNREAD = "Couldn’t load the project list. Your selections are saved.";
 const APPLY = "Changes apply when an agent's session next starts.";
 const ALL_HINT = "Turning this on replaces the list below. Turning it off leaves no project listed.";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -84,15 +84,15 @@ async function until(what, fn, arg = null, ms = TIMEOUT_MS) {
   }
 }
 
-/** Each checkbox in the view: its label's first line, its hints, checked, disabled. */
+/** Each checkbox in the view: its label, its hints (aria-describedby), checked, disabled. */
 const boxes = () =>
   page.evaluate(() =>
     [...document.querySelectorAll('[role="tabpanel"] button[role="checkbox"]')].map((box) => {
       const label = document.querySelector(`label[for="${CSS.escape(box.id)}"]`);
-      const spans = label === null ? [] : [...label.querySelectorAll("span")];
+      const described = (box.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean);
       return {
-        label: spans[0]?.textContent.trim() ?? null,
-        hints: spans.slice(1).map((span) => span.textContent.trim()),
+        label: label?.textContent.trim() ?? null,
+        hints: described.map((id) => document.getElementById(id)?.textContent.trim() ?? null),
         checked: box.getAttribute("aria-checked") === "true",
         disabled: box.hasAttribute("disabled"),
         focused: document.activeElement === box,
@@ -102,7 +102,7 @@ const boxes = () =>
 const box = async (label) => (await boxes()).find((b) => b.label === label) ?? null;
 const click = (label) =>
   page.evaluate((label) => {
-    const target = [...document.querySelectorAll('[role="tabpanel"] label')].find((l) => l.querySelector("span")?.textContent.trim() === label);
+    const target = [...document.querySelectorAll('[role="tabpanel"] label')].find((l) => l.textContent.trim() === label);
     document.getElementById(target.htmlFor).click();
   }, label);
 const policy = async () => (await rpc("genui.agent.get", null)).policy;
@@ -125,7 +125,7 @@ try {
     await page.goto(`${origin}${PATH}`, { waitUntil: "networkidle2" });
     await until("the Generative UI tab", () => [...document.querySelectorAll('[role="tab"]')].some((tab) => tab.textContent.trim() === "Generative UI"));
     await page.evaluate(() => [...document.querySelectorAll('[role="tab"]')].find((tab) => tab.textContent.trim() === "Generative UI").click());
-    await until("the master switch", (label) => [...document.querySelectorAll("label span")].some((s) => s.textContent.trim() === label), MASTER);
+    await until("the master switch", (label) => [...document.querySelectorAll('[role="tabpanel"] label')].some((l) => l.textContent.trim() === label), MASTER);
     const current = await policy();
     const projects = await rpc("genui.agent.projects", null);
     out.original = { enabled: current.enabled, projects: current.projects };
@@ -189,7 +189,7 @@ try {
     expect("the error gone", gone === true, true, gone);
   } else if (PHASE === "keyboard") {
     await page.evaluate((label) => {
-      const target = [...document.querySelectorAll('[role="tabpanel"] label')].find((l) => l.querySelector("span")?.textContent.trim() === label);
+      const target = [...document.querySelectorAll('[role="tabpanel"] label')].find((l) => l.textContent.trim() === label);
       document.getElementById(target.htmlFor).focus();
     }, ALL);
     await page.keyboard.press("Space");

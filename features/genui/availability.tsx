@@ -21,7 +21,7 @@ export const WAITS_FOR_MASTER = "Applies when agent use is on";
 export const MASTER_HINT = "Agents get the components and the tools to check what they write.";
 export const ALL_HINT = "Turning this on replaces the list below. Turning it off leaves no project listed.";
 export const CHOOSE_PROJECTS = "Choose the projects where agents can use components and their tools.";
-export const PROJECTS_UNREAD = "The list of projects could not be loaded. Projects already chosen are shown by their ID.";
+export const PROJECTS_UNREAD = "Couldn’t load the project list. Your selections are saved.";
 const STALE = "The settings changed in another window, so this change was not saved. Here is what is saved now.";
 
 type Policy = AgentStatus["policy"];
@@ -42,14 +42,16 @@ function Row({ id, label, hints = [], checked, disabled, onChange }: { id: strin
         aria-describedby={hints.length === 0 ? undefined : hints.map((_, i) => `${hintId}-${i}`).join(" ")}
         className="mt-0.5"
       />
-      <label htmlFor={id} className="flex cursor-pointer flex-col gap-0.5">
-        <span className="text-sm font-medium text-foreground">{label}</span>
+      <div className="flex flex-col gap-0.5">
+        <label htmlFor={id} className="cursor-pointer text-sm font-medium text-foreground">
+          {label}
+        </label>
         {hints.map((hint, i) => (
           <span key={hint} id={`${hintId}-${i}`} className="text-xs text-muted-foreground">
             {hint}
           </span>
         ))}
-      </label>
+      </div>
     </div>
   );
 }
