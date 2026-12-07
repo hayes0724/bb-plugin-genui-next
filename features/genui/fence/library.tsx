@@ -90,7 +90,7 @@ export function buildFenceLibrary(
   libraryKey: string,
   views: Readonly<Record<string, ComponentType<ViewProps>>> = FENCE_VIEWS,
 ): FenceLibrary {
-  const { entries, callable, unavailable } = vocabularyOf(answer, (key) => views[key] !== undefined);
+  const { entries, callable, unavailable, slots } = vocabularyOf(answer, (key) => views[key] !== undefined);
   const components = entries.map((entry) => {
     if (entry.kind === "stand-in") {
       const note = entry.note;
@@ -111,5 +111,5 @@ export function buildFenceLibrary(
     return defineComponent({ name: entry.alias, props: entry.props, description: entry.description, component: Node });
   });
   const library = createLibrary({ components });
-  return { library, schema: library.toJSONSchema(), callable, unavailable };
+  return { library, schema: library.toJSONSchema(), callable, unavailable, slots };
 }

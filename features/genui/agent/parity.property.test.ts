@@ -12,8 +12,11 @@
 //   the root renamed or removed);
 // - adversarial programs from the fence scanner's own generator.
 // For each input: the two pre-passes agree in kind, diagnostics, text and
-// root; a clean check implies the pre-pass renders; and a check that refuses
-// what the pre-pass renders does so only by the two rules beyond the fence.
+// root; a clean check implies the pre-pass renders; the check reports a slot
+// restriction exactly when the fence refuses for one; and a check that
+// refuses what the pre-pass renders does so only for stand-in calls. A
+// restricted-slot answer has children swapped for other callable aliases,
+// and must reach a floor of slot refusals.
 // Floors keep the generators from drifting into vacuity.
 import { describe, expect, it } from "vitest";
 import { libraryKeyOf } from "../active-answer";
@@ -29,7 +32,9 @@ import { parityScenarios, type Scenario } from "./scenarios.fixture";
 
 const INPUTS = 2_000;
 const VALID = 1_200;
-const ANSWERS = ["core", "a renderer missing", "a recipe", "100 contracts"];
+const ANSWERS = ["core", "a renderer missing", "a recipe", "a restricted slot", "100 contracts"];
+/** Slot refusals the restricted-slot answer must reach, so its verdicts are compared. */
+const SLOT_FLOOR = 50;
 
 /** Splits `text` at its top-level commas, outside strings and brackets. */
 function splitTop(text: string): string[] {
@@ -76,6 +81,14 @@ function varyLiterals(r: Rng, source: string): string {
 const LITERALS = ["null", '"x"', "1", "true", "[]", "{}", "-2.5"];
 
 /** One seeded mutation; most break the program. */
+/** A child statement's alias swapped for another callable one: often a child its slot does not take. */
+function swapChild(r: Rng, lines: Line[], callable: readonly string[]): Line[] {
+  const children = lines.filter((l) => l.name !== "root");
+  if (children.length === 0) return lines;
+  const child = r.pick(children);
+  return lines.map((l) => (l === child ? { ...l, alias: r.pick(callable) } : l));
+}
+
 function mutate(r: Rng, lines: Line[], standIns: readonly string[]): Line[] {
   const out = lines.map((l) => ({ ...l, args: [...l.args] }));
   if (out.length === 0) return out;
@@ -143,6 +156,7 @@ const decisionKey = (d: Prepass) => (d.kind === "render" ? { kind: d.kind, text:
 const CHUNK = 250;
 
 interface Stats {
+  slot: number;
   valid: number;
   renders: number;
   ok: number;
@@ -160,14 +174,24 @@ function setUp(scenario: Scenario) {
     .flatMap((e) => e.descriptor.examples.map((example) => writeExample(e.descriptor, example, lookup)))
     .flatMap((written) => (written.ok ? [written.source] : []));
   const standIns = pool.filter((e) => e.kind === "stand-in").map((e) => e.alias);
-  return { context, pool, app, examples, standIns };
+  const callable = pool.filter((e) => e.kind === "callable").map((e) => e.alias);
+  const parents = [...context.vocabulary.slots.keys()];
+  const slotted = examples.filter((source) => parents.some((alias) => source.includes(`${alias}(`)));
+  return { context, pool, app, examples, standIns, callable, slotted };
 }
 
-/** Input `i` of answer `index`: a valid program (varied, a third mutated) or an adversarial one. */
-function inputOf(index: number, i: number, examples: readonly string[], standIns: readonly string[]): { seed: number; source: string; valid: boolean } {
+/**
+ * Input `i` of answer `index`: a valid program (varied, a third mutated) or
+ * an adversarial one. Where slots are restricted, half the mutated programs
+ * are instead an example using a restricted parent with a child swapped for
+ * another callable alias.
+ */
+function inputOf(index: number, i: number, setup: ReturnType<typeof setUp>): { seed: number; source: string; valid: boolean } {
+  const { examples, standIns, callable, slotted } = setup;
   const seed = (index + 1) * 1_000_000 + i;
   const r = rng(seed);
   if (i >= VALID) return { seed, source: program(r), valid: false };
+  if (i % 3 === 0 && slotted.length > 0 && r.chance(0.5)) return { seed, source: unparse(swapChild(r, parse(varyLiterals(r, r.pick(slotted))), callable)), valid: true };
   let lines = parse(varyLiterals(r, r.pick(examples)));
   if (i % 3 === 0) for (let m = 1 + r.int(2); m > 0; m--) lines = mutate(r, lines, standIns);
   return { seed, source: unparse(lines), valid: true };
@@ -181,15 +205,15 @@ describe("the checker agrees with the fence", () => {
   scenarios.forEach((scenario, index) => {
     describe(scenario.name, () => {
       const setup = setUp(scenario);
-      const stats: Stats = { valid: 0, renders: 0, ok: 0, beyond: 0 };
+      const stats: Stats = { slot: 0, valid: 0, renders: 0, ok: 0, beyond: 0 };
 
       it("has examples to start from", () => expect(setup.examples.length).toBeGreaterThan(0));
 
       for (let from = 0; from < INPUTS; from += CHUNK) {
         it(`inputs ${from}-${from + CHUNK - 1}`, () => {
-          const { context, pool, app, examples, standIns } = setup;
+          const { context, pool, app } = setup;
           for (let i = from; i < from + CHUNK; i++) {
-            const { seed, source, valid } = inputOf(index, i, examples, standIns);
+            const { seed, source, valid } = inputOf(index, i, setup);
             if (valid) stats.valid++;
             const label = `${scenario.name}, seed ${seed}: ${JSON.stringify(source)}`;
 
@@ -200,12 +224,18 @@ describe("the checker agrees with the fence", () => {
             const result = check(context, pool, source, context.rev);
             expect(["ok", "diagnostics"], label).toContain(result.kind);
             if (server.kind === "render") stats.renders++;
+            // The same verdict on slots: the fence refuses for a slot exactly when the check says so.
+            const fenceSlot = fence.kind === "refused" && fence.diagnostics.some((d) => d.code === "slot");
+            const checkSlot = result.kind === "diagnostics" && result.diagnostics.some((d) => d.rule === "slot");
+            expect(checkSlot, label).toBe(fenceSlot);
+            if (fenceSlot) stats.slot++;
             if (result.kind === "ok") {
               stats.ok++;
               expect(server.kind, label).toBe("render");
             } else if (result.kind === "diagnostics" && server.kind === "render") {
+              // Beyond the fence, only stand-in calls.
               stats.beyond++;
-              for (const d of result.diagnostics) expect(d.rule, label).toMatch(/^(stand-in|slot)$/);
+              for (const d of result.diagnostics) expect(d.rule, label).toBe("stand-in");
             }
           }
         });
@@ -215,6 +245,7 @@ describe("the checker agrees with the fence", () => {
         expect(stats.valid * 2).toBeGreaterThanOrEqual(INPUTS);
         expect(stats.renders, JSON.stringify(stats)).toBeGreaterThanOrEqual(500);
         expect(stats.ok, JSON.stringify(stats)).toBeGreaterThanOrEqual(100);
+        if (setup.slotted.length > 0) expect(stats.slot, JSON.stringify(stats)).toBeGreaterThanOrEqual(SLOT_FLOOR);
       });
     });
   });

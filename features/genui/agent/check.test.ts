@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FENCE_LIMITS } from "../fence-scan";
+import { BOX_PACK } from "../fence/fixtures";
 import { componentPath, DEFAULT_LIBRARIES, stylePath } from "../paths";
 import type { PackInput } from "../schema";
 import { applyCatalogChanges } from "../catalog";
@@ -18,16 +19,6 @@ const setOf = (extra: PackInput[] = [], libraries: string[] = [], values: Record
 const core = setOf();
 const run = (source: string, set = core) => checkAnswer(set.context, set.pool, source, set.context.rev);
 const lines = (...rows: string[]) => rows.join("\n");
-
-/** A pack whose box takes only Text in its slot. */
-const BOX: PackInput = pack("box", [
-  component("box/box@1", {
-    alias: "BoxBoxV1",
-    props: [{ name: "body", type: { type: "slot", multiple: true, maxItems: 5, accepts: ["core/text@1"] }, optional: false }],
-    dependencies: ["core/text@1"],
-    examples: [{ title: "Text", props: { body: [{ use: "core/text@1", props: { value: "x" } }] } }],
-  }),
-]);
 
 describe("genui_check", () => {
   it("passes a source the fence renders, naming its root and the aliases used", () => {
@@ -81,11 +72,18 @@ describe("genui_check", () => {
   });
 
   it("refuses a child a slot does not take", () => {
-    const set = setOf([BOX], ["box"], {}, () => true);
+    const set = setOf([BOX_PACK], ["box"], {}, () => true);
     expect(run(lines('root = BoxBoxV1([CoreTextV1("ok"), n1])', 'n1 = CoreCardV1("no")'), set).text).toBe(
-      `diagnostics ${set.context.rev} 1\nline 1, column 8: BoxBoxV1 body[1]: does not take CoreCardV1; it takes CoreTextV1.`,
+      `diagnostics ${set.context.rev} 1\nline 1, column 8: Item 2 in BoxBoxV1.body is CoreCardV1. Use CoreTextV1 here.`,
     );
     expect(run('root = BoxBoxV1([CoreTextV1("ok")])', set).text.split("\n")[0]).toBe(`ok ${set.context.rev}`);
+    expect(check(set.context, set.pool, 'root = BoxBoxV1([CoreTextV1("ok"), n1])\nn1 = CoreCardV1("no")', set.context.rev)).toMatchObject({ kind: "diagnostics", diagnostics: [{ rule: "slot" }] });
+  });
+
+  it("places a slot refusal at the box's own call, inside an array statement too", () => {
+    const set = setOf([BOX_PACK], ["box"], {}, () => true);
+    const text = run(lines('x = [CoreTextV1("a"), BoxBoxV1([CoreTextV1("b")], CoreTextV1("no"))]', "root = CoreStackV1(x)"), set).text;
+    expect(text.split("\n")).toEqual([`diagnostics ${set.context.rev} 1`, "line 1, column 23: BoxBoxV1.aside is CoreTextV1. Use CoreCardV1 here."]);
   });
 
   it("refuses a stale rev with the current one, and a style edit does not make it stale", () => {

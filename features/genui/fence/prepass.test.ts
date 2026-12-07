@@ -13,7 +13,8 @@ import type { ElementNode, ParseResult } from "@openuidev/lang-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FENCE_LIMITS } from "../fence-scan";
 import { componentPath } from "../paths";
-import { coreAnswer } from "./fixtures";
+import { BOX_PACK, coreAnswer } from "./fixtures";
+import { FENCE_VIEWS } from "./views";
 import { buildFenceLibrary } from "./library";
 import { prepass, type Prepass } from "./prepass";
 
@@ -43,6 +44,7 @@ afterEach(() => {
 const core = buildFenceLibrary(coreAnswer(), "k1");
 const run = (code: string, status: "streaming" | "closed" | "unclosed" = "closed", fence = core) => prepass(code, status, fence);
 const messages = (decision: Prepass) => (decision.kind === "refused" ? decision.diagnostics.map((d) => d.message) : []);
+const lines = (...rows: string[]) => rows.join("\n");
 const NO_ROOT = "The block has no root: name the top component's statement `root`.";
 
 function refusedWith(decision: Prepass, ...parts: string[]) {
@@ -93,6 +95,67 @@ describe("the pre-pass on real parses", () => {
     expect(standIn.kind === "refused" && standIn.diagnostics).toEqual([
       { line: 1, column: 1, message: "CoreCardV1 is turned off.", name: "CoreCardV1", statement: "root" },
     ]);
+  });
+
+  describe("slot restrictions", () => {
+    const BoxView = () => null;
+    const boxed = (values: Record<string, unknown> = {}) => buildFenceLibrary(coreAnswer(values, [BOX_PACK]), "kb", { ...FENCE_VIEWS, "box.box": BoxView });
+
+    it("refuses a child a slot does not take, saying what it takes", () => {
+      const decision = run('root = BoxBoxV1([CoreTextV1("ok"), CoreCardV1("no")])', "closed", boxed());
+      expect(decision.kind === "refused" && decision.diagnostics).toEqual([
+        { line: 1, column: 1, message: "Item 2 in BoxBoxV1.body is CoreCardV1. Use CoreTextV1 here.", name: "BoxBoxV1", statement: "root", componentId: "root", code: "slot" },
+      ]);
+    });
+
+    it("refuses one in a single slot, and in a box written in another statement", () => {
+      const decision = run(lines('root = CoreStackV1([b])', 'b = BoxBoxV1([CoreTextV1("ok")], CoreTextV1("no"))'), "closed", boxed());
+      expect(messages(decision)).toEqual(["BoxBoxV1.aside is CoreTextV1. Use CoreCardV1 here."]);
+      expect(decision.kind === "refused" && decision.diagnostics[0]).toMatchObject({ statement: "b", componentId: "b", code: "slot" });
+    });
+
+    it("names the statement a box written inline in an array statement belongs to", () => {
+      const decision = run(lines('x = [CoreTextV1("a"), BoxBoxV1([CoreCardV1("no")])]', "root = CoreStackV1(x)"), "closed", boxed());
+      expect(decision.kind === "refused" && decision.diagnostics[0]).toMatchObject({ name: "BoxBoxV1", statement: "x", componentId: "x.1", code: "slot" });
+    });
+
+    it("lists every alias a slot takes, and numbers each item a single slot was given as a list", () => {
+      const several = { ...core, slots: new Map([["CoreStackV1", [{ prop: "children", multiple: true, accepts: ["CoreTextV1", "AcmeGaugeV1", "AcmeDialV1"] }]], ["CoreCardV1", [{ prop: "children", multiple: false, accepts: ["CoreTextV1", "AcmeGaugeV1"] }]]]) };
+      expect(messages(run('root = CoreStackV1([CoreTextV1("a"), CoreCardV1("b")])', "closed", several))).toEqual(["Item 2 in CoreStackV1.children is CoreCardV1. Use CoreTextV1, AcmeGaugeV1 or AcmeDialV1 here."]);
+      expect(messages(run('root = CoreCardV1("t", [CoreStackV1([CoreTextV1("a")]), CoreTextV1("b")])', "closed", several))).toEqual(["Item 1 in CoreCardV1.children is CoreStackV1. Use CoreTextV1 or AcmeGaugeV1 here."]);
+    });
+
+    it("refuses every slot problem in a fence, in order, not only the first", () => {
+      const decision = run(lines('root = CoreStackV1([BoxBoxV1([CoreTextV1("ok"), CoreCardV1("no")]), b])', 'b = BoxBoxV1([CoreTextV1("ok")], CoreTextV1("no"))'), "closed", boxed());
+      expect(messages(decision)).toEqual(["Item 2 in BoxBoxV1.body is CoreCardV1. Use CoreTextV1 here.", "BoxBoxV1.aside is CoreTextV1. Use CoreCardV1 here."]);
+    });
+
+    it("has no slot rules for a parent whose renderer is missing: it is a stand-in, and its children are not checked", () => {
+      const missing = buildFenceLibrary(coreAnswer({}, [BOX_PACK]), "kc");
+      expect(missing.slots.size).toBe(0);
+      expect(run('root = CoreStackV1([BoxBoxV1([CoreCardV1("no")])])', "closed", missing).kind).toBe("render");
+    });
+
+    it("renders children the slots take", () => {
+      expect(run('root = BoxBoxV1([CoreTextV1("a"), CoreTextV1("b")], CoreCardV1("c"))', "closed", boxed()).kind).toBe("render");
+    });
+
+    it("leaves a stand-in's children alone: the note shows in its place", () => {
+      const off = boxed({ [componentPath("box/box@1")]: false });
+      expect(run('root = CoreStackV1([BoxBoxV1([CoreCardV1("no")])])', "closed", off).kind).toBe("render");
+    });
+
+    it("refuses while streaming once the box's statement is complete, since more text cannot fix it", () => {
+      expect(run('root = BoxBoxV1([CoreCardV1("no"), ', "streaming", boxed()).kind).toBe("waiting");
+      expect(messages(run('root = BoxBoxV1([CoreCardV1("no")])\nn1 = CoreTextV1("pa', "streaming", boxed()))).toEqual([
+        "Item 1 in BoxBoxV1.body is CoreCardV1. Use CoreTextV1 here.",
+      ]);
+    });
+
+    it("has no slot rules for the core pack", () => {
+      expect(core.slots.size).toBe(0);
+      expect([...boxed().slots]).toEqual([["BoxBoxV1", [{ prop: "body", multiple: true, accepts: ["CoreTextV1"] }, { prop: "aside", multiple: false, accepts: ["CoreCardV1"] }]]]);
+    });
   });
 
   it("refuses an unavailable root with its reason", () => {

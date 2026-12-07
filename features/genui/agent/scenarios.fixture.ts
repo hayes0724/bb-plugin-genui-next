@@ -9,6 +9,7 @@ import { BUILTIN_PACKS, GENUI_ENGINE } from "../engine";
 import { bindingPath, componentPath, DEFAULT_LIBRARIES, LIBRARIES_PATH } from "../paths";
 import type { PackInput } from "../schema";
 import { selectionFromValues } from "../selection";
+import { BOX_PACK } from "../fence/fixtures";
 import { component, envFor, pack, threePackFixture } from "../test-fixtures";
 
 export interface Scenario {
@@ -83,6 +84,7 @@ export function parityScenarios(): Scenario[] {
     builtin("a renderer missing", withBuiltins([GAUGE_PACK]), [...DEFAULT_LIBRARIES, "acme"]),
     builtin("a recipe", withBuiltins([RECIPE_PACK]), [...DEFAULT_LIBRARIES, "mine"]),
     builtin("a removed pack", withBuiltins([GAUGE_PACK], { remove: ["acme"] }), DEFAULT_LIBRARIES),
+    { name: "a restricted slot", ...viewOf(withBuiltins([BOX_PACK]), [...DEFAULT_LIBRARIES, "box"]), views: new Set([...ENGINE_VIEWS, "box.box"]) },
     hundred(),
     hundred({ [bindingPath("core/table@1")]: "reports.table" }),
   ];

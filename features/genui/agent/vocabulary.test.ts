@@ -21,6 +21,7 @@ describe("the server's vocabulary", () => {
     expect(server.schema).toEqual(app.schema);
     expect([...server.unavailable]).toEqual([...app.unavailable]);
     expect([...server.callable].sort()).toEqual([...app.callable].sort());
+    expect([...server.slots]).toEqual([...app.slots]);
   });
 
   it("has the states it claims: callable names, stand-ins of every kind", () => {
@@ -31,5 +32,6 @@ describe("the server's vocabulary", () => {
     expect(byName.get("a recipe")!.unavailable.get("MineStatusV1")).toBe("MineStatusV1 is a custom component; those do not render in fences yet.");
     expect(byName.get("a removed pack")!.unavailable.get("AcmeGaugeV1")).toBe("AcmeGaugeV1 is no longer installed.");
     expect(byName.get("100 contracts")!.callable.size).toBeGreaterThan(90);
+    expect([...byName.get("a restricted slot")!.slots.keys()]).toEqual(["BoxBoxV1"]);
   });
 });

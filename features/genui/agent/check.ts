@@ -7,17 +7,19 @@
 //    Refused: a fence would show the source.
 // 3. The fence's own pre-pass, on the server vocabulary. Its refusals are
 //    the diagnostics, placed by line and column: the scanner's carry their
-//    own; a name goes to its first use (in its statement, when it has one);
-//    a statement's error to that statement.
+//    own; a call lang-core names goes to that call; a name otherwise to its
+//    first use (in its statement, when it has one); a statement's error to
+//    that statement. A child in a slot that does not take it is one of them:
+//    the fence refuses it too.
 // 4. Beyond the fence: a call to a stand-in (the fence would show a note
-//    there) and a child a slot does not take (the catalog's own rule).
+//    there).
 //
 // A check that finds problems is an answer, not a refusal: the agent fixes
 // the source.
-import type { ElementNode } from "@openuidev/lang-core";
 import { scanFence, type ScannedStatement } from "../fence-scan";
 import { prepass, type PrepassDiagnostic } from "../fence/prepass";
-import { compileSignature, validateSlot } from "../signature";
+import { compileSignature } from "../signature";
+import { eachElement } from "../fence/vocabulary";
 import { sameRevision, type AgentContext } from "./context";
 import { didYouMean, suggestionsFor, type PoolEntry } from "./pool";
 import { answer, bytesOf, cutBytes, oneLine, refusal, ROW_MAX, TOOL_TEXT_MAX, type ToolAnswer } from "./text";
@@ -30,7 +32,7 @@ export interface CheckDiagnostic {
   line: number;
   column: number;
   message: string;
-  /** The rule beyond the fence that found it, if any. */
+  /** `stand-in`: the rule beyond the fence; `slot`: the fence's slot rule. */
   rule?: "stand-in" | "slot";
 }
 
@@ -78,32 +80,10 @@ function placer(statements: readonly ScannedStatement[]) {
   };
 }
 
-const elementsIn = (value: unknown, out: ElementNode[] = []): ElementNode[] => {
-  if (Array.isArray(value)) for (const item of value) elementsIn(item, out);
-  else if (typeof value === "object" && value !== null) {
-    if ((value as { type?: unknown }).type === "element") out.push(value as ElementNode);
-    else for (const item of Object.values(value)) elementsIn(item, out);
-  }
-  return out;
-};
-
-/** Each element of the parse once, with the statement it was written in. */
-function eachElement(root: ElementNode, visit: (element: ElementNode, statement: string) => void): void {
-  const seen = new Set<ElementNode>();
-  const stack: Array<{ element: ElementNode; statement: string }> = [{ element: root, statement: root.statementId ?? "root" }];
-  while (stack.length > 0) {
-    const { element, statement } = stack.pop()!;
-    if (seen.has(element)) continue;
-    seen.add(element);
-    const here = element.statementId ?? statement;
-    visit(element, here);
-    for (const child of elementsIn(Object.values(element.props)).reverse()) stack.push({ element: child, statement: here });
-  }
-}
-
 function prepassDiagnostic(d: PrepassDiagnostic, scanned: boolean, place: ReturnType<typeof placer>, pool: readonly PoolEntry[]): CheckDiagnostic {
   if (!scanned) return { line: d.line, column: d.column, message: d.message };
-  const at = d.name === undefined && d.statement === undefined ? { line: 0, column: 0 } : place(d.name, d.statement);
+  const at = d.name === undefined && d.statement === undefined ? { line: 0, column: 0 } : place(d.name, d.statement, d.componentId);
+  if (d.code === "slot") return { ...at, rule: "slot", message: d.message };
   const entry = d.name === undefined ? undefined : pool.find((e) => e.alias === d.name);
   let message = d.message;
   if (d.name !== undefined && (entry === undefined || entry.kind === "stand-in")) message += didYouMean(suggestionsFor(d.name, pool));
@@ -128,24 +108,9 @@ export function check(context: AgentContext, pool: readonly PoolEntry[], source:
   const diagnostics: CheckDiagnostic[] = [];
   eachElement(decision.root, (element, statement) => {
     const entry = byAlias.get(element.typeName);
-    if (entry === undefined) return;
-    if (entry.kind === "stand-in") {
-      const at = place(element.typeName, statement, element.componentId);
-      diagnostics.push({ ...at, rule: "stand-in", message: `${entry.note} The reply would show a note there instead.${didYouMean(suggestionsFor(entry.alias, pool))}` });
-      return;
-    }
-    for (const prop of entry.descriptor.props) {
-      if (prop.type.type !== "slot" || prop.type.accepts === undefined) continue;
-      const children = elementsIn(element.props[prop.name]);
-      if (children.length === 0) continue;
-      const accepts = prop.type.accepts.map((id) => pool.find((e) => e.id === id)?.alias ?? id);
-      const nodes = children.map((child) => ({ use: child.typeName, props: {} }));
-      const path = `${entry.alias} ${prop.name}`;
-      const { messages } = validateSlot({ type: "slot", multiple: true, maxItems: nodes.length, accepts }, nodes, path);
-      if (messages.length === 0) continue;
-      const at = place(element.typeName, statement, element.componentId);
-      for (const message of messages) diagnostics.push({ ...at, rule: "slot", message: `${message}; it takes ${accepts.join(", ")}.` });
-    }
+    if (entry?.kind !== "stand-in") return;
+    const at = place(element.typeName, statement, element.componentId);
+    diagnostics.push({ ...at, rule: "stand-in", message: `${entry.note} The reply would show a note there instead.${didYouMean(suggestionsFor(entry.alias, pool))}` });
   });
   if (diagnostics.length > 0) return { kind: "diagnostics", diagnostics };
   return { kind: "ok", root: decision.root.typeName, uses: scan.ok ? scan.types : [] };

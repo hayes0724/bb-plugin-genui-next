@@ -430,8 +430,16 @@ never calls RPC, `fetch` or `import()`.
   2. unknown names refuse the whole fence;
   3. the normalized text is parsed, the parse is walked against an
      allowlist, and a second count checks the scanner;
-  4. once the fence is complete, a parse error, a missing root or an
-     unavailable root refuses it.
+  4. once the fence is complete, a parse error or a missing root refuses it;
+  5. a child placed in a slot that does not take it refuses it, saying
+     what the slot takes ("Item 2 in CoreStackV1.children is CoreCardV1.
+     Use CoreTextV1 here."; a single slot's note has no item number). A slot that lists the contracts it accepts takes
+     only their aliases (`slotProblems` in `fence/vocabulary.ts`, the
+     catalog's own `validateSlot`). A stand-in's children are not checked,
+     since its note shows in their place. Once the child's statement is
+     complete this refuses while streaming too, since more text cannot fix
+     it;
+  6. an unavailable root refuses it.
 
   While streaming, errors that more text could fix are not shown.
 - **What a fence shows** (`fence/fence.tsx`):
@@ -504,9 +512,9 @@ them, and deciding which threads may use them, is the caller's.
   `null` for an omitted optional before a given one.
 - **The check** refuses a stale `rev` with the current one, and a list
   fences cannot render. Otherwise it runs the fence's own pre-pass on the
-  server vocabulary, placing each refusal by line and column, then refuses
-  calls to stand-ins and children a slot does not take (a check-only rule
-  for now).
+  server vocabulary, placing each refusal by line and column (a child a
+  slot does not take among them), then refuses calls to stand-ins: the
+  fence draws a note there, but an agent should not write one.
 - **Answers** are plain text whose first line is a stable code: `ok <rev>`,
   `diagnostics <rev> <count>`, or `refused: <reason>` (an error result:
   `stale`, `not-eligible`, `unavailable`, `bad-cursor`, `stale-cursor`,
