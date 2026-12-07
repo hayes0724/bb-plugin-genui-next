@@ -494,6 +494,16 @@ describe("theme sync: suppliers away, holds and failures", () => {
     expect(w.signals.slice(sent)).toEqual([{ seq: head.seq, epoch: head.epoch }]);
   });
 
+  it("a feature's signal at or behind the last signal leaves the record where it is: the next tick signals nothing", async () => {
+    const w = await appliedA();
+    const sent = w.signals.length;
+    const head = w.head();
+    w.sync.featureSignalled({ seq: head.seq, epoch: head.epoch });
+    w.sync.featureSignalled({ seq: head.seq - 1, epoch: head.epoch });
+    await w.clock.ticks(2);
+    expect(w.signals).toHaveLength(sent);
+  });
+
   it("a feature's signal while the service is stopped is ignored; the next start signals the head", async () => {
     const w = await appliedA();
     await w.stop();
