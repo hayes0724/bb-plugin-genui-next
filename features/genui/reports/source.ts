@@ -11,7 +11,6 @@
 // errors become typed reasons; anything unknown is `read-failed`, never data.
 import {
   experimental_getRelativeHostPath as getRelativeHostPath,
-  experimental_isHostPathWithin as isHostPathWithin,
   experimental_normalizeHostPath as normalizeHostPath,
   experimental_resolveHostPath as resolveHostPath,
 } from "@get-bb/plugin-sdk";
@@ -149,9 +148,9 @@ function within(root: Root, path: string): { filePath: string; relative: string 
   // A POSIX root takes `\` as a separator too: a host that reads it as one must not see an escape we did not.
   const given = root.rootPath.startsWith("/") ? path.replace(/\\/g, "/") : path;
   const filePath = resolveHostPath({ rootPath: root.rootPath, path: given === "" ? "." : given });
-  if (filePath === null || !isHostPathWithin({ rootPath: root.rootPath, candidatePath: filePath })) return null;
-  const relative = getRelativeHostPath({ rootPath: root.rootPath, candidatePath: filePath });
-  return relative === null ? null : { filePath, relative: relative.replace(/\\/g, "/") };
+  // Null outside the root: the lexical escape check.
+  const relative = filePath === null ? null : getRelativeHostPath({ rootPath: root.rootPath, candidatePath: filePath });
+  return filePath === null || relative === null ? null : { filePath, relative: relative.replace(/\\/g, "/") };
 }
 
 /** The Source line: the root's name and the path inside it, or the path as given, on one line. */

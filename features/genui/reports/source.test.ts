@@ -149,7 +149,7 @@ describe("reading a report from the thread's roots", () => {
     const lying = setUp({ read: () => ({ content: "abc", contentEncoding: "utf8", sizeBytes: 2 }) });
     expect(failed(await lying.read("$BB_THREAD_STORAGE/reports/r.json"))).toBe("read-failed");
     const big = "x".repeat(REPORT_MAX_BYTES + 1);
-    const understated = setUp({ read: () => ({ content: big, contentEncoding: "utf8", sizeBytes: big.length }) });
+    const understated = setUp({ read: () => ({ content: big, contentEncoding: "utf8", sizeBytes: 10 }) });
     expect(failed(await understated.read("$BB_THREAD_STORAGE/reports/r.json"))).toBe("too-large");
   });
 
