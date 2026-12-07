@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 type Failure = { check: string; actual?: unknown };
 type Result = { pass: boolean; failures: Failure[]; [key: string]: unknown };
 type Leaf = { value?: unknown; source?: string; base?: unknown; preset?: unknown; edit?: unknown };
-type Status = { identity: string | null; phase: string; reason?: string; path?: string; revision: number; activationRev: number; seq: number; appliedAt?: number; memory: { phase: string; observedThemeId: string | null; hold: null }; leaves: Record<string, Leaf>; retry: null; assets: Record<string, unknown>; unsupported: string[] };
+type Status = { identity: string | null; phase: string; reason?: string; path?: string; revision: number; activationRev: number; seq: number; appliedAt?: number; memory: { phase: string; observedThemeId: string | null; hold: null; lastRun?: { cause: string; followUp: boolean; identity: string; at: number } | null }; leaves: Record<string, Leaf>; retry: null; assets: Record<string, unknown>; unsupported: string[] };
 
 const BASE = location.origin;
 
@@ -178,6 +178,42 @@ describe("theme-selection await", () => {
       expect(visited).toEqual(["http://bb.test/settings/plugins/genui-next"]);
       expect(result.failures).toEqual([]);
     }
+  });
+
+  it("asserts the run's cause when asked: the last run is for the palette and its cause is one allowed", async () => {
+    const dawn = want.identity;
+    const cases = [
+      [{ cause: "event:system:config-changed", followUp: false, identity: dawn }, null],
+      [{ cause: "poll", followUp: false, identity: dawn }, "the last run's cause"],
+      [{ cause: "event:system:config-changed", followUp: false, identity: "theme-fixture-dusk:plugin:theme-fixture-dusk:dusk" }, "the last run's palette"],
+      [null, "the last run's palette"],
+    ] as const;
+    for (const [lastRun, failed] of cases) {
+      const since = Date.now();
+      const applied = selecting(since, 0, 0);
+      stubRpc({ status: () => {
+        const s = applied();
+        return { ...s, memory: { ...s.memory, lastRun: lastRun === null ? null : { ...lastRun, at: since + 5 } } };
+      } });
+      const { result } = await run({ step: "await", since, expect: { ...want, cause: ["event:system:config-changed", "event:system:changed"] }, timeoutMs: 100 });
+      expect(result.failures.map((f) => f.check)).toEqual(failed === null ? [] : [failed]);
+      expect(result.lastRun).toEqual(lastRun === null ? null : { ...lastRun, at: since + 5 });
+    }
+  });
+
+  it("refuses a run for the palette that started before the selection, and takes runAfter as the bound", async () => {
+    const since = Date.now();
+    const applied = selecting(since, 0, 0);
+    const withRun = (at: number) => () => {
+      const s = applied();
+      return { ...s, memory: { ...s.memory, lastRun: { cause: "event:system:config-changed", followUp: false, identity: want.identity, at } } };
+    };
+    stubRpc({ status: withRun(since - 50) });
+    const stale = (await run({ step: "await", since, expect: { ...want, cause: "event:system:config-changed" }, timeoutMs: 100 })).result;
+    expect(stale.failures.map((f) => f.check)).toEqual(["the last run started after the selection"]);
+    stubRpc({ status: withRun(since - 50) });
+    const bounded = (await run({ step: "await", since, expect: { ...want, cause: "event:system:config-changed", runAfter: since - 100 }, timeoutMs: 100 })).result;
+    expect(bounded.failures).toEqual([]);
   });
 
   it("opens the Theme view first when the page is on another origin", async () => {

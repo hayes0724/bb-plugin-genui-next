@@ -24,6 +24,14 @@
 //                      layer shows;
 //                    { phase: "plain", identity }.
 //                  It must hold within PARAMS.deadlineMs (15 s by default).
+//                  With expect.cause (a cause or a list of them), the run
+//                  behind it is asserted too: once it holds, the status's
+//                  memory.lastRun must be for expect.identity with one of
+//                  those causes (event:system:config-changed for a
+//                  selection, poll for a poll pickup), started no earlier
+//                  than expect.runAfter (default `since`), so a leftover run
+//                  for the same palette does not pass. lastRun is returned
+//                  either way.
 //                  Timings from `since`: observed (when this probe first saw
 //                  the service's memory name the palette), applied (the
 //                  server's own apply time), matched. The wake is classified
@@ -243,9 +251,18 @@ if (STEP === "status") {
     out.wake = timings.observed <= EVENT_MS ? "event" : "unknown";
   } else out.wake = null;
   out.status = last === null ? null : compact(last);
+  out.lastRun = last?.memory?.lastRun ?? null;
   if (want.phase === "applied" && last !== null) out.leaves = Object.fromEntries(Object.keys({ ...want.leaves, ...want.edits }).map((path) => [path, last.leaves?.[path] ?? null]));
   if (expect(`${want.phase} ${want.identity} within ${TIMEOUT_MS} ms`, timings.matched !== null, null, why)) {
     expect(`${want.phase} ${want.identity} within ${DEADLINE_MS} ms`, timings.matched <= DEADLINE_MS, DEADLINE_MS, timings.matched);
+    if (want.cause !== undefined) {
+      const causes = [want.cause].flat();
+      if (expect("the last run's palette", out.lastRun?.identity === want.identity, want.identity, out.lastRun)) {
+        const after = want.runAfter ?? since;
+        expect("the last run started after the selection", out.lastRun.at >= after, after, out.lastRun.at);
+        expect("the last run's cause", causes.includes(out.lastRun.cause), causes, out.lastRun.cause);
+      }
+    }
   }
 } else if (STEP === "receipt") {
   await onOrigin();
