@@ -836,8 +836,11 @@ store, so each change is one revision, published on `fonts:changed` and
 and bumps the seq in the same appearance transaction, so a window showing the
 old seq reads again; a download runs before that transaction, never inside
 it. Resetting one role is `bb genui-next theme inherit fonts.<role>`, which
-the view's Reset calls as well. The view's writes are checked against the
-revision on screen; a conflict offers Keep current or Apply mine.
+the view's Reset calls as well. The view's writes are checked: a role
+against the revision on screen when the person began typing, so a change
+made elsewhere meanwhile is refused rather than overwritten. The refusal
+names the family in use now and the one proposed, and offers Keep current or
+Apply mine, which sends it against the revision then on screen.
 
 **Resolution.** Families match without ASCII case, as CSS matches them. For
 each weight and style, the face kept is the active theme's declared file,

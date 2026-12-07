@@ -4,10 +4,12 @@
 // (`data-gnx-leaf`, `data-gnx-leaf-hint`): a role is a combobox named by its
 // label whose text is the family, empty for BB's, committed on blur or Enter.
 //
-// Every settings write is checked against the revision on screen. A setting
-// changed elsewhere since answers with the conflict and the current values;
-// the view shows them and offers Keep current or Apply mine, which sends the
-// same change again against the revision now on screen. Reset is a checked
+// Every settings write is checked, like the Theme view's resets: a role
+// against the revision on screen when the person began typing, so a change
+// that arrives while they type is refused rather than overwritten. The refusal
+// names the family in use now and the one proposed, and the field keeps the
+// proposal until the person chooses Keep current (the field shows the family
+// in use) or Apply mine (the same change against the revision now on screen). Reset is a checked
 // `theme.inherit` of the role's path, the same as the CLI's `theme inherit`.
 // Answers and re-reads are shown in commit order (background/order.ts).
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
@@ -66,8 +68,8 @@ function roleStatus(resolution: RoleResolution, enabled: boolean): string {
   if (!enabled) return "Off: BB default shows";
   if (resolution.kind === "system") {
     const present = familyPresent(resolution.family);
-    if (present === false) return "Not on this device, using BB default";
-    return "System font";
+    if (present === null) return "Device font availability unknown";
+    return present ? "System font" : "Not on this device, using BB default";
   }
   switch (faceState(resolution.alias)) {
     case "loaded":
@@ -97,9 +99,15 @@ function useFontLoads(): void {
   }, []);
 }
 
+/** The revision a write is checked against. */
+type Basis = { epoch: string; revision: number };
+
 function RoleField({
   leaf,
   value,
+  basis,
+  held,
+  resetKey,
   canReset,
   status,
   families,
@@ -108,11 +116,18 @@ function RoleField({
 }: {
   leaf: Leaf & FamilyLeafSpec;
   value: string | null;
+  /** The revision on screen. */
+  basis: Basis;
+  /** This role's write was refused as a conflict: the field keeps the proposed family until it is settled. */
+  held: boolean;
+  /** Bumped by Keep current: the field shows the current family again. */
+  resetKey: number;
   /** The person set this role, so inheriting it changes something. */
   canReset: boolean;
   status: string;
   families: readonly string[];
-  onCommit: (value: string | null) => void;
+  /** `basis` is the revision that was on screen when editing began. */
+  onCommit: (value: string | null, basis: Basis) => void;
   onReset: () => void;
 }) {
   const id = `gnx-fonts-${leaf.key}`;
@@ -122,14 +137,31 @@ function RoleField({
   const [draft, setDraft] = useState(value ?? "");
   const [problem, setProblem] = useState<string | null>(null);
   const editing = useRef(false);
+  /** The revision on screen when the person began typing: what the edit was made against. */
+  const pinned = useRef<Basis | null>(null);
 
-  // A new value from elsewhere replaces the text unless the person is typing.
+  // A new value from elsewhere replaces the text, unless the person is typing or a conflict holds it.
   useEffect(() => {
-    if (!editing.current) setDraft(value ?? "");
-  }, [value]);
+    if (!editing.current && !held) setDraft(value ?? "");
+  }, [value, held]);
+
+  // Keep current: show the current family, whatever was rendered before.
+  const firstReset = useRef(resetKey);
+  useEffect(() => {
+    if (resetKey === firstReset.current) return;
+    editing.current = false;
+    pinned.current = null;
+    setDraft(value ?? "");
+    setProblem(null);
+    // Only a new resetKey resets; value is read as it is then.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetKey]);
 
   const commit = () => {
+    if (!editing.current) return;
     editing.current = false;
+    const against = pinned.current ?? basis;
+    pinned.current = null;
     const text = draft.trim();
     const next = text === "" ? null : text;
     if (next === value) {
@@ -139,46 +171,49 @@ function RoleField({
     }
     const error = next === null ? null : familyError(next);
     setProblem(error);
-    if (error === null) onCommit(next);
+    if (error === null) onCommit(next, against);
   };
 
   return (
     <div data-gnx-leaf={leaf.path} className="flex flex-col gap-1 py-2">
-      <div className="flex items-center justify-between gap-2">
-        <label htmlFor={id} className="text-sm font-medium text-foreground">
-          {leaf.label}
-        </label>
+      <label htmlFor={id} className="text-sm font-medium text-foreground">
+        {leaf.label}
+      </label>
+      {/* The input comes first, so the settings area's Edit lands on it, not on Reset. */}
+      <div className="flex items-center gap-2">
+        <Input
+          id={id}
+          list={listId}
+          value={draft}
+          placeholder="BB default"
+          spellCheck={false}
+          aria-describedby={[leaf.hint === undefined ? null : hintId, statusId].filter((part) => part !== null).join(" ")}
+          aria-invalid={problem === null ? undefined : true}
+          onChange={(event) => {
+            if (!editing.current) pinned.current = basis;
+            editing.current = true;
+            setDraft(event.target.value);
+          }}
+          onBlur={commit}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              commit();
+            } else if (event.key === "Escape") {
+              editing.current = false;
+              pinned.current = null;
+              setDraft(value ?? "");
+              setProblem(null);
+            }
+          }}
+          className="h-8 flex-1 text-sm"
+        />
         {canReset ? (
           <Button type="button" variant="ghost" size="sm" aria-label={`Reset ${leaf.label}`} onClick={onReset}>
             Reset
           </Button>
         ) : null}
       </div>
-      <Input
-        id={id}
-        list={listId}
-        value={draft}
-        placeholder="BB default"
-        spellCheck={false}
-        aria-describedby={[leaf.hint === undefined ? null : hintId, statusId].filter((part) => part !== null).join(" ")}
-        aria-invalid={problem === null ? undefined : true}
-        onChange={(event) => {
-          editing.current = true;
-          setDraft(event.target.value);
-        }}
-        onBlur={commit}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") {
-            event.preventDefault();
-            commit();
-          } else if (event.key === "Escape") {
-            editing.current = false;
-            setDraft(value ?? "");
-            setProblem(null);
-          }
-        }}
-        className="h-8 text-sm"
-      />
       <datalist id={listId}>
         {families.map((family) => (
           <option key={family} value={family} />
@@ -311,14 +346,43 @@ function AddFont({ onAdd }: { onAdd: (input: { url: string; family: string; weig
 }
 
 type Notice =
-  | { kind: "conflict"; text: string; retry: () => void }
+  | {
+      kind: "conflict";
+      text: string;
+      /** The role whose field holds the refused family until the person chooses. */
+      role: FontRole | null;
+      /** Sends the change again against the revision now on screen; null when the theme itself changed. */
+      retry: (() => void) | null;
+    }
   | { kind: "error"; text: string };
+
+const quoted = (family: unknown) => (family === null || family === undefined ? "BB default" : `“${String(family)}”`);
+
+/**
+ * The refusal of a checked write, as the Theme view words it: each setting
+ * changed elsewhere with what it is now, then what the person proposed.
+ */
+function conflictNotice(conflict: Conflict, change: { role: FontRole | null; proposed?: string | null; retry: () => void }): Notice {
+  const mine = change.proposed === undefined ? "" : ` Yours: ${quoted(change.proposed)}.`;
+  if (conflict.reason !== "leaf") {
+    return { kind: "conflict", text: `The theme changed since you began; showing what is in use now.${mine}`, role: change.role, retry: null };
+  }
+  const parts = conflict.conflicts.map((entry) => {
+    const role = FONT_ROLES.find((candidate) => fontsSettings.leaves[candidate].path === entry.path);
+    const label = role === undefined ? (entry.path === fontsSettings.leaves.enabled.path ? fontsSettings.leaves.enabled.label : entry.path) : fontsSettings.leaves[role].label;
+    const now = role === undefined ? String(entry.current) : quoted(entry.current);
+    return `${label} changed elsewhere: now ${now}`;
+  });
+  return { kind: "conflict", text: `${parts.join("; ")}.${mine}`, role: change.role, retry: change.retry };
+}
 
 export function FontsEditor() {
   const rpc = useRpc<typeof rpcContract>();
   const themeRpc = useRpc<typeof themeRpcContract>();
   const [snapshot, setSnapshot] = useState<FontsSnapshot | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
+  /** Per role, bumped by Keep current so the field shows the current family again. */
+  const [resets, setResets] = useState<Readonly<Record<string, number>>>({});
   const [loadError, setLoadError] = useState<string | null>(null);
   const orderRef = useRef(createSnapshotOrder());
   const shownRef = useRef<FontsSnapshot | null>(null);
@@ -364,26 +428,30 @@ export function FontsEditor() {
     hasConnected.current = true;
   }, [connection, read]);
 
-  const basis = () => {
+  /** The revision on screen now. */
+  const basis = (): Basis | undefined => {
     const shown = shownRef.current;
     return shown === null ? undefined : { epoch: shown.epoch, revision: shown.revision };
   };
 
-  const conflictText = (conflict: Conflict) =>
-    conflict.reason === "leaf"
-      ? `Changed elsewhere since you opened this: ${conflict.conflicts.map((entry) => entry.path).join(", ")}.`
-      : "The theme changed since you opened this.";
-
-  /** A checked settings write; a conflict shows the current values and offers to send it again. */
-  const write = (patch: Patch) => {
+  /**
+   * A checked settings write against `expected`: for a role, the revision on
+   * screen when the person began typing, so a change made elsewhere meanwhile
+   * is refused instead of overwritten. A refusal shows the current value and
+   * what the person proposed, and Apply mine sends it against the revision
+   * then on screen.
+   */
+  const write = (patch: Patch, expected: Basis | undefined = basis(), role: FontRole | null = null) => {
     const ticket = orderRef.current.send();
     setNotice(null);
-    rpc.call("fonts.updateSettings", { ...patch, ...(basis() === undefined ? {} : { expected: basis() }) }).then(
+    rpc.call("fonts.updateSettings", { ...patch, ...(expected === undefined ? {} : { expected }) }).then(
       (reply) => {
         if (!live.current) return;
         const { conflict, ...answer } = reply;
         if (ticket.admit(answer)) show(answer);
-        if (conflict !== undefined) setNotice({ kind: "conflict", text: conflictText(conflict), retry: () => write(patch) });
+        if (conflict !== undefined) {
+          setNotice(conflictNotice(conflict, { role, ...(role === null ? {} : { proposed: patch[role] ?? null }), retry: () => write(patch, basis(), role) }));
+        }
       },
       (cause: unknown) => {
         if (live.current) setNotice({ kind: "error", text: messageOf(cause, "Could not save the font settings.") });
@@ -399,12 +467,20 @@ export function FontsEditor() {
       (reply) => {
         if (!live.current) return;
         read();
-        if (reply.conflict !== undefined) setNotice({ kind: "conflict", text: conflictText(reply.conflict), retry: () => reset(role) });
+        if (reply.conflict !== undefined) setNotice(conflictNotice(reply.conflict, { role: null, retry: () => reset(role) }));
       },
       (cause: unknown) => {
         if (live.current) setNotice({ kind: "error", text: messageOf(cause, "Could not reset the font.") });
       },
     );
+  };
+
+  /** Keep current: drop the refused change; the field shows the family in use now. */
+  const keepCurrent = (role: FontRole | null) => {
+    setNotice(null);
+    if (role === null) return;
+    setResets((current) => ({ ...current, [role]: (current[role] ?? 0) + 1 }));
+    document.getElementById(`gnx-fonts-${role}`)?.focus();
   };
 
   const remove = (face: LibraryFace) => {
@@ -473,10 +549,13 @@ export function FontsEditor() {
               key={role}
               leaf={leaf}
               value={snapshot.settings[role]}
+              basis={{ epoch: snapshot.epoch, revision: snapshot.revision }}
+              held={notice?.kind === "conflict" && notice.role === role}
+              resetKey={resets[role] ?? 0}
               canReset={source === "edit" || source === "base"}
               status={roleStatus(snapshot.roles[role], snapshot.settings.enabled)}
               families={families}
-              onCommit={(value) => write({ [role]: value })}
+              onCommit={(value, against) => write({ [role]: value }, against, role)}
               onReset={() => reset(role)}
             />
           );
@@ -486,12 +565,14 @@ export function FontsEditor() {
       {notice === null ? null : notice.kind === "conflict" ? (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-md border border-border p-2 text-sm text-foreground">
           <span>{notice.text}</span>
-          <Button variant="outline" size="sm" onClick={() => setNotice(null)}>
+          <Button variant="outline" size="sm" onClick={() => keepCurrent(notice.role)}>
             Keep current
           </Button>
-          <Button variant="outline" size="sm" onClick={notice.retry}>
-            Apply mine
-          </Button>
+          {notice.retry === null ? null : (
+            <Button variant="outline" size="sm" onClick={notice.retry}>
+              Apply mine
+            </Button>
+          )}
         </div>
       ) : (
         <p role="alert" className="text-sm text-destructive">

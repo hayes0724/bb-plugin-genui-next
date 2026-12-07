@@ -10,8 +10,9 @@ import type Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import plugin from "../../server";
 import { detailSection } from "../app";
+import { SETTINGS_SECTION_ID } from "../shell/app";
 import { addFontBytes } from "./library";
-import { fontsSettings, type FontsSnapshot } from "./model";
+import { FONTS_CHANGED_CHANNEL, fontsSettings, type FontsSnapshot } from "./model";
 import { woff2 } from "./test-helpers";
 
 const presence = vi.hoisted(() => ({ present: new Set<string>() as Set<string> | null }));
@@ -86,6 +87,13 @@ describe("the Fonts view", () => {
     expect(within(field("sans")).getByText("Library file")).toBeTruthy();
     expect(within(field("terminal")).getByText("Not on this device, using BB default")).toBeTruthy();
 
+    // Where presence cannot be measured, the view does not claim the font is there.
+    presence.present = null;
+    cleanup();
+    await renderEditor(host);
+    await waitFor(() => expect(within(field("mono")).getByText("Device font availability unknown")).toBeTruthy());
+    expect(within(field("terminal")).getByText("Device font availability unknown")).toBeTruthy();
+
     await call(host, "fonts.updateSettings", { enabled: false });
     cleanup();
     await renderEditor(host);
@@ -117,44 +125,95 @@ describe("the Fonts view", () => {
     expect((await stored(host)).sans).toBeNull();
   });
 
-  it("answers a role changed elsewhere with Keep current, which leaves it", async () => {
+  // A role changed elsewhere while the person types (design review): the write
+  // is checked against the revision on screen when typing began, whether or
+  // not the other change's signal has rendered by the time they leave the
+  // field, so it is refused rather than overwriting. The field keeps the
+  // proposal until Keep current (the family in use) or Apply mine.
+  const RACES = (["Enter", "blur"] as const).flatMap((finish) =>
+    ([true, false] as const).flatMap((signalled) => (["Keep current", "Apply mine"] as const).map((choice) => ({ finish, signalled, choice }))),
+  );
+  it.each(RACES)("refuses a role changed elsewhere while typing ($finish, signal rendered: $signalled), then $choice", async ({ finish, signalled, choice }) => {
     const host = await load();
-    await renderEditor(host);
-    // Another window's write, whose signal this view has not had.
-    await call(host, "fonts.updateSettings", { mono: "Elsewhere Mono" });
-    await type("mono", "Mine Mono");
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("fonts.mono");
-    expect(combo("mono").value).toBe("Elsewhere Mono");
-    await act(async () => fireEvent.click(within(alert).getByRole("button", { name: "Keep current" })));
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect((await stored(host)).mono).toBe("Elsewhere Mono");
-  });
+    const opened = await call(host, "fonts.get");
+    const { slot, calls } = await renderEditor(host);
+    await act(async () => fireEvent.change(combo("mono"), { target: { value: "Local Draft" } }));
 
-  it("answers a role changed elsewhere with Apply mine, which sends it again against the revision now shown", async () => {
-    const host = await load();
-    const { calls } = await renderEditor(host);
-    await call(host, "fonts.updateSettings", { mono: "Elsewhere Mono" });
-    await type("mono", "Mine Mono");
+    const remote = await call(host, "fonts.updateSettings", { mono: "Remote Family" });
+    if (signalled) {
+      await slot.behavior.emitRealtime(FONTS_CHANGED_CHANNEL, { seq: remote.seq, epoch: remote.epoch });
+      // The newer revision is on screen (its Reset), and the typing is kept.
+      await within(field("mono")).findByRole("button", { name: `Reset ${LABEL.mono}` });
+      expect(combo("mono").value).toBe("Local Draft");
+    }
+
+    await act(async () => {
+      if (finish === "blur") fireEvent.blur(combo("mono"));
+      else fireEvent.keyDown(combo("mono"), { key: "Enter" });
+    });
     const alert = await screen.findByRole("alert");
-    await act(async () => fireEvent.click(within(alert).getByRole("button", { name: "Apply mine" })));
-    await waitFor(async () => expect((await stored(host)).mono).toBe("Mine Mono"));
-    const writes = calls.filter((entry) => entry.method === "fonts.updateSettings").map((entry) => entry.input as { expected: { revision: number } });
-    expect(writes).toHaveLength(2);
-    expect(writes[1]!.expected.revision).toBeGreaterThan(writes[0]!.expected.revision);
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(alert.textContent).toContain(`${LABEL.mono} changed elsewhere: now “Remote Family”. Yours: “Local Draft”.`);
+    const writes = () => calls.filter((entry) => entry.method === "fonts.updateSettings").map((entry) => entry.input as { mono: string; expected: { revision: number } });
+    expect(writes()).toEqual([{ mono: "Local Draft", expected: { epoch: opened.epoch, revision: opened.revision } }]);
+    expect((await stored(host)).mono).toBe("Remote Family");
+    expect(combo("mono").value).toBe("Local Draft");
+
+    await act(async () => fireEvent.click(within(alert).getByRole("button", { name: choice })));
+    const kept = choice === "Keep current" ? "Remote Family" : "Local Draft";
+    await waitFor(() => expect(combo("mono").value).toBe(kept));
+    await waitFor(async () => expect((await stored(host)).mono).toBe(kept));
+    expect(screen.queryByRole("alert")).toBeNull();
+    if (choice === "Keep current") {
+      expect(writes()).toHaveLength(1);
+      expect(document.activeElement).toBe(combo("mono"));
+    } else {
+      expect(writes()).toHaveLength(2);
+      expect(writes()[1]!.expected.revision).toBe(remote.revision);
+    }
   });
 
   it("resets one role through theme.inherit, leaving the others, and offers Reset only for a role the person set", async () => {
     const host = await load();
     await call(host, "fonts.updateSettings", { sans: "Georgia", mono: "Menlo" });
     const { calls } = await renderEditor(host);
+    // The family input is the field's first control, so the settings area's Edit lands on it.
+    expect(field("mono").querySelector("input, button")).toBe(combo("mono"));
     expect(within(field("terminal")).queryByRole("button", { name: `Reset ${LABEL.terminal}` })).toBeNull();
     await act(async () => fireEvent.click(within(field("mono")).getByRole("button", { name: `Reset ${LABEL.mono}` })));
     await waitFor(() => expect(combo("mono").value).toBe(""));
     expect(await stored(host)).toMatchObject({ sans: "Georgia", mono: null });
     expect(calls.find((entry) => entry.method === "theme.inherit")?.input).toMatchObject({ paths: ["fonts.mono"], expected: { revision: expect.any(Number) } });
     expect(within(field("mono")).queryByRole("button", { name: `Reset ${LABEL.mono}` })).toBeNull();
+  });
+
+  it("Theme's Edit for an overridden role lands on its family input, and Enter there neither resets nor writes", async () => {
+    const host = await load();
+    await call(host, "fonts.updateSettings", { mono: "Menlo" });
+    const calls: string[] = [];
+    const rpc = Object.fromEntries(
+      host.harness.registrations.rpcMethods.map((method) => [
+        method,
+        (input: unknown) => {
+          calls.push(method);
+          return host.harness.behavior.callRpc(method, input);
+        },
+      ]),
+    );
+    const app = await loadPluginApp(() => import("../../app"));
+    const section = app.settingsSections.find((registration) => registration.id === SETTINGS_SECTION_ID)!;
+    renderSlot(section, {}, { rpc: rpc as never, pluginId: "genui-next", sdk: { theme: { catalog: async () => ({ plugins: [] }) } } as never });
+    await screen.findByRole("combobox", { name: "Show" });
+    fireEvent.click(await screen.findByRole("button", { name: `Edit ${LABEL.mono} in Fonts` }));
+    await waitFor(() => expect(document.activeElement).toBe(combo("mono")));
+    // Reset is there, after the input.
+    expect(within(field("mono")).getByRole("button", { name: `Reset ${LABEL.mono}` })).toBeTruthy();
+
+    calls.length = 0;
+    await act(async () => fireEvent.keyDown(document.activeElement!, { key: "Enter" }));
+    await act(async () => fireEvent.blur(document.activeElement!));
+    expect(calls.filter((method) => method === "theme.inherit" || method === "fonts.updateSettings")).toEqual([]);
+    expect((await stored(host)).mono).toBe("Menlo");
+    expect(combo("mono").value).toBe("Menlo");
   });
 
   it("lists the library and removes a face from it", async () => {
