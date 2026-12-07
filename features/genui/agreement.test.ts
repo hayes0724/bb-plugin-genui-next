@@ -420,7 +420,7 @@ describe("rows B and C: an open session's rev goes stale, and an old reply shows
     expect(checkAnswer(at2.context, at2.pool, fence, at2.context.rev).text).toContain("ReportsView00V1");
     expect(at2.v.V1.unavailable.get("reports/view-00@1")).toBe("pack-off");
     expect(at2.unavailableExamples.get("reports/view-00@1")).toBe(
-      `ok ${at2.context.rev}\n\nReportsView00V1 (reports/view-00@1): unavailable: ReportsView00V1 is turned off. Did you mean CoreView03V1, CoreView04V1 or CoreView05V1?`,
+      `ok ${at2.context.rev}\n\nReportsView00V1 (reports/view-00@1): unavailable: ReportsView00V1 is unavailable because the reports library is turned off. To turn on the library, use \`bb genui-next genui library enable reports\`. Did you mean CoreView03V1, CoreView04V1 or CoreView05V1?`,
     );
     const c2 = rendered(at2);
     expect(c2.core).toBe("render");
