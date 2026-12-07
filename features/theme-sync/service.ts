@@ -13,8 +13,9 @@ import type { AppearanceStore, AppearanceView, Tx } from "../appearance/store";
 import type { AssetStep } from "./assets";
 import type { Fault } from "./commit";
 import { decide, type Cause, type Hold, type Last } from "./decide";
-import type { LastRun, RunCause } from "./model";
+import { PRESENT_OUTCOMES, type LastRun, type RunCause } from "./model";
 import { observe, type Observation, type Target, type Timers } from "./observe";
+import { retryScope } from "./retry-scope";
 import { commitFailure, executeRun, type FailureReason, type Intent, type RunDeps, type RunHost, type RunOutcome } from "./run";
 
 export type SyncEvent = "system:config-changed" | "system:changed" | "realtime:connection";
@@ -47,6 +48,8 @@ export type Phase = "idle" | "observing" | "holding" | "waiting_supplier" | "run
 export interface RequestOptions {
   /** Reset to theme against a reviewed revision: edits written after it survive the reset. */
   keepEditsAfter?: number;
+  /** A retry of one setting or asset (`theme retry PATH`, retry-scope.ts). */
+  path?: string;
 }
 
 /** What a wake led to; a request waits for its run. */
@@ -68,9 +71,14 @@ const REFETCH_ORDER = { none: 0, failed: 1, all: 2 } as const;
 /** Merged requests keep every edit any of them would keep: the earliest reviewed revision wins. */
 const mergeIntent = (a: Intent, b: Intent): Intent => {
   const keep = [a.keepEditsAfter, b.keepEditsAfter].filter((value): value is number => value !== undefined);
+  const refetch = REFETCH_ORDER[a.refetch] >= REFETCH_ORDER[b.refetch] ? a.refetch : b.refetch;
+  // Scoped retries merge to the union of their assets; any unscoped one reads every failed asset.
+  const failing = [a, b].filter((intent) => intent.refetch === "failed");
+  const only = refetch === "failed" && failing.every((intent) => intent.only !== undefined) ? [...new Set(failing.flatMap((intent) => intent.only!))] : undefined;
   return {
     reapply: a.reapply || b.reapply,
-    refetch: REFETCH_ORDER[a.refetch] >= REFETCH_ORDER[b.refetch] ? a.refetch : b.refetch,
+    refetch,
+    ...(only === undefined ? {} : { only }),
     ...(keep.length > 0 ? { keepEditsAfter: Math.min(...keep) } : {}),
   };
 };
@@ -128,7 +136,7 @@ const RUN_CAUSE: Record<Exclude<Cause, "request" | "again">, RunCause> = {
 };
 
 
-type RequestResult = WakeResult | { kind: "nothing" } | { kind: "timeout" };
+type RequestResult = WakeResult | { kind: "nothing" } | { kind: "timeout" } | { kind: "refused"; message: string };
 
 export function createThemeSync(deps: SyncDeps) {
   const now = deps.now ?? Date.now;
@@ -528,7 +536,7 @@ export function createThemeSync(deps: SyncDeps) {
       if (activation?.failure !== undefined) return NO_INTENT;
       if (state.last !== null && state.last.identity === view.claim && state.last.outcome === "failed") return NO_INTENT;
       const assets = Object.values(activation?.assets ?? {});
-      if (activation !== null && assets.some((asset) => asset.outcome !== "promoted" && asset.outcome !== "reused")) {
+      if (activation !== null && assets.some((asset) => !PRESENT_OUTCOMES.has(asset.outcome))) {
         return { reapply: false, refetch: "failed" };
       }
       return null;
@@ -539,7 +547,16 @@ export function createThemeSync(deps: SyncDeps) {
       const plain = view.claim === null || view.claim.startsWith("plain:");
       const keep = options.keepEditsAfter === undefined ? {} : { keepEditsAfter: options.keepEditsAfter };
       // A plain palette has no theme to reset to.
-      const intent: Intent | null = kind === "reapply" ? (plain ? null : { reapply: true, refetch: "all", ...keep }) : retryIntent(view);
+      let intent: Intent | null;
+      if (kind === "reapply") intent = plain ? null : { reapply: true, refetch: "all", ...keep };
+      else if (options.path === undefined) intent = retryIntent(view);
+      else {
+        // One setting or asset: only its failed assets are read again.
+        const scope = retryScope(view, options.path);
+        if (!scope.ok) return { kind: "refused", message: scope.message };
+        const failed = scope.ids.filter((id) => !PRESENT_OUTCOMES.has(view.activation!.assets![id]!.outcome));
+        intent = failed.length === 0 ? null : { reapply: false, refetch: "failed", only: failed };
+      }
       if (intent === null) return { kind: "nothing" };
       // Every wake settles: its reads and its run are bounded, and close() answers a request waiting for a follow-up run.
       let timer: unknown = null;

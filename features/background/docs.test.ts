@@ -14,6 +14,9 @@ const FEATURES = serverFeatures.map((register) =>
   register.name.replace(/^register(\w+)Server$/, "$1").toLowerCase(),
 );
 
+/** The commands with no feature group. */
+const ROOT_COMMANDS = ["bb genui-next status", "bb genui-next reset"];
+
 describe("skills/genui-next/SKILL.md", () => {
   it("documents every setting with its values and default, as the descriptors give them", () => {
     for (const leaf of backgroundSettings.list) {
@@ -34,8 +37,11 @@ describe("skills/genui-next/SKILL.md", () => {
       // `name` is a slug; `usage` is the invocation: `bb genui-next background use <entry> [--json]`,
       // or with a command group, `bb genui-next genui library import [files...]`.
       const path = command.usage.replace(/\s+[[<].*$/, "");
-      const [, feature] = /^bb genui-next (\w+)(?: \w+){1,2}$/.exec(path) ?? [];
-      expect(FEATURES, path).toContain(feature);
+      // The root commands span every feature: `bb genui-next status` and `bb genui-next reset`.
+      if (!ROOT_COMMANDS.includes(path)) {
+        const [, feature] = /^bb genui-next (\w+)(?: \w+){1,2}$/.exec(path) ?? [];
+        expect(FEATURES, path).toContain(feature);
+      }
       expect(skill, `the skill mentions \`${path}\``).toContain(`\`${path}`);
     }
     await host.harness.lifecycle.dispose();

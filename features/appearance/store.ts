@@ -106,10 +106,38 @@ export interface AppearanceView {
   /** A claim for another identity has not committed yet: the layers still show the previous result. */
   switchPending: boolean;
   layers: { base: Layer; preset: Layer | null; edits: Layer };
+  /** Per path, the revision that last changed it (a write, a fold, a reset): a label tied to one commit checks it is still that commit's. */
+  touched: Readonly<Record<string, number>>;
   values: Record<string, unknown>;
   sources: Record<string, Source>;
   issues: Issue[];
 }
+
+/**
+ * What the full appearance reset would do at the head (spec, Reset row): the
+ * paths it clears from the base and the edits (their spec says `clear`, or no
+ * spec knows them), the held paths it keeps (`keep`, generative UI's
+ * selection), and how the head would resolve after it.
+ */
+export interface ResetPlan {
+  clear: string[];
+  kept: string[];
+  /** Layer entries no path spec knows; cleared with the rest, without a spec lookup. */
+  unknown: string[];
+  after: { values: Record<string, unknown>; sources: Record<string, Source>; issues: Issue[] };
+}
+
+export type ResetOutcome =
+  | { ok: true; changed: boolean }
+  | {
+      ok: false;
+      code: "conflict";
+      /** `effect`: the reset's plan at the head is not the one the caller accepted. */
+      reason: "leaf" | "activation" | "epoch" | "effect";
+      conflicts: Array<{ path: string; current: unknown }>;
+      revision: number;
+    }
+  | { ok: false; code: "invalid"; issues: Array<{ path: string; message: string }> };
 
 export interface AppearanceChange {
   /** What the writer based this on; null for a blind write (CLI, legacy RPC, a Use click, reset). */
@@ -153,6 +181,16 @@ export interface Tx {
    * head already names the catalog head.
    */
   rebaseCatalog(): boolean;
+  /**
+   * The full appearance reset: removes every `clear` path's entry (and every
+   * entry no spec knows) from the base and the edits, keeping the activation,
+   * the preset and every `keep` path, in one revision with cause `reset-all`
+   * that also sets activation_rev. With a basis it is checked as a write is
+   * (epoch; any cleared path touched after it; activation_rev or a theme
+   * revision after it), and `accept` sees the plan at the head: false refuses
+   * it as `effect`. Nothing to clear is a no-op.
+   */
+  resetAll(input: { expected: Basis | null; accept?: (plan: ResetPlan) => boolean }): ResetOutcome;
 }
 
 /** The claim a commit is made under: the generation and the revision the claim was made at. */
@@ -278,6 +316,14 @@ export interface AppearanceStore {
    * it. Each conflict lists the current values, as a checked write does.
    */
   checkReview(reviewed: ReviewedTheme): ReviewCheck;
+  /**
+   * How these layers would resolve, as a revision holding them does (slots
+   * checked against their tables), with `active` saying whether an activation
+   * would hold them (edits count only under one). Reads; commits nothing.
+   */
+  resolveWith(layers: { base: Layer; preset: Layer | null; edits: Layer }, active: boolean): Pick<AppearanceView, "values" | "sources" | "issues">;
+  /** The full reset's plan at the head (Tx.resetAll), with the head it was made from. Reads; commits nothing. */
+  planReset(): { plan: ResetPlan; view: AppearanceView };
 }
 
 /** What Reset to theme's confirmation showed: the head it was built from, and the palette and activation. */
@@ -478,8 +524,57 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
       claim: head.claim,
       switchPending: head.switch_pending === 1,
       layers: { base: revision.base, preset: revision.preset, edits: revision.edits },
+      touched: revision.touched,
       ...resolve(revision),
     };
+  }
+
+  /** Whether a theme revision (a publish, a failure, a fold, a Reset to theme) committed after `revision`. */
+  function themeRevisionSince(revision: number): boolean {
+    return (
+      db
+        .prepare("SELECT 1 FROM appearance_revision WHERE id > ? AND (cause IN ('preset', 'reapply', 'failed') OR cause LIKE 'fold %') LIMIT 1")
+        .get(revision) !== undefined
+    );
+  }
+
+  function planOf(revision: Revision): ResetPlan {
+    const held = [...new Set([...Object.keys(revision.base), ...Object.keys(revision.edits)])].sort();
+    const unknown = held.filter((path) => specFor(path) === undefined);
+    const kept = held.filter((path) => specFor(path)?.reset === "keep");
+    const clear = held.filter((path) => !kept.includes(path));
+    const keepOnly = (layer: Layer) => Object.fromEntries(Object.entries(layer).filter(([path]) => kept.includes(path)));
+    return { clear, kept, unknown, after: resolve({ ...revision, base: keepOnly(revision.base), edits: keepOnly(revision.edits) }) };
+  }
+
+  function resetAll(input: { expected: Basis | null; accept?: (plan: ResetPlan) => boolean }): ResetOutcome {
+    const head = requireHead();
+    const revision = loadRevision(head.revision_id);
+    const plan = planOf(revision);
+    const conflict = (reason: "leaf" | "activation" | "epoch" | "effect", paths: readonly string[]): ResetOutcome => {
+      const { values } = resolve(revision);
+      return { ok: false, code: "conflict", reason, conflicts: paths.map((path) => ({ path, current: values[path] })), revision: revision.id };
+    };
+    const { expected } = input;
+    if (expected !== null) {
+      if (expected.epoch !== head.epoch) return conflict("epoch", plan.clear);
+      if (!Number.isInteger(expected.revision) || expected.revision < 0 || expected.revision > head.revision_id) {
+        return { ok: false, code: "invalid", issues: [{ path: "expected", message: "The basis revision is not one this store has committed." }] };
+      }
+      const stale = plan.clear.filter((path) => (revision.touched[path] ?? 0) > expected.revision);
+      if (stale.length > 0) return conflict("leaf", stale);
+      if (head.activation_rev > expected.revision || themeRevisionSince(expected.revision)) return conflict("activation", plan.clear);
+    }
+    if (input.accept !== undefined && !input.accept(plan)) return conflict("effect", plan.clear);
+    if (plan.clear.length === 0) return { ok: true, changed: false };
+    const cleared = new Set(plan.clear);
+    const without = (layer: Layer) => Object.fromEntries(Object.entries(layer).filter(([path]) => !cleared.has(path)));
+    const id = revision.id + 1;
+    const touched = { ...revision.touched };
+    for (const path of plan.clear) touched[path] = id;
+    insertRevision(id, revision.id, "reset-all", { ...revision, base: without(revision.base), edits: without(revision.edits), touched });
+    movePointer(revision.id, id, { activationRev: id });
+    return { ok: true, changed: true };
   }
 
   /** The only place a revision is written; it names the catalog head, so no writer can forget it. */
@@ -670,6 +765,11 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
             const rebased = rebase();
             if (rebased) changed = true;
             return rebased;
+          },
+          resetAll(input) {
+            const outcome = resetAll(input);
+            if (outcome.ok && outcome.changed) changed = true;
+            return outcome;
           },
         };
         const value = body(tx);
@@ -972,12 +1072,7 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
       if (!Number.isInteger(reviewed.revision) || reviewed.revision < 0 || reviewed.revision > head.revision_id) {
         return { ok: false, code: "invalid", message: "The reviewed revision is not one this store has committed." };
       }
-      const themeSince = db
-        .prepare(
-          "SELECT 1 FROM appearance_revision WHERE id > ? AND (cause IN ('preset', 'reapply', 'failed') OR cause LIKE 'fold %') LIMIT 1",
-        )
-        .get(reviewed.revision);
-      if (head.claim !== reviewed.identity || head.activation_rev !== reviewed.activationRev || themeSince !== undefined) {
+      if (head.claim !== reviewed.identity || head.activation_rev !== reviewed.activationRev || themeRevisionSince(reviewed.revision)) {
         return conflict("activation", edited);
       }
       const stale = Object.entries(revision.touched)
@@ -988,5 +1083,19 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
     })();
   }
 
-  return { start, read, transact, claim, publishPreset, failActivation, foldPlain, underClaim, lastFold, checkReview } as AppearanceStore;
+  function resolveWith(layers: { base: Layer; preset: Layer | null; edits: Layer }, active: boolean) {
+    return db.transaction(() =>
+      resolve({ id: 0, catalogRev: null, activation: active ? { identity: "preview" } : null, ...layers, touched: {} }),
+    )();
+  }
+
+  function planReset() {
+    return db.transaction(() => {
+      const head = requireHead();
+      const revision = loadRevision(head.revision_id);
+      return { plan: planOf(revision), view: viewOf(head, revision) };
+    })();
+  }
+
+  return { start, read, transact, claim, publishPreset, failActivation, foldPlain, underClaim, lastFold, checkReview, resolveWith, planReset } as AppearanceStore;
 }

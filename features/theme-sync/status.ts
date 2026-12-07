@@ -1,7 +1,7 @@
 // `theme status` (design §8): the head and the service's memory, labelled
 // apart. Server only by use.
 import type { AppearanceView, FoldRecord } from "../appearance/store";
-import type { ThemeStatus } from "./model";
+import { PRESENT_OUTCOMES, type StatusFilter, type ThemeStatus } from "./model";
 import type { SupplierState } from "./observe";
 import type { SyncState } from "./service";
 
@@ -90,8 +90,28 @@ export function themeStatus(
       leaf.issue = issue.message;
       if (issue.requested !== undefined) leaf.requested = issue.requested;
     }
-    if (folded.has(path) && source === "base") leaf.keptFrom = extra.fold!.from;
+    // Only while the base entry is still the one the fold wrote: a later write or a reset of it ends the label.
+    if (folded.has(path) && source === "base" && view.touched[path] === extra.fold!.revision) leaf.keptFrom = extra.fold!.from;
     status.leaves[path] = leaf;
   }
   return status;
+}
+
+/**
+ * The status narrowed by `theme status --filter` (STATUS_FILTERS). Everything
+ * but the leaves (and, for problems, the assets) is kept, so the answer still
+ * names the theme, its phase, its revision and any failure.
+ */
+export function filterStatus(status: ThemeStatus, filter: StatusFilter): ThemeStatus {
+  const keep =
+    filter === "overrides"
+      ? (leaf: ThemeStatus["leaves"][string]) => leaf.source === "edit" || leaf.source === "base"
+      : (leaf: ThemeStatus["leaves"][string]) => leaf.issue !== undefined || leaf.source === "fallback";
+  return {
+    ...status,
+    leaves: Object.fromEntries(Object.entries(status.leaves).filter(([, leaf]) => keep(leaf))),
+    ...(filter === "problems"
+      ? { assets: Object.fromEntries(Object.entries(status.assets).filter(([, asset]) => !PRESENT_OUTCOMES.has(asset.outcome))) }
+      : {}),
+  };
 }

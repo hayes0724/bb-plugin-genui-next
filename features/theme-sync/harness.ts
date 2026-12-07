@@ -5,6 +5,7 @@ import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
+import { experimental_BbHttpError } from "@get-bb/plugin-sdk";
 import type { ChangeSignal } from "../appearance/model";
 import { appearanceFamilies, appearancePaths } from "../appearance/paths";
 import { createAppearanceStore, type AppearanceStore, type AppearanceView } from "../appearance/store";
@@ -98,6 +99,8 @@ export class FakeBb {
     ],
   };
   plugins: PluginRow[] = [plugin("acme"), plugin("other")];
+  /** BB's built-in palettes, which the catalog does not list. */
+  builtins = ["default", "nord"];
   answers = new Map<string, Answer>();
   /** Suppliers served by a real package (see loadFixture), by plugin id; they answer before `answers`. */
   suppliers = new Map<string, (localId: string, signal: AbortSignal) => Promise<unknown>>();
@@ -134,6 +137,13 @@ export class FakeBb {
     this.plugins = this.plugins.filter((row) => row.id !== id);
     if (extra !== null) this.plugins.push(plugin(id, extra));
   }
+
+  /** bb.sdk.theme.resolve: a palette BB has, or BB's 404 for one it does not. */
+  resolveTheme = async (themeId: string): Promise<{ themeId: string }> => {
+    const known = this.builtins.includes(themeId) || this.catalog.custom.includes(themeId) || this.catalog.plugins.some((entry) => entry.id === themeId);
+    if (!known) throw new experimental_BbHttpError({ status: 404, code: "theme_not_found", message: `Custom theme '${themeId}' not found.`, body: null });
+    return { themeId };
+  };
 
   get listenerCount(): number {
     return [...this.listeners.values()].reduce((sum, set) => sum + set.size, 0);
