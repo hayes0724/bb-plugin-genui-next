@@ -6,14 +6,14 @@
 // Inputs (prefix the script with them):
 //   const BASE = "<BB server URL>";
 //   const PARAMS = {
-//     step: "before" | "after" | "back" | "look",
-//     path: "/projects/<p>/threads/<t>",  // a thread whose reply holds the fence below
+//     step: "before" | "after" | "back" | "look" | "keyboard",
+//     path: "/projects/<p>/threads/<t>",  // a thread whose reply holds the fence below (keyboard: the wide one)
 //     expect: "core.table" | "core.table-stacked",  // the view the Table must show
 //     bundleHash: "<16 hex>",  // the installed bundle's hash, from bb plugin install
 //     timeoutMs: 25000,  // how long to wait for the fence or the swap, optional
 //     settleMs: 1500,    // after/back: how long to keep watching requests once the view shows, optional
-//     scheme: "light" | "dark",  // look: the colour scheme the page is asked for
-//     width: 1400,               // look: the viewport width
+//     scheme: "light" | "dark",  // look, keyboard: the colour scheme the page is asked for
+//     width: 1400,               // look, keyboard: the viewport width
 //   };
 //
 // The reply holds one fence:
@@ -21,6 +21,12 @@
 //   root = CoreCardV1("Checks", [table, note])
 //   table = CoreTableV1(["Check", "Result", "Time"], [...3 rows], "Checks", CoreTextV1("2 of 3 passed."))
 //   note = CoreTextV1("Bound by the live check.")
+//
+// The keyboard step reads another thread, whose reply holds a Table too wide for
+// a narrow pane:
+//
+//   root = CoreCardV1("Release status", [table])
+//   table = CoreTableV1(["Service", "Region", "Owner", "Status", "Last deploy", "Notes"], [...rows], "Deployments")
 //
 // Steps, on one page:
 // - before: the page loads and the Table shows through `expect`, inside the
@@ -39,6 +45,16 @@
 // - look: for design review. The page is asked for `scheme` at `width`, loads
 //   `path` again and shows the Table through `expect`; the runner takes the
 //   screenshot.
+// - keyboard: for the grid (`expect` core.table) in a narrow pane. The page is
+//   asked for `scheme` at `width` and loads the wide thread. The probe focuses the
+//   card's title (the element before the grid) and presses Tab: focus must land on the
+//   grid's scroller with a keyboard focus ring, and the grid must overflow it.
+//   It then presses ArrowRight until the table's last column shows inside the
+//   scroller (or the scroller stops moving), and records the scroller's
+//   scrollLeft and the last column's bounds before and after. The page must not
+//   scroll sideways, every ancestor of the scroller (the thread among them)
+//   keeps its own scrollLeft, and the card stays within the pane. Focus is left
+//   on the scroller for the runner's screenshot.
 //
 // DOM: inside the rendered fence only div, section, header, h3, p, span, ul,
 // li, table, caption, thead, tbody, tr, th and td, with class, role, aria-*
@@ -48,17 +64,20 @@
 //
 // Every step fails on a page error. Settings are never written.
 //
-// Returns { probe, step, path, pass, failures: [{ check, expected, actual }], table, requests, ... }.
+// Returns { probe, step, path, pass, failures: [{ check, expected, actual }], table, requests,
+// keyboard: { before, after, presses } on the keyboard step, ... }.
 if (typeof BASE !== "string" || !/^https?:\/\//.test(BASE)) throw new Error("Prefix the script with const BASE = <BB server URL>;");
 if (typeof PARAMS !== "object" || PARAMS === null || typeof PARAMS.path !== "string") throw new Error("Prefix the script with const PARAMS = { step, path, expect, bundleHash };");
-const STEPS = ["before", "after", "back", "look"];
+const STEPS = ["before", "after", "back", "look", "keyboard"];
 if (!STEPS.includes(PARAMS.step)) throw new Error(`PARAMS.step is one of ${STEPS.join(", ")}`);
 const VIEWS = ["core.table", "core.table-stacked"];
 if (!VIEWS.includes(PARAMS.expect)) throw new Error(`PARAMS.expect is one of ${VIEWS.join(", ")}`);
 if (typeof PARAMS.bundleHash !== "string" || !/^[a-f0-9]{16}$/.test(PARAMS.bundleHash)) throw new Error("PARAMS.bundleHash is the installed bundle's 16-hex hash");
-if (PARAMS.step === "look" && (!["light", "dark"].includes(PARAMS.scheme) || !Number.isInteger(PARAMS.width) || PARAMS.width < 320 || PARAMS.width > 3840)) {
-  throw new Error("look needs PARAMS.scheme (light or dark) and PARAMS.width (320 to 3840)");
+const VIEWPORT = PARAMS.step === "look" || PARAMS.step === "keyboard";
+if (VIEWPORT && (!["light", "dark"].includes(PARAMS.scheme) || !Number.isInteger(PARAMS.width) || PARAMS.width < 320 || PARAMS.width > 3840)) {
+  throw new Error(`${PARAMS.step} needs PARAMS.scheme (light or dark) and PARAMS.width (320 to 3840)`);
 }
+if (PARAMS.step === "keyboard" && PARAMS.expect !== "core.table") throw new Error("keyboard reads the grid: PARAMS.expect is core.table");
 const STEP = PARAMS.step;
 const PATH = PARAMS.path;
 const EXPECT = PARAMS.expect;
@@ -75,6 +94,9 @@ const CATCH_UP = ["background.get", "chat.get", "fonts.get"].map((method) => `${
 const OWN_ASSETS = `/plugin-app-assets/${PARAMS.bundleHash}/`;
 const ORPHAN = /\/chunks\/ci-info-[A-Z0-9]{8}\.js$/;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// keyboard: how many ArrowRight presses at most, and how many in a row may leave the scroller where it was.
+const MAX_PRESSES = 60;
+const STILL_PRESSES = 3;
 const page = await browser.getPage("main");
 const failures = [];
 const expect = (check, ok, expected, actual) => {
@@ -121,6 +143,49 @@ const report = () => {
     composerFocused: composer !== null && (document.activeElement === composer || composer.contains(document.activeElement)),
     scheme: document.documentElement.classList.contains("dark") ? "dark" : "light",
     outside,
+  };
+};
+
+/**
+ * keyboard: where focus is, and the grid's scroller, its last column, the card,
+ * the page and the scroller's ancestors, sideways. Runs in the page: self-contained.
+ */
+const measure = () => {
+  const scroller = document.querySelector('[data-gnx-fence-view="core.table"] > [tabindex="0"]');
+  if (scroller === null) return null;
+  const bounds = (element) => {
+    if (element === null) return null;
+    const { left, right, top, bottom } = element.getBoundingClientRect();
+    return { left, right, top, bottom };
+  };
+  const box = bounds(scroller);
+  const lastHeader = bounds(scroller.querySelector("thead tr > :last-child"));
+  const lastCell = bounds(scroller.querySelector("tbody tr:last-child > :last-child"));
+  const inside = (b) => b !== null && b.left >= box.left - 1 && b.right <= box.right + 1;
+  const active = document.activeElement;
+  let focusVisible = false;
+  try {
+    focusVisible = active === scroller && scroller.matches(":focus-visible");
+  } catch {}
+  const ancestors = [];
+  for (let element = scroller.parentElement; element !== null; element = element.parentElement) ancestors.push(element);
+  const scrolls = (element) => {
+    const style = getComputedStyle(element);
+    return /auto|scroll|overlay/.test(`${style.overflowX} ${style.overflowY}`);
+  };
+  const thread = ancestors.find(scrolls) ?? null;
+  const card = scroller.closest('[data-gnx-fence-view="core.card"]');
+  return {
+    focused: active === scroller ? "scroller" : (active?.tagName.toLowerCase() ?? null),
+    focusVisible,
+    scroller: { scrollLeft: scroller.scrollLeft, scrollWidth: scroller.scrollWidth, clientWidth: scroller.clientWidth, bounds: box },
+    lastHeader,
+    lastCell,
+    lastVisible: inside(lastHeader) && inside(lastCell),
+    card: bounds(card),
+    page: { scrollX: window.scrollX, scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth, innerWidth: window.innerWidth },
+    thread: thread === null ? null : { scrollLeft: thread.scrollLeft, scrollWidth: thread.scrollWidth, clientWidth: thread.clientWidth, bounds: bounds(thread) },
+    ancestorsScrollLeft: ancestors.map((element) => element.scrollLeft),
   };
 };
 
@@ -193,10 +258,11 @@ const kindOf = (url) => {
 let table = null;
 let seen = null;
 let requests = null;
+let keyboard = null;
 page.on("pageerror", onError);
 try {
-  if (STEP === "before" || STEP === "look") {
-    if (STEP === "look") {
+  if (STEP === "before" || STEP === "look" || STEP === "keyboard") {
+    if (VIEWPORT) {
       await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: PARAMS.scheme }]);
       await page.setViewport({ width: PARAMS.width, height: 900 });
     }
@@ -208,6 +274,64 @@ try {
       expect(`the page is ${PARAMS.scheme}`, seen !== null && seen.scheme === PARAMS.scheme, PARAMS.scheme, seen?.scheme ?? null);
       await page.evaluate(() => document.querySelector("[data-gnx-fence-frame]")?.scrollIntoView({ block: "center" }));
       await sleep(300);
+    } else if (STEP === "keyboard") {
+      expect(`the page is ${PARAMS.scheme}`, seen !== null && seen.scheme === PARAMS.scheme, PARAMS.scheme, seen?.scheme ?? null);
+      table = await accessibleTable();
+      expect("the wide table reads as Deployments, 6 columns", table !== null && table.role === "table" && table.name === "Deployments" && table.columns.length === 6, "table named Deployments, 6 columns", table);
+      // Focus starts on the card's title, the element just before the grid: it is made focusable
+      // (tabindex -1, out of the tab order) only for that, then left as it was. A click on it is not
+      // used: BB may move focus on a click in a message, and that is BB's, not the Table's.
+      const title = await page.evaluate(() => {
+        const h3 = document.querySelector('[data-gnx-fence] [data-gnx-fence-view="core.card"] h3');
+        if (h3 === null) return null;
+        h3.scrollIntoView({ block: "center", behavior: "instant" });
+        h3.setAttribute("tabindex", "-1");
+        h3.focus({ preventScroll: true });
+        return { focused: document.activeElement === h3 };
+      });
+      expect("the card has a title to start from", title !== null && title.focused, { focused: true }, title);
+      if (title !== null && title.focused) {
+        await page.keyboard.press("Tab");
+        await page.evaluate(() => document.querySelector('[data-gnx-fence] [data-gnx-fence-view="core.card"] h3')?.removeAttribute("tabindex"));
+        await sleep(300);
+        const first = await page.evaluate(measure);
+        let last = first;
+        let presses = 0;
+        let still = 0;
+        while (last !== null && last.focused === "scroller" && !last.lastVisible && presses < MAX_PRESSES && still < STILL_PRESSES) {
+          await page.keyboard.press("ArrowRight");
+          presses += 1;
+          await sleep(150);
+          const next = await page.evaluate(measure);
+          still = next !== null && next.scroller.scrollLeft === last.scroller.scrollLeft ? still + 1 : 0;
+          last = next;
+        }
+        // Let a smooth scroll finish before the final reading and the screenshot.
+        await sleep(300);
+        const after = await page.evaluate(measure);
+        keyboard = { before: first, after, presses };
+        const ok = (reading) => reading !== null;
+        expect("Tab reaches the grid's scroller, with a keyboard focus ring", ok(first) && first.focused === "scroller" && first.focusVisible, { focused: "scroller", focusVisible: true }, first && { focused: first.focused, focusVisible: first.focusVisible });
+        expect("the grid overflows its scroller", ok(first) && first.scroller.scrollWidth > first.scroller.clientWidth + 1, "scrollWidth > clientWidth", first?.scroller ?? null);
+        expect("ArrowRight scrolls the grid", ok(first) && ok(after) && after.scroller.scrollLeft > first.scroller.scrollLeft, "scrollLeft grows", { before: first?.scroller.scrollLeft ?? null, after: after?.scroller.scrollLeft ?? null });
+        expect("the last column shows inside the scroller", ok(after) && after.lastVisible, true, after && { scroller: after.scroller.bounds, lastHeader: after.lastHeader, lastCell: after.lastCell });
+        expect("focus stays on the scroller", ok(after) && after.focused === "scroller", "scroller", after?.focused ?? null);
+        const flat = (reading) => reading.page.scrollX === 0 && reading.page.scrollWidth <= reading.page.clientWidth + 1;
+        expect("the page does not scroll sideways", ok(first) && ok(after) && flat(first) && flat(after), { scrollX: 0, overflow: false }, { before: first?.page ?? null, after: after?.page ?? null });
+        const held = (reading) => reading.thread === null || reading.thread.scrollWidth <= reading.thread.clientWidth + 1;
+        expect(
+          "the thread keeps its own sideways scroll position",
+          ok(first) && ok(after) && JSON.stringify(first.ancestorsScrollLeft) === JSON.stringify(after.ancestorsScrollLeft) && held(first) && held(after),
+          "ancestors' scrollLeft unchanged, no thread overflow",
+          { before: first && { thread: first.thread, ancestors: first.ancestorsScrollLeft }, after: after && { thread: after.thread, ancestors: after.ancestorsScrollLeft } },
+        );
+        const within = (reading) => {
+          if (reading.card === null) return false;
+          const pane = reading.thread?.bounds ?? { left: 0, right: reading.page.innerWidth };
+          return reading.card.left >= pane.left - 1 && reading.card.right <= pane.right + 1;
+        };
+        expect("the card stays within the pane", ok(first) && ok(after) && within(first) && within(after), "card inside the thread", { card: after?.card ?? null, thread: after?.thread?.bounds ?? null, innerWidth: after?.page.innerWidth ?? null });
+      }
     } else if (seen !== null && seen.view === EXPECT) {
       table = await accessibleTable();
       // Mark the frame, record every resource from here on, and leave a draft in the composer.
@@ -263,4 +387,4 @@ try {
 }
 expect("no page error", errors.length === 0, [], errors);
 
-JSON.stringify({ probe: "table-swap", step: STEP, path: PATH, pass: failures.length === 0, failures, view: seen?.view ?? null, table, requests, scheme: seen?.scheme ?? null });
+JSON.stringify({ probe: "table-swap", step: STEP, path: PATH, pass: failures.length === 0, failures, view: seen?.view ?? null, table, requests, keyboard, scheme: seen?.scheme ?? null });
