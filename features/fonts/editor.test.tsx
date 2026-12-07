@@ -299,6 +299,36 @@ describe("the Fonts view", () => {
       },
     },
     {
+      name: "retyping while Apply is out, after a second change rendered: the field is read-only, Enter and Escape do nothing, and editing reopens with the refusal naming it",
+      async play({ host, hold, deliver, writes }) {
+        let release = () => {};
+        hold.gate = new Promise<void>((resolve) => (release = resolve));
+        await click("Apply mine");
+        hold.gate = null;
+        const second = await call(host, "fonts.updateSettings", { mono: "Second Remote" });
+        await deliver(second);
+        await waitFor(() => expect(screen.getByRole("button", { name: `Reset ${LABEL.mono}` })).toBeTruthy());
+        // Every settings control waits for the answer, not only this field.
+        expect([combo("mono").readOnly, combo("sans").readOnly, (screen.getByRole("checkbox") as HTMLButtonElement).disabled]).toEqual([true, true, true]);
+        expect(within(field("mono")).getByRole<HTMLButtonElement>("button", { name: `Reset ${LABEL.mono}` }).disabled).toBe(true);
+        await act(async () => {
+          fireEvent.change(combo("mono"), { target: { value: "Revised Draft" } });
+          fireEvent.keyDown(combo("mono"), { key: "Enter" });
+          fireEvent.keyDown(combo("mono"), { key: "Escape" });
+          fireEvent.blur(combo("mono"));
+        });
+        expect(combo("mono").value).toBe("Local Draft");
+        expect(writes()).toHaveLength(2);
+        await act(async () => release());
+        await waitFor(() => expect(alertText()).toContain("now “Second Remote”. Yours: “Local Draft”."));
+        expect([writes().length, (await stored(host)).mono, combo("mono").readOnly]).toEqual([2, "Second Remote", false]);
+        // Editing again now is checked against the revision the notice names.
+        await type("mono", "Revised Draft", "Enter");
+        await waitFor(async () => expect((await stored(host)).mono).toBe("Revised Draft"));
+        expect(writes()[2]!.expected.revision).toBe(second.revision);
+      },
+    },
+    {
       name: "a second change, signalled, then Keep current: the field shows the newest family, and nothing is written",
       async play({ host, deliver, writes }) {
         const second = await call(host, "fonts.updateSettings", { mono: "Second Remote" });

@@ -109,6 +109,7 @@ function RoleField({
   value,
   basis,
   held,
+  locked,
   resetKey,
   canReset,
   status,
@@ -123,6 +124,11 @@ function RoleField({
   basis: Basis;
   /** This role's write was refused as a conflict: the field keeps the proposed family until it is settled. */
   held: boolean;
+  /**
+   * Apply mine is out: every settings control is read-only until its answer
+   * settles, so nothing is sent against a revision the notice did not name.
+   */
+  locked: boolean;
   /** Bumped by Keep current: the field shows the current family again. */
   resetKey: number;
   /** The person set this role, so inheriting it changes something. */
@@ -163,6 +169,7 @@ function RoleField({
   }, [resetKey]);
 
   const commit = () => {
+    if (locked) return;
     if (!editing.current) return;
     editing.current = false;
     const against = pinned.current ?? basis;
@@ -194,7 +201,9 @@ function RoleField({
           spellCheck={false}
           aria-describedby={[leaf.hint === undefined ? null : hintId, statusId].filter((part) => part !== null).join(" ")}
           aria-invalid={problem === null ? undefined : true}
+          readOnly={locked}
           onChange={(event) => {
+            if (locked) return;
             if (held) onRetype();
             if (!editing.current) pinned.current = basis;
             editing.current = true;
@@ -202,6 +211,10 @@ function RoleField({
           }}
           onBlur={commit}
           onKeyDown={(event) => {
+            if (locked) {
+              if (event.key === "Enter") event.preventDefault();
+              return;
+            }
             if (event.key === "Enter") {
               event.preventDefault();
               commit();
@@ -215,7 +228,7 @@ function RoleField({
           className="h-8 flex-1 text-sm"
         />
         {canReset ? (
-          <Button type="button" variant="ghost" size="sm" aria-label={`Reset ${leaf.label}`} onClick={onReset}>
+          <Button type="button" variant="ghost" size="sm" aria-label={`Reset ${leaf.label}`} disabled={locked} onClick={onReset}>
             Reset
           </Button>
         ) : null}
@@ -383,6 +396,9 @@ const keyOfPath = (path: string) => SETTING_KEYS.find((key) => fontsSettings.lea
 
 let conflictIds = 0;
 
+/** Whether `notice` is an Apply mine still out, other than `owner`'s own: nothing else may replace it. */
+const pending = (notice: Notice | null, owner: number | null) => notice?.kind === "conflict" && notice.applying && notice.id !== owner;
+
 /** A refusal from the server, as the conflict state it opens. */
 function openConflict(conflict: Conflict, change: Change, role: FontRole | null, basis: Basis): ConflictState {
   const shown = conflict.conflicts.flatMap((entry) => {
@@ -486,11 +502,12 @@ export function FontsEditor() {
     }
     const opened = openConflict(conflict, sent.change, sent.role, disclosed);
     const shown = shownRef.current;
-    setNotice(shown === null ? opened : follow(opened, shown));
+    setNotice((current) => (pending(current, sent.owner) ? current : shown === null ? opened : follow(opened, shown)));
   };
 
-  const failed = (fallback: string) => (cause: unknown) => {
-    if (live.current) setNotice({ kind: "error", text: messageOf(cause, fallback) });
+  /** An error replaces the notice, except one whose Apply mine is still out for another send. */
+  const failed = (fallback: string, owner: number | null = null) => (cause: unknown) => {
+    if (live.current) setNotice((current) => (pending(current, owner) ? current : { kind: "error", text: messageOf(cause, fallback) }));
   };
 
   /**
@@ -507,23 +524,26 @@ export function FontsEditor() {
         const { conflict, ...answer } = reply;
         if (ticket.admit(answer)) show(answer);
         settle(sent, conflict, { epoch: answer.epoch, revision: answer.revision });
-      }, failed("Could not save the font settings."));
+      }, failed("Could not save the font settings.", owner));
     } else {
       themeRpc.call("theme.inherit", { paths: [`fonts.${change.role}`], ...(expected === undefined ? {} : { expected }) }).then((reply) => {
         if (!live.current) return;
         read();
         settle(sent, reply.conflict, { epoch: reply.status.epoch, revision: reply.status.revision });
-      }, failed("Could not reset the font."));
+      }, failed("Could not reset the font.", owner));
     }
   };
 
+  /** A notice is dropped by a new change, unless its Apply mine is still out. */
+  const dropNotice = () => setNotice((current) => (pending(current, null) ? current : null));
+
   /** A new change from the view: any open notice is dropped. */
   const write = (patch: Patch, expected: Basis | undefined = basis(), role: FontRole | null = null) => {
-    setNotice(null);
+    dropNotice();
     send({ kind: "set", patch }, expected, role);
   };
   const reset = (role: FontRole) => {
-    setNotice(null);
+    dropNotice();
     send({ kind: "reset", role }, basis(), null);
   };
 
@@ -543,13 +563,13 @@ export function FontsEditor() {
 
   const remove = (face: LibraryFace) => {
     const ticket = orderRef.current.send();
-    setNotice(null);
+    dropNotice();
     rpc.call("fonts.remove", { id: face.id }).then(
       (answer) => {
         if (live.current && ticket.admit(answer)) show(answer);
       },
       (cause: unknown) => {
-        if (live.current) setNotice({ kind: "error", text: messageOf(cause, `Could not remove ${faceLabel(face)}.`) });
+        if (live.current) setNotice((current) => (pending(current, null) ? current : { kind: "error", text: messageOf(cause, `Could not remove ${faceLabel(face)}.`) }));
       },
     );
   };
@@ -576,6 +596,8 @@ export function FontsEditor() {
   }
 
   const families = [...new Set(snapshot.library.map((face) => face.family))].sort((a, b) => a.localeCompare(b));
+  /** Apply mine is out: the settings controls wait for its answer. */
+  const applying = notice?.kind === "conflict" && notice.applying;
   const enabledLeaf = fontsSettings.leaves.enabled;
   const enabledId = "gnx-fonts-enabled";
   return (
@@ -584,6 +606,7 @@ export function FontsEditor() {
         <Checkbox
           id={enabledId}
           checked={snapshot.settings.enabled}
+          disabled={applying}
           onCheckedChange={(next) => write({ enabled: next === true })}
           aria-describedby={`${enabledId}-hint`}
           className="mt-0.5"
@@ -609,6 +632,7 @@ export function FontsEditor() {
               value={snapshot.settings[role]}
               basis={{ epoch: snapshot.epoch, revision: snapshot.revision }}
               held={notice?.kind === "conflict" && notice.role === role}
+              locked={applying}
               resetKey={resets[role] ?? 0}
               canReset={source === "edit" || source === "base"}
               status={roleStatus(snapshot.roles[role], snapshot.settings.enabled)}

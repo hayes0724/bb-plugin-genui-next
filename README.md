@@ -843,8 +843,9 @@ names the family in use now and the one proposed, and offers Keep current or
 Apply mine. The notice holds those families and the revision they come from
 as one unit: a newer snapshot replaces both, a theme switch after it leaves
 only Keep current, and Apply mine is checked against exactly that revision,
-so anything newer is refused and named again. Typing again in the field
-replaces the proposal and closes the notice.
+so anything newer is refused and named again. While Apply mine is out the
+settings controls are read-only; afterwards, typing again in it replaces the proposal and
+closes the notice.
 
 **Resolution.** Families match without ASCII case, as CSS matches them. A
 CSS generic keyword (`monospace`, `ui-sans-serif` and the rest of
