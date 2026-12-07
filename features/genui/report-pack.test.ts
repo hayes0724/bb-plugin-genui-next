@@ -43,8 +43,11 @@ async function consumers(server: ReportServer) {
   const manager = await server.rpc<{ components: Array<{ id: string; status: string }> }>("genui.manager");
   const catalog: string[] = [];
   let cursor: string | undefined;
+  let pages = 0;
   do {
-    const page = await server.tool("genui_catalog", cursor === undefined ? { query: "", limit: 25 } : { cursor });
+    pages += 1;
+    // Three to a page, so the IDs span pages and each next cursor is followed.
+    const page = await server.tool("genui_catalog", cursor === undefined ? { query: "", limit: 3 } : { cursor });
     catalog.push(...[...page.matchAll(/^(?:- )?\S+ \(([a-z][a-z0-9.-]*\/[a-z0-9-]+@\d+)\)/gm)].map((m) => m[1]!));
     cursor = /^next: (\S+)$/m.exec(page)?.[1];
   } while (cursor !== undefined);
@@ -53,6 +56,7 @@ async function consumers(server: ReportServer) {
     cli: sorted((listed.value!.components as Array<{ id: string }>).map((c) => c.id)),
     manager: sorted(manager.components.filter((c) => c.status === "callable").map((c) => c.id)),
     catalog: sorted(catalog),
+    pages,
   };
 }
 
@@ -68,7 +72,7 @@ describe("the shipped Reports pack and Tests summary", () => {
     const server = await started();
     const expected = ["core/card@1", "core/stack@1", "core/table@1", "core/text@1", COUNTS, TABLE, SUMMARY, "interactive/button@1", "interactive/metric@1", "interactive/slider@1"].sort();
     const before = await consumers(server);
-    expect(before).toEqual({ answer: expected, cli: expected, manager: expected, catalog: expected });
+    expect(before).toEqual({ answer: expected, cli: expected, manager: expected, catalog: expected, pages: Math.ceil(expected.length / 3) });
     const revision = (await server.answer()).catalogRev;
 
     await server.restart();

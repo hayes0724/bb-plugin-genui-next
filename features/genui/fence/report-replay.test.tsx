@@ -6,8 +6,10 @@
 // renders against come from the whole plugin on its own fake host, through
 // the production CLI, as JSON over the RPC. The reply goes through a
 // compatible revision, disable, removal, a Reports revision, a send while it
-// is off, and a restart with a cold reload: the Button's pick and the draft
-// stay the person's, and the fence makes no request.
+// is off, a click racing an answer that turns it off (refused, nothing
+// staged), and a restart with a cold reload that reserves the kept height:
+// the Button's pick and the draft stay the person's, and the fence makes no
+// request.
 import { act, fireEvent } from "@testing-library/react";
 import type { PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { loadPluginApp, renderSlot, type RenderedSlot } from "@get-bb/plugin-sdk/testing/app";
@@ -35,6 +37,12 @@ async function loadApp(answer: () => ActiveSetAnswer) {
   }
   return {
     admit: (next: ActiveSetAnswer) => act(() => activeStore.admit(next)),
+    /** A click on `el` racing an answer: admitted first, the click in the same batch, before the fence redraws. */
+    race: (next: ActiveSetAnswer, el: Element) =>
+      act(() => {
+        activeStore.admit(next);
+        fireEvent.click(el);
+      }),
     overlay(text = "") {
       const slot = renderSlot(
         {
@@ -229,10 +237,51 @@ describe("the reply through catalog changes, with the Button picked", () => {
   });
 });
 
+describe("a click racing an answer", () => {
+  it("refuses a click that lands after an answer turning the summary off is admitted, before the card redraws: nothing is staged", async () => {
+    const { server, app, card, overlay, draft } = await shown();
+    const button = ask(card)!;
+    const ran = await server.cli("component", "disable", SUMMARY);
+    expect(ran.exitCode).toBe(0);
+    const off = await server.answer();
+    await app.race(off, button);
+    await flush();
+    expect(draft()).toBe("Looking at the run:");
+    expect(overlay.inspection.composer.draft.text).toBe("Looking at the run:");
+    expect(text(card)).toContain("CustomTestsSummaryV1 is turned off.");
+    expect(ask(card)).toBeNull();
+    expect(requests).toEqual([]);
+  });
+});
+
+// --- Layout, for the kept height: the fence's frame has this content box. -
+const FRAME = { width: 640, height: 412 };
+/** The frame reports FRAME once observed; anything else a visibly different box. */
+class FrameObserver {
+  constructor(private readonly callback: ResizeObserverCallback) {}
+  observe(target: Element) {
+    const box = target.hasAttribute("data-gnx-fence-frame") ? FRAME : { width: FRAME.width - 24, height: FRAME.height + 16 };
+    setTimeout(() => this.callback([{ target, contentRect: box } as never], this as never), 0);
+  }
+  unobserve() {}
+  disconnect() {}
+}
+/** The heights the fence memory keeps for the reply's fence (message m1, its first openui-lang block). */
+const keptHeights = () => (JSON.parse(localStorage.getItem("gnx.fence.v1:m1#openui-lang#0") ?? "null") as { heights: [number, number][] } | null)?.heights ?? null;
+
 describe("a restart and a cold reload", () => {
-  it("draws the reply picked again from the restarted server's answer, with no request from the fence", async () => {
+  it("reserves the kept height, then draws the reply picked again from the restarted server's answer, with no request from the fence", async () => {
+    vi.stubGlobal("ResizeObserver", FrameObserver);
+    // The width the fence reads at mount to pick the kept height: the frame's, as laid out.
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const width = this.hasAttribute("data-gnx-fence-frame") ? FRAME.width : 0;
+      return { width, height: 0, x: 0, y: 0, top: 0, left: 0, right: width, bottom: 0, toJSON: () => ({}) } as DOMRect;
+    });
     const { server, card, overlay, reply, draft, prepared } = await shown();
     await click(ask(card)!);
+    // Settled: the frame's height is recorded (after the settle and the store's flush).
+    await act(async () => void (await new Promise<void>((resolve) => setTimeout(resolve, 900))));
+    expect(keptHeights()).toEqual([[FRAME.width, FRAME.height]]);
     const kept = draft();
     const before = (await server.answer()).catalogRev;
 
@@ -246,8 +295,12 @@ describe("a restart and a cold reload", () => {
     vi.resetModules();
     const app = await loadApp(() => answer);
     const again = app.overlay(kept);
-    app.admit(answer);
+    // The fence mounts before the answer arrives: it reserves the kept height and shows nothing it would fetch.
     const restored = app.fence(reply);
+    const reserved = restored.container.querySelector<HTMLElement>("[data-gnx-fence-reserved]");
+    expect(reserved?.style.height).toBe(`${FRAME.height}px`);
+    expect(ask(restored)).toBeNull();
+    app.admit(answer);
     await flush();
     expect(tableRows(restored)).toEqual(prepared.rows);
     expect(ask(restored)!.getAttribute("aria-pressed")).toBe("true");
