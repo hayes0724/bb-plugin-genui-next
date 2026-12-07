@@ -6,7 +6,7 @@
 // Inputs (prefix the script with them):
 //   const BASE = "<BB server URL>";
 //   const PARAMS = {
-//     phase: "open" | "listed" | "keyboard" | "off" | "restore",
+//     phase: "open" | "listed" | "unread" | "retry" | "keyboard" | "off" | "restore",
 //     path: "/settings/plugins/genui-next",   // the plugin's settings page
 //     original: { enabled, projects },         // restore: open's result.original
 //     timeoutMs: 20000,                        // optional
@@ -19,6 +19,13 @@
 //             saying when changes apply. Returns the policy as `original`.
 //   listed    Clicks the first project: it shows checked and the server
 //             lists it.
+//   unread    Makes the page's reads of genui.agent.projects fail (a fetch
+//             wrapper in the page, nothing on the server), then leaves the
+//             tab and comes back: the view says the list could not be
+//             loaded, offers Retry, and shows the listed project by its ID,
+//             checked.
+//   retry     Lets the reads through again and clicks Retry: the project is
+//             back under its name, checked, and the error is gone.
 //   keyboard  Focuses All projects and presses Space: every project shows
 //             checked and fixed, the server holds "all", focus stays.
 //   off       Clicks the master switch: it shows unchecked, the server holds
@@ -36,6 +43,7 @@ const TIMEOUT_MS = PARAMS.timeoutMs ?? 20000;
 const MASTER = "Let agents use generative UI";
 const ALL = "All projects";
 const WAITS = "Applies when agent use is on";
+const UNREAD = "The list of projects could not be loaded. Projects already chosen are shown by their ID.";
 const APPLY = "Changes apply when an agent's session next starts.";
 const ALL_HINT = "Turning this on replaces the list below. Turning it off leaves no project listed.";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -139,6 +147,46 @@ try {
     const after = await policy();
     out.policy = after;
     expect("the server lists it", after.projects === "all" || after.projects.includes(first.id), first.id, after.projects);
+  } else if (PHASE === "unread") {
+    const projects = await rpc("genui.agent.projects", null);
+    const first = projects[0];
+    if (!expect("a project to list", first !== undefined, "one", "none")) throw new Error("no project");
+    await page.evaluate(() => {
+      window.__genuiProbeFailProjects = true;
+      if (window.__genuiProbeFetch === undefined) {
+        const original = window.fetch.bind(window);
+        window.__genuiProbeFetch = original;
+        window.fetch = (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (window.__genuiProbeFailProjects && url.includes("genui.agent.projects")) return Promise.reject(new TypeError("probe: projects read refused"));
+          return original(input, init);
+        };
+      }
+    });
+    const tab = (label) => page.evaluate((label) => [...document.querySelectorAll('[role="tab"]')].find((t) => t.textContent.trim() === label).click(), label);
+    await tab("Theme");
+    await sleep(300);
+    await tab("Generative UI");
+    const said = await until("the project-load error", (text) => document.querySelector('[role="tabpanel"]')?.textContent.includes(text) ?? false, UNREAD);
+    expect("the project-load error", said === true, UNREAD, said);
+    const retry = await page.evaluate(() => [...document.querySelectorAll('[role="tabpanel"] button')].some((b) => b.textContent.trim() === "Retry"));
+    expect("a Retry button", retry, true, retry);
+    const byId = await waitBox(`${first.id} shown by its ID`, first.id, (b) => b.checked);
+    out.byId = byId;
+    expect("the listed project shown by its ID, checked", byId?.checked === true, true, byId);
+  } else if (PHASE === "retry") {
+    await page.evaluate(() => {
+      window.__genuiProbeFailProjects = false;
+    });
+    const projects = await rpc("genui.agent.projects", null);
+    const first = projects[0];
+    await page.evaluate(() => {
+      [...document.querySelectorAll('[role="tabpanel"] button')].find((b) => b.textContent.trim() === "Retry").click();
+    });
+    const named = await waitBox(`${first.name} back under its name`, first.name, (b) => b.checked);
+    expect("the project back under its name, checked", named?.checked === true, true, named);
+    const gone = await until("the error gone", (text) => !(document.querySelector('[role="tabpanel"]')?.textContent.includes(text) ?? true), UNREAD);
+    expect("the error gone", gone === true, true, gone);
   } else if (PHASE === "keyboard") {
     await page.evaluate((label) => {
       const target = [...document.querySelectorAll('[role="tabpanel"] label')].find((l) => l.querySelector("span")?.textContent.trim() === label);
