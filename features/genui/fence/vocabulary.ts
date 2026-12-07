@@ -35,6 +35,8 @@ export interface AliasShape {
   params: ReadonlyMap<string, string>;
   /** The props a $variable binds two-way: the contract's stateBindings when it renders, none for a stand-in. */
   writes: ReadonlySet<string>;
+  /** Each string prop's maxLength: the fence cuts a longer value to it (bounds.ts). */
+  textBounds: ReadonlyMap<string, number>;
 }
 
 /** What the pre-pass reads: the library's JSON schema and how each name is treated. */
@@ -113,6 +115,9 @@ const shapeOf = (contract: string, signature: AnswerSignature, writes: readonly 
   contract,
   params: new Map(signature.params.map((p) => [p.name, typeof p.type.type === "string" ? p.type.type : "unknown"])),
   writes: new Set(writes),
+  textBounds: new Map(
+    signature.params.flatMap((p) => (p.type.type === "string" && typeof p.type.maxLength === "number" ? [[p.name, p.type.maxLength] as const] : [])),
+  ),
 });
 
 export const NOTES: Readonly<Record<UnavailableReason, (alias: string) => string>> = {

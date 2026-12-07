@@ -231,6 +231,39 @@ describe("a Button pick on the fake host", () => {
     expect(button(card, "Deploy now").getAttribute("data-gnx-answer-state")).toBe("folded");
   });
 
+  it("joins a Button's label and answer with a $variable, and a pick follows the value at the click", async () => {
+    const host = await load();
+    const overlay = host.overlay("Hi");
+    host.admit(withButtons());
+    const code = '$a = 2\nroot = CoreStackV1([s, b])\ns = InteractiveSliderV1("Level", $a, 0, 10)\nb = InteractiveButtonV1("Level " + $a, "I pick level " + $a)';
+    const card = host.fence(code);
+    await flush();
+    await click(button(card, "Level 2"));
+    expect(overlay.inspection.composer.draft.text).toBe("Hi\n\nI pick level 2");
+    const range = card.container.querySelector<HTMLInputElement>('input[type="range"]')!;
+    act(() => {
+      fireEvent.keyDown(range, { key: "ArrowRight" });
+      fireEvent.keyUp(range, { key: "ArrowRight" });
+    });
+    // The staged answer was level 2's: this Button now answers level 3, so it is not pressed.
+    expect(button(card, "Level 3").getAttribute("aria-pressed")).toBe("false");
+    await click(button(card, "Level 3"));
+    expect(overlay.inspection.composer.draft.text).toBe("Hi\n\nI pick level 3");
+    expect(button(card, "Level 3").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("stages a joined answer cut at its bound during evaluation, on a code-point boundary", async () => {
+    const host = await load();
+    const overlay = host.overlay("");
+    host.admit(withButtons());
+    // 499 x's, then an emoji whose two halves straddle the 500th code unit, then the value.
+    const card = host.fence(`$a = 1\nroot = InteractiveButtonV1("Go", "${"x".repeat(499)}🙂" + $a)`);
+    await flush();
+    await click(button(card, "Go"));
+    expect(overlay.inspection.composer.draft.text).toBe("x".repeat(499));
+    expect(button(card, "Go").getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("shows nothing sent for the same fence once its program changes", async () => {
     const host = await load();
     const overlay = host.overlay("Hi");

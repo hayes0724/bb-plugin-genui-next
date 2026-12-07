@@ -493,9 +493,11 @@ never calls RPC, `fetch` or `import()`.
   4. the normalized text is parsed, the parse is walked against an
      allowlist, and a second count checks the scanner. Queries, mutations
      and top-level expressions refuse. A variable or expression may only be
-     the whole value of a number prop (the line and alias are reported
-     otherwise), and holds only declared variables, numbers, `+ - * /` and
-     negation. A custom recipe takes no variable or expression yet, and
+     the whole value of a prop of its type (the line and alias are reported
+     otherwise): a number expression of a number prop, and text joined with
+     `+` (`"Level " + $level * 2 + "%"`) of a string prop. It holds only
+     declared variables, numbers, text, `+ - * /` and negation, and text is
+     in no operator but `+`. A custom recipe takes no variable or expression yet, and
      binds none;
   5. once the fence is complete, a parse error or a missing root refuses it;
   6. a child placed in a slot that does not take it refuses it, saying
@@ -596,6 +598,10 @@ metric = InteractiveMetricV1("Doubled", $level * 2, "%")
   snap only change what is shown, never what is kept. It is disabled while
   the fence streams, and a range that is not one (min not below max, a step
   not above 0) shows that the node could not be shown.
+- **Text bounds** (`fence/bounds.ts`). After evaluation, every string an
+  element's prop holds, literal or joined with `+`, is cut to the prop's
+  `maxLength`, never between the halves of a surrogate pair, before any view
+  sees it. A joined value moves with the state, so it is cut, never refused.
 - **The Metric** (`fence/views/metric.tsx`) shows its label and the
   formatted value as plain text, on every change.
 - **Numbers** (`fence/numbers.ts`) follow the page's locale (`<html lang>`,

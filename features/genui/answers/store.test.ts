@@ -553,6 +553,8 @@ describe("notes", () => {
     store.say("new", "c1", "refused");
     expect(store.note("f0", "c1")?.kind).toBe("failed");
     expect(store.note("f1", "c1")).toBeNull();
+    // Exactly the cap is kept: the oldest left, f2, is still there.
+    expect(store.note("f2", "c1")?.kind).toBe("refused");
     expect(store.note("new", "c1")?.kind).toBe("refused");
     expect(store.note(`f${ANSWER_NOTES_MAX - 1}`, "c1")?.kind).toBe("refused");
   });

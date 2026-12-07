@@ -212,13 +212,38 @@ describe("the pre-pass on $variables", () => {
   });
 
   it.each([
-    ["a string prop", 'root = CoreTextV1($a)', "CoreTextV1's value is a string prop"],
-    ["an expression in a string prop", 'root = CoreTextV1($a + 1)', "CoreTextV1's value is a string prop"],
-    ["a label", 'root = InteractiveSliderV1($a, $a, 0, 10)', "InteractiveSliderV1's label is a string prop"],
-    ["a slot", 'root = CoreCardV1("t", $a)', "CoreCardV1's children is a slot prop"],
-  ])("refuses a variable in %s, with its line", (_, line, message) => {
+    ["a variable", 'root = CoreTextV1("Level " + $a)'],
+    ["a product, then more text", 'root = CoreTextV1("Level " + $a * 2 + "%")'],
+    ["a sum in parentheses", 'root = CoreTextV1(($a + 1) + " units")'],
+    ["text on both sides", 'root = CoreTextV1("a" + "b" + $a)'],
+    ["a Button's label and answer", 'root = InteractiveButtonV1("Pick " + $a, "I pick " + $a)'],
+  ])("renders text joined with %s in a string prop", (_, line) => {
     const decision = run(`$a = 1\n${line}`);
-    refusedWith(decision, message, "can only be the value of a number prop");
+    expect(decision.kind).toBe("render");
+    if (decision.kind === "render") expect(decision.writers).toEqual({});
+  });
+
+  it.each([
+    ["a variable alone", 'root = CoreTextV1($a)', "CoreTextV1's value is a string prop"],
+    ["a number expression", 'root = CoreTextV1($a + 1)', "CoreTextV1's value is a string prop"],
+    ["a label", 'root = InteractiveSliderV1($a, $a, 0, 10)', "InteractiveSliderV1's label is a string prop"],
+    ["a Button's answer", 'root = InteractiveButtonV1("Pick", $a * 2)', "InteractiveButtonV1's answer is a string prop"],
+  ])("refuses a number where text is needed: %s, with its line", (_, line, message) => {
+    const decision = run(`$a = 1\n${line}`);
+    refusedWith(decision, message, 'a number is not text: join it with text, as "Total " + $a');
+    if (decision.kind === "refused") expect(decision.diagnostics[0]).toMatchObject({ line: 2 });
+  });
+
+  it.each([
+    ["a Metric's value", 'root = InteractiveMetricV1("m", "x" + $a)', "InteractiveMetricV1's value is a number prop"],
+    ["a Slider's bound value", 'root = InteractiveSliderV1("s", "x" + $a, 0, 10)', "InteractiveSliderV1's value is a number prop"],
+  ])("refuses joined text where a number is needed: %s", (_, line, message) => {
+    refusedWith(run(`$a = 1\n${line}`), message, "joined text is not a number");
+  });
+
+  it("refuses a variable in a prop that is neither number nor string, with its line", () => {
+    const decision = run('$a = 1\nroot = CoreCardV1("t", $a)');
+    refusedWith(decision, "CoreCardV1's children is a slot prop", "can only be the value of a number prop, or of a string prop as text joined with +");
     if (decision.kind === "refused") expect(decision.diagnostics[0]).toMatchObject({ line: 2 });
   });
 
@@ -247,6 +272,9 @@ const QUERIES = "Queries, mutations and top-level expressions are not allowed in
 const STATE_DISAGREE = "The scanner and the parser disagree about the $variables.";
 const ref = (n: string) => ({ k: "StateRef", n });
 const num = (v: unknown) => ({ k: "Num", v });
+const str = (v: unknown) => ({ k: "Str", v });
+/** The state program's parse with a Text in place of its root. */
+const textValue = (value: unknown) => (r: ParseResult): ParseResult => ({ ...r, root: element("CoreTextV1", { value }) });
 /** The state program's parse with the Metric's value replaced. */
 const metricValue = (value: unknown) => (r: ParseResult): ParseResult => ({ ...r, root: element("InteractiveMetricV1", { label: "m", value }) });
 
@@ -288,6 +316,10 @@ describe("the pre-pass's second lines, on edited parses", () => {
     ["a ternary", metricValue({ k: "Ternary", cond: ref("$level"), then: num(1), else: num(2) }), "a Ternary expression is not allowed"],
     ["a member read", metricValue({ k: "Member", obj: ref("$level"), field: "x" }), "a Member expression is not allowed"],
     ["a bare number node", metricValue(num(1)), "a Num expression is not allowed"],
+    ["a bare string node", textValue(str("x")), "a Str expression is not allowed"],
+    ["a string node that holds a number", textValue({ k: "BinOp", op: "+", left: str(1), right: ref("$level") }), "a Str expression is not allowed"],
+    ["text in a product", textValue({ k: "BinOp", op: "+", left: str("x"), right: { k: "BinOp", op: "*", left: str("y"), right: ref("$level") } }), "text can only be joined with +"],
+    ["text negated", textValue({ k: "BinOp", op: "+", left: str("x"), right: { k: "UnaryOp", op: "-", operand: str("y") } }), "text can only be joined with +"],
     [
       `an expression of ${FENCE_LIMITS.expressionNodes + 1} nodes`,
       metricValue(Array.from({ length: FENCE_LIMITS.expressionNodes / 2 }, () => 0).reduce<unknown>((left) => ({ k: "BinOp", op: "+", left, right: num(1) }), ref("$level"))),
@@ -402,7 +434,7 @@ describe("the pre-pass on recipe calls: a call counts its full expansion", () =>
     expect(messages(decide(element("UnusedV1", { line: "x", extra: [element("Sneaky")] })))).toEqual(["Sneaky is not a known component"]);
     const sum = { k: "BinOp", op: "+", left: { k: "Num", v: 1 }, right: { k: "Num", v: 2 } };
     expect(messages(decide(element("UnusedV1", { line: "x", extra: [element("CoreTextV1", { value: sum })] })))).toEqual([
-      "CoreTextV1's value is a string prop: a $variable or expression can only be the value of a number prop.",
+      'CoreTextV1\'s value is a string prop: a number is not text: join it with text, as "Total " + $a.',
     ]);
   });
 

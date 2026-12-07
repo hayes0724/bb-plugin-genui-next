@@ -15,8 +15,11 @@
 //    plus each slot's content once per place the expansion puts it, at the
 //    depth it lands. Content of a slot it never places adds nothing but is
 //    still walked. A $variable or expression may only be the whole value of
-//    a number prop of a native or a stand-in (not yet of a recipe), and
-//    holds only declared variables, numbers, + - * / and negation. The walk
+//    a prop of a native or a stand-in (not yet of a recipe), and holds only
+//    declared variables, numbers, text, + - * / and negation. A number
+//    expression goes in a number prop; text joined with + (lang-core joins
+//    when either side is text) goes in a string prop, and text is in no other
+//    operator. The walk
 //    also finds each variable's writers: callable native props in their
 //    contract's stateBindings, bound to the whole variable.
 // 5. Once the fence is complete (closed or unclosed), a parse error, a
@@ -69,38 +72,68 @@ const AST_KINDS = new Set(["Comp", "Ref", "StateRef", "RuntimeRef", "BinOp", "Un
 const isExpression = (value: object): value is { k: string } => !Array.isArray(value) && AST_KINDS.has((value as { k?: unknown }).k as string);
 
 const NUMBER_OPERATORS = new Set(["+", "-", "*", "/"]);
+const TEXT_ONLY_JOINS = "text can only be joined with +";
+
+/** What a checked expression holds: one whole variable or not, and a number or text. */
+interface Checked {
+  variable: string | null;
+  type: "number" | "string";
+}
 
 /**
- * Checks one expression a prop holds: only declared $variables, numbers, the
- * four number operators and negation, within the part limit. Returns the
- * variable when the expression is exactly one, a message when refused.
+ * Checks one expression a prop holds: only declared $variables, numbers,
+ * text, the four number operators and negation, within the part limit. Text
+ * joins with `+` only, and a `+` with text on either side is text (lang-core
+ * joins it), so a join's type is decided here. Returns the variable when the
+ * expression is exactly one, and its type; a message when refused.
  */
-function checkExpression(root: { k: string }, declared: Record<string, unknown>): { variable: string | null } | string {
+function checkExpression(root: { k: string }, declared: Record<string, unknown>): Checked | string {
   let parts = 0;
-  const visit = (node: unknown, top: boolean): string | null => {
+  const visit = (node: unknown, top: boolean): Checked["type"] | string => {
     if (++parts > FENCE_LIMITS.expressionNodes) return `an expression of more than ${FENCE_LIMITS.expressionNodes} parts is not allowed`;
     if (node === null || typeof node !== "object" || !isExpression(node)) return "a value of an unexpected kind is not allowed in an expression";
     const e = node as Record<string, unknown> & { k: string };
     switch (e.k) {
       case "StateRef":
         if (typeof e.n !== "string") return "a StateRef expression is not allowed";
-        return Object.hasOwn(declared, e.n) ? null : `${e.n} is read but never declared.`;
+        // Every declared variable is a finite number (sameState).
+        return Object.hasOwn(declared, e.n) ? "number" : `${e.n} is read but never declared.`;
       case "Num":
         // A number on its own is a literal by the time lang-core is done; only an operand may be a Num.
-        return !top && typeof e.v === "number" && Number.isFinite(e.v) ? null : "a Num expression is not allowed";
-      case "BinOp":
+        return !top && typeof e.v === "number" && Number.isFinite(e.v) ? "number" : "a Num expression is not allowed";
+      case "Str":
+        // The same for text: only a join's operand may be a Str.
+        return !top && typeof e.v === "string" ? "string" : "a Str expression is not allowed";
+      case "BinOp": {
         if (typeof e.op !== "string" || !NUMBER_OPERATORS.has(e.op)) return `the ${String(e.op)} operator is not allowed`;
-        return visit(e.left, false) ?? visit(e.right, false);
-      case "UnaryOp":
+        const left = visit(e.left, false);
+        if (left !== "number" && left !== "string") return left;
+        const right = visit(e.right, false);
+        if (right !== "number" && right !== "string") return right;
+        if (left === "number" && right === "number") return "number";
+        return e.op === "+" ? "string" : TEXT_ONLY_JOINS;
+      }
+      case "UnaryOp": {
         if (e.op !== "-") return `the ${String(e.op)} operator is not allowed`;
-        return visit(e.operand, false);
+        const operand = visit(e.operand, false);
+        return operand === "string" ? TEXT_ONLY_JOINS : operand;
+      }
       default:
         return `a ${e.k} expression is not allowed`;
     }
   };
-  const refused = visit(root, true);
-  if (refused !== null) return refused;
-  return { variable: root.k === "StateRef" ? (root as unknown as { n: string }).n : null };
+  const type = visit(root, true);
+  if (type !== "number" && type !== "string") return type;
+  return { variable: root.k === "StateRef" ? (root as unknown as { n: string }).n : null, type };
+}
+
+/** Why an expression of this type cannot be the value of a prop of that type, or null when it can. */
+function propTypeProblem(alias: string, prop: string, propType: string, type: Checked["type"]): string | null {
+  if (propType === type) return null;
+  const head = `${alias}'s ${prop} is a ${propType} prop: `;
+  if (propType === "string") return `${head}a number is not text: join it with text, as "Total " + $a.`;
+  if (propType === "number") return `${head}joined text is not a number.`;
+  return `${head}a $variable or expression can only be the value of a number prop, or of a string prop as text joined with +.`;
 }
 
 interface WalkContext {
@@ -123,7 +156,8 @@ interface Walked {
 /**
  * Elements and nesting of a parse, memoized by node identity, and who writes
  * each variable; a diagnostic for a value outside the allowlist. A $variable
- * or expression may only be the whole value of a number prop.
+ * or expression may only be the whole value of a number prop, or a join
+ * of text the whole value of a string prop.
  */
 function walk(root: unknown, ctx: WalkContext): Walked | PrepassDiagnostic {
   const memo = new Map<object, { elements: number; depth: number }>();
@@ -190,10 +224,8 @@ function walk(root: unknown, ctx: WalkContext): Walked | PrepassDiagnostic {
         }
         const checked = checkExpression(value, ctx.declared);
         if (typeof checked === "string") return on(checked);
-        const type = shape?.params.get(prop) ?? "unknown";
-        if (type !== "number") {
-          return on(`${element.typeName}'s ${prop} is a ${type} prop: a $variable or expression can only be the value of a number prop.`);
-        }
+        const problem = propTypeProblem(element.typeName, prop, shape?.params.get(prop) ?? "unknown", checked.type);
+        if (problem !== null) return on(problem);
         if (checked.variable !== null && shape !== undefined && shape.writes.has(prop)) {
           const set = writers.get(checked.variable) ?? new Set<string>();
           set.add(`${shape.contract}#${prop}`);
