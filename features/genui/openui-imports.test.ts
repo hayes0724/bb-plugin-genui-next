@@ -1,6 +1,8 @@
-// Application code may import only five values from the OpenUI packages:
+// Application code may import only seven values from the OpenUI packages:
 // Renderer, useRenderNode, createLibrary and defineComponent from
-// react-lang, and createStreamingParser from lang-core. useRenderNode reads
+// react-lang, and createStreamingParser, createLibrary and defineComponent
+// from lang-core. The last two let the server's checker build the fence's
+// library schema without React (agent/vocabulary.ts). useRenderNode reads
 // the Renderer's context, so the fence can render its tree without
 // react-lang's default content wrapper, which writes inline styles. The others either pull lang-core's
 // telemetry into the bundle (createParser, parse, validate, parseMessage) or
@@ -17,7 +19,7 @@ const SKIP = new Set(["node_modules", "dist", ".git"]);
 
 export const ALLOWED: Readonly<Record<string, readonly string[]>> = {
   "@openuidev/react-lang": ["Renderer", "useRenderNode", "createLibrary", "defineComponent"],
-  "@openuidev/lang-core": ["createStreamingParser"],
+  "@openuidev/lang-core": ["createStreamingParser", "createLibrary", "defineComponent"],
 };
 
 /** Test files that may import more, and exactly what. */
@@ -85,7 +87,7 @@ export function violations(file: string, text: string): string[] {
 }
 
 describe("imports from the OpenUI packages", () => {
-  it("are only the five allowed values, outside the exempt test files", () => {
+  it("are only the seven allowed values, outside the exempt test files", () => {
     // Only a file that names a package can import it; the rest are not parsed.
     const found = sourceFiles().flatMap((file) => {
       const text = readFileSync(join(ROOT, file), "utf8");
@@ -102,6 +104,9 @@ describe("imports from the OpenUI packages", () => {
   it.each([
     ['import { Renderer, createLibrary, defineComponent } from "@openuidev/react-lang";', []],
     ['import { createStreamingParser } from "@openuidev/lang-core";', []],
+    // The server's checker builds the fence's library schema without React (agent/vocabulary.ts).
+    ['import { createLibrary, defineComponent } from "@openuidev/lang-core";', []],
+    ['import { generatePrompt } from "@openuidev/lang-core";', ["x.ts:1 generatePrompt from @openuidev/lang-core"]],
     ['import type { ParseResult } from "@openuidev/lang-core";', []],
     ['import { type ParseResult, createStreamingParser } from "@openuidev/lang-core";', []],
     ['import { createParser } from "@openuidev/lang-core";', ["x.ts:1 createParser from @openuidev/lang-core"]],
