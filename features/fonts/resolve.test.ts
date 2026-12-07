@@ -89,7 +89,9 @@ describe("resolveRoles", () => {
       ["400", "italic", italic],
       ["700", "normal", bold],
     ]);
-    expect(resolved.alias).toMatch(/^gnx-font-[0-9a-f]{16}$/);
+    // The alias names the whole set, not its first face.
+    expect(resolved.alias).toBe(faceSetAlias(resolved.faces));
+    expect(resolved.alias).not.toBe(faceSetAlias(resolved.faces.slice(0, 1)));
   });
 
   it("declares weight ranges before static weights, so an exact static face wins where they overlap", () => {

@@ -100,6 +100,19 @@ describe("the font overlay", () => {
     expect(token("--font-mono")).toBe('"gnx-font-0123456789abcdef",Courier,monospace');
   });
 
+  it("leaves its elements untouched when applied the state they already show", async () => {
+    const overlay = create();
+    overlay.apply(state({ sans: system("Georgia"), mono: library }));
+    const records: MutationRecord[] = [];
+    const observer = new MutationObserver((batch) => records.push(...batch));
+    ownElements().forEach((element) => observer.observe(element, { childList: true, characterData: true, subtree: true }));
+    overlay.apply(state({ sans: system("Georgia"), mono: library }));
+    await Promise.resolve();
+    records.push(...observer.takeRecords());
+    observer.disconnect();
+    expect(records).toEqual([]);
+  });
+
   it("does not read again for its own writes", async () => {
     const overlay = create();
     overlay.apply(state({ mono: system("Menlo") }));

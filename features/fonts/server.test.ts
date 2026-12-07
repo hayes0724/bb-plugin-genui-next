@@ -12,6 +12,7 @@ import { ensureAppearanceHead } from "../appearance/server";
 import { fetchStub, lookupStub, ok } from "../background/test-helpers";
 import { assetIdentity } from "../contract/digest";
 import { runMigrations } from "../migrations";
+import { MAX_FONT_FILES } from "./format";
 import { addFontBytes } from "./library";
 import { FONTS_CHANGED_CHANNEL, type FontsSnapshot, type FontsUpdateReply } from "./model";
 import { registerFontsServer } from "./server";
@@ -191,6 +192,15 @@ describe("fonts server: RPC", () => {
     const after = await rpc(host, "get");
     expect([after.library, after.seq]).toEqual([[], before.seq]);
     expect(signals(host, FONTS_CHANGED_CHANNEL)).toHaveLength(0);
+  });
+
+  it("refuses a font past the library's limits as a conflict, with its reason", async () => {
+    const host = loadWithNetwork();
+    for (let seed = 0; seed < MAX_FONT_FILES; seed += 1) {
+      addFontBytes(db(host), { family: `Mine ${seed}`, weight: 400, style: "normal", bytes: woff2(900, 100 + seed), source: "url", sourceUrl: null });
+    }
+    const error = await refusal(rpc(host, "addFromUrl", { url: URL_A, family: "Inter" }));
+    expect([error.code, error.issues?.[0]?.message]).toEqual(["conflict", "full"]);
   });
 
   it("removes a face in a new seq, and the role naming it falls to the device", async () => {

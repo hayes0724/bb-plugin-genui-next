@@ -54,7 +54,8 @@ describe("the fonts handler", () => {
       },
     });
     const result = await step.prepare(input({ fonts: [{ family: "Sans", files: files(7) }] }));
-    expect(most).toBe(FONT_STAGE_CONCURRENCY);
+    // Three in flight at once, the design's limit, not one at a time.
+    expect([most, FONT_STAGE_CONCURRENCY]).toEqual([3, 3]);
     expect(result.ok && result.layer["fonts.library"]).toEqual([
       { family: "Sans", files: files(7).map((_, j) => ({ weight: "400", style: "normal", content: content(j) })) },
     ]);
