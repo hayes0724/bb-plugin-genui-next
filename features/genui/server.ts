@@ -10,7 +10,8 @@
 // Every catalog write is a preview, then a commit that names what was
 // previewed (import.ts, custom.ts): `genui.import.*` for files and providers,
 // `genui.custom.*` for local definitions. `bb genui-next genui library
-// import` is the same writer from the CLI.
+// import` (alias `add`) is the same writer from the CLI, and commands.ts holds
+// the other library and component commands.
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import type { ServerFeatureRegistration } from "../server";
@@ -19,6 +20,7 @@ import { genuiCatalog, openAppearanceStore } from "../appearance/server";
 import { PACKS_METHOD, packsAnswerSchema } from "../contract/packs";
 import { activeSetAnswerSchema, projectActiveSet } from "./active-answer";
 import { importCommand } from "./cli";
+import { genuiCommands } from "./commands";
 import { createImporter, exportPack, MAX_FILE_TEXT_BYTES } from "./import";
 import { PACK_FORMAT } from "./schema";
 import { createGenuiService } from "./service";
@@ -83,5 +85,11 @@ export function registerGenuiServer(bb: BbPluginApi): ServerFeatureRegistration 
     "genui.custom.remove": ({ contractId, expected, preview }) => json(genui.removeDefinition(contractId, expected, preview)),
     "genui.pack.export": ({ packId }) => ({ text: exportPack(genui.read().catalog, packId) }),
   });
-  return { commands: { "genui library import": importCommand(importer) } };
+  return {
+    commands: {
+      // `library add` is the spec's name for the same command, hidden from help.
+      "genui library import": { ...importCommand(importer), aliases: ["genui library add"] },
+      ...genuiCommands(genui),
+    },
+  };
 }

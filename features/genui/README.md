@@ -190,6 +190,31 @@ pack (owner `local`), created by the first save:
 Recipe contracts are installed and validated but stand in, with reason
 `recipe`, until custom components render in fences.
 
+## Library and component commands
+
+`commands.ts` holds `bb genui-next genui library list|enable|disable|swap|remove`
+and `genui component list|bind|save|remove`, over the same service as the
+manager (`library import`, alias `add`, is `cli.ts`).
+
+- **Selection writes** (enable, disable, swap, bind) plan one change from the
+  head: the complete `genui.libraries` list, or `genui.bindings.<id>`
+  (`canonical` inherits it). The service previews it against the basis
+  `{epoch, revision}` and commits it only with that preview. A break is
+  refused unless `--disable-dependants` adds `genui.components.<id> = false`
+  for each broken ID to the same write.
+- **Catalog writes** (remove, save, component remove) are locked to the pack
+  revisions they name, as the import is. Removing a library others depend on
+  is refused by the catalog; the command names the dependants.
+- **Tokens.** `--preview` prints a token: base64url of `{v, kind, basis,
+  digest}`, where `digest` is the SHA-256 of the canonical JSON of the change
+  and its effect, lists sorted. `--expect` re-plans the change at the head,
+  previews it against the token's basis (the store refuses another epoch or a
+  written path touched since) and commits only if the digest still matches.
+  The service re-checks the preview inside the write's transaction either
+  way, so a token grants nothing.
+- Refusals are `PluginCliError`s with stable codes, exit 1; usage errors exit
+  2 plugin-wide (`usageErrorExitCode` in the root `server.ts`).
+
 ## When the engine cannot serve a pack
 
 Checks are structural (format, IDs, aliases, ledger, compatibility, cycles,
