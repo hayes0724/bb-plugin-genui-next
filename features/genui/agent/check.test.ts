@@ -86,6 +86,19 @@ describe("genui_check", () => {
     expect(text.split("\n")).toEqual([`diagnostics ${set.context.rev} 1`, "line 1, column 23: BoxBoxV1.aside is CoreTextV1. Use CoreCardV1 here."]);
   });
 
+  it("refuses a slot over its maxItems and a list in a single slot, at the parent's call, as the fence does", () => {
+    const set = setOf([BOX_PACK], ["box"], {}, () => true);
+    const texts = (n: number) => Array.from({ length: n }, (_, i) => `CoreTextV1("t${i}")`).join(", ");
+    expect(run(`root = CoreStackV1([${texts(51)}])`, set).text).toBe(
+      `diagnostics ${set.context.rev} 1\nline 1, column 8: CoreStackV1.children has 51 components. Use at most 50 here.`,
+    );
+    expect(run(`root = CoreStackV1([${texts(50)}])`, set).text.split("\n")[0]).toBe(`ok ${set.context.rev}`);
+    expect(run(lines('root = CoreStackV1([b])', 'b = BoxBoxV1([CoreTextV1("a")], [CoreCardV1("c")])'), set).text).toBe(
+      `diagnostics ${set.context.rev} 1\nline 2, column 5: BoxBoxV1.aside is a list. Use one CoreCardV1 here.`,
+    );
+    expect(check(set.context, set.pool, `root = CoreStackV1([${texts(51)}])`, set.context.rev)).toMatchObject({ kind: "diagnostics", diagnostics: [{ rule: "slot" }] });
+  });
+
   it("refuses a stale rev with the current one, and a style edit does not make it stale", () => {
     const before = setOf();
     const toggled = setOf([], [], { [componentPath("core/stack@1")]: false });
