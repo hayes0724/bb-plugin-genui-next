@@ -29,9 +29,12 @@
 //   every gnx-chat-* animation on the icon holder (the loader's ::before and
 //   the verb's band) gives its start misalignment, -(startTime + the phase
 //   property for its period) modulo the period. Each must carry its phase
-//   property, and across the rounds the misalignment of each animation must
-//   spread by at most maxPhaseSpreadMs (17, a frame): loaders started in
-//   different frames move together.
+//   property, its delay must be that property plus a fixed offset (delay minus
+//   phase the same every round, over rounds that wrote different phases, so
+//   a stylesheet that ignored the property fails), and across the rounds the
+//   misalignment of each animation (by name and pseudo-element) must spread
+//   by at most maxPhaseSpreadMs (17, a frame): loaders started in different
+//   frames move together.
 // running {path}: on R, the running step's icon holder (the header's first
 //   span's first span, found by position as markers.ts does) carries
 //   data-gnx-chat-icon, holds BB's icon as [data-icon], which computes to
@@ -382,8 +385,19 @@ if (PHASE === "switches") {
             const period = Number(animation.effect.getTiming().duration);
             const raw = style.getPropertyValue(`--gnx-chat-phase-${period}`).trim();
             const phase = raw === "" ? null : Number.parseFloat(raw);
+            const delay = Number(animation.effect.getTiming().delay);
             const off = (((-(animation.startTime + (phase ?? 0))) % period) + period) % period;
-            return { name: animation.animationName, pseudo: animation.effect.pseudoElement ?? null, period, startTime: Math.round(animation.startTime * 10) / 10, phase, misalignmentMs: Math.round((off > period / 2 ? off - period : off) * 10) / 10 };
+            return {
+              name: animation.animationName,
+              pseudo: animation.effect.pseudoElement ?? null,
+              period,
+              startTime: Math.round(animation.startTime * 10) / 10,
+              phase,
+              delay,
+              // The stagger the stylesheet adds to the phase: fixed per animation when the delay holds the property.
+              offsetMs: phase === null ? null : Math.round((delay - phase) * 10) / 10,
+              misalignmentMs: Math.round((off > period / 2 ? off - period : off) * 10) / 10,
+            };
           });
         }
         await frame();
@@ -414,27 +428,41 @@ if (PHASE === "switches") {
         return native.call(this, name, value);
       };
     });
+    let counts;
     try {
       await switchTo(thread, lastRow);
       await sleep(300);
     } finally {
-      return page.evaluate(() => {
+      counts = await page.evaluate(() => {
         Element.prototype.setAttribute = window.__gnxWrites.native;
         const { counts } = window.__gnxWrites;
         delete window.__gnxWrites;
-        return { counts, rows: document.querySelectorAll("[data-timeline-row-id]").length, elements: document.querySelectorAll("[data-timeline-row-id] *").length };
+        return counts;
       });
     }
+    return { counts, ...(await page.evaluate(() => ({ rows: document.querySelectorAll("[data-timeline-row-id]").length, elements: document.querySelectorAll("[data-timeline-row-id] *").length }))) };
   };
   out.writes = { toA: await countWrites(A, lastA) };
   await sleep(600);
   out.writes.toB = await countWrites(B, lastB);
-  const byName = {};
-  for (const reading of phaseRounds) for (const animation of reading ?? []) (byName[animation.name] ??= []).push(animation.misalignmentMs);
-  const spreads = Object.fromEntries(Object.entries(byName).map(([name, values]) => [name, Math.round((Math.max(...values) - Math.min(...values)) * 10) / 10]));
+  // Keyed by animation and pseudo-element: the loader's ::before and the verb's band apart.
+  const keyOf = (animation) => `${animation.name}${animation.pseudo ?? ""}`;
+  const spreadOf = (values) => Math.round((Math.max(...values) - Math.min(...values)) * 10) / 10;
+  const byKey = {};
+  const offsetsByKey = {};
+  for (const reading of phaseRounds) {
+    for (const animation of reading ?? []) {
+      (byKey[keyOf(animation)] ??= []).push(animation.misalignmentMs);
+      if (animation.offsetMs !== null) (offsetsByKey[keyOf(animation)] ??= []).push(animation.offsetMs);
+    }
+  }
+  const spreads = Object.fromEntries(Object.entries(byKey).map(([key, values]) => [key, spreadOf(values)]));
   const maxSpread = Math.max(0, ...Object.values(spreads));
+  // The phase reaches the animation only if its delay moves with the property: delay minus phase is the same every round.
+  const offsetSpreads = Object.fromEntries(Object.entries(offsetsByKey).map(([key, values]) => [key, spreadOf(values)]));
+  const phases = phaseRounds.flatMap((reading) => (reading ?? []).map((animation) => animation.phase)).filter((phase) => phase !== null);
   const unphased = phaseRounds.flatMap((reading) => (reading ?? []).filter((animation) => animation.phase === null).map((animation) => animation.name));
-  out.phase = { rounds: phaseRounds, spreadMsByAnimation: spreads, maxSpreadMs: maxSpread };
+  out.phase = { rounds: phaseRounds, spreadMsByAnimation: spreads, maxSpreadMs: maxSpread, offsetSpreadMsByAnimation: offsetSpreads, phaseValuesSeen: new Set(phases).size };
   const after = (await rpc("chat.get", null))?.settings?.loader ?? null;
   const scan = await hasScan();
   const median = (values) => {
@@ -451,6 +479,8 @@ if (PHASE === "switches") {
   expect("the plugin adds a chat stylesheet", scan.plugin.sheets > 0, "> 0", scan.plugin.sheets);
   expect("a running loader after every switch to b", phaseRounds.every((reading) => reading !== null), ROUNDS, phaseRounds.filter((reading) => reading !== null).length);
   expect("every loader animation carries its phase property", unphased.length === 0, [], [...new Set(unphased)]);
+  expect("the rounds wrote different phases (the check below can tell)", new Set(phases).size > 1, "> 1", new Set(phases).size);
+  expect("each animation's delay is its phase property plus a fixed offset", Object.values(offsetSpreads).every((spread) => spread <= 0.5) && Object.keys(offsetSpreads).length > 0, "<= 0.5 ms", offsetSpreads);
   expect(`loaders started in different frames share a phase within ${MAX_SPREAD} ms`, maxSpread <= MAX_SPREAD, `<= ${MAX_SPREAD}`, spreads);
   expect("no plugin rule holds :has(", scan.plugin.has.length === 0 && scan.plugin.styleText === 0 && scan.adopted.has === 0, 0, { rules: scan.plugin.has, styleText: scan.plugin.styleText, adopted: scan.adopted.has });
   Object.assign(out, {
