@@ -57,6 +57,15 @@ describe("genui_check", () => {
     expect(check(set.context, set.pool, 'root = CoreCardV1("a", [CoreTextV1("x")])', set.context.rev)).toMatchObject({ kind: "diagnostics", diagnostics: [{ rule: "stand-in" }] });
   });
 
+  it("refuses a call whose whole library is off with the agent's form of the note: the library named, then the command that turns it on", () => {
+    const context = agentContextOf(viewOf(withBuiltins(), DEFAULT_LIBRARIES.filter((id) => id !== "interactive")).source, []);
+    const set = { context, pool: poolOf(context) };
+    const [, line] = run('root = CoreCardV1("a", [InteractiveButtonV1("Yes", "yes")])', set).text.split("\n");
+    expect(line).toMatch(
+      /^line 1, column 25: InteractiveButtonV1 is unavailable because the interactive library is turned off\. To turn on the library, use `bb genui-next genui library enable interactive`\. The reply would show a note there instead\./,
+    );
+  });
+
   it("refuses a stand-in root as the fence does, with suggestions", () => {
     const set = setOf([GAUGE_PACK], ["acme"], {}, (key) => key.startsWith("core."));
     expect(run("root = AcmeGaugeV1(\"g\")", set).text).toBe(`diagnostics ${set.context.rev} 1\nline 1, column 8: AcmeGaugeV1 cannot be shown by this version.`);
