@@ -299,7 +299,8 @@ const orList = (items: readonly string[]) => (items.length <= 1 ? (items[0] ?? "
  * catalog's own rules (`validateSlot`), said in prose that names the place
  * and the repair:
  * - a list in a single slot, once, whatever it holds: "BoxBoxV1.aside is a
- *   list. Use one CoreCardV1 here." ("one component" where any is taken);
+ *   list. Pass one CoreCardV1 directly." ("one component" where any is
+ *   taken, "one component directly (A or B)" where several are);
  * - more children than maxItems, counting the components the slot draws
  *   through nested lists: "CoreStackV1.children has 51 components. Use at
  *   most 50 here.", then
@@ -315,7 +316,8 @@ export function slotProblems(root: ElementNode, slots: FenceVocabulary["slots"])
       const value = element.props[rule.prop];
       const where = `${element.typeName}.${rule.prop}`;
       if (!rule.multiple && Array.isArray(value)) {
-        problem(`${where} is a list. Use one ${rule.accepts === undefined ? "component" : orList(rule.accepts)} here.`);
+        const accepts = rule.accepts ?? [];
+        problem(`${where} is a list. Pass one ${accepts.length === 1 ? accepts[0] : "component"} directly${accepts.length > 1 ? ` (${orList(accepts)})` : ""}.`);
         continue;
       }
       const children = elementsIn(value);

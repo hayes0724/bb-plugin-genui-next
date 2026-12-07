@@ -94,7 +94,7 @@ describe("genui_check", () => {
     );
     expect(run(`root = CoreStackV1([${texts(50)}])`, set).text.split("\n")[0]).toBe(`ok ${set.context.rev}`);
     expect(run(lines('root = CoreStackV1([b])', 'b = BoxBoxV1([CoreTextV1("a")], [CoreCardV1("c")])'), set).text).toBe(
-      `diagnostics ${set.context.rev} 1\nline 2, column 5: BoxBoxV1.aside is a list. Use one CoreCardV1 here.`,
+      `diagnostics ${set.context.rev} 1\nline 2, column 5: BoxBoxV1.aside is a list. Pass one CoreCardV1 directly.`,
     );
     expect(check(set.context, set.pool, `root = CoreStackV1([${texts(51)}])`, set.context.rev)).toMatchObject({ kind: "diagnostics", diagnostics: [{ rule: "slot" }] });
   });

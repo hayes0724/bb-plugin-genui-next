@@ -125,7 +125,7 @@ describe("the pre-pass on real parses", () => {
     it("lists every alias a slot takes, and refuses a list in a single slot once, naming what it takes", () => {
       const several = { ...core, slots: new Map([["CoreStackV1", [{ prop: "children", multiple: true, maxItems: 50, accepts: ["CoreTextV1", "AcmeGaugeV1", "AcmeDialV1"] }]], ["CoreCardV1", [{ prop: "children", multiple: false, accepts: ["CoreTextV1", "AcmeGaugeV1"] }]]]) };
       expect(messages(run('root = CoreStackV1([CoreTextV1("a"), CoreCardV1("b")])', "closed", several))).toEqual(["Item 2 in CoreStackV1.children is CoreCardV1. Use CoreTextV1, AcmeGaugeV1 or AcmeDialV1 here."]);
-      expect(messages(run('root = CoreCardV1("t", [CoreStackV1([CoreTextV1("a")]), CoreTextV1("b")])', "closed", several))).toEqual(["CoreCardV1.children is a list. Use one CoreTextV1 or AcmeGaugeV1 here."]);
+      expect(messages(run('root = CoreCardV1("t", [CoreStackV1([CoreTextV1("a")]), CoreTextV1("b")])', "closed", several))).toEqual(["CoreCardV1.children is a list. Pass one component directly (CoreTextV1 or AcmeGaugeV1)."]);
     });
 
     it("refuses every slot problem in a fence, in order, not only the first", () => {
@@ -185,11 +185,11 @@ describe("the pre-pass on real parses", () => {
     });
 
     it("refuses a list in a single slot once, whatever it holds, and a list in a slot that takes any component", () => {
-      expect(messages(run('root = BoxBoxV1([CoreTextV1("a")], [CoreCardV1("ok")])', "closed", boxed()))).toEqual(["BoxBoxV1.aside is a list. Use one CoreCardV1 here."]);
-      expect(messages(run('root = BoxBoxV1([CoreTextV1("a")], [CoreTextV1("no"), CoreTextV1("no")])', "closed", boxed()))).toEqual(["BoxBoxV1.aside is a list. Use one CoreCardV1 here."]);
-      expect(messages(run('root = BoxBoxV1([CoreTextV1("a")], [])', "closed", boxed()))).toEqual(["BoxBoxV1.aside is a list. Use one CoreCardV1 here."]);
+      expect(messages(run('root = BoxBoxV1([CoreTextV1("a")], [CoreCardV1("ok")])', "closed", boxed()))).toEqual(["BoxBoxV1.aside is a list. Pass one CoreCardV1 directly."]);
+      expect(messages(run('root = BoxBoxV1([CoreTextV1("a")], [CoreTextV1("no"), CoreTextV1("no")])', "closed", boxed()))).toEqual(["BoxBoxV1.aside is a list. Pass one CoreCardV1 directly."]);
+      expect(messages(run('root = BoxBoxV1([CoreTextV1("a")], [])', "closed", boxed()))).toEqual(["BoxBoxV1.aside is a list. Pass one CoreCardV1 directly."]);
       const single = { ...core, slots: new Map([["CoreCardV1", [{ prop: "children", multiple: false }]]]) };
-      expect(messages(run('root = CoreCardV1("t", [CoreTextV1("a")])', "closed", single))).toEqual(["CoreCardV1.children is a list. Use one component here."]);
+      expect(messages(run('root = CoreCardV1("t", [CoreTextV1("a")])', "closed", single))).toEqual(["CoreCardV1.children is a list. Pass one component directly."]);
     });
 
     it("reports the count first, then each item the slot does not take", () => {

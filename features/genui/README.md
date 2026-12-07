@@ -504,8 +504,9 @@ never calls RPC, `fetch` or `import()`.
      rules (`slotProblems` in `fence/vocabulary.ts`), saying where and how
      to repair it:
      - a list in a single slot, once whatever it holds ("BoxBoxV1.aside is
-       a list. Use one CoreCardV1 here."; "one component" where any is
-       taken);
+       a list. Pass one CoreCardV1 directly."; "Pass one component
+       directly." where any is taken, "Pass one component directly
+       (CoreTextV1 or AcmeGaugeV1)." where several are);
      - more components than a list slot's maxItems, counted through nested
        lists ("CoreStackV1.children has 51 components. Use at most 50
        here.");

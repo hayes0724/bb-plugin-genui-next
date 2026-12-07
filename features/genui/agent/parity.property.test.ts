@@ -39,7 +39,7 @@ const ANSWERS = ["core", "a renderer missing", "a recipe", "a restricted slot", 
 const SLOT_FLOOR = 50;
 /** Of those, count refusals (a list in a single slot, more than maxItems). */
 const COUNT_FLOOR = 30;
-const COUNT_MESSAGE = /\.\S+ (is a list|has \d+ components)\. Use /;
+const COUNT_MESSAGE = /\.\S+ (is a list\. Pass one|has \d+ components\. Use at most) /;
 
 /** Splits `text` at its top-level commas, outside strings and brackets. */
 function splitTop(text: string): string[] {
