@@ -42,6 +42,16 @@ export interface SelectionPreview {
 export interface CatalogPreview {
   added: string[];
   removed: string[];
+  /** Contracts installed before and after whose committed descriptor changes. */
+  updated: string[];
+  /** Each pack the change touches, by ID: its revision before and after (`null`: not installed). */
+  packs: PackStep[];
+}
+
+export interface PackStep {
+  id: string;
+  from: number | null;
+  to: number | null;
 }
 
 export interface GenuiView {
@@ -64,9 +74,26 @@ export type SelectionOutcome =
   | { ok: false; code: "invalid"; issues: Array<{ path: string; message: string }>; broken: string[] };
 
 export type CatalogOutcome =
-  | { ok: true; changed: boolean; revision: number; preview: CatalogPreview }
+  | {
+      ok: true;
+      changed: boolean;
+      revision: number;
+      preview: CatalogPreview;
+      /** The installed revision of every pack the changes name, read with the preview: what a commit names as `expected`. */
+      expected: Record<string, number | null>;
+    }
   | { ok: false; code: "invalid"; issues: CatalogIssue[] }
-  | { ok: false; code: "conflict"; reason: "preview"; preview: CatalogPreview; revision: number };
+  | { ok: false; code: "conflict"; reason: "preview"; preview: CatalogPreview; revision: number }
+  | {
+      ok: false;
+      code: "conflict";
+      reason: "revision";
+      /** The packs that moved since the change was prepared. */
+      packs: Array<{ id: string; expected: number | null; actual: number | null }>;
+      /** The change's effect at the head, without the stale revisions. */
+      preview: CatalogPreview;
+      revision: number;
+    };
 
 export interface GenuiService {
   read(): GenuiView;
@@ -89,7 +116,48 @@ export interface GenuiService {
 
 const sorted = (ids: Iterable<string>) => [...ids].sort();
 const SELECTION_FIELDS = ["gained", "lost", "broken", "rebound"] as const satisfies ReadonlyArray<keyof SelectionPreview>;
-const CATALOG_FIELDS = ["added", "removed"] as const satisfies ReadonlyArray<keyof CatalogPreview>;
+const CATALOG_FIELDS = ["added", "removed", "updated"] as const satisfies ReadonlyArray<keyof CatalogPreview>;
+
+/** Pack steps as comparable keys; anything malformed never matches. */
+function stepKeys(steps: unknown): string[] | null {
+  if (!Array.isArray(steps)) return null;
+  const keys: string[] = [];
+  for (const step of steps) {
+    if (typeof step !== "object" || step === null) return null;
+    const { id, from, to } = step as Record<string, unknown>;
+    keys.push(JSON.stringify([id, from, to]));
+  }
+  return keys;
+}
+
+const sameCatalogPreview = (a: CatalogPreview, b: CatalogPreview) =>
+  samePreview(CATALOG_FIELDS, a, b) && sameIds(stepKeys(a.packs), stepKeys(b.packs));
+
+const packIdOf = (change: CatalogChange): string | undefined =>
+  change.op === "remove"
+    ? change.packId
+    : typeof change.pack === "object" && change.pack !== null && typeof (change.pack as { id?: unknown }).id === "string"
+      ? (change.pack as { id: string }).id
+      : undefined;
+
+/** What `changes` do to `head`, as `after` shows it. */
+function catalogPreview(head: CatalogSnapshot, after: CatalogSnapshot): CatalogPreview {
+  const updated = [...after.contracts.keys()].filter((id) => {
+    const before = head.contracts.get(id);
+    return before !== undefined && JSON.stringify(before.descriptor) !== JSON.stringify(after.contracts.get(id)!.descriptor);
+  });
+  const packIds = new Set([...head.packs.keys(), ...after.packs.keys()]);
+  const packs = [...packIds]
+    .filter((id) => head.packs.get(id) !== after.packs.get(id))
+    .sort()
+    .map((id) => ({ id, from: head.packs.get(id)?.revision ?? null, to: after.packs.get(id)?.revision ?? null }));
+  return {
+    added: sorted([...after.contracts.keys()].filter((id) => !head.contracts.has(id))),
+    removed: sorted([...head.contracts.keys()].filter((id) => !after.contracts.has(id))),
+    updated: sorted(updated),
+    packs,
+  };
+}
 
 /** The same IDs, whatever their order; a missing or malformed list never matches. */
 function sameIds(a: unknown, b: unknown): boolean {
@@ -212,23 +280,53 @@ export function createGenuiService(
   const checkPreview = (expected: SelectionPreview) => (preview: SelectionPreview, revision: number) =>
     samePreview(SELECTION_FIELDS, preview, expected) ? null : ({ ok: false, code: "conflict", reason: "preview", preview, revision } as const);
 
+  /**
+   * A refused change. Packs that moved since it was prepared make it a
+   * `revision` conflict with its effect at the head, so the person reviews it
+   * again; if the head would refuse it anyway, the head's issues are what
+   * there is to review.
+   */
+  function refusal(
+    head: CatalogSnapshot,
+    changes: readonly CatalogChange[],
+    issues: CatalogIssue[],
+    options: Parameters<typeof applyCatalogChanges>[2],
+  ): CatalogOutcome {
+    const stale = issues.filter((issue) => issue.code === "stale-pack");
+    if (stale.length === 0) return { ok: false, code: "invalid", issues };
+    const unnamed = changes.map(({ expected: _, ...change }) => change as CatalogChange);
+    const fresh = applyCatalogChanges(head, unnamed, options);
+    if (!fresh.ok) return { ok: false, code: "invalid", issues: fresh.issues };
+    // Every change to one pack names the same revision, or the batch is invalid.
+    const packs = stale.map(({ packId }) => ({
+      id: packId!,
+      expected: changes.find((change) => packIdOf(change) === packId)!.expected ?? null,
+      actual: head.packs.get(packId!)?.revision ?? null,
+    }));
+    return { ok: false, code: "conflict", reason: "revision", packs, preview: catalogPreview(head, fresh.snapshot), revision: head.revision };
+  }
+
   function applyCatalog(changes: readonly CatalogChange[], expected: CatalogPreview | undefined, commit: boolean): CatalogOutcome {
     const result = store.transact((tx) => {
       const head = catalog.snapshot(db, catalog.head(db));
-      const result = applyCatalogChanges(head, changes, { expectedRevision: head.revision, env: catalog.env, builtins: catalog.builtins });
-      if (!result.ok) return { ok: false, code: "invalid", issues: result.issues } satisfies CatalogOutcome;
+      const options = { expectedRevision: head.revision, env: catalog.env, builtins: catalog.builtins };
+      const result = applyCatalogChanges(head, changes, options);
+      if (!result.ok) return refusal(head, changes, result.issues, options);
       const after = result.snapshot;
-      const preview: CatalogPreview = {
-        added: sorted([...after.contracts.keys()].filter((id) => !head.contracts.has(id))),
-        removed: sorted([...head.contracts.keys()].filter((id) => !after.contracts.has(id))),
-      };
-      if (expected !== undefined && !samePreview(CATALOG_FIELDS, preview, expected)) {
+      const preview = catalogPreview(head, after);
+      if (expected !== undefined && !sameCatalogPreview(preview, expected)) {
         return { ok: false, code: "conflict", reason: "preview", preview, revision: head.revision } satisfies CatalogOutcome;
       }
-      if (!commit || !result.changed) return { ok: true, changed: false, revision: head.revision, preview } satisfies CatalogOutcome;
+      const named = Object.fromEntries(
+        changes.flatMap((change) => {
+          const id = packIdOf(change);
+          return id === undefined ? [] : [[id, head.packs.get(id)?.revision ?? null]];
+        }),
+      );
+      if (!commit || !result.changed) return { ok: true, changed: false, revision: head.revision, preview, expected: named } satisfies CatalogOutcome;
       catalog.insert(db, after);
       tx.rebaseCatalog();
-      return { ok: true, changed: true, revision: after.revision, preview } satisfies CatalogOutcome;
+      return { ok: true, changed: true, revision: after.revision, preview, expected: named } satisfies CatalogOutcome;
     });
     announce(result);
     return result.value;
