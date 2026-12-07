@@ -40,8 +40,9 @@
 // from then. section-await, after a selection the runner made elsewhere while
 // the page stayed open, polls that section (no navigation) until its headline
 // is `status` and it says every `says`, within the gate from `since`. The
-// document must be the one section-open marked (no reload or navigation) and
-// no focus event may have reached it, so the update came by itself.
+// document must be the one section-open marked (no reload or navigation), the
+// section's root the node it marked (not remounted), and no focus event may
+// have reached it, so the section updated by itself.
 //
 // A navigation that does not answer in time fails its step, named.
 //
@@ -156,11 +157,13 @@ if (STEP === "visible") {
     }
     timings.section = section === null ? null : Date.now() - started;
     if (expect("section-open: the theme's install section renders", section !== null, "[data-gnx-theme-install]", null)) {
-      // Gone after a reload or a navigation: section-await tells them apart from an update in place.
+      // Gone after a reload or a navigation (the window's) or a remount (the root's): section-await
+      // tells them apart from an update in place.
       await page.evaluate(() => {
         const watch = { focus: 0 };
         window.addEventListener("focus", () => (watch.focus += 1));
         window.__gnxSectionWatch = watch;
+        document.querySelector("[data-gnx-theme-install]").__gnxSectionMark = true;
       });
     }
   }
@@ -187,9 +190,12 @@ if (STEP === "visible") {
     expect(`section-await: within the ${gateMs} ms gate`, timings.matched <= gateMs, gateMs, timings.matched);
   }
   const watch = await page.evaluate(() => window.__gnxSectionWatch ?? null).catch(() => null);
+  const sameRoot = await page.evaluate(() => document.querySelector("[data-gnx-theme-install]")?.__gnxSectionMark === true).catch(() => false);
   observed.watch = watch;
+  observed.sameRoot = sameRoot;
   expect("section-await: the document section-open marked (no reload or navigation)", watch !== null, "marked", watch);
   expect("section-await: no focus event reached the page", watch === null || watch.focus === 0, 0, watch?.focus ?? null);
+  if (watch !== null) expect("section-await: the section's root is the node section-open marked (not remounted)", sameRoot, true, sameRoot);
 } else {
   const { pluginId, status, says = [], saysNot = [], link } = PARAMS;
   if (typeof pluginId !== "string" || typeof status !== "string" || typeof link !== "boolean") throw new Error("disclosure needs PARAMS.pluginId, status and link");

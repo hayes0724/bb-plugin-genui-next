@@ -418,16 +418,17 @@ describe("a selection made elsewhere (the CLI, another window)", () => {
     expect(headline(slot)).toBe("In use: Dusk.");
   });
 
-  it("drops both subscriptions when it unmounts, and a late answer then sets nothing", async () => {
+  it("drops both subscriptions when it unmounts, and a late answer or failure then sets nothing", async () => {
     const events = bbEvents();
     const held = heldReads();
     const slot = mount(events, held.handler);
     await held.answer(0, DAWN);
     await events.frame(CONFIG);
     expect(events.live()).toEqual(["realtime:connection", "system:changed"]);
+    await events.frame(CONFIG);
     slot.lifecycle.unmount();
     expect(events.live()).toEqual([]);
     await held.answer(1, DUSK);
-    await held.fail(1, "late");
+    await held.fail(2, "late");
   });
 });
