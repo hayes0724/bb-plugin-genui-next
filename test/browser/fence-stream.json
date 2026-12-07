@@ -1,0 +1,13 @@
+{
+  "_": "Replies the live stream check streams through a scripted agent. code is the fence record's code for the program; marker is text only the finished card shows. Pinned by fence-stream-replies.test.ts.",
+  "growing": {
+    "reply": "The stream check follows.\n\n```openui-lang\nroot = CoreCardV1(\"Stream check\", [first, second, third, fourth])\nfirst = CoreTextV1(\"First line arrives.\")\nsecond = CoreTextV1(\"Second line arrives.\")\nthird = CoreTextV1(\"Third line arrives.\")\nfourth = CoreTextV1(\"Fourth line closes the card.\")\n```\n\nThat is the whole card.\n",
+    "code": "245:g6aawknjhy",
+    "marker": "Fourth line closes the card."
+  },
+  "follow-up": {
+    "reply": "The follow-up reply follows.\n\n```openui-lang\nroot = CoreCardV1(\"Follow-up check\", [one, two, three])\none = CoreTextV1(\"A follow-up first line.\")\ntwo = CoreTextV1(\"A follow-up second line.\")\nthree = CoreTextV1(\"The follow-up card is complete.\")\n```\n\nThat is the follow-up card.\n",
+    "code": "198:mowsp15qg6",
+    "marker": "The follow-up card is complete."
+  }
+}

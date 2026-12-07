@@ -197,6 +197,23 @@ describe("a fence's frame", () => {
     expect(frame.contains(renderedOf(slot))).toBe(true);
   });
 
+  it("carries the host's stream status, on the same node, in every state", async () => {
+    const host = await load();
+    const slot = host.fence('root = CoreCardV1("Status", [CoreTextV1("All', "streaming");
+    const frame = frameOf(slot)!;
+    expect(frame.getAttribute("data-gnx-fence-status")).toBe("streaming");
+    host.admit(coreAnswer());
+    slot.update('root = CoreCardV1("Status", [CoreTextV1("All good.")])\n', "streaming");
+    expect(frameOf(slot)).toBe(frame);
+    expect(frame.getAttribute("data-gnx-fence-status")).toBe("streaming");
+    slot.update(CARD, "closed");
+    expect(frameOf(slot)).toBe(frame);
+    expect(frame.getAttribute("data-gnx-fence-status")).toBe("closed");
+    expect(frame.contains(renderedOf(slot))).toBe(true);
+    const unclosed = host.fence('root = MysteryV1("x")', "unclosed");
+    expect(frameOf(unclosed)!.getAttribute("data-gnx-fence-status")).toBe("unclosed");
+  });
+
   it("wraps every state: refused, an issue, generative UI off and the boundary's fallback", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const host = await load();
