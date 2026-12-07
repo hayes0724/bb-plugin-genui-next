@@ -4,8 +4,8 @@
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import { MIGRATIONS } from "../migrations";
-import { applyCatalogChanges, emptyCatalog, type CatalogEnvironment } from "./catalog";
-import { BUILTIN_PACKS, GENUI_ENGINE } from "./engine";
+import { applyCatalogChanges, emptyCatalog, restoreCatalog, type CatalogEnvironment } from "./catalog";
+import { BUILTIN_PACKS, CORE_RENDERERS, GENUI_ENGINE, INTERACTIVE_RENDERERS } from "./engine";
 import { resolveActiveSet } from "./active-set";
 import { DEFAULT_LIBRARIES, LIBRARIES_PATH } from "./paths";
 import { selectionFromValues } from "./selection";
@@ -23,6 +23,7 @@ function database(): Database.Database {
 }
 
 const core = BUILTIN_PACKS.find((p) => p.id === "core")!;
+const interactive = BUILTIN_PACKS.find((p) => p.id === "interactive")!;
 const env: CatalogEnvironment = {
   engineVersion: GENUI_ENGINE.engineVersion,
   nativeRenderers: new Set([...GENUI_ENGINE.nativeRenderers, "other.thing", "other.metrics"]),
@@ -43,11 +44,11 @@ describe("the core pack", () => {
       ["core/stack@1", "CoreStackV1", true],
       ["core/text@1", "CoreTextV1", true],
     ]);
-    expect([...GENUI_ENGINE.nativeRenderers].sort()).toEqual(["core.card", "core.stack", "core.text"]);
+    expect([...CORE_RENDERERS]).toEqual(["core.card", "core.stack", "core.text"]);
   });
 
   it("is on by default", () => {
-    expect(DEFAULT_LIBRARIES).toEqual(["core"]);
+    expect(DEFAULT_LIBRARIES).toContain("core");
     // A resolved view with no choice anywhere holds the path's default.
     const active = resolveActiveSet(installed(), selectionFromValues({ [LIBRARIES_PATH]: DEFAULT_LIBRARIES }));
     expect(active.entries.get("core/card@1")!.status).toBe("callable");
@@ -56,6 +57,78 @@ describe("the core pack", () => {
   it("stays installed but off under an explicit libraries list that leaves it out", () => {
     const active = resolveActiveSet(installed(), selectionFromValues({ [LIBRARIES_PATH]: [] }));
     expect([...active.entries.values()].map((e) => e.status)).toEqual(["pack-off", "pack-off", "pack-off"]);
+  });
+});
+
+describe("the interactive pack", () => {
+  const both = () => {
+    const result = applyCatalogChanges(emptyCatalog(), [{ op: "install", pack: core }, { op: "install", pack: interactive }], { expectedRevision: 0, ...options });
+    if (!result.ok) throw new Error(JSON.stringify(result.issues));
+    return result.snapshot;
+  };
+
+  it("ships a slider and a metric, the slider's value bound to state, on engine 1.1.0", () => {
+    expect(interactive).toMatchObject({ id: "interactive", name: "Interactive", owner: "GenUI Next", version: "1.0.0", revision: 1, minEngineVersion: "1.1.0" });
+    const snapshot = both();
+    expect([...snapshot.contracts.values()].filter((c) => c.id.startsWith("interactive/")).map((c) => [c.id, c.alias, c.available])).toEqual([
+      ["interactive/slider@1", "InteractiveSliderV1", true],
+      ["interactive/metric@1", "InteractiveMetricV1", true],
+    ]);
+    const [slider, metric] = interactive.components!;
+    expect(slider!.props.map((p) => [p.name, (p.type as { type: string }).type, p.optional])).toEqual([
+      ["label", "string", false],
+      ["value", "number", false],
+      ["min", "number", false],
+      ["max", "number", false],
+      ["step", "number", true],
+    ]);
+    expect(slider!.stateBindings).toEqual(["value"]);
+    expect(metric!.props.map((p) => [p.name, (p.type as { type: string }).type, p.optional])).toEqual([
+      ["label", "string", false],
+      ["value", "number", false],
+      ["unit", "string", true],
+    ]);
+    expect(metric!.stateBindings ?? []).toEqual([]);
+    expect([...INTERACTIVE_RENDERERS]).toEqual(["interactive.slider", "interactive.metric"]);
+    expect([...GENUI_ENGINE.nativeRenderers].sort()).toEqual([...CORE_RENDERERS, ...INTERACTIVE_RENDERERS].sort());
+    expect(GENUI_ENGINE.engineVersion).toBe("1.1.0");
+    expect(core.minEngineVersion).toBe("1.0.0");
+  });
+
+  it("is on by default beside core, and installed but off under an explicit list that names only core", () => {
+    expect(DEFAULT_LIBRARIES).toEqual(["core", "interactive"]);
+    const on = resolveActiveSet(both(), selectionFromValues({ [LIBRARIES_PATH]: DEFAULT_LIBRARIES }));
+    expect(on.entries.get("interactive/slider@1")!.status).toBe("callable");
+    expect(on.entries.get("interactive/metric@1")!.status).toBe("callable");
+    const coreOnly = resolveActiveSet(both(), selectionFromValues({ [LIBRARIES_PATH]: ["core"] }));
+    expect(coreOnly.entries.get("core/card@1")!.status).toBe("callable");
+    expect(coreOnly.entries.get("interactive/slider@1")!.status).toBe("pack-off");
+  });
+});
+
+describe("the engine a pack needs", () => {
+  const bound = (minEngineVersion: string) =>
+    pack("other", [component("other/thing@1", { props: [{ name: "level", type: { type: "number" }, optional: false }], examples: [{ title: "One", props: { level: 1 } }], stateBindings: ["level"], implementation: { kind: "native", implementationId: "other.thing", rendererKey: "other.thing", version: "1.0.0" } })], { minEngineVersion });
+
+  it("is 1.1.0 at least for a pack that binds state: an install asking for less is refused", () => {
+    const refused = applyCatalogChanges(installed(), [{ op: "install", pack: bound("1.0.0") }], { expectedRevision: 1, ...options });
+    expect(refused).toMatchObject({ ok: false, issues: [{ code: "engine-too-old", packId: "other", message: expect.stringContaining("binds state") }] });
+    expect(applyCatalogChanges(installed(), [{ op: "install", pack: bound("1.1.0") }], { expectedRevision: 1, ...options }).ok).toBe(true);
+    // The same rule against an older engine: a pack that binds state needs 1.1.0 whatever it asks for.
+    const old = { ...options, env: { ...env, engineVersion: "1.0.0" } };
+    expect(applyCatalogChanges(emptyCatalog(), [{ op: "install", pack: bound("1.0.0") }], { expectedRevision: 0, ...old }).ok).toBe(false);
+  });
+
+  it("leaves a pack installed before the rule in the catalog, unavailable, when it binds state and asks for less", () => {
+    const result = applyCatalogChanges(installed(), [{ op: "install", pack: bound("1.1.0") }], { expectedRevision: 1, ...options });
+    if (!result.ok) throw new Error(JSON.stringify(result.issues));
+    const state = JSON.parse(JSON.stringify(result.snapshot.state)) as { packs: Array<{ id: string; minEngineVersion: string }> };
+    state.packs.find((p) => p.id === "other")!.minEngineVersion = "1.0.0";
+    const restored = restoreCatalog(state, env);
+    expect(restored.ok).toBe(true);
+    expect(restored.snapshot.packs.has("other")).toBe(true);
+    expect(restored.snapshot.unavailablePacks.get("other")).toMatch(/binds state/);
+    expect(restored.snapshot.contracts.get("other/thing@1")!.available).toBe(false);
   });
 });
 
@@ -109,7 +182,7 @@ describe("prepare on every start", () => {
     const t = table();
     t.prepare(db);
     expect(t.head(db)).toBe(2);
-    expect(packIds(db)).toEqual([["core", 1]]);
+    expect(packIds(db)).toEqual([["core", 1], ["interactive", 1]]);
     t.prepare(db);
     expect(t.head(db)).toBe(2);
   });
@@ -139,6 +212,6 @@ describe("prepare on every start", () => {
     const good = table();
     good.prepare(db);
     expect(good.builtinIssues(db)).toEqual([]);
-    expect(packIds(db, good)).toEqual([["core", 1]]);
+    expect(packIds(db, good)).toEqual([["core", 1], ["interactive", 1]]);
   });
 });

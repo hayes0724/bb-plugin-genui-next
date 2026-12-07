@@ -16,12 +16,20 @@ import type { PackInput } from "./schema";
 /** The core pack's native renderer keys, one per component. */
 export const CORE_RENDERERS = Object.freeze(["core.card", "core.stack", "core.text"] as const);
 
+/** The interactive pack's native renderer keys, one per component. */
+export const INTERACTIVE_RENDERERS = Object.freeze(["interactive.slider", "interactive.metric"] as const);
+
+/**
+ * 1.1.0 is the first engine that honours `stateBindings`: a reply's
+ * `$variables` bound to reactive props. A pack that binds state needs it
+ * (catalog.ts, `requiredEngine`).
+ */
 export const GENUI_ENGINE: CatalogEnvironment = Object.freeze({
-  engineVersion: "1.0.0",
-  nativeRenderers: Object.freeze(new Set<string>(CORE_RENDERERS)) as ReadonlySet<string>,
+  engineVersion: "1.1.0",
+  nativeRenderers: Object.freeze(new Set<string>([...CORE_RENDERERS, ...INTERACTIVE_RENDERERS])) as ReadonlySet<string>,
 });
 
-const native = (key: (typeof CORE_RENDERERS)[number]) =>
+const native = (key: (typeof CORE_RENDERERS)[number] | (typeof INTERACTIVE_RENDERERS)[number]) =>
   ({ kind: "native", implementationId: key, rendererKey: key, version: "1.0.0" }) as const;
 
 /** A card, a stack and text: enough for a first generated view. */
@@ -67,5 +75,48 @@ export const CORE_PACK: PackInput = Object.freeze({
   ],
 });
 
+/**
+ * A slider and a metric: a reply binds the slider's value to a `$variable`
+ * and the metric shows an expression of it, recomputed locally.
+ */
+export const INTERACTIVE_PACK: PackInput = Object.freeze({
+  format: 1,
+  id: "interactive",
+  name: "Interactive",
+  owner: "GenUI Next",
+  version: "1.0.0",
+  revision: 1,
+  minEngineVersion: "1.1.0",
+  components: [
+    {
+      id: "interactive/slider@1",
+      alias: "InteractiveSliderV1",
+      purpose: "A labelled numeric slider with an exact-value field. Bind its value to a $variable for other components to read.",
+      props: [
+        { name: "label", type: { type: "string", maxLength: 80 }, optional: false },
+        { name: "value", type: { type: "number" }, optional: false },
+        { name: "min", type: { type: "number" }, optional: false },
+        { name: "max", type: { type: "number" }, optional: false },
+        { name: "step", type: { type: "number" }, optional: true },
+      ],
+      stateBindings: ["value"],
+      implementation: native("interactive.slider"),
+      examples: [{ title: "A level from 0 to 100", props: { label: "Level", value: 40, min: 0, max: 100, step: 5 } }],
+    },
+    {
+      id: "interactive/metric@1",
+      alias: "InteractiveMetricV1",
+      purpose: "A labelled number, such as an expression of a slider's $variable, with an optional unit.",
+      props: [
+        { name: "label", type: { type: "string", maxLength: 80 }, optional: false },
+        { name: "value", type: { type: "number" }, optional: false },
+        { name: "unit", type: { type: "string", maxLength: 16 }, optional: true },
+      ],
+      implementation: native("interactive.metric"),
+      examples: [{ title: "A percentage", props: { label: "Doubled", value: 80, unit: "%" } }],
+    },
+  ],
+});
+
 /** Packs every start installs and keeps at their shipped revision. */
-export const BUILTIN_PACKS: readonly PackInput[] = Object.freeze([CORE_PACK]);
+export const BUILTIN_PACKS: readonly PackInput[] = Object.freeze([CORE_PACK, INTERACTIVE_PACK]);

@@ -140,9 +140,9 @@ describe("revisions", () => {
   });
 
   it("refuses a pack that needs a newer engine", () => {
-    const p = pack("core", [component("core/a@1")], { minEngineVersion: "1.0.1" });
+    const p = pack("core", [component("core/a@1")], { minEngineVersion: "1.1.1" });
     expect(refused(emptyCatalog(), apply(emptyCatalog(), [install(p)]))).toEqual(["engine-too-old"]);
-    expect(apply(emptyCatalog(), [install({ ...p, minEngineVersion: "1.0.0" })]).ok).toBe(true);
+    expect(apply(emptyCatalog(), [install({ ...p, minEngineVersion: "1.1.0" })]).ok).toBe(true);
   });
 
   it("reports pack format problems with the pack's position in the change", () => {
