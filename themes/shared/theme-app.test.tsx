@@ -127,6 +127,7 @@ describe("the install section", () => {
       ["sample", "absent", "Install GenUI Next to use Sample's background.", true],
       ["sample-plain", "running", "Choosing Sample Plain applies its BB colours and keeps your current background and other GenUI Next settings.", false],
       ["sample-plain", "disabled", "Choosing Sample Plain applies its BB colours and keeps your current background and other GenUI Next settings.", false],
+      ["sample-plain", "not-running", "Choosing Sample Plain applies its BB colours and keeps your current background and other GenUI Next settings.", false],
       ["sample-plain", "absent", "Sample Plain applies its BB colours without GenUI Next.", false],
     ];
     it.each(rows)("%s selected, engine %s: %s", async (palette, engine, line, link) => {
