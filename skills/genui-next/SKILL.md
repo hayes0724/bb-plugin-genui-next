@@ -233,6 +233,28 @@ itself; see the server log). `holding` in `status` means BB
 briefly reports a plain palette while the theme's plugin reloads; the theme is
 kept for up to 60 s.
 
+## Generative UI components
+
+Generated views are built from component packs: the built-in Core pack, packs
+imported from JSON files or from another installed plugin, and the local
+Custom pack of components a person composes from installed ones.
+
+### Commands
+
+| Command | Effect |
+| --- | --- |
+| `bb genui-next genui library import <file…> [--dry-run] [--json]` | Import pack JSON files (one pack each, paths relative to the current directory) as one change: print the preview (each pack's revision before and after, contracts added, updated and removed), then commit exactly that. |
+| `bb genui-next genui library import --provider <pluginId> [--dry-run] [--json]` | Import the packs an installed plugin offers through its `packs.get`. |
+
+`--dry-run` prints the preview and writes nothing. A refused import exits 1
+and lists each issue with its code and where it is, such as `too-large` (a
+pack over 1 MiB or a component over 64 KiB), `duplicate-alias`,
+`unknown-native-key`, `cycle`, `invalid-json` or `provider-unavailable`.
+Nothing changes when an import is refused. If the packs, a file or the
+provider's answer changed between the preview and the commit, nothing is
+written, the new preview is printed and the command exits 1: run it again to
+review it. Wrong arguments (no files and no provider, or both) exit 2.
+
 ## Procedure
 
 1. Run `bb genui-next background status` before you change anything.
