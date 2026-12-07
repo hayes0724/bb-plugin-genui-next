@@ -167,6 +167,9 @@ export function createAnswersStore(deps: AnswersStoreDeps): AnswersStore {
       }
       setNote(s.fenceKey, s.code, "sent");
     }
+    // What is left is judged against the draft as it is now (L1: a pick sent during the hold, before the first send was accepted, is withdrawn here, never folded).
+    t.lastDraft = null;
+    checkState(threadId, t, handle.draft);
     commit();
   }
 

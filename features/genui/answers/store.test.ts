@@ -395,6 +395,36 @@ describe("a pick while a send is held (R1)", () => {
     expect(staged(store, "f2")).toBe("Blue");
   });
 
+  // Known limit L1: a second send while the first is still held. The store
+  // tracks one held set, so the second send's pick is never marked sent: it
+  // shows staged until the first send's fold, then nothing. It is never marked sent
+  // early, by either notice, however many handles report them (I4 holds).
+  it.each([
+    ["one composer", 1],
+    ["two composers on the draft", 2],
+  ])("L1: a pick sent during the hold, before the first send is accepted, is lost, never sent early (%s)", (_, count) => {
+    const { store, render, sent } = setup();
+    const box = new DraftBox("Hi");
+    const handles = Array.from({ length: count }, () => new FakeComposer(box, threadScope("t1")));
+    render(...handles);
+    store.pick("t1", slot("f1", "Yes"));
+    render(...handles);
+    box.clear(); // send 1, waiting for the server
+    render(...handles);
+    store.pick("t1", slot("f2", "Blue"));
+    render(...handles);
+    box.clear(); // send 2, before send 1 is accepted
+    render(...handles);
+    expect(staged(store, "f2")).toBe("Blue");
+    for (const h of handles) h.notify(); // send 1 accepted
+    expect(sent).toEqual([slot("f1", "Yes")]);
+    expect(staged(store, "f2")).toBeNull(); // withdrawn at the fold, not sent
+    for (const h of handles) h.notify(); // send 2 accepted
+    expect(sent).toEqual([slot("f1", "Yes")]);
+    expect(store.note("f2", "c1")?.kind).toBe("added");
+    expect(handles.map((h) => h.listeners.size)).toEqual(handles.map(() => 0));
+  });
+
   it("typing during the hold withdraws the held set", () => {
     const { store, render, sent, box, h } = held();
     box.type("never mind");
