@@ -3,7 +3,7 @@
 // Inputs (prefix the script with them):
 //   const BASE = "<BB server URL>";
 //   const PARAMS = {
-//     step: "visible" | "disclosure",
+//     step: "visible" | "disclosure" | "section-open" | "section-await",
 //     // visible:
 //     path: "/projects/<p>/threads/<t>",   // the thread to look at
 //     since: <epoch ms>,                    // when the install was confirmed (the runner's clock, same host)
@@ -17,6 +17,11 @@
 //     status: "<the section's headline>",
 //     says: ["<text>"…], saysNot: ["<text>"…],
 //     link: true | false,                   // whether "Get GenUI Next" shows
+//     // section-open: pluginId (as disclosure)
+//     // section-await:
+//     status, says,                         // as disclosure
+//     since: <epoch ms>,                    // when the runner made the selection elsewhere (the CLI)
+//     gateMs: 15000, timeoutMs: 30000,      // as visible, measured from `since`
 //   };
 //
 // visible navigates to `path` and polls the page. Colours count as applied
@@ -32,13 +37,22 @@
 // (data-gnx-theme-install) until the headline is `status` or the timeout
 // passes, then checks the last read.
 //
+// section-open opens the theme's settings page as disclosure does, waits for
+// the install section, then marks the document and counts window focus events
+// from then. section-await, after a selection the runner made elsewhere while
+// the page stayed open, polls that section (no navigation) until its headline
+// is `status` and it says every `says`, within the gate from `since`. The
+// document must be the one section-open marked (no reload or navigation), the
+// section's root the node it marked (not remounted), and no focus event may
+// have reached it, so the section updated by itself.
+//
 // A navigation that does not answer in time fails its step, named.
 //
 // Every step returns { probe, step, pass, failures: [{ check, expected, actual }], timings, … }.
 if (typeof BASE !== "string" || !/^https?:\/\//.test(BASE)) throw new Error("Prefix the script with const BASE = <BB server URL>;");
 if (typeof PARAMS !== "object" || PARAMS === null) throw new Error("Prefix the script with const PARAMS = { step, … };");
 const STEP = PARAMS.step;
-if (!["visible", "disclosure"].includes(STEP)) throw new Error(`PARAMS.step must be visible or disclosure, not ${STEP}`);
+if (!["visible", "disclosure", "section-open", "section-await"].includes(STEP)) throw new Error(`PARAMS.step must be visible, disclosure, section-open or section-await, not ${STEP}`);
 const positive = (name, value) => {
   if (value !== undefined && !(typeof value === "number" && Number.isFinite(value) && value > 0)) throw new Error(`PARAMS.${name} must be a positive number, not ${JSON.stringify(value)}`);
 };
@@ -71,6 +85,14 @@ const navigate = async (url, ms) => {
     clearTimeout(timer);
   }
 };
+
+/** The theme's install section on the page now, or null. */
+const readSection = () =>
+  page.evaluate(() => {
+    const root = document.querySelector("[data-gnx-theme-install]");
+    if (root === null) return null;
+    return { state: root.getAttribute("data-gnx-theme-install"), status: root.querySelector('[role="status"]')?.textContent ?? null, text: root.textContent };
+  });
 
 if (STEP === "visible") {
   const { path, since, canvas, background } = PARAMS;
@@ -139,6 +161,60 @@ if (STEP === "visible") {
       expect("visible: no background (colours only)", settled.media === null, "no media in the engine layer", settled.media);
     }
   }
+} else if (STEP === "section-open") {
+  const { pluginId } = PARAMS;
+  if (typeof pluginId !== "string") throw new Error("section-open needs PARAMS.pluginId");
+  const url = `${BASE}/settings/plugins/${encodeURIComponent(pluginId)}`;
+  const started = Date.now();
+  const navigation = await navigate(url, TIMEOUT_MS);
+  let section = null;
+  if (expect("section-open: the settings page loads", navigation.loaded, url, navigation.why ?? null)) {
+    for (;;) {
+      section = await readSection();
+      if (section !== null || Date.now() - started > TIMEOUT_MS) break;
+      await sleep(POLL_MS);
+    }
+    timings.section = section === null ? null : Date.now() - started;
+    if (expect("section-open: the theme's install section renders", section !== null, "[data-gnx-theme-install]", null)) {
+      // Gone after a reload or a navigation (the window's) or a remount (the root's): section-await
+      // tells them apart from an update in place.
+      await page.evaluate(() => {
+        const watch = { focus: 0 };
+        window.addEventListener("focus", () => (watch.focus += 1));
+        window.__gnxSectionWatch = watch;
+        document.querySelector("[data-gnx-theme-install]").__gnxSectionMark = true;
+      });
+    }
+  }
+  observed.section = section;
+} else if (STEP === "section-await") {
+  const { status, says = [], since } = PARAMS;
+  if (typeof status !== "string" || typeof since !== "number") throw new Error("section-await needs PARAMS.status and PARAMS.since");
+  const gateMs = PARAMS.gateMs ?? 15000;
+  const limit = Math.max(TIMEOUT_MS, gateMs);
+  const shows = (section) => section !== null && section.status === status && says.every((text) => section.text.includes(text));
+  let section = null;
+  timings.matched = null;
+  for (;;) {
+    section = await readSection().catch(() => null);
+    if (shows(section)) {
+      timings.matched = Date.now() - since;
+      break;
+    }
+    if (Date.now() - since > limit) break;
+    await sleep(POLL_MS);
+  }
+  observed.section = section;
+  if (expect("section-await: the open section shows the selection", timings.matched !== null, { status, says }, section)) {
+    expect(`section-await: within the ${gateMs} ms gate`, timings.matched <= gateMs, gateMs, timings.matched);
+  }
+  const watch = await page.evaluate(() => window.__gnxSectionWatch ?? null).catch(() => null);
+  const sameRoot = await page.evaluate(() => document.querySelector("[data-gnx-theme-install]")?.__gnxSectionMark === true).catch(() => false);
+  observed.watch = watch;
+  observed.sameRoot = sameRoot;
+  expect("section-await: the document section-open marked (no reload or navigation)", watch !== null, "marked", watch);
+  expect("section-await: no focus event reached the page", watch === null || watch.focus === 0, 0, watch?.focus ?? null);
+  if (watch !== null) expect("section-await: the section's root is the node section-open marked (not remounted)", sameRoot, true, sameRoot);
 } else {
   const { pluginId, status, says = [], saysNot = [], link } = PARAMS;
   if (typeof pluginId !== "string" || typeof status !== "string" || typeof link !== "boolean") throw new Error("disclosure needs PARAMS.pluginId, status and link");

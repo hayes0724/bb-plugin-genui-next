@@ -4,7 +4,12 @@
 // Next. It shows deriveInstall's view (install-status.ts) and holds the words
 // for its keys. It never selects a palette itself: Open Appearance is where
 // the person chooses, and Try again only re-reads the status.
-import { definePluginApp, UrlLink, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
+//
+// A selection made elsewhere (the CLI, another window, Appearance) re-reads
+// the status on BB's own signal for it, so the open section follows without a
+// reload or a focus. Every read takes a ticket, and only the newest ticket's
+// answer or error is shown: a slower, older read can't overwrite a newer one.
+import { definePluginApp, UrlLink, useBbNavigate, useRpc, useSdk } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { EngineKey, HistoryKey, InstallStatus, installStatusContract, PresetFeature } from "./install-status";
 
@@ -70,6 +75,7 @@ const BUTTON =
 
 export function InstallSection() {
   const rpc = useRpc<typeof installStatusContract>();
+  const sdk = useSdk();
   const navigate = useBbNavigate();
   const [status, setStatus] = useState<InstallStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -92,13 +98,30 @@ export function InstallSection() {
   }, [rpc]);
 
   useEffect(() => {
+    const reread = () => void read();
+    // Subscribed before the first read, so nothing between the two is missed.
+    const unsubscribe = [
+      // BB sends every system frame as system:changed, a selection's config
+      // frame included (system:config-changed is that frame again, filtered):
+      // one read per frame.
+      sdk.subscribe({ event: "system:changed", callback: reread }),
+      // Frames reach the section only once the socket is open, and none sent
+      // while it was down are replayed: re-read on every connect, the first
+      // one included. "connecting" says nothing about the status.
+      sdk.subscribe({ event: "realtime:connection", callback: (event) => event.state === "connected" && reread() }),
+    ];
     void read();
     const onFocus = () => {
       if (Date.now() - lastRead.current >= FOCUS_REFETCH_MS) void read();
     };
     window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, [read]);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      for (const stop of unsubscribe) stop();
+      // A read still in flight answers nothing.
+      latest.current += 1;
+    };
+  }, [read, sdk]);
 
   // A pending attempt is re-read once, when it is surely over.
   const refetchAt = status?.view.refetchAt ?? null;

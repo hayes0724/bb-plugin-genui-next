@@ -364,3 +364,81 @@ describe("theme-install disclosure", () => {
     expect(result.failures).toEqual([{ check: "disclosure: the settings page loads", expected: "http://bb.test/settings/plugins/genui-theme-default", actual: expect.stringContaining(actual) }]);
   });
 });
+
+describe("theme-install section-open and section-await", () => {
+  const PLAIN = { status: "In use: Sample Plain.", says: ["Choosing Sample Plain applies its BB colours and keeps your current background and other GenUI Next settings."] };
+  /** A new section (a mount, or a remount). */
+  const render = (status: string, text: string) => {
+    document.body.innerHTML = `<div data-gnx-theme-install="in-use"><p role="status">${status}</p><p>${text}</p></div>`;
+  };
+  /** The same section's nodes with new words, as React updates them in place. */
+  const update = (status: string, text: string) => {
+    const [headline, line] = document.querySelectorAll("[data-gnx-theme-install] p");
+    headline!.textContent = status;
+    line!.textContent = text;
+  };
+  const SAMPLE = () => render("In use: Sample.", "GenUI Next → Theme shows whether Sample's background applied.");
+  const open = () => run({ step: "section-open", pluginId: "genui-theme-default", timeoutMs: 5000 }, () => later(300, SAMPLE));
+  /** section-await on the page section-open left; `change` runs on the virtual clock after `since`. */
+  const awaitIt = async (change: (() => void) | null, params: Record<string, unknown> = {}) => {
+    const since = clock.now;
+    change?.();
+    return run({ step: "section-await", ...PLAIN, since, timeoutMs: 20_000, ...params }, () => {
+      throw new Error("section-await must not navigate");
+    });
+  };
+  afterEach(() => {
+    delete (window as { __gnxSectionWatch?: unknown }).__gnxSectionWatch;
+  });
+
+  it("section-open opens the theme's settings page and waits for its section", async () => {
+    const { result, visited } = await open();
+    expect(visited).toEqual(["http://bb.test/settings/plugins/genui-theme-default"]);
+    expect(result.failures).toEqual([]);
+    expect(result.timings).toMatchObject({ section: 300 });
+  });
+
+  it("section-open fails, naming it, when the page has no install section", async () => {
+    const { result } = await run({ step: "section-open", pluginId: "genui-theme-default", timeoutMs: 500 }, () => {
+      document.body.innerHTML = "<h1>Plugin details</h1>";
+    });
+    expect(result.failures.map((f) => f.check)).toEqual(["section-open: the theme's install section renders"]);
+  });
+
+  it("section-await passes an update in place within the gate, timed from the selection, without navigating", async () => {
+    await open();
+    const { result, visited } = await awaitIt(() => later(1200, () => update(PLAIN.status, PLAIN.says[0])));
+    expect(result.failures).toEqual([]);
+    expect(result.timings).toMatchObject({ matched: 1200 });
+    expect(visited).toEqual([]);
+  });
+
+  it("section-await fails a section that stays stale, or changes only its headline, and one that changes after the gate", async () => {
+    await open();
+    const stale = await awaitIt(null, { timeoutMs: 2000, gateMs: 1000 });
+    expect(stale.result.failures.map((f) => f.check)).toEqual(["section-await: the open section shows the selection"]);
+    const headlineOnly = await awaitIt(() => later(100, () => update(PLAIN.status, "GenUI Next → Theme shows whether Sample's background applied.")), { timeoutMs: 2000, gateMs: 1000 });
+    expect(headlineOnly.result.failures.map((f) => f.check)).toEqual(["section-await: the open section shows the selection"]);
+    update("In use: Sample.", "GenUI Next → Theme shows whether Sample's background applied.");
+    const late = await awaitIt(() => later(16_000, () => update(PLAIN.status, PLAIN.says[0])));
+    expect(late.result.failures.map((f) => f.check)).toEqual(["section-await: within the 15000 ms gate"]);
+    expect(late.result.timings).toMatchObject({ matched: 16_000 });
+  });
+
+  it("section-await fails a section that was remounted in the same document", async () => {
+    await open();
+    const { result } = await awaitIt(() => later(500, () => render(PLAIN.status, PLAIN.says[0])));
+    expect(result.failures.map((f) => f.check)).toEqual(["section-await: the section's root is the node section-open marked (not remounted)"]);
+  });
+
+  it("section-await fails an update that came by a focus or in another document", async () => {
+    await open();
+    update(PLAIN.status, PLAIN.says[0]);
+    window.dispatchEvent(new Event("focus"));
+    const focused = await awaitIt(null);
+    expect(focused.result.failures.map((f) => f.check)).toEqual(["section-await: no focus event reached the page"]);
+    delete (window as { __gnxSectionWatch?: unknown }).__gnxSectionWatch;
+    const reloaded = await awaitIt(null);
+    expect(reloaded.result.failures.map((f) => f.check)).toEqual(["section-await: the document section-open marked (no reload or navigation)"]);
+  });
+});
