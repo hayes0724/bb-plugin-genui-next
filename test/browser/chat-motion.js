@@ -52,7 +52,11 @@
 //   runs its period's animations (px-a..d at 650 ms; orb-0..7 at 950 ms) with
 //   the holder carrying that period's phase property. bb: the root has no
 //   loader token or choice, BB's icon shows and nothing is painted before it;
-//   the verb still shines. The result carries `clip`, a rectangle round the
+//   the verb still shines (the holder keeps its running mark, the shimmer's
+//   phase carrier). Each animation's delay must be its period's phase plus
+//   its stagger (90 ms steps for drive and dots, 110 for orbit): the holder
+//   carries every period's phase, so the delay shows which one the loader
+//   reads. The result carries `clip`, a rectangle round the
 //   step's icon and verb, for the runner's close-up. The loader is left set:
 //   restore puts it back.
 // look {scheme, reducedMotion}: sets the emulated colour scheme and reduced
@@ -89,13 +93,22 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const threadOf = (path) => /\/threads\/(thr_[a-z0-9]+)/.exec(path ?? "")?.[1] ?? null;
 const PANEL = '[id="thread-detail-timeline-panel"]';
 const DIVIDER = '[data-timeline-window-key^="divider:"]';
-/** Each chat.loader choice as styles.ts draws it: round or square cells, its animations in order, their period. bb draws nothing. */
+/**
+ * Each chat.loader choice as styles.ts draws it: round or square cells, its animations in order,
+ * their period, and the stagger between them (animation i starts at its period's phase plus
+ * i x gap). bb draws nothing.
+ */
 const PIXELS = ["a", "b", "c", "d"].map((step) => `gnx-chat-px-${step}`);
 const LOADER_LOOKS = {
-  drive: { round: false, names: PIXELS, period: 650 },
-  dots: { round: true, names: PIXELS, period: 650 },
-  orbit: { round: false, names: [0, 1, 2, 3, 4, 5, 6, 7].map((step) => `gnx-chat-orb-${step}`), period: 950 },
+  drive: { round: false, names: PIXELS, period: 650, gap: 90 },
+  dots: { round: true, names: PIXELS, period: 650, gap: 90 },
+  orbit: { round: false, names: [0, 1, 2, 3, 4, 5, 6, 7].map((step) => `gnx-chat-orb-${step}`), period: 950, gap: 110 },
   bb: null,
+};
+/** A CSS time ("-0.243s", "90ms", "12.5ms") in ms, or null. */
+const msOf = (time) => {
+  const match = /^(-?[\d.]+(?:e-?\d+)?)(ms|s)$/.exec(String(time ?? "").trim());
+  return match === null ? null : Number(match[1]) * (match[2] === "s" ? 1000 : 1);
 };
 
 const page = await browser.getPage("main");
@@ -154,7 +167,7 @@ const runningParts = () =>
       holderMarked: holder?.hasAttribute("data-gnx-chat-icon") ?? false,
       holderText: holder?.textContent.trim().slice(0, 80) ?? null,
       icon: icon === null ? null : { tag: icon.tagName.toLowerCase(), name: icon.getAttribute("data-icon"), display: getComputedStyle(icon).display },
-      loader: before === null ? null : { content: before.content, width: before.width, height: before.height, animationName: before.animationName, animationDuration: before.animationDuration, backgroundImage: before.backgroundImage.slice(0, 60), round: before.backgroundImage.includes("radial-gradient"), square: before.backgroundImage.includes("linear-gradient") },
+      loader: before === null ? null : { content: before.content, width: before.width, height: before.height, animationName: before.animationName, animationDuration: before.animationDuration, animationDelay: before.animationDelay, backgroundImage: before.backgroundImage.slice(0, 60), round: before.backgroundImage.includes("radial-gradient"), square: before.backgroundImage.includes("linear-gradient") },
       phases,
       clip,
       verb: { text: verb.textContent.trim(), marked: verb.hasAttribute("data-gnx-chat-shine"), animationName: verbStyle.animationName, maskImage: verbStyle.maskImage || verbStyle.webkitMaskImage || "" },
@@ -559,6 +572,8 @@ if (PHASE === "switches") {
     expect("the verb carries data-gnx-chat-shine", parts.verb.marked, true, false);
     expect("the verb reads Running", /^Running\b/.test(parts.verb.text), "Running…", parts.verb.text);
     if (choice === "bb") {
+      // The holder keeps data-gnx-chat-icon under bb: it is the running mark that also carries the
+      // shimmer's phase. With no loader token on the root, no rule paints from it or hides BB's icon.
       expect("the root has no loader token", !(parts.root.chat ?? "").split(" ").includes("loader"), "no loader", parts.root.chat);
       expect("the root names no loader choice", parts.root.loader === null, null, parts.root.loader);
       expect("BB's icon shows", parts.icon !== null && parts.icon.display !== "none", "not none", parts.icon?.display ?? null);
@@ -583,6 +598,14 @@ if (PHASE === "switches") {
         expect(`${choice} runs its own animations`, names.length === look.names.length && names.every((name, index) => name === look.names[index]), look.names, names);
         expect(`${choice}'s animations run ${look.period} ms`, durations.length === names.length && durations.every((duration) => duration === `${look.period / 1000}s`), `${look.period / 1000}s each`, durations);
         expect(`the holder carries the ${look.period} ms phase`, parts.phases[look.period] !== null, "a phase", parts.phases);
+        // The holder carries every period's phase (markers.ts writes all three), so only the delays show
+        // which one the loader reads: animation i's delay must be that phase plus i x gap, within 1 ms.
+        const phase = msOf(parts.phases[look.period]);
+        const delays = (parts.loader?.animationDelay ?? "").split(",").map(msOf);
+        const wanted = look.names.map((_, index) => (phase === null ? null : phase + index * look.gap));
+        const off = delays.map((delay, index) => (delay === null || wanted[index] == null ? null : Math.round((delay - wanted[index]) * 1000) / 1000));
+        out.delays = { phase: parts.phases[look.period], delays: parts.loader?.animationDelay ?? null, offMs: off };
+        expect(`${choice}'s delays are the ${look.period} ms phase plus ${look.gap} ms steps`, delays.length === look.names.length && off.every((value) => value !== null && Math.abs(value) <= 1), `phase + i x ${look.gap} ms, within 1 ms`, out.delays);
       }
     } else {
       expect("reduced motion is emulated", parts.reducedMotion === true, true, parts.reducedMotion);
