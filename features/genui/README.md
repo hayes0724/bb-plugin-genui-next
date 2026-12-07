@@ -598,6 +598,10 @@ metric = InteractiveMetricV1("Doubled", $level * 2, "%")
   snap only change what is shown, never what is kept. It is disabled while
   the fence streams, and a range that is not one (min not below max, a step
   not above 0) shows that the node could not be shown.
+- **Text bounds** (`fence/bounds.ts`). After evaluation, every string an
+  element's prop holds, literal or joined with `+`, is cut to the prop's
+  `maxLength`, never between the halves of a surrogate pair, before any view
+  sees it. A joined value moves with the state, so it is cut, never refused.
 - **The Metric** (`fence/views/metric.tsx`) shows its label and the
   formatted value as plain text, on every change.
 - **Numbers** (`fence/numbers.ts`) follow the page's locale (`<html lang>`,

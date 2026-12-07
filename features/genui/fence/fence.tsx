@@ -22,11 +22,13 @@ import { answersStore, readSent } from "../answers/live";
 import type { NoteKind } from "../answers/store";
 import { scanFence, type FenceDiagnostic } from "../fence-scan";
 import { FenceActionContext, raiseAction, type FenceActions } from "./actions";
+import { cutToBounds } from "./bounds";
 import { fenceCode, fenceMemory } from "./fence-memory";
 import { CommitContext, FencePlaceContext, StateFallbackContext, type FencePlace } from "./fence-state";
 import { FenceStatusContext, type FenceStatus } from "./library";
 import { ANSWER_BUTTON_CLASS } from "./views/button";
 import { prepass, type Prepass } from "./prepass";
+import type { FenceVocabulary } from "./vocabulary";
 
 /** How long a reservation may wait for the card or the source. */
 export const RESERVE_MS = 3_000;
@@ -87,13 +89,15 @@ class FenceBoundary extends Component<FenceBoundaryProps, { failed: boolean; res
  * the first commit) the kept value, then the declared default. Reading the
  * store through useDataSources re-renders this on every change. A reactive
  * prop comes out as react-lang's binding marker, which the view resolves.
+ * Text past its prop's bound is cut on a code-point boundary.
  */
-function FenceContent({ root, library, read }: { root: ElementNode; library: Library; read: (name: string) => unknown }) {
+function FenceContent({ root, library, shapes, read }: { root: ElementNode; library: Library; shapes: FenceVocabulary["shapes"]; read: (name: string) => unknown }) {
   const renderNode = useRenderNode();
   const sources = useDataSources();
   const store = sources?.state;
   const getState = useCallback((name: string) => store?.[name] ?? read(name), [store, read]);
-  const evaluated = evaluateElementProps(root, { ctx: { getState, resolveRef: () => undefined }, library: library as never, store: null, errors: [] });
+  // Every string prop is held to its bound here, before any view sees it (bounds.ts).
+  const evaluated = cutToBounds(evaluateElementProps(root, { ctx: { getState, resolveRef: () => undefined }, library: library as never, store: null, errors: [] }), shapes);
   return <StateFallbackContext.Provider value={getState}>{renderNode(evaluated)}</StateFallbackContext.Provider>;
 }
 
@@ -113,7 +117,7 @@ type Rendered = Extract<Prepass, { kind: "render" }>;
  *   render of a program with $variables) says "label, value" for each
  *   Metric whose result changed since it last spoke, in document order.
  */
-function FenceProgram({ decision, status, library }: { decision: Rendered; status: FenceStatus; library: Library }) {
+function FenceProgram({ decision, status, library, shapes }: { decision: Rendered; status: FenceStatus; library: Library; shapes: FenceVocabulary["shapes"] }) {
   const place = useContext(FencePlaceContext);
   const { state: defaults, writers } = decision;
 
@@ -174,7 +178,7 @@ function FenceProgram({ decision, status, library }: { decision: Rendered; statu
       >
         <CommitContext.Provider value={commit}>
           <div ref={tree} data-gnx-fence-tree="">
-            <FenceContent root={decision.root} library={library} read={read} />
+            <FenceContent root={decision.root} library={library} shapes={shapes} read={read} />
           </div>
         </CommitContext.Provider>
       </Renderer>
@@ -320,7 +324,7 @@ function FenceBody({ code, status, threadId, Original }: { code: string; status:
     <div data-gnx-fence="" data-gnx-fence-state="rendered" className="my-2">
       <FenceStatusContext.Provider value={status}>
         <Answers threadId={threadId}>
-          <FenceProgram key={program.current.n} decision={decision} status={status} library={library.library} />
+          <FenceProgram key={program.current.n} decision={decision} status={status} library={library.library} shapes={library.shapes} />
         </Answers>
       </FenceStatusContext.Provider>
       {status === "unclosed" ? <Notes notes={["The reply ended before this block closed."]} /> : null}
