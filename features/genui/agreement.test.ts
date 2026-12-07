@@ -134,6 +134,8 @@ interface Views {
   v: Record<"V1" | "V2" | "V3" | "V4" | "V5" | "V6", Seen>;
   /** V7: each callable ID's first example source, and the answer text for each unavailable ID. */
   examples: Map<string, string>;
+  /** V7: callable IDs whose first example was not written, with the reason the answer gives. */
+  notWritten: Map<string, string>;
   unavailableExamples: Map<string, string>;
   /** V8: each example's check answer's first line. */
   checks: Map<string, string>;
@@ -219,11 +221,14 @@ async function viewsOf(world: World, views: ReadonlySet<string> = env.nativeRend
   );
   // V7 and V8
   const examples = new Map<string, string>();
+  const notWritten = new Map<string, string>();
   const ids = [...V1.callable.keys()].sort();
   for (let i = 0; i < ids.length; i += 5) {
     for (const [id, block] of exampleBlocks(examplesAnswer(context, pool, ids.slice(i, i + 5), 1).text)) {
-      const source = block.split("\n").slice(2).join("\n");
-      examples.set(id, source);
+      const [, title = "", ...source] = block.split("\n");
+      const skipped = /^# .*: not written \((.*)\)$/.exec(title);
+      if (skipped !== null) notWritten.set(id, skipped[1]!);
+      else examples.set(id, source.join("\n"));
     }
   }
   const unavailableExamples = new Map([...V1.unavailable.keys()].map((id) => [id, examplesAnswer(context, pool, [id], 1).text]));
@@ -236,6 +241,7 @@ async function viewsOf(world: World, views: ReadonlySet<string> = env.nativeRend
     library,
     v: { V1, V2, V3, V4, V5, V6 },
     examples,
+    notWritten,
     unavailableExamples,
     checks,
     libraries: {
@@ -259,7 +265,11 @@ function expectAgreement(views: Views): void {
     expect(sorted(views.v[name].unavailable), `${name}: unavailable IDs and reasons`).toEqual(sorted(V1.unavailable));
   }
   expect([...views.v.V5.unavailable.keys()].sort(), "V5: stand-ins are the unavailable IDs").toEqual([...V1.unavailable.keys()].sort());
-  expect([...views.examples.keys()].sort(), "V7: one example per callable ID").toEqual([...V1.callable.keys()].sort());
+  expect([...views.examples.keys(), ...views.notWritten.keys()].sort(), "V7: one answer per callable ID").toEqual([...V1.callable.keys()].sort());
+  for (const [id, reason] of views.notWritten) {
+    const uses = /^it uses (\S+), which is not callable$/.exec(reason)?.[1];
+    expect(uses !== undefined && !V1.callable.has(uses), `V7: ${id}'s example is held back only for a component that is not callable (${reason})`).toBe(true);
+  }
   for (const [id, text] of views.unavailableExamples) expect(text, `V7: ${id} is answered unavailable`).toMatch(new RegExp(`\\(${id.replace(/[/@]/g, "\\$&")}\\): unavailable: `));
   for (const [id, line] of views.checks) expect(line, `V8: ${id}'s example checks`).toBe(`ok ${views.context.rev}`);
   for (const [id, kind] of views.renders) expect(kind, `V5: ${id}'s example renders`).toBe("render");
@@ -340,6 +350,24 @@ describe("row A: every view agrees at each state of the 100/80 fixture", () => {
     expect(callableIds(after)).toEqual(EXPECTED_80);
     expect(after.v.V1.callable.get(STATUS)).toBe(before.v.V1.callable.get(STATUS));
     expect(after.context.rev).not.toBe(before.context.rev);
+  });
+});
+
+describe("row A7: a dependency turned off by a pack update", () => {
+  it("makes the recipe that uses it dependency-off in every view, and turning it back on restores the 80", async () => {
+    const world = await a0();
+    // A Core update that ships Text off by default, imported as a file: the recipe's dependency turns off.
+    await importFiles(world, [{ ...core, revision: 2, components: core.components!.map((c) => (c.id === "core/text@1" ? { ...c, enabledByDefault: false } : c)) }]);
+    const off = await viewsOf(world);
+    expectAgreement(off);
+    expect(off.v.V1.unavailable.get(STATUS)).toBe("dependency-off");
+    expect(off.v.V1.unavailable.get("core/text@1")).toBe("component-off");
+    expect(off.prepareMissing, "V10: prepare needs Text").toEqual(["Text (core/text@1)"]);
+    expect(off.notWritten.get("core/card@1"), "V7 holds back Card's example, which uses Text").toBe("it uses core/text@1, which is not callable");
+    await cli(world, "genui component enable", { ids: ["core/text@1"] });
+    const on = await viewsOf(world);
+    expectAgreement(on);
+    expect(callableIds(on)).toEqual(EXPECTED_80);
   });
 });
 
