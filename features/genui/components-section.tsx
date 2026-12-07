@@ -339,6 +339,7 @@ export function ComponentsSection() {
                   onSelect={(on) => setSelected((now) => (on ? new Set([...now, row.id]) : new Set([...now].filter((id) => id !== row.id))))}
                   onToggle={() => setOpen((now) => (now.has(row.id) ? new Set([...now].filter((id) => id !== row.id)) : new Set([...now, row.id])))}
                   rpc={rpc}
+                  version={answer.seq}
                   busy={busy}
                   onBind={(implementation) => void select({ kind: "bind", id: row.id, implementation }, `${rowAt(row.id)}-binding`, `Use ${implementation} for ${row.alias}`, "Apply", true)}
                   panel={panel !== null && "at" in panel && panel.at.startsWith(rowAt(row.id)) ? panel : null}
@@ -397,6 +398,8 @@ function ComponentItem(props: {
   open: boolean;
   busy: boolean;
   rpc: Rpc;
+  /** The manager snapshot's sequence: Details re-read and the preview redraws when it moves. */
+  version: number;
   panel: PanelState | null;
   onSelect(on: boolean): void;
   onToggle(): void;
@@ -427,7 +430,7 @@ function ComponentItem(props: {
       {props.panel === null ? null : props.renderPanel(props.panel)}
       {props.open ? (
         <div id={`${at}-panel`} className="ml-7 flex flex-col gap-3 rounded-md border border-border/60 p-3">
-          <Details row={row} at={at} rpc={props.rpc} busy={props.busy} onBind={props.onBind} onRemove={props.onRemove} onEdit={props.onEdit} />
+          <Details row={row} at={at} rpc={props.rpc} version={props.version} busy={props.busy} onBind={props.onBind} onRemove={props.onRemove} onEdit={props.onEdit} />
         </div>
       ) : null}
     </li>
@@ -438,6 +441,7 @@ function Details({
   row,
   at,
   rpc,
+  version,
   busy,
   onBind,
   onRemove,
@@ -446,6 +450,7 @@ function Details({
   row: ComponentRow;
   at: string;
   rpc: Rpc;
+  version: number;
   busy: boolean;
   onBind(implementation: string): void;
   onRemove(): void;
@@ -461,7 +466,8 @@ function Details({
     return () => {
       live = false;
     };
-  }, [rpc, row.id, row.status]);
+    // Any change the manager sees (a binding, a choice, style) re-reads them.
+  }, [rpc, row.id, version]);
   if (details === undefined) return <p className="text-sm text-muted-foreground">Loading…</p>;
   if (details === null) return <p className="text-sm text-muted-foreground">Couldn’t load its details.</p>;
   const usable = details.implementations.filter((i) => i.available);
@@ -501,7 +507,7 @@ function Details({
         <dt className="text-muted-foreground">Needed by</dt>
         <dd>{details.dependants.length === 0 ? "Nothing" : listed(details.dependants.map((d) => d.alias))}</dd>
       </dl>
-      <ComponentPreview target={{ id: row.id }} refresh={`${row.status}|${row.overridden}`} />
+      <ComponentPreview target={{ id: row.id }} refresh={version} />
       <details>
         <summary className="cursor-pointer text-xs text-muted-foreground">Definition</summary>
         <pre className="max-h-64 overflow-auto rounded-md bg-muted/40 p-2 text-xs">{details.source}</pre>

@@ -20,7 +20,7 @@ import { fenceMemory } from "./fence/fence-memory";
 import { BUILTIN_PACKS } from "./engine";
 import { createImporter } from "./import";
 import { managerHandlers } from "./manager-rpc";
-import { componentPath, LIBRARIES_PATH } from "./paths";
+import { bindingPath, componentPath, LIBRARIES_PATH } from "./paths";
 import { createCatalogTable } from "./persist";
 import type { PackInput } from "./schema";
 import { createGenuiService, type GenuiService } from "./service";
@@ -33,8 +33,15 @@ const BUILT_IN = BUILTIN_PACKS.flatMap((p) => (p.components ?? []).map((c) => c.
 /** Fills the catalog to 100: the built-ins, Reports 35, Alt 2, Dash 1, Deep 1 and this. */
 const bulk = pack("bulk", range(100 - BUILT_IN.length - 39, (i) => `bulk/item-${pad(i)}@1`).map((id) => component(id)), { name: "Bulk" });
 const alt = pack("alt", [component("alt/a@1"), component("alt/b@1")], { name: "Alt" });
-const dash = pack("dash", [component("dash/board@1", { dependencies: ["reports/view-00@1"] })], { name: "Dash" });
-const deep = pack("deep", [component("deep/panel@1", { dependencies: ["dash/board@1"] })], { name: "Deep" });
+const dash = pack("dash", [component("dash/board@1", { dependencies: ["reports/view-00@1"] })], {
+  name: "Dash",
+  // A second implementation of a Reports view, to bind.
+  bindings: [{ contractId: "reports/view-01@1", implementationId: "dash.view-01", rendererKey: "dash.view-01", version: "2.0.0" }],
+});
+const deep = pack("deep", [component("deep/panel@1", { dependencies: ["dash/board@1"] })], {
+  name: "Deep",
+  bindings: [{ contractId: "reports/view-01@1", implementationId: "deep.view-01", rendererKey: "deep.view-01", version: "3.0.0" }],
+});
 const installed: PackInput[] = [...BUILTIN_PACKS, reports, bulk, alt, dash, deep];
 
 const opened: Database.Database[] = [];
@@ -409,5 +416,29 @@ describe("custom definitions", () => {
     expect(saved(genui)).toEqual([["custom/status-card@1", "A titled status card.", "1.0.0"]]);
     await click(button("Save"));
     expect(saved(genui)).toEqual([["custom/status-card@1", "A titled status card, edited.", "1.1.0"]]);
+  });
+});
+
+describe("details", () => {
+  it("follow each binding change while open, overridden or not, re-reading the implementation and redrawing the preview each time", async () => {
+    const view = await open();
+    search("reports/view-01");
+    await click(within(rowOf("reports/view-01@1")).getByRole("button", { name: "Details" }));
+    const picker = () => within(rowOf("reports/view-01@1")).getByLabelText("ReportsView01V1 implementation") as HTMLSelectElement;
+    await waitFor(() => expect(picker()).toBeTruthy());
+    const canonical = picker().value;
+    expect([...picker().options].map((o) => o.value)).toEqual([canonical, "dash.view-01", "deep.view-01"]);
+    const previews = () => view.calls.filter((c) => c === "genui.manager.preview").length;
+
+    // The second change keeps the row overridden: only the snapshot moves.
+    for (const next of ["dash.view-01", "deep.view-01", canonical]) {
+      const drawn = previews();
+      await act(async () => void fireEvent.change(picker(), { target: { value: next } }));
+      await view.flush();
+      await waitFor(() => expect(picker().value).toBe(next));
+      await waitFor(() => expect(previews()).toBeGreaterThan(drawn));
+      expect(rowOf("reports/view-01@1").textContent.includes("· Overridden")).toBe(next !== canonical);
+    }
+    expect(view.genui.read().appearance.values[bindingPath("reports/view-01@1")]).toBeUndefined();
   });
 });
