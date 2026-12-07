@@ -13,7 +13,7 @@ import { z } from "zod";
 import type { ServerFeatureRegistration, SharedServices } from "../server";
 import { openAppearanceStore } from "../appearance/server";
 import type { ReviewedTheme } from "../appearance/store";
-import { signalAll } from "../appearance/signal";
+import { onFeatureSignal, signalAll } from "../appearance/signal";
 import { createStager } from "../background/stage";
 import { presetAnswerSchema } from "../contract/envelope";
 import { createFontStager } from "../fonts/stage";
@@ -78,6 +78,8 @@ export function registerThemeServer(
     log: (message) => bb.log.warn(message),
     ...options,
   });
+  // A feature's own commit, signalled on its own channels: no catch-up on the others.
+  onFeatureSignal(bb, (view) => sync.featureSignalled(view));
   bb.background.service(THEME_SYNC_SERVICE, { start: (signal) => sync.start(signal) });
 
   async function status(): Promise<ThemeStatus> {

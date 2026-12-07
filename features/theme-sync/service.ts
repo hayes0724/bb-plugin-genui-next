@@ -240,6 +240,7 @@ export function createThemeSync(deps: SyncDeps) {
     close(reason: unknown): void;
     wake(cause: Cause, intent?: Intent, requestFor?: string | null, origin?: Origin): Promise<WakeResult>;
     request(kind: "retry" | "reapply", waitMs: number, options?: RequestOptions): Promise<RequestResult>;
+    featureSignalled(view: ChangeSignal): void;
     snapshot(): SyncState;
   }
 
@@ -286,6 +287,19 @@ export function createThemeSync(deps: SyncDeps) {
       } catch {
         // Tried again when the next run ends.
       }
+    }
+
+    /**
+     * A feature's own commit (an edit in background, chat, fonts or generative
+     * UI), already signalled on the channels whose panels read what it changed.
+     * When it directly follows the last signal (same epoch, the next seq),
+     * every other channel is still current, so the record moves to it and the
+     * next tick signals nothing. After a gap (a commit nobody signalled, or one
+     * whose signal failed) the record stays, and the tick signals every
+     * channel as before.
+     */
+    function featureSignalled(view: ChangeSignal): void {
+      if (signalled !== null && signalled.epoch === view.epoch && signalled.seq + 1 === view.seq) signalled = { seq: view.seq, epoch: view.epoch };
     }
 
     /** This session's commits signal through it; once stopped, nothing catches up. */
@@ -577,7 +591,7 @@ export function createThemeSync(deps: SyncDeps) {
       state.waitingSupplier = null;
     }
 
-    return { signals, open, close, wake, request, snapshot: () => ({ phase: phase(), ...state }) };
+    return { signals, open, close, wake, request, featureSignalled, snapshot: () => ({ phase: phase(), ...state }) };
   }
 
   async function start(signal: AbortSignal): Promise<void> {
@@ -602,6 +616,8 @@ export function createThemeSync(deps: SyncDeps) {
     request: (kind: "retry" | "reapply", waitMs = 30_000, options: RequestOptions = {}): Promise<RequestResult> =>
       current === null ? Promise.resolve({ kind: "skipped" }) : current.request(kind, waitMs, options),
     state: (): SyncState => (current === null ? { ...STOPPED } : current.snapshot()),
+    /** A feature signalled its own commit on its own channels; while stopped, nothing (the next start signals the head). */
+    featureSignalled: (view: ChangeSignal): void => current?.featureSignalled(view),
     edit,
   };
 }

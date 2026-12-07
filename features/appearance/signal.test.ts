@@ -4,7 +4,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { FEATURE_CHANNELS, signalAll } from "./signal";
+import { FEATURE_CHANNELS, onFeatureSignal, signalAll, signalFeature } from "./signal";
 
 const FEATURES = join(__dirname, "..");
 
@@ -69,5 +69,45 @@ describe("signalAll", () => {
     });
     expect(() => signalAll({ realtime: { publish } }, { seq: 7, epoch: "e1" })).toThrow("publish failed");
     expect(publish.mock.calls.map(([channel]) => channel).sort()).toEqual([...FEATURE_CHANNELS].sort());
+  });
+});
+
+describe("signalFeature", () => {
+  it("publishes a feature's commit on its own channels only, then tells the listeners of the same host", () => {
+    const publish = vi.fn();
+    const bb = { realtime: { publish } };
+    const other = { realtime: { publish: vi.fn() } };
+    const heard: unknown[] = [];
+    const elsewhere: unknown[] = [];
+    onFeatureSignal(bb, (view) => heard.push(view));
+    onFeatureSignal(other, (view) => elsewhere.push(view));
+    signalFeature(bb, ["chat:changed", "appearance:changed"], { seq: 7, epoch: "e1" });
+    expect(publish.mock.calls).toEqual([
+      ["chat:changed", { seq: 7, epoch: "e1" }],
+      ["appearance:changed", { seq: 7, epoch: "e1" }],
+    ]);
+    expect(heard).toEqual([{ seq: 7, epoch: "e1" }]);
+    expect(elsewhere).toEqual([]);
+  });
+
+  it("when a publish throws: tries the other channels, tells no listener, then throws", () => {
+    const publish = vi.fn((channel: string) => {
+      if (channel === "chat:changed") throw new Error("publish failed");
+    });
+    const bb = { realtime: { publish } };
+    const heard: unknown[] = [];
+    onFeatureSignal(bb, (view) => heard.push(view));
+    expect(() => signalFeature(bb, ["chat:changed", "appearance:changed"], { seq: 7, epoch: "e1" })).toThrow("publish failed");
+    expect(publish.mock.calls.map(([channel]) => channel)).toEqual(["chat:changed", "appearance:changed"]);
+    expect(heard).toEqual([]);
+  });
+
+  it("stops telling a listener once it unsubscribes", () => {
+    const bb = { realtime: { publish: vi.fn() } };
+    const heard: unknown[] = [];
+    const off = onFeatureSignal(bb, (view) => heard.push(view));
+    off();
+    signalFeature(bb, ["chat:changed"], { seq: 7, epoch: "e1" });
+    expect(heard).toEqual([]);
   });
 });

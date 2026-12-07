@@ -23,6 +23,7 @@ import {
 } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { APPEARANCE_CHANGED_CHANNEL } from "../appearance/model";
+import { signalFeature } from "../appearance/signal";
 import { openAppearanceStore } from "../appearance/server";
 import type { AppearanceView, Tx, WriteOutcome } from "../appearance/store";
 import type { LookupFn } from "../background/download";
@@ -167,8 +168,7 @@ export function registerFontsServer(bb: BbPluginApi, _shared?: unknown, deps: Fo
     const result = store.transact(body, snapshotOf);
     if (result.changed) {
       const signal = { seq: result.view.seq, epoch: result.view.epoch };
-      bb.realtime.publish(FONTS_CHANGED_CHANNEL, signal);
-      bb.realtime.publish(APPEARANCE_CHANGED_CHANNEL, signal);
+      signalFeature(bb, [FONTS_CHANGED_CHANNEL, APPEARANCE_CHANGED_CHANNEL], signal);
     }
     return { value: result.value, snapshot: result.view };
   }

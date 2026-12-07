@@ -275,7 +275,7 @@ every write goes through one boundary.
 | `features/appearance/paths.ts` | Every path a revision may hold: each registered leaf, the reference slots, and the preset sections' paths and families. |
 | `features/appearance/model.ts` | The change signal, the basis and conflict shapes, the `appearance.get` view. Browser-safe. |
 | `features/appearance/server.ts` | Starts the head on every server start; registers `appearance.get`. |
-| `features/appearance/signal.ts` | Every feature's change channel in one list, and `signalAll`, which a theme commit uses to reach every panel. |
+| `features/appearance/signal.ts` | Every feature's change channel in one list; `signalAll`, which a theme commit uses to reach every panel; and `signalFeature`, which a feature's own commit uses on its own channels, telling theme sync so its catch-up does not re-signal the others. |
 | `features/theme-sync/commit.ts` | A reconciliation run's commit step: one store operation under its claim, then one signal on every channel. Server only. |
 
 - **Revisions.** `appearance_revision` rows are immutable. Each holds three
@@ -339,7 +339,12 @@ every write goes through one boundary.
     paths it folded. With no activation it only clears a pending switch.
   - *Signal.* A commit that changed something is followed by `signalAll`, the
     commit's `{seq, epoch}` on every feature channel, since a theme changes
-    leaves across features.
+    leaves across features. A feature's own write (background, chat, fonts,
+    generative UI) signals only its own channel and appearance
+    (`signalFeature`). When it directly follows theme sync's last signal,
+    theme sync counts every channel as current, so its catch-up (when a run
+    ends, and on each poll tick) does not send the other panels a seq that
+    changed nothing of theirs.
 - **Writes.** One `BEGIN IMMEDIATE` transaction each. A write may carry the
   revision it was based on (`expected`); it is then refused whole if any path it
   writes changed after that revision, if a theme change retired the edits since,

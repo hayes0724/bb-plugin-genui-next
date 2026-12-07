@@ -16,6 +16,7 @@ import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import type { ServerFeatureRegistration } from "../server";
 import { APPEARANCE_CHANGED_CHANNEL } from "../appearance/model";
+import { signalFeature } from "../appearance/signal";
 import { genuiCatalog, openAppearanceStore } from "../appearance/server";
 import { PACKS_METHOD, packsAnswerSchema } from "../contract/packs";
 import { activeSetAnswerSchema, projectActiveSet } from "./active-answer";
@@ -64,7 +65,7 @@ export function registerGenuiServer(bb: BbPluginApi): ServerFeatureRegistration 
   const db = bb.storage.database();
   const store = openAppearanceStore(bb, db);
   const genui = createGenuiService(db, store, genuiCatalog, {
-    publish: (signal) => bb.realtime.publish(APPEARANCE_CHANGED_CHANNEL, signal),
+    publish: (signal) => signalFeature(bb, [APPEARANCE_CHANGED_CHANNEL], signal),
     log: (message, error) => bb.log.warn(`${message} ${error instanceof Error ? error.message : String(error)}`),
   });
   const importer = createImporter(genui, (pluginId) =>
