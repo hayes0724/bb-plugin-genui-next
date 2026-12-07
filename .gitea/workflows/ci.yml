@@ -2,8 +2,8 @@
 # from the public lockfile with dependency install scripts off (npm run setup),
 # the unit tests, the type check, and the build scan of the real plugin build,
 # on a pinned Node 22 (see .nvmrc). The build uses the bb CLI from the public
-# bb-app package, pinned to the version the BB hosts run; live checks run on a
-# BB host.
+# bb-app package at the version the BB hosts run, installed from its own
+# lockfile in tools/bb-app; live checks run on a BB host.
 name: ci
 
 on:
@@ -53,13 +53,18 @@ jobs:
 
       # The bb CLI builds the plugin (`bb plugin build .`) and fetches its build
       # toolchain (esbuild, Tailwind) from the registry on first use. Both
-      # installs run with install scripts off. Keep BB_APP_VERSION on the BB
-      # hosts' version.
+      # installs run with install scripts off. tools/bb-app pins bb-app at the
+      # BB hosts' version, with its own public lockfile; keep it on that version
+      # (scripts/supply-chain.test.ts checks the pin and the lockfile).
+      - name: Install the bb CLI
+        working-directory: tools/bb-app
+        run: |
+          npm ci --ignore-scripts
+          echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
+
       - name: Build scan
         env:
-          BB_APP_VERSION: 0.51.0
           npm_config_ignore_scripts: "true"
         run: |
-          npm install --global --ignore-scripts "bb-app@${BB_APP_VERSION}"
           bb --version
           npm run build:scan

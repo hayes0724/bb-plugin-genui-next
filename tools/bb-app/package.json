@@ -1,0 +1,8 @@
+{
+  "name": "genui-next-ci-bb-app",
+  "private": true,
+  "description": "The bb CLI that CI's build scan runs, at the version the BB hosts run. Installed with npm ci --ignore-scripts from this directory's lockfile.",
+  "dependencies": {
+    "bb-app": "0.51.0"
+  }
+}

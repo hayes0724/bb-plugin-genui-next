@@ -1071,9 +1071,15 @@ project (`features/test-limits-runtime.ts`, used by it and by
 ### Continuous integration
 
 `.gitea/workflows/ci.yml` runs on every pull request and on pushes to `main`:
-`npm run setup`, `npm test` and `npx tsc --noEmit` on the Node version pinned in
-`.nvmrc`. It needs no bb CLI. `bb plugin build` and the live checks run on a BB
-host.
+`npm run setup`, `npm test`, `npx tsc --noEmit` and the build scan
+(`npm run build:scan`) on the Node version pinned in `.nvmrc`. The build scan
+runs `bb plugin build` with the bb CLI from `tools/bb-app`: the public bb-app
+package at the version the BB hosts run, with its own public lockfile, installed
+by `npm ci --ignore-scripts`. To move it to a new BB version, change the version
+in `tools/bb-app/package.json` and run
+`npm install --package-lock-only --registry=https://registry.npmjs.org/` in that
+directory; `scripts/supply-chain.test.ts` checks the pin and the lockfile. The
+live checks run on a BB host.
 
 ### Live checks
 
@@ -1127,7 +1133,8 @@ scripts/catalog/              the catalog validator, BB's catalog rules, the sta
 features/migrations.ts        the one shared, append-only SQLite migration list
 features/migrations-harness.ts  test-only: frozen 0–5, append-only rules, populated upgrade fixture
 vitest.config.ts, vitest.limits.ts, vitest.setup.ts  test projects and their time limits
-.gitea/workflows/ci.yml       pull request checks: npm run setup, npm test, tsc --noEmit
+.gitea/workflows/ci.yml       pull request checks: npm run setup, npm test, tsc --noEmit, the build scan
+tools/bb-app/                 the bb CLI the build scan uses: bb-app pinned, its own public lockfile
 .nvmrc                        the Node version CI uses
 features/background/          the background feature (table above)
 features/chat/                the chat feature (table above)
