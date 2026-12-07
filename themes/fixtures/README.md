@@ -54,8 +54,8 @@ generator's output; `npm run fixture-assets` rewrites them.
 `consumer.test.ts` loads both packages on fake hosts and reads them as GenUI
 Next does: it finds the advertised `preset.get`, calls it for every palette
 the manifests declare, reads each answer, and checks that every file a preset
-names (today the clip; fonts are not in the contract yet) exists inside its package, is listed in the package's README with a
-licence, and holds media the background library accepts. It tells apart a
+names (the clip: neither fixture preset declares fonts) exists inside its
+package, is listed in the package's README with a licence, and holds media the background library accepts. It tells apart a
 palette without a preset (`none`), a malformed preset (`unavailable` from the
 theme) and a supplier that is not loaded (the call fails). It also installs
 each package on a shared theme area: dawn selects itself once and the engine's

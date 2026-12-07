@@ -35,8 +35,10 @@ and you can choose either palette in Settings → Appearance at any time.
 3. Write one CSS file per palette under `themes/`, with a `:root, .light`
    block and a `.dark` block, using only BB's theme variables.
 4. Add a preset under `presets/<palette>.json` for each palette that has
-   one, and import it in `server.ts`. Every file a preset names goes under
-   `assets/` and in the table below with its licence.
+   one, and import it in `server.ts`. Every file a preset names (its clip,
+   each font file) goes under `assets/` and in the table below with its
+   licence. A clip or font a preset loads by URL goes in the table too, with
+   the URL in place of the file.
 5. Run the checks: `npm install`, then `npx vitest run template.test.ts`.
 
 `contract/` and `shared/` are copied from GenUI Next; don't edit them.
