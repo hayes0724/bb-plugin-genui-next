@@ -94,6 +94,7 @@ export const INTEGRATION_FILES: readonly string[] = [
   "scripts/paired-build.gate.test.ts",
   "scripts/release/self-scan.test.ts",
   "scripts/release/history.test.ts",
+  "scripts/release/reproducible.test.ts",
 ];
 
 /**
