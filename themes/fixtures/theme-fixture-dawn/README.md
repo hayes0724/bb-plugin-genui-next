@@ -3,7 +3,8 @@
 A throwaway light theme for testing GenUI Next presets. Not for release.
 
 First install selects Fixture Dawn. Colours work on their own. Install GenUI
-Next for Fixture Dawn's background; Fixture Dawn Plain is colours only.
+Next for Fixture Dawn's background. Fixture Dawn Plain uses the same colours and
+keeps your current look.
 
 | Palette | Preset |
 | --- | --- |
