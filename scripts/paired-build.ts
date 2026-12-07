@@ -28,18 +28,22 @@ import type { PackInput } from "../features/genui/schema";
 /** The most GenUI may add to the shell's raw JS: dist/app.js (spec, bundle gate), and every chunk. */
 export const BUDGET_BYTES = 400_000;
 
-const GENUI_IMPORT = 'import { registerGenuiApp } from "./genui/app";\n';
+const GENUI_IMPORT = 'import { genuiView, registerGenuiApp } from "./genui/app";\n';
 const GENUI_FEATURE = "registerGenuiApp, ";
+const GENUI_VIEW = ", genuiView]";
 
 const count = (text: string, part: string) => text.split(part).length - 1;
 
-/** features/app.ts without GenUI's app feature. Throws if the registry no longer has the shape this expects. */
+/** features/app.ts without GenUI's app feature and its Settings view. Throws if the registry no longer has the shape this expects. */
 export function omitGenui(registry: string): string {
   if (count(registry, GENUI_IMPORT) !== 1) throw new Error("features/app.ts: expected GenUI's import exactly once");
   if (count(registry, "registerGenuiApp") !== 2 || count(registry, GENUI_FEATURE) !== 1 || !/appFeatures[^\n]*registerGenuiApp, /.test(registry)) {
     throw new Error("features/app.ts: expected registerGenuiApp exactly once in appFeatures");
   }
-  return registry.replace(GENUI_IMPORT, "").replace(GENUI_FEATURE, "");
+  if (count(registry, "genuiView") !== 2 || count(registry, GENUI_VIEW) !== 1 || !/settingsViews[^\n]*, genuiView\]/.test(registry)) {
+    throw new Error("features/app.ts: expected genuiView exactly once, last in settingsViews");
+  }
+  return registry.replace(GENUI_IMPORT, "").replace(GENUI_FEATURE, "").replace(GENUI_VIEW, "]");
 }
 
 const SETTINGS_IMPORT = 'import { genuiSection } from "./genui/paths";\n';

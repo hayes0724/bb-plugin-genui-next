@@ -61,7 +61,9 @@ const PATH = PARAMS.path ?? "/settings/plugins/genui-next";
 const TIMEOUT_MS = PARAMS.timeoutMs ?? 20000;
 const SEED_GLASS = 0.3;
 // The settings views in registry order. The keyboard rows and the picker's reach follow it.
-const VIEWS = ["Theme", "Background", "Chat", "Fonts"];
+const VIEWS = ["Theme", "Background", "Chat", "Fonts", "Generative UI"];
+/** Each view's id, by label: the picker's option values. */
+const VIEW_IDS = { Theme: "theme", Background: "background", Chat: "chat", Fonts: "fonts", "Generative UI": "genui" };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const page = await browser.getPage("main");
 const origin = new URL(BASE).origin;
@@ -281,7 +283,7 @@ try {
     out.pickerFrom = s.picker === null ? null : out.widths.at(-1).width;
     expect("the picker, labelled Settings section, once the tabs do not fit", s.picker !== null && JSON.stringify(s.picker.options) === JSON.stringify(VIEWS), VIEWS, s.picker);
     out.reachable = [];
-    for (const [value, label] of [...VIEWS.slice(1), VIEWS[0]].map((label) => [label.toLowerCase(), label])) {
+    for (const [value, label] of [...VIEWS.slice(1), VIEWS[0]].map((label) => [VIEW_IDS[label], label])) {
       await setSelect("Settings section", value);
       const shown = await until(`${label} from the picker`, (value) => document.querySelector(`[data-gnx-view="${value}"] [data-gnx-view-body]`)?.childElementCount > 0, value);
       out.reachable.push({ value, shown: shown === true });

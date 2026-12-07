@@ -11,7 +11,9 @@ import { activeStore } from "./active-store";
 import { composerFeed } from "./answers/composers";
 import { answersStore } from "./answers/live";
 import { OpenUiFence } from "./fence/fence";
+import type { DetailView } from "../shell/context";
 import type { rpcContract } from "./server";
+import { GenuiSettings } from "./settings";
 
 /** A read in flight longer than this no longer holds the next one back. */
 const STALE_READ_MS = 5_000;
@@ -55,3 +57,11 @@ export function registerGenuiApp(app: PluginAppBuilder): void {
   app.slots.experimental_appOverlay({ id: "genui-sync", component: GenuiSync });
   app.slots.experimental_codeFenceRenderer({ id: "openui-fence", languages: ["openui-lang"], component: OpenUiFence });
 }
+
+/** The Generative UI settings, as a detail view of the plugin's settings area (features/shell). */
+export const genuiView: DetailView = {
+  id: "genui",
+  label: "Generative UI",
+  description: "Where agents may write components into their replies.",
+  component: GenuiSettings,
+};

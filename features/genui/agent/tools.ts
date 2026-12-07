@@ -12,6 +12,7 @@ import { REV_MAX, SOURCE_MAX, checkAnswer } from "./check";
 import { agentContextOf } from "./context";
 import { describeAnswer } from "./describe";
 import { examplesAnswer } from "./examples";
+import { CHECK_INSTRUCTIONS, EXAMPLES_INSTRUCTIONS } from "./instructions";
 import { poolOf } from "./pool";
 import { CURSOR_MAX, LIMIT_DEFAULT, LIMIT_MAX, QUERY_MAX, searchAnswer } from "./search";
 import { refusal, type ToolAnswer } from "./text";
@@ -73,6 +74,7 @@ export function genuiAgentTools(deps: GenuiToolDeps) {
       "Get complete fence source for components' own examples, to adapt in a reply.",
       `The first line is \`ok <rev>\`. ${REV_NOTE}`,
     ].join(" "),
+    instructions: EXAMPLES_INSTRUCTIONS,
     parameters: examplesParameters,
     execute: (params: z.output<typeof examplesParameters>, ctx: PluginAgentToolContext) =>
       run(ctx, (context, pool) => examplesAnswer(context, pool, params.ids, params.max ?? 2)),
@@ -85,6 +87,7 @@ export function genuiAgentTools(deps: GenuiToolDeps) {
       "Answers `ok <rev>`, or `diagnostics <rev> <count>` with each problem's line and column.",
       `A stale rev is refused with the current one. ${REV_NOTE}`,
     ].join(" "),
+    instructions: CHECK_INSTRUCTIONS,
     parameters: checkParameters,
     execute: (params: z.output<typeof checkParameters>, ctx: PluginAgentToolContext) => run(ctx, (context, pool) => checkAnswer(context, pool, params.source, params.rev)),
   };

@@ -676,8 +676,8 @@ A Custom recipe call renders from the answer alone: no request, no import.
 `agent/` answers three agent tools from the same component list a fence
 renders against: `genui_catalog` (search, or one exact describe),
 `genui_examples` and `genui_check`. `agent/tools.ts` exports their
-definitions as `genuiAgentTools({ read, issues, eligible })`; registering
-them, and deciding which threads may use them, is the caller's.
+definitions as `genuiAgentTools({ read, issues, eligible })`;
+`agent/register.ts` registers them behind the gate below.
 
 - **One read.** Each call checks `eligible` first, then makes exactly one
   genui service read and answers from it (`agent/context.ts`).
@@ -762,3 +762,43 @@ its thread's message box. It never sends anything: the person sends.
   withdrawn when the first send folds. It never shows as submitted. It is never
   marked sent early either. `store.test.ts` pins this, for one and two
   composers.
+
+## Where agents may use it
+
+Agents get the tools and instructions only where the person chose:
+Settings → GenUI Next → Generative UI → Availability, or
+`bb genui-next genui enable|disable [--project ID | --all]`. Rendering never
+reads any of this: a handwritten fence renders in every project.
+
+- **The policy** (`agent/policy.ts`) is one row in the plugin's database:
+  the master switch, the project allowlist (`"all"` or IDs) and a revision.
+  A fresh install is on with no project listed, so agents stay silent until
+  a project is added. configure decides synchronously, so it is read with
+  one SQLite query, never from KV; themes cannot suggest it. Writes are
+  compare-and-set on the revision. A row that does not parse reads as
+  denied.
+- **Who** (`agent/gate.ts`): a person reads the thread: a top-level thread,
+  a side chat, or one marked `audience: "person"` in this plugin's thread
+  metadata. A top-level thread another plugin created is left out on
+  purpose; that plugin marks the ones a person reads.
+- **configure** gives an allowed session the three tools and the primer
+  (`agent/instructions.ts`); a denied one gets nothing.
+  **contributeInstructions** adds the list of libraries on now. BB may
+  interleave two resolutions of one thread between the two calls, and the
+  contribution is told only the thread and project, so each configure
+  leaves one decision for one contribute; decisions that disagree while
+  pending (or with one that expired unused) are all spoiled. Every bound
+  fails closed: it costs the library list, never grants it.
+- **Every tool call** rechecks the policy and the thread as BB has it now,
+  so an open session loses the tools at once when its project is turned
+  off. Other changes reach a session when it next starts.
+- **Sizes.** The primer, the library list and the two tools' instructions
+  are each at most 4,096 characters; the library list is cut at run time to
+  whole lines and a count of the rest. `genui status` shows the standing
+  cost (the four sections, and the tools' descriptions and schemas) as
+  characters and estimated tokens.
+- **This plugin is BB's one configure callback here.** BB allows one per
+  plugin load; another feature that needs one shares it.
+- `bb genui-next genui status --thread ID` shows what configure last decided
+  for a thread since the plugin loaded, with each section's length and
+  SHA-256, and no metadata.

@@ -1,0 +1,211 @@
+// Who gets the generative UI tools and instructions, decided once per agent
+// session resolution. Server only.
+//
+// BB runs `configure` and then `contributeInstructions` for each resolution,
+// awaiting other work in between, and re-resolves on every turn submit with
+// no per-thread lock: two resolutions of one thread can interleave, and the
+// contribution provider is told only the thread and project. So each
+// configure leaves one pending entry that exactly one contribute may take,
+// oldest first. When a thread's pending entries disagree, every one of them
+// is poisoned and no contribute in that overlap grants anything; an expired
+// entry that disagrees poisons the next one too, since its resolution may
+// still contribute. Every bound fails closed: it can only cost the library
+// list, never grant it. The primer travels in configure's own result, so an
+// allowed session keeps its tools and primer either way, and tool handlers
+// recheck on every call (tools.ts).
+import { createHash } from "node:crypto";
+import type { PluginAgentConfiguration, PluginAgentConfigurationContext } from "@get-bb/plugin-sdk";
+import { projectAllowed, type AgentPolicy } from "./policy";
+
+export const TOOL_NAMES = ["genui_catalog", "genui_examples", "genui_check"] as const;
+
+export const GATE_LIMITS = Object.freeze({
+  /** How long a decision waits for its contribute. */
+  pendingMs: 60_000,
+  /** Pending decisions per thread; one more poisons them all. */
+  perThread: 8,
+  /** Threads remembered; the oldest is forgotten first. */
+  threads: 2_048,
+});
+
+/** What decides whether a person reads a thread. `audience` is this plugin's metadata value, untrusted. */
+export interface ThreadFacts {
+  parentThreadId: string | null;
+  originKind: string | null;
+  originPluginId: string | null;
+  audience: unknown;
+}
+
+/**
+ * Whether a person reads the thread: an ordinary top-level thread, a side
+ * chat, or a thread marked `audience: "person"` in this plugin's metadata. A
+ * top-level thread another plugin created is excluded on purpose: plugins
+ * create threads for their own agents, and mark the ones a person reads.
+ */
+export function personFacing(thread: ThreadFacts): boolean {
+  if (thread.audience === "person") return true;
+  if (thread.originKind === "fork" && thread.originPluginId === "side-chat") return true;
+  return thread.parentThreadId === null && thread.originPluginId === null;
+}
+
+export type DecisionReason = "off" | "project" | "audience" | "ok";
+
+export function decide(policy: AgentPolicy, projectId: string, thread: ThreadFacts): { allowed: boolean; reason: DecisionReason } {
+  if (!policy.enabled) return { allowed: false, reason: "off" };
+  if (!projectAllowed(policy, projectId)) return { allowed: false, reason: "project" };
+  if (!personFacing(thread)) return { allowed: false, reason: "audience" };
+  return { allowed: true, reason: "ok" };
+}
+
+export const factsOfContext = (context: PluginAgentConfigurationContext): ThreadFacts => ({
+  parentThreadId: context.thread.parentThreadId,
+  originKind: context.origin.kind,
+  originPluginId: context.origin.pluginId,
+  audience: context.pluginMetadata.audience,
+});
+
+export interface Digest {
+  length: number;
+  sha256: string;
+}
+
+const digest = (text: string): Digest => ({ length: text.length, sha256: createHash("sha256").update(text).digest("hex") });
+
+/** What configure last decided for a thread on this load, for `genui status --thread`. Holds no metadata. */
+export interface LastDecision {
+  allowed: boolean;
+  /** "error" when the policy could not be read. */
+  reason: DecisionReason | "error";
+  projectId: string;
+  revision: number;
+  at: number;
+  /** The primer configure returned, or null. */
+  primer: Digest | null;
+  /** The library list the thread's latest contribute returned, null for none, "pending" before one. */
+  contributed: Digest | null | "pending";
+}
+
+interface Entry {
+  projectId: string;
+  revision: number;
+  allowed: boolean;
+  at: number;
+  poisoned: boolean;
+}
+
+export interface GateDeps {
+  /** The current policy, read synchronously. */
+  policy(): AgentPolicy;
+  now(): number;
+  /** configure's instructions for an allowed session. */
+  primer: string;
+  /** The contributed section, built when a contribute is granted. */
+  contributed(): string;
+}
+
+const agree = (a: Entry, b: Entry) => a.projectId === b.projectId && a.revision === b.revision && a.allowed === b.allowed;
+
+/** Keeps a Map's insertion order as recency: `key` becomes the newest, the oldest past `max` goes. */
+function touch<V>(map: Map<string, V>, key: string, value: V, max: number): void {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > max) map.delete(map.keys().next().value!);
+}
+
+export function createGate(deps: GateDeps) {
+  const pending = new Map<string, Entry[]>();
+  const last = new Map<string, LastDecision>();
+
+  /** Appends `entry` after dropping expired ones; disagreement or overflow poisons. */
+  function leave(threadId: string, entry: Entry): void {
+    const all = pending.get(threadId) ?? [];
+    const live = all.filter((e) => entry.at - e.at <= GATE_LIMITS.pendingMs);
+    if (all.some((e) => !live.includes(e) && !agree(e, entry))) entry.poisoned = true;
+    const next = [...live, entry];
+    if (next.length > GATE_LIMITS.perThread || next.some((e) => !agree(e, entry))) for (const e of next) e.poisoned = true;
+    touch(pending, threadId, next, GATE_LIMITS.threads);
+  }
+
+  function configure(context: PluginAgentConfigurationContext): PluginAgentConfiguration {
+    const threadId = context.thread.id;
+    const projectId = context.project.id;
+    const at = deps.now();
+    try {
+      const policy = deps.policy();
+      const { allowed, reason } = decide(policy, projectId, factsOfContext(context));
+      leave(threadId, { projectId, revision: policy.revision, allowed, at, poisoned: false });
+      touch(last, threadId, { allowed, reason, projectId, revision: policy.revision, at, primer: allowed ? digest(deps.primer) : null, contributed: "pending" }, GATE_LIMITS.threads);
+      return allowed ? { tools: [...TOOL_NAMES], skills: [], instructions: deps.primer } : { tools: [], skills: [] };
+    } catch {
+      // A failed decision denies, and spoils whatever this thread had pending.
+      leave(threadId, { projectId, revision: -1, allowed: false, at, poisoned: true });
+      touch(last, threadId, { allowed: false, reason: "error", projectId, revision: -1, at, primer: null, contributed: "pending" }, GATE_LIMITS.threads);
+      return { tools: [], skills: [] };
+    }
+  }
+
+  function contribute({ threadId, projectId }: { threadId: string; projectId: string }): string | null {
+    const now = deps.now();
+    // Takes the oldest live entry. Expired ones stay for the next configure
+    // to compare against (A1): dropping them here would forget a denial that
+    // a stalled resolution may still contribute for.
+    const entries = pending.get(threadId) ?? [];
+    const index = entries.findIndex((e) => now - e.at <= GATE_LIMITS.pendingMs);
+    const entry = index < 0 ? undefined : entries[index];
+    if (index >= 0) {
+      const rest = entries.filter((_, i) => i !== index);
+      if (rest.length > 0) pending.set(threadId, rest);
+      else pending.delete(threadId);
+    }
+    let text: string | null = null;
+    if (entry !== undefined && !entry.poisoned && entry.allowed && entry.projectId === projectId) {
+      let revision: number | null = null;
+      try {
+        revision = deps.policy().revision;
+      } catch {
+        revision = null;
+      }
+      if (revision === entry.revision) text = deps.contributed();
+    }
+    const decision = last.get(threadId);
+    if (decision !== undefined) decision.contributed = text === null ? null : digest(text);
+    return text;
+  }
+
+  return { configure, contribute, lastDecision: (threadId: string): LastDecision | undefined => last.get(threadId) };
+}
+
+/** What the recheck reads about a thread, from BB at call time. */
+export interface ThreadRecord {
+  projectId: string;
+  parentThreadId: string | null;
+  originKind: string | null;
+  originPluginId: string | null;
+}
+
+export interface EligibilityDeps {
+  policy(): AgentPolicy;
+  thread(threadId: string, signal: AbortSignal): Promise<ThreadRecord>;
+  /** This plugin's metadata on the thread. */
+  metadata(threadId: string, signal: AbortSignal): Promise<Readonly<Record<string, unknown>>>;
+}
+
+/**
+ * The gate every tool call checks before it reads anything: the policy now,
+ * then the thread as BB has it now, through the same `decide` as configure.
+ * It trusts no cached decision, so sessions opened before a reload or a
+ * policy change are judged as they stand. Any failure refuses.
+ */
+export function createEligibility(deps: EligibilityDeps) {
+  return async (ctx: { threadId: string; projectId: string; signal: AbortSignal }): Promise<boolean> => {
+    try {
+      const policy = deps.policy();
+      if (!projectAllowed(policy, ctx.projectId) || ctx.signal.aborted) return false;
+      const [thread, metadata] = await Promise.all([deps.thread(ctx.threadId, ctx.signal), deps.metadata(ctx.threadId, ctx.signal)]);
+      if (thread.projectId !== ctx.projectId) return false;
+      return decide(policy, ctx.projectId, { ...thread, audience: metadata.audience }).allowed;
+    } catch {
+      return false;
+    }
+  };
+}

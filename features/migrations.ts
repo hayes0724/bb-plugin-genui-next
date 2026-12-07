@@ -21,7 +21,8 @@
 //   14–17 background (content chunks, the chunked flag, stage holds, dropping
 //        staged BLOBs)
 //   18–21 fonts (unique files, faces, the face identity index, staged imports)
-//   next free index: 22
+//   22–23 genui (the agent policy and its default row)
+//   next free index: 24
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 export const MIGRATIONS: readonly string[] = [
@@ -172,6 +173,19 @@ export const MIGRATIONS: readonly string[] = [
     generation INTEGER NOT NULL,
     staged_at INTEGER NOT NULL
   )`,
+
+  // ---- genui (22–23) ------------------------------------------------------
+  // Where agents may use generative UI: the master switch, the project
+  // allowlist and the revision every decision is cached against
+  // (features/genui/agent/policy.ts, the only writer). Installed on, with no
+  // project listed: silent until a project is added.
+  `CREATE TABLE genui_agent_policy (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled INTEGER NOT NULL,
+    projects TEXT NOT NULL,
+    revision INTEGER NOT NULL
+  )`,
+  `INSERT OR IGNORE INTO genui_agent_policy (id, enabled, projects, revision) VALUES (1, 1, '[]', 1)`,
 ];
 
 /** A reviewed reason to append a migration that drops a table or column or deletes rows. */

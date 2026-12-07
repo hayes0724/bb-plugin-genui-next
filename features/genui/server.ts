@@ -19,6 +19,7 @@ import { APPEARANCE_CHANGED_CHANNEL } from "../appearance/model";
 import { genuiCatalog, openAppearanceStore } from "../appearance/server";
 import { PACKS_METHOD, packsAnswerSchema } from "../contract/packs";
 import { activeSetAnswerSchema, projectActiveSet } from "./active-answer";
+import { agentRpcMethods, registerAgent } from "./agent/register";
 import { importCommand } from "./cli";
 import { genuiCommands } from "./commands";
 import { createImporter, exportPack, MAX_FILE_TEXT_BYTES } from "./import";
@@ -56,6 +57,7 @@ export const rpcContract = defineRpcContract({
   "genui.custom.previewRemove": { input: z.strictObject({ contractId: z.string(), expected: revisionSchema }), output: outcomeSchema },
   "genui.custom.remove": { input: z.strictObject({ contractId: z.string(), expected: revisionSchema, preview: previewSchema }), output: outcomeSchema },
   "genui.pack.export": { input: z.strictObject({ packId: z.string() }), output: z.strictObject({ text: z.string().nullable() }) },
+  ...agentRpcMethods,
 });
 
 export function registerGenuiServer(bb: BbPluginApi): ServerFeatureRegistration {
@@ -74,6 +76,7 @@ export function registerGenuiServer(bb: BbPluginApi): ServerFeatureRegistration 
       signal: AbortSignal.timeout(10_000),
     }),
   );
+  const agent = registerAgent(bb, { db, read: () => genui.read(), issues: () => genuiCatalog.builtinIssues(db) });
   const json = <T>(value: T) => JSON.parse(JSON.stringify(value)) as z.core.util.JSONType;
   bb.rpc.register(rpcContract, {
     "genui.activeSet": () => projectActiveSet(genui.read(), genuiCatalog.builtinIssues(db)),
@@ -84,12 +87,14 @@ export function registerGenuiServer(bb: BbPluginApi): ServerFeatureRegistration 
     "genui.custom.previewRemove": ({ contractId, expected }) => json(genui.previewRemoveDefinition(contractId, expected)),
     "genui.custom.remove": ({ contractId, expected, preview }) => json(genui.removeDefinition(contractId, expected, preview)),
     "genui.pack.export": ({ packId }) => ({ text: exportPack(genui.read().catalog, packId) }),
+    ...agent.handlers,
   });
   return {
     commands: {
       // `library add` is the spec's name for the same command, hidden from help.
       "genui library import": { ...importCommand(importer), aliases: ["genui library add"] },
       ...genuiCommands(genui),
+      ...agent.commands,
     },
   };
 }

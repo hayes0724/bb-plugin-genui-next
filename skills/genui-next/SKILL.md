@@ -257,6 +257,10 @@ Custom pack of components a person composes from installed ones.
 | `bb genui-next genui component bind <id> <implementation>` | Choose the implementation that renders a component, e.g. `core/table@1 reports.table`; `canonical` gives back its default. The component keeps its alias and place, so nothing is gained or lost; the result shows its alias and the callable count before and after. |
 | `bb genui-next genui component save <file>` | Save a custom definition (JSON, inside the current directory) into the Custom library. A changed definition raises its definition revision. |
 | `bb genui-next genui component remove <id>` | Remove a custom definition; replies that used it still read. Only Custom definitions (`not_custom` otherwise). |
+| `bb genui-next genui status [--json]` | Where agents may use generative UI: the master switch, the projects, the policy revision, the standing cost of the instructions in characters and estimated tokens, and a notice while the older genui plugin is also enabled. |
+| `bb genui-next genui status --thread <id> [--json]` | What agent setup last decided for one thread since the plugin loaded: allowed or why not, the project, the policy revision, and the length and SHA-256 of each section given. |
+| `bb genui-next genui enable [--project <id> \| --all] [--json]` | Turn agent use on: the master switch, or one project, or every project. |
+| `bb genui-next genui disable [--project <id> \| --all] [--json]` | Turn agent use off: the master switch, or one project, or clear the project list. |
 
 `--preview` (alias `--dry-run`) prints the preview and writes nothing. A
 refused import exits 1 and lists each issue on stderr with its code and where
@@ -270,7 +274,7 @@ review it. With `--json`, a refusal is the CLI's error envelope, code
 `import_invalid` or `import_conflict`. Wrong arguments (no files and no
 provider, or both) exit 2.
 
-Every other write above previews, prints the effect and commits exactly that,
+Every other library and component write above previews, prints the effect and commits exactly that,
 ending in `Revision <before> → <after> (catalog <n>).`; `--json` adds the
 `stamp` (`revision`, `epoch`, `catalog`), the `preview` and any `notes`. Each
 also takes `--preview` or `--expect <token>`:
@@ -292,6 +296,19 @@ theme's list no longer applies; `bb genui-next theme inherit genui.libraries`
 gives it back. Other refusal codes: `unknown_pack`, `not_on`, `already_on`,
 `unknown_component`, `unknown_implementation`, `unavailable_implementation`,
 `invalid`.
+
+Agents get the generative UI tools and instructions only in a project that
+is listed (or with `--all`), while the master switch is on, and only in a
+thread a person reads: a top-level thread, a side chat, or one marked
+`audience: "person"` in this plugin's thread metadata. A fresh install lists
+no project. Changes apply when an agent's session next starts; an open
+session loses the tools at once when turned off. Rendering ignores all of
+this: a fence written by hand renders in any project. `disable --project`
+while every project is on exits 1 (`agent_all_projects`): run
+`genui disable --all`, then enable the projects to keep. A write that raced
+another exits 1 (`agent_stale`); run it again. `--project` with `--all`
+exits 2, as does a project ID that is empty or over 128 characters, or a
+list already holding 1,024 projects (`agent_invalid`).
 
 ## Procedure
 

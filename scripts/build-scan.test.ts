@@ -14,6 +14,10 @@
 // - No browser file contains the telemetry or network markers below. The
 //   server bundle is held to the OpenUI-specific ones: undici's fetch, a
 //   server dependency since before the OpenUI packages, carries `keepalive`.
+//   `@openuidev` is looked for in executable files (.js) only: the server
+//   bundles lang-core for the agent checker, so its source map names
+//   lang-core's source paths, which are not shipped code. Every other marker
+//   is looked for in maps too. The rule itself runs in `npm test` on fixtures.
 // - The server bundle carries no React and no react-lang: the agent checker
 //   builds its schema with lang-core alone. The markers are React as the BB
 //   builder links it into a browser bundle, React's own element symbol (were
@@ -31,6 +35,29 @@ const ORPHAN = /^ci-info-[A-Z0-9]{8}\.js$/;
 const TELEMETRY = ["phc_", "posthog", "cloudfront.net", "/capture/", "OPENUI_POSTHOG", "OPENUI_TELEMETRY", "OPENUI_RUNTIME_TELEMETRY", "DO_NOT_TRACK", "Agola", "isCI"];
 const BROWSER_MARKERS = [...TELEMETRY, "jsdelivr", "keepalive", "sendBeacon", "getBuiltinModule"];
 const SERVER_MARKERS = ["phc_", "posthog", "cloudfront.net", "jsdelivr", "sendBeacon", "getBuiltinModule", "@openuidev"];
+/** Markers that name a package rather than its code: looked for in executable files only. */
+const EXECUTABLE_ONLY = new Set(["@openuidev"]);
+
+/** Each `file: marker` found, by the rules above. */
+export function markersFound(files: ReadonlyArray<{ name: string; text: string }>): string[] {
+  return files.flatMap(({ name, text }) =>
+    (name.startsWith("server.") ? SERVER_MARKERS : BROWSER_MARKERS)
+      .filter((marker) => (name.endsWith(".js") || !EXECUTABLE_ONLY.has(marker)) && text.includes(marker))
+      .map((marker) => `${name}: ${marker}`),
+  );
+}
+
+describe("the marker rule", () => {
+  it("ignores lang-core's package name in the server's source map, and finds it in the server bundle", () => {
+    expect(markersFound([{ name: "server.js.map", text: '"sources":["../node_modules/@openuidev/lang-core/dist/index.js"]' }])).toEqual([]);
+    expect(markersFound([{ name: "server.js", text: 'var x = "@openuidev/lang-core";' }])).toEqual(["server.js: @openuidev"]);
+  });
+
+  it("finds every other marker in maps too", () => {
+    expect(markersFound([{ name: "server.js.map", text: "posthog" }])).toEqual(["server.js.map: posthog"]);
+    expect(markersFound([{ name: "app.js.map", text: "keepalive" }])).toEqual(["app.js.map: keepalive"]);
+  });
+});
 const LINKED_REACT = ['Cannot load "react"', 'Cannot load "react/jsx-runtime"'];
 const REACT_SOURCE = "react.transitional.element";
 /** react-lang's stream status, source attribute and artifact label. */
@@ -41,7 +68,6 @@ const files = (dir = DIST): string[] =>
     entry.isDirectory() ? files(join(dir, entry.name)).map((f) => `${entry.name}/${f}`) : [entry.name],
   );
 const read = (file: string) => readFileSync(join(DIST, file), "utf8");
-const isServer = (file: string) => file.startsWith("server.");
 
 describe.skipIf(process.env.GNX_BUILD_SCAN !== "1")("the built plugin (run with npm run build:scan)", () => {
   it("exists", () => {
@@ -64,10 +90,7 @@ describe.skipIf(process.env.GNX_BUILD_SCAN !== "1")("the built plugin (run with 
   });
 
   it("carries no telemetry or network markers", () => {
-    const found = files().flatMap((f) =>
-      (isServer(f) ? SERVER_MARKERS : BROWSER_MARKERS).filter((marker) => read(f).includes(marker)).map((marker) => `${f}: ${marker}`),
-    );
-    expect(found).toEqual([]);
+    expect(markersFound(files().map((name) => ({ name, text: read(name) })))).toEqual([]);
   });
 
   it("keeps React and react-lang out of the server bundle, which the app bundle and React's source show the markers would find", () => {

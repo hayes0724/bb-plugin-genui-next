@@ -9,14 +9,14 @@ import type { PluginAppBuilder } from "@get-bb/plugin-sdk/app";
 import { backgroundView, registerBackgroundApp } from "./background/app";
 import { chatView, registerChatApp } from "./chat/app";
 import { fontsView, registerFontsApp } from "./fonts/app";
-import { registerGenuiApp } from "./genui/app";
+import { genuiView, registerGenuiApp } from "./genui/app";
 import { registerSettingsShell } from "./shell/app";
 import type { DetailView } from "./shell/context";
 import { themeView } from "./theme-view/app";
 
 export type AppFeature = (app: PluginAppBuilder) => void;
 
-export const settingsViews: readonly DetailView[] = [themeView, backgroundView, chatView, fontsView];
+export const settingsViews: readonly DetailView[] = [themeView, backgroundView, chatView, fontsView, genuiView];
 
 export const appFeatures: readonly AppFeature[] = [registerBackgroundApp, registerChatApp, registerFontsApp, registerGenuiApp, registerSettingsShell(settingsViews)];
 
