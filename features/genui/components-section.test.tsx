@@ -132,13 +132,17 @@ async function open(genui = service(), providers: Providers = {}): Promise<View>
 
 /** Calls to these methods wait until released (a slow server). */
 const held = new Map<string, { promise: Promise<void>; release(): void }>();
-function hold(method: string): () => Promise<void> {
+function hold(method: string, outcome: "answer" | "fail" = "answer"): () => Promise<void> {
   let release!: () => void;
-  const promise = new Promise<void>((resolve) => (release = resolve));
+  let fail!: () => void;
+  const promise = new Promise<void>((resolve, reject) => {
+    release = resolve;
+    fail = () => reject(new Error(`${method} failed`));
+  });
   held.set(method, { promise, release });
   return async () => {
     held.delete(method);
-    await act(async () => release());
+    await act(async () => (outcome === "fail" ? fail() : release()));
   };
 }
 
@@ -456,6 +460,34 @@ describe("add library from an installed plugin", () => {
     await release();
     expect(screen.queryByText(/new, revision 1/)).toBeNull();
     expect(button("Add library").disabled).toBe(true);
+  });
+
+  it("drops a check that fails after another plugin was chosen: no error shows under it", async () => {
+    await open(service(), { published: PROVIDERS, packs: async () => packsOkSample() });
+    await fromPlugin();
+    const release = hold("genui.import.preview", "fail");
+    await click(button("Check"));
+    choosePlugin("zeta");
+    await release();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(button("Check").disabled).toBe(false);
+  });
+
+  it("keeps the newer check running when an older one answers late", async () => {
+    const gates = new Map<string, () => void>();
+    const answered = (pluginId: string) => act(async () => gates.get(pluginId)!());
+    await open(service(), { published: PROVIDERS, packs: (pluginId) => new Promise((resolve) => gates.set(pluginId, () => resolve(packsOkSample()))) });
+    await fromPlugin();
+    await click(button("Check"));
+    choosePlugin("zeta");
+    await click(button("Check"));
+    await answered("acme-reports");
+    expect(screen.getByText("Checking…")).toBeTruthy();
+    expect(button("Check").disabled).toBe(true);
+    expect(screen.queryByText(/new, revision 1/)).toBeNull();
+    await answered("zeta");
+    await screen.findByText(/new, revision 1/);
+    expect(button("Add library").disabled).toBe(false);
   });
 
   it("drops an Add that answers after the source changed: its refusal never shows on Files", async () => {
