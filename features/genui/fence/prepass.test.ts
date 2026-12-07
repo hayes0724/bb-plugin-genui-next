@@ -249,7 +249,8 @@ describe("the pre-pass on $variables", () => {
 
   it("stores no variable that only components without a binding read", () => {
     const decision = run('$k = 3\nroot = CoreCardV1("t", [InteractiveMetricV1("Twice", $k * 2), InteractiveSliderV1("Fixed", 4, 0, 10)])');
-    expect(decision).toMatchObject({ kind: "render", state: { $k: 3 }, writers: {} });
+    expect(decision).toMatchObject({ kind: "render", state: { $k: 3 } });
+    expect(decision.kind === "render" && decision.writers).toEqual({});
   });
 
   it("lists a writer once for two Sliders on one variable, and each writer of a variable sorted", () => {
@@ -257,10 +258,19 @@ describe("the pre-pass on $variables", () => {
     expect(decision(two).writers).toEqual({ $a: "interactive/slider@1#value" });
   });
 
+  it("does not count a computed value in a bound prop as writing back: only a whole $variable is a writer", () => {
+    expect(decision(run('$a = 2\nroot = CoreCardV1("t", [InteractiveSliderV1("Double", $a * 2, 0, 10), InteractiveMetricV1("A", $a)])')).writers).toEqual({});
+    expect(decision(run('$a = 2\nroot = InteractiveSliderV1("Negated", -$a, -10, 10)')).writers).toEqual({});
+    expect(decision(run('$a = 2\nroot = CoreCardV1("t", [InteractiveSliderV1("Double", $a * 2, 0, 10), InteractiveSliderV1("A", $a, 0, 10)])')).writers).toEqual({
+      $a: "interactive/slider@1#value",
+    });
+  });
+
   it("does not count a binding to a stand-in as a writer", () => {
     const off = buildFenceLibrary(coreAnswer({ [componentPath("interactive/slider@1")]: false }), "k2");
     const decision = run(STATE_PROGRAM, "closed", off);
-    expect(decision).toMatchObject({ kind: "render", state: { $level: 40 }, writers: {} });
+    expect(decision).toMatchObject({ kind: "render", state: { $level: 40 } });
+    expect(decision.kind === "render" && decision.writers).toEqual({});
   });
 
   it("accepts every number operator and a negation, nested", () => {
