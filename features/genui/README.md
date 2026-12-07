@@ -226,7 +226,9 @@ The script runs in two steps:
    committed. Then it runs the host's `bb plugin build .` in each.
 2. `scripts/paired-build.gate.test.ts` checks the results:
    - the shell build lacks GenUI's fence frame and the GenUI build has it;
-   - both builds report the same BB, SDK and artifact format;
+   - both builds report the same BB and SDK. The artifact format is recorded
+     but not compared: the builder writes 2 when it emits chunks, and only
+     the GenUI build has one, lang-core's empty `ci-info` orphan;
    - the raw `app.js` delta is within the budget.
 
    It records `app.js` (raw, gzip, sha256), `app.css`, every chunk, each

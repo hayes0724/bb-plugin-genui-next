@@ -7,7 +7,7 @@
 // 2. The shell tree omits GenUI: omitGenui() drops its app feature from
 //    features/app.ts. Everything else, configuration included, is the same.
 // 3. Build both with the host's `bb plugin build .`; both builds must report
-//    the same BB, SDK and artifact format (buildMismatches()).
+//    the same BB and SDK (buildMismatches()).
 // 4. Measure each dist/ (measureDist()): raw and gzip bytes of app.js and
 //    app.css, every chunk, the build metadata. Size each built-in pack's
 //    descriptor (packSizes()); packs delivered apart from the bundle are
@@ -59,9 +59,13 @@ export interface BuildMeta {
   artifactFormatVersion: number;
 }
 
-/** Where two builds' metadata differ, as "field: a vs b". */
+/**
+ * Where two builds' toolchains differ, as "field: a vs b". The artifact format
+ * is left out: it follows the output (2 with chunks, 1 without), and only the
+ * GenUI build has a chunk, lang-core's empty ci-info orphan.
+ */
 export function buildMismatches(a: BuildMeta, b: BuildMeta): string[] {
-  return (["bbVersion", "pluginSdkVersion", "sdkVersion", "artifactFormatVersion"] as const).filter((key) => a[key] !== b[key]).map((key) => `${key}: ${a[key]} vs ${b[key]}`);
+  return (["bbVersion", "pluginSdkVersion", "sdkVersion"] as const).filter((key) => a[key] !== b[key]).map((key) => `${key}: ${a[key]} vs ${b[key]}`);
 }
 
 export interface Measured {
@@ -134,7 +138,7 @@ export function summarize(result: PairedResult): string {
   return [
     `# Paired build at ${result.revision.slice(0, 12)}`,
     "",
-    `BB ${genui.meta.bbVersion}, SDK ${genui.meta.pluginSdkVersion} (artifact format ${genui.meta.artifactFormatVersion}), both builds.`,
+    `BB ${genui.meta.bbVersion}, SDK ${genui.meta.pluginSdkVersion}, both builds. Artifact format: shell ${shell.meta.artifactFormatVersion}, shell + GenUI ${genui.meta.artifactFormatVersion}.`,
     "",
     "| Build | app.js raw | app.js gzip | app.css raw | chunks |",
     "|---|---|---|---|---|",

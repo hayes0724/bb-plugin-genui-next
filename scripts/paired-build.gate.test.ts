@@ -25,7 +25,7 @@ describe.skipIf(process.env.GNX_PAIRED_BUILD !== "1")("the paired build (run wit
     expect(appJs("genui")).toContain(GENUI_MARKER);
   });
 
-  it("built both with the same BB, SDK and artifact format, and keeps GenUI's raw app.js delta within the budget", () => {
+  it("built both with the same BB and SDK, and keeps GenUI's raw app.js delta within the budget", () => {
     const run = JSON.parse(readFileSync(join(OUT, "run.json"), "utf8")) as { revision: string };
     const shell = measureDist(join(OUT, "shell/dist"));
     const genui = measureDist(join(OUT, "genui/dist"));

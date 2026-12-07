@@ -55,9 +55,14 @@ describe("the budget", () => {
 describe("the same build", () => {
   const meta: BuildMeta = { bbVersion: "0.51.0", pluginSdkVersion: "0.6.216", sdkVersion: "0.6.216", artifactFormatVersion: 2 };
 
-  it("needs the same BB, SDK and artifact format on both sides", () => {
+  it("needs the same BB and SDK on both sides", () => {
     expect(buildMismatches(meta, { ...meta })).toEqual([]);
     expect(buildMismatches(meta, { ...meta, bbVersion: "0.50.1", pluginSdkVersion: "0.6.157" })).toEqual(["bbVersion: 0.51.0 vs 0.50.1", "pluginSdkVersion: 0.6.216 vs 0.6.157"]);
+    expect(buildMismatches(meta, { ...meta, sdkVersion: "0.6.215" })).toEqual(["sdkVersion: 0.6.216 vs 0.6.215"]);
+  });
+
+  it("does not compare the artifact format, which follows the output: the builder writes 2 when it emits chunks and 1 when it emits none", () => {
+    expect(buildMismatches({ ...meta, artifactFormatVersion: 1 }, meta)).toEqual([]);
   });
 });
 
