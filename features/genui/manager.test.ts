@@ -7,6 +7,7 @@ import { appearanceFamilies, appearancePaths } from "../appearance/paths";
 import { createAppearanceStore } from "../appearance/store";
 import { backgroundCopy } from "../background/legacy-copy";
 import { MIGRATIONS } from "../migrations";
+import { definitionOf } from "./custom";
 import { managerAnswerSchema, projectDetails, projectManager } from "./manager";
 import { bindingPath, componentPath, componentStylePath, LIBRARIES_PATH, stylePath } from "./paths";
 import { createCatalogTable } from "./persist";
@@ -200,5 +201,13 @@ describe("details", () => {
 
   it("is null for a component that is not installed", () => {
     expect(projectDetails(service([core]).read(), "core/nope@1")).toBeNull();
+  });
+
+  it("give a custom recipe's editable definition, and none for anything else", () => {
+    const view = service([core, reports, custom]).read();
+    const card = projectDetails(view, "custom/status-card@1")!;
+    expect(JSON.parse(card.definition!)).toEqual(definitionOf(view.catalog.contracts.get("custom/status-card@1")!.descriptor));
+    expect(JSON.parse(card.definition!)).toMatchObject({ name: "status-card", major: 1 });
+    expect(projectDetails(view, "core/card@1")!.definition).toBeNull();
   });
 });

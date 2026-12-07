@@ -197,6 +197,29 @@ export function materialize(input: unknown, head: CatalogSnapshot, env: CatalogE
   return { ok: true, pack, contractId, definitionRevision: minor + 1 };
 }
 
+/**
+ * The definition a saved custom recipe came from, to edit: its template uses
+ * contract IDs (what a save stores), so saving it unchanged changes nothing.
+ * Null for anything but a recipe in the Custom pack.
+ */
+export function definitionOf(descriptor: Descriptor): CustomDefinition | null {
+  const named = /^custom\/([a-z][a-z0-9-]*)@(\d+)$/.exec(descriptor.id);
+  if (named === null || descriptor.implementation.kind !== "recipe") return null;
+  return {
+    name: named[1]!,
+    major: Number(named[2]),
+    alias: descriptor.alias,
+    purpose: descriptor.purpose,
+    ...(descriptor.tags.length > 0 ? { tags: [...descriptor.tags] } : {}),
+    props: descriptor.props,
+    ...(descriptor.stateBindings.length > 0 ? { stateBindings: [...descriptor.stateBindings] } : {}),
+    ...(descriptor.style.length > 0 ? { style: [...descriptor.style] } : {}),
+    template: descriptor.implementation.template as DefinitionNode,
+    examples: descriptor.examples,
+    ...(descriptor.enabledByDefault === false ? { enabledByDefault: false } : {}),
+  };
+}
+
 /** The Custom pack without `contractId`, one revision up; an issue if it is not a saved definition. */
 export function withoutDefinition(head: CatalogSnapshot, contractId: string): { ok: true; pack: Pack } | { ok: false; issues: CatalogIssue[] } {
   const installed = head.packs.get(CUSTOM_PACK_ID);

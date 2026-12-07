@@ -92,7 +92,8 @@ type PanelState =
   | { kind: "refused"; at: string; title: string; message: string }
   | { kind: "swap"; at: string; from: string }
   | { kind: "remove"; at: string; library: LibraryRow; value: Record<string, unknown> | null; refusal: string | null }
-  | { kind: "add" | "custom"; at: string };
+  | { kind: "add" | "custom"; at: string }
+  | { kind: "edit"; at: string; editing: Editing; definition: string };
 
 export function ComponentsSection() {
   const rpc = useRpc<typeof rpcContract>();
@@ -345,6 +346,7 @@ export function ComponentsSection() {
                     <PanelFor panel={p} answer={answer} busy={busy} onClose={(back) => close(back)} onCommit={commit} onSelect={select} rpc={rpc} fallback={[rowAt(rows[i + 1]?.id ?? rows[i - 1]?.id ?? ""), `${ids}-search`]} />
                   )}
                   onRemove={() => void previewRemoveDefinition(rpc, row, custom?.revision ?? null, `${rowAt(row.id)}-remove`, setPanel)}
+                  onEdit={(definition) => setPanel({ kind: "edit", at: `${rowAt(row.id)}-edit`, editing: editingOf(row), definition })}
                 />
               ))}
             </ul>
@@ -400,6 +402,7 @@ function ComponentItem(props: {
   onToggle(): void;
   onBind(implementation: string): void;
   onRemove(): void;
+  onEdit(definition: string): void;
   renderPanel(panel: PanelState): ReactNode;
 }) {
   const { row, at } = props;
@@ -424,14 +427,30 @@ function ComponentItem(props: {
       {props.panel === null ? null : props.renderPanel(props.panel)}
       {props.open ? (
         <div id={`${at}-panel`} className="ml-7 flex flex-col gap-3 rounded-md border border-border/60 p-3">
-          <Details row={row} at={at} rpc={props.rpc} busy={props.busy} onBind={props.onBind} onRemove={props.onRemove} />
+          <Details row={row} at={at} rpc={props.rpc} busy={props.busy} onBind={props.onBind} onRemove={props.onRemove} onEdit={props.onEdit} />
         </div>
       ) : null}
     </li>
   );
 }
 
-function Details({ row, at, rpc, busy, onBind, onRemove }: { row: ComponentRow; at: string; rpc: Rpc; busy: boolean; onBind(implementation: string): void; onRemove(): void }) {
+function Details({
+  row,
+  at,
+  rpc,
+  busy,
+  onBind,
+  onRemove,
+  onEdit,
+}: {
+  row: ComponentRow;
+  at: string;
+  rpc: Rpc;
+  busy: boolean;
+  onBind(implementation: string): void;
+  onRemove(): void;
+  onEdit(definition: string): void;
+}) {
   const [details, setDetails] = useState<DetailsAnswer | null | undefined>(undefined);
   useEffect(() => {
     let live = true;
@@ -488,7 +507,12 @@ function Details({ row, at, rpc, busy, onBind, onRemove }: { row: ComponentRow; 
         <pre className="max-h-64 overflow-auto rounded-md bg-muted/40 p-2 text-xs">{details.source}</pre>
       </details>
       {row.origin === "custom" ? (
-        <div>
+        <div className="flex gap-2">
+          {details.definition === null ? null : (
+            <Button id={`${at}-edit`} variant="ghost" size="sm" disabled={busy} onClick={() => onEdit(details.definition!)}>
+              Edit…
+            </Button>
+          )}
           <Button id={`${at}-remove`} variant="ghost" size="sm" disabled={busy} onClick={onRemove}>
             Remove…
           </Button>
@@ -522,6 +546,16 @@ function PanelFor({
   const cancel = () => onClose(back);
   const alias = (id: string) => answer.components.find((c) => c.id === id)?.alias ?? id;
   switch (panel.kind) {
+    case "edit":
+      return (
+        <CustomEditor
+          rpc={rpc}
+          expected={answer.libraries.find((l) => l.origin === "custom")?.revision ?? null}
+          initial={panel.definition}
+          editing={panel.editing}
+          onClose={cancel}
+        />
+      );
     case "refused":
       return (
         <Panel title={panel.title} onClose={cancel} tone="warn">
@@ -798,35 +832,65 @@ const TEMPLATE = `{
   "examples": [{ "title": "Basic", "props": { "heading": "Build" } }]
 }`;
 
-function CustomEditor({ rpc, expected, onClose }: { rpc: Rpc; expected: number | null; onClose(): void }) {
+type Issue = { code: string; path: string; message: string };
+
+/** What editing `row` keeps: its contract ID's name and major. */
+function editingOf(row: ComponentRow): Editing {
+  const named = /^custom\/([a-z][a-z0-9-]*)@(\d+)$/.exec(row.id);
+  return { id: row.id, alias: row.alias, name: named?.[1] ?? "", major: Number(named?.[2] ?? 1) };
+}
+
+/** Editing keeps the contract ID: the name and major the editor opened with. */
+export interface Editing {
+  id: string;
+  alias: string;
+  name: string;
+  major: number;
+}
+
+/**
+ * Writes or edits a custom definition: Check validates and previews it,
+ * Save commits exactly the text that was checked. A check answers only the
+ * text it was asked about: editing while it runs drops its answer, and the
+ * text is read-only while a check or save is running.
+ */
+function CustomEditor({ rpc, expected, initial = TEMPLATE, editing = null, onClose }: { rpc: Rpc; expected: number | null; initial?: string; editing?: Editing | null; onClose(): void }) {
   const id = useId();
-  const [text, setText] = useState(TEMPLATE);
-  const [checked, setChecked] = useState<{ definition: unknown; preview: unknown } | null>(null);
-  const [issues, setIssues] = useState<Array<{ code: string; path: string; message: string }> | null>(null);
+  const [text, setText] = useState(initial);
+  const [checked, setChecked] = useState<{ text: string; definition: unknown; preview: unknown } | null>(null);
+  const [issues, setIssues] = useState<Issue[] | null>(null);
   const [busy, setBusy] = useState(false);
+  // Moves with every edit, so an answer for older text is dropped.
+  const draft = useRef(0);
   const check = async () => {
+    const asked = { text, n: draft.current };
     setChecked(null);
     setIssues(null);
     let definition: unknown;
     try {
-      definition = JSON.parse(text);
+      definition = JSON.parse(asked.text);
     } catch (error) {
       return setIssues([{ code: "invalid-json", path: "", message: error instanceof Error ? error.message : "Not JSON." }]);
     }
+    const renamed = editing === null ? null : renameIssue(definition, editing);
+    if (renamed !== null) return setIssues([renamed]);
     setBusy(true);
     try {
       const shown = (await rpc.call("genui.custom.preview", { definition: definition as never, expected })) as { ok: boolean; preview?: unknown; issues?: Array<{ code: string; path?: string; message: string }> };
+      if (asked.n !== draft.current) return;
       if (!shown.ok) return setIssues((shown.issues ?? []).map((i) => ({ code: i.code, path: i.path ?? "", message: i.message })));
-      setChecked({ definition, preview: shown.preview });
+      setChecked({ text: asked.text, definition, preview: shown.preview });
     } finally {
       setBusy(false);
     }
   };
+  // Only a check of the text on screen can be saved.
+  const ready = checked !== null && checked.text === text ? checked : null;
   const save = async () => {
-    if (checked === null) return;
+    if (ready === null) return;
     setBusy(true);
     try {
-      const done = (await rpc.call("genui.custom.save", { definition: checked.definition as never, expected, preview: checked.preview as never })) as { ok: boolean; issues?: Array<{ code: string; path?: string; message: string }>; code?: string };
+      const done = (await rpc.call("genui.custom.save", { definition: ready.definition as never, expected, preview: ready.preview as never })) as { ok: boolean; issues?: Array<{ code: string; path?: string; message: string }>; code?: string };
       if (done.ok) return onClose();
       setChecked(null);
       setIssues((done.issues ?? [{ code: done.code ?? "conflict", message: "It changed since it was checked; check it again." }]).map((i) => ({ code: i.code, path: i.path ?? "", message: i.message })));
@@ -835,34 +899,42 @@ function CustomEditor({ rpc, expected, onClose }: { rpc: Rpc; expected: number |
     }
   };
   return (
-    <Panel title="Add a custom component" onClose={onClose}>
+    <Panel title={editing === null ? "Add a custom component" : `Edit ${editing.alias}`} onClose={onClose}>
       <label htmlFor={id} className="text-sm">
         Definition (JSON): name, alias, purpose, props, a template of installed components, and examples
       </label>
+      {editing === null ? null : (
+        <p className="text-xs text-muted-foreground">
+          Saving replaces <code>{editing.id}</code> and raises its definition revision. Keep its name and major.
+        </p>
+      )}
       <textarea
         id={id}
         value={text}
         spellCheck={false}
         rows={12}
+        readOnly={busy}
         aria-invalid={issues !== null}
         aria-describedby={issues === null ? undefined : `${id}-issues`}
         onChange={(event) => {
+          draft.current += 1;
           setText(event.target.value);
           setChecked(null);
+          setIssues(null);
         }}
-        className="w-full rounded-md border border-input bg-transparent p-2 font-mono text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        className="w-full rounded-md border border-input bg-transparent p-2 font-mono text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring read-only:opacity-70"
       />
       {issues === null ? null : (
         <div id={`${id}-issues`}>
           <IssueList issues={issues} />
         </div>
       )}
-      {checked === null ? null : <ComponentPreview target={{ definition: checked.definition }} />}
+      {ready === null ? null : <ComponentPreview target={{ definition: ready.definition }} />}
       <div className="flex gap-2">
         <Button variant="outline" size="sm" disabled={busy} onClick={() => void check()}>
           Check and preview
         </Button>
-        <Button size="sm" disabled={busy || checked === null} onClick={() => void save()}>
+        <Button size="sm" disabled={busy || ready === null} onClick={() => void save()}>
           Save
         </Button>
         <Button variant="outline" size="sm" onClick={onClose}>
@@ -871,4 +943,15 @@ function CustomEditor({ rpc, expected, onClose }: { rpc: Rpc; expected: number |
       </div>
     </Panel>
   );
+}
+
+/** An issue when an edit names another contract than the one being edited. */
+function renameIssue(definition: unknown, editing: Editing): Issue | null {
+  const named = typeof definition === "object" && definition !== null ? (definition as { name?: unknown; major?: unknown }) : {};
+  if (named.name === editing.name && (named.major ?? 1) === editing.major) return null;
+  return {
+    code: "renamed",
+    path: named.name === editing.name ? "definition.major" : "definition.name",
+    message: `Editing keeps the name ${editing.name} and major ${editing.major}. To make another component, use Add custom component….`,
+  };
 }

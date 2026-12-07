@@ -41,6 +41,7 @@ const opened: Database.Database[] = [];
 let signals: ChangeSignal[] = [];
 beforeEach(() => {
   signals = [];
+  held.clear();
   localStorage.clear();
 });
 afterEach(() => {
@@ -94,7 +95,16 @@ async function open(genui = service()): Promise<View> {
     "genui.custom.preview": async ({ definition, expected }) => json(genui.previewDefinition(definition, expected)),
     "genui.custom.save": async ({ definition, expected, preview }) => json(genui.saveDefinition(definition, expected, preview)),
   };
-  const traced = Object.fromEntries(Object.entries(rpc).map(([method, run]) => [method, (input: unknown) => (calls.push(method), run(input))]));
+  const traced = Object.fromEntries(
+    Object.entries(rpc).map(([method, run]) => [
+      method,
+      async (input: unknown) => {
+        calls.push(method);
+        await held.get(method)?.promise;
+        return run(input);
+      },
+    ]),
+  );
   signals = [];
   const slot = renderSlot({ id: "components", component: ComponentsSection } as never, {}, { rpc: traced as never });
   await screen.findByText(/^\d+ installed · \d+ active$/);
@@ -102,6 +112,18 @@ async function open(genui = service()): Promise<View> {
     for (const signal of signals.splice(0)) await slot.emitRealtime(APPEARANCE_CHANGED_CHANNEL, signal);
   };
   return { genui, slot, calls, flush };
+}
+
+/** Calls to these methods wait until released (a slow server). */
+const held = new Map<string, { promise: Promise<void>; release(): void }>();
+function hold(method: string): () => Promise<void> {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => (release = resolve));
+  held.set(method, { promise, release });
+  return async () => {
+    held.delete(method);
+    await act(async () => release());
+  };
 }
 
 const totals = () => document.querySelector("[data-gnx-totals]")!.textContent;
@@ -311,5 +333,81 @@ describe("details and previews", () => {
     await click(deploy);
     expect(picked).not.toHaveBeenCalled();
     expect(said).not.toHaveBeenCalled();
+  });
+});
+
+describe("custom definitions", () => {
+  const definition = (name: string, purpose = "A titled status card.") =>
+    JSON.stringify({
+      name,
+      alias: `${name.replace(/(^|-)(\w)/g, (_, __, c: string) => c.toUpperCase())}V1`,
+      purpose,
+      props: [{ name: "heading", type: { type: "string", maxLength: 200 }, optional: false }],
+      template: { use: "CoreCardV1", props: { title: { input: "heading" } } },
+      examples: [{ title: "Basic", props: { heading: "Build" } }],
+    });
+  const editor = () => screen.getByLabelText(/^Definition \(JSON\)/) as HTMLTextAreaElement;
+  const type = (text: string) => act(() => void fireEvent.change(editor(), { target: { value: text } }));
+  const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
+  const saved = (genui: GenuiService) => [...genui.read().catalog.contracts.values()].filter((c) => c.packId === "custom").map((c) => [c.id, c.descriptor.purpose, c.descriptor.implementation.version]);
+
+  it("never saves a check of earlier text: an answer that comes after an edit is dropped", async () => {
+    const view = await open();
+    await click(button("Add custom component…"));
+    type(definition("alpha"));
+    const answer = hold("genui.custom.preview");
+    await click(button("Check and preview"));
+    expect(editor().readOnly).toBe(true);
+    type(definition("bravo"));
+    await answer();
+    expect(button("Save").disabled).toBe(true);
+    expect(document.querySelector("[data-gnx-manager-preview]")).toBeNull();
+
+    await click(button("Check and preview"));
+    await waitFor(() => expect(button("Save").disabled).toBe(false));
+    await click(button("Save"));
+    expect(saved(view.genui)).toEqual([["custom/bravo@1", "A titled status card.", "1.0.0"]]);
+  });
+
+  it("saves exactly the checked text, with the text read-only while the save runs", async () => {
+    const view = await open();
+    await click(button("Add custom component…"));
+    type(definition("alpha"));
+    await click(button("Check and preview"));
+    await waitFor(() => expect(button("Save").disabled).toBe(false));
+    const answer = hold("genui.custom.save");
+    await click(button("Save"));
+    expect(editor().readOnly).toBe(true);
+    expect(button("Check and preview").disabled).toBe(true);
+    await answer();
+    expect(saved(view.genui)).toEqual([["custom/alpha@1", "A titled status card.", "1.0.0"]]);
+    await waitFor(() => expect(screen.queryByLabelText(/^Definition \(JSON\)/)).toBeNull());
+  });
+
+  it("edits a saved definition from its row: the definition as saved, checked and previewed, then saved as its next revision", async () => {
+    const genui = service();
+    const first = genui.previewDefinition(JSON.parse(definition("status-card")), null);
+    if (!first.ok) throw new Error(JSON.stringify(first));
+    expect(genui.saveDefinition(JSON.parse(definition("status-card")), null, first.preview)).toMatchObject({ ok: true });
+    const view = await open(genui);
+    search("custom/");
+    await click(within(rowOf("custom/status-card@1")).getByRole("button", { name: "Details" }));
+    await click(await within(rowOf("custom/status-card@1")).findByRole("button", { name: "Edit…" }));
+    expect(screen.getByRole("group", { name: "Edit StatusCardV1" })).toBeTruthy();
+    expect(JSON.parse(editor().value)).toMatchObject({ name: "status-card", major: 1, template: { use: "core/card@1" } });
+
+    type(editor().value.replace('"status-card"', '"other-card"'));
+    const before = view.calls.length;
+    await click(button("Check and preview"));
+    expect(screen.getByRole("alert").textContent).toContain("renamed at definition.name");
+    expect(view.calls.slice(before)).toEqual([]);
+
+    type(editor().value.replace('"other-card"', '"status-card"').replace("A titled status card.", "A titled status card, edited."));
+    expect(button("Save").disabled).toBe(true);
+    await click(button("Check and preview"));
+    await waitFor(() => expect(document.querySelector("[data-gnx-manager-preview]")).not.toBeNull());
+    expect(saved(genui)).toEqual([["custom/status-card@1", "A titled status card.", "1.0.0"]]);
+    await click(button("Save"));
+    expect(saved(genui)).toEqual([["custom/status-card@1", "A titled status card, edited.", "1.1.0"]]);
   });
 });

@@ -16,7 +16,7 @@
 import { z } from "zod";
 import type { ActiveStatus } from "./active-set";
 import type { GenuiView } from "./service";
-import { CUSTOM_PACK_ID } from "./custom";
+import { CUSTOM_PACK_ID, definitionOf } from "./custom";
 import { bindingPath, componentPath, componentStylePath, DEFAULT_LIBRARIES, LIBRARIES_PATH, stylePath } from "./paths";
 import { STYLE_DEFAULTS, STYLE_LEAF_NAMES, type StyleLeaf } from "./schema";
 import { compileSignature } from "./signature";
@@ -204,8 +204,12 @@ export const detailsAnswerSchema = z.strictObject({
   examples: z.array(z.strictObject({ title: z.string(), source: z.string() })),
   /** The committed definition, as JSON. */
   source: z.string(),
+  /** A custom recipe's editable definition (custom.ts, `definitionOf`), as JSON; null for anything else. */
+  definition: z.string().nullable(),
 });
 export type DetailsAnswer = z.infer<typeof detailsAnswerSchema>;
+
+const stringified = (value: unknown) => (value === null ? null : JSON.stringify(value, null, 2));
 
 /** One installed component's details, or null when it is not installed. */
 export function projectDetails(view: GenuiView, id: string): DetailsAnswer | null {
@@ -229,5 +233,6 @@ export function projectDetails(view: GenuiView, id: string): DetailsAnswer | nul
     binding,
     examples: contract.descriptor.examples.map((example) => ({ title: example.title, source: JSON.stringify(example.props, null, 2) })),
     source: JSON.stringify(contract.descriptor, null, 2),
+    definition: contract.packId === CUSTOM_PACK_ID ? stringified(definitionOf(contract.descriptor)) : null,
   };
 }

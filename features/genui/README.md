@@ -223,7 +223,9 @@ service as the manager (`library import`, alias `add`, is `cli.ts`).
   (`manager.ts`): totals over the whole catalog, libraries, components with
   why each is inactive, and style with each value's source;
   `genui.manager.details` reads one component's signature, dependencies,
-  dependants, implementations, examples and definition. `genui.style.set`
+  dependants, implementations, examples and definition, and for a custom
+  recipe the definition to edit (`custom.ts`, `definitionOf`: its template
+  in contract IDs, so saving it unchanged changes nothing). `genui.style.set`
   writes one shared or per-component style leaf, or inherits it with `null`.
   `genui.manager.preview` (`manager-preview.ts`) answers the active set a
   fence would render against with one component, an unsaved definition
@@ -236,6 +238,10 @@ service as the manager (`library import`, alias `add`, is `cli.ts`).
   A preview draws through the fence's own body (`FencePreview`) against the
   preview's active set, with no fence place and no thread, so moving a
   Slider or pressing a Button in it keeps nothing and stages no answer.
+  The custom editor (Add custom component…, or Edit… on a custom row, which
+  keeps the name and major) saves only the text its last check answered:
+  an edit drops a check still running, and the text is read-only while a
+  check or save runs.
 - **Style draws.** The answer's `style.perComponent` reaches the native views
   through `FenceLookContext` (`fence/look.ts`), apart from the library, so a
   style edit re-renders without a rebuild. Each view maps the leaves its
