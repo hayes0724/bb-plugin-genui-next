@@ -481,7 +481,8 @@ try {
     out.opened = opened === null ? null : { name: opened.name, major: opened.major ?? 1, use: opened.template?.use ?? null };
     expect("the editor opens the saved definition", opened?.name === "probe-card" && opened?.template?.use === CARD, { name: "probe-card", use: CARD }, out.opened);
     if (opened !== null) {
-      const next = structuredClone(opened);
+      // The runner's vm context has no structuredClone; the definition is plain JSON.
+      const next = JSON.parse(JSON.stringify(opened));
       if (breaking) next.props[0].type = { type: "number" };
       else next.purpose = "A live-check card that draws with the Core card, edited.";
       await setEditor(JSON.stringify(next, null, 2));
