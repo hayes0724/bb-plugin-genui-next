@@ -42,6 +42,8 @@ export type CatalogIssueCode =
   | "stale-pack"
   /** A pack or descriptor brought in by a change is over its byte limit. */
   | "too-large"
+  /** A custom recipe changed without raising its definition revision (its version minor). */
+  | "definition-revision"
   /** Saved catalog state does not have the expected shape. */
   | "invalid-state";
 
