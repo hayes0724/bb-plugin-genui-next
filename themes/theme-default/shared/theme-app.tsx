@@ -42,7 +42,7 @@ export function featureText(features: readonly PresetFeature[]): string {
 const supplies = (status: InstallStatus) => `${paletteName(status, status.view.engine.palette ?? "")}'s ${featureText(status.view.engine.features)}`;
 
 export const ENGINE_TEXT: Record<EngineKey, (status: InstallStatus) => string> = {
-  "colours-only": (status) => `${paletteName(status, status.view.engine.palette ?? "")} supplies BB colours only.`,
+  "colours-only": (status) => `Choosing ${paletteName(status, status.view.engine.palette ?? "")} applies its BB colours and keeps your current background and other GenUI Next settings.`,
   "needs-engine": (status) => `Install GenUI Next to use ${supplies(status)}.`,
   "engine-off": (status) => `GenUI Next is turned off. Turn it on to use ${supplies(status)}.`,
   "engine-down": (status) => `GenUI Next isn't running (${status.engine.status ?? "unknown"}), so it can't use ${supplies(status)} yet.`,
