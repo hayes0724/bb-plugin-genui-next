@@ -128,11 +128,21 @@ describe("the Fonts view", () => {
     await waitFor(async () => expect((await stored(host)).mono).toBeNull());
   });
 
-  it("sends one write for Enter followed by leaving the field", async () => {
+  it("sends one write for Enter followed by leaving the field before the write is answered", async () => {
     const host = await load();
-    const { calls } = await renderEditor(host);
-    await type("mono", "Menlo", "Enter");
-    await act(async () => fireEvent.blur(combo("mono")));
+    const { calls, hold } = await renderEditor(host);
+    let release = () => {};
+    hold.gate = new Promise<void>((resolve) => (release = resolve));
+    await act(async () => {
+      fireEvent.change(combo("mono"), { target: { value: "Menlo" } });
+      fireEvent.keyDown(combo("mono"), { key: "Enter" });
+      fireEvent.blur(combo("mono"));
+    });
+    // The first write is still out: the field still shows its text, and the blur sent nothing.
+    expect(calls.filter((entry) => entry.method === "fonts.updateSettings")).toHaveLength(1);
+    expect(combo("mono").value).toBe("Menlo");
+    hold.gate = null;
+    await act(async () => release());
     await waitFor(async () => expect((await stored(host)).mono).toBe("Menlo"));
     expect(calls.filter((entry) => entry.method === "fonts.updateSettings")).toHaveLength(1);
   });
