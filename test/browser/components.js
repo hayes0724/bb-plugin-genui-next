@@ -228,6 +228,8 @@ try {
     await until("the Generative UI tab", () => [...document.querySelectorAll('[role="tab"]')].some((tab) => tab.textContent.trim() === "Generative UI"));
     await page.evaluate(() => [...document.querySelectorAll('[role="tab"]')].find((tab) => tab.textContent.trim() === "Generative UI").click());
     await until("the totals line", () => document.querySelector("[data-gnx-totals]") !== null);
+    // Each section loads on its own; wait for the three headings before reading their order.
+    await until("three sections", () => document.querySelectorAll('[role="tabpanel"] section[aria-labelledby]').length >= 3);
     const sections = await page.evaluate(() =>
       [...document.querySelectorAll('[role="tabpanel"] section[aria-labelledby]')].map((s) => document.getElementById(s.getAttribute("aria-labelledby"))?.textContent.trim() ?? null),
     );
