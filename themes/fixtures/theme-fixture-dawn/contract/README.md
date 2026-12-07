@@ -13,6 +13,9 @@ hand-written file.
 | `settings.json` | The inventory: every leaf with its path, owner, kind, label, scope, consuming surface, owning editor, default, bounds or choices, and the CLI command that sets it; and every asset declaration with its owner. |
 | `fixtures/round-trip.json` | A valid preset that sets every leaf to a non-default value and every asset declaration to an example. |
 | `fixtures/invalid.json` | One preset per value each leaf or asset declaration must refuse, with its path. |
+| `packs-envelope.schema.json` | JSON Schema for a plugin's answer to `packs.get`, the call through which another plugin offers declarative component packs: `{envelopeVersion: 1, status}` with `status` `ok` (and `packs`, 1 to 16 packs, each against the full pack format), `none`, or `unavailable` (with a stable lower snake case `reason` and optionally a `message`). |
+| `fixtures/packs-ok.json` | A valid `ok` answer with one small pack. |
+| `fixtures/packs-invalid.json` | Answers the reader refuses, each with the path at fault. |
 
 `settings.genui` holds generative UI: `libraries` (the complete list of
 component libraries to turn on), `components` and `bindings` (records keyed
@@ -36,3 +39,25 @@ inherits; `null` clears it. This version declares `clip`, the background's
 media: a `name` and exactly one of `file` (`./`-relative inside the theme
 package, no `.` or `..` segments) or `url` (http or https). Font declarations
 (`fonts`) are not in this version yet, so the strict schema refuses them.
+
+## packs.get
+
+A plugin that offers component packs registers the server RPC `packs.get`.
+GenUI Next calls it only when a person imports from that plugin
+(`bb genui-next genui library import --provider <pluginId>`), with
+`{format: 1}`, the pack format it reads. A plugin that does not serve that
+format answers `unavailable` with reason `unsupported_format`.
+
+What the JSON Schema cannot say is checked when the packs are imported, and
+refuses the whole import:
+
+- a pack is at most 1 MiB and a component descriptor at most 64 KiB, measured
+  as UTF-8 JSON after validation;
+- aliases and contract IDs are unique across everything installed, and an
+  alias never moves to another contract;
+- dependencies are installed and acyclic, native renderer keys ship with the
+  engine, and examples validate against their component;
+- an update raises the pack's `revision` and keeps every contract compatible.
+
+A provider may not ship the local `custom` pack. A re-import is matched by
+content digest only: nothing records which plugin brought a pack.

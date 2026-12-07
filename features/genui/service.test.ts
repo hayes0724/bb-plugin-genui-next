@@ -173,7 +173,13 @@ describe("the active set through the appearance store", () => {
     const base = genui.read().appearance.layers.base;
 
     const imported = genui.changeCatalog([{ op: "install", pack: extra }]);
-    expect(imported).toEqual({ ok: true, changed: true, revision: 2, preview: { added: ["extra/other@1", "extra/widget@1"], removed: [] } });
+    expect(imported).toEqual({
+      ok: true,
+      changed: true,
+      revision: 2,
+      preview: { added: ["extra/other@1", "extra/widget@1"], removed: [], updated: [], packs: [{ id: "extra", from: null, to: 1 }] },
+      expected: { extra: null },
+    });
     const { active, appearance } = genui.read();
     expect(appearance.catalogRev).toBe(2);
     expect(appearance.layers.base).toEqual(base);
@@ -415,8 +421,16 @@ describe("catalog changes", () => {
     const db = database();
     const { genui } = start(db, [...fixture, extra]);
     const shown = catalogPreviewOf(genui.previewCatalog([{ op: "install", pack: other }, { op: "remove", packId: "extra" }]));
-    expect(shown).toEqual({ added: ["other/thing@1"], removed: ["extra/other@1", "extra/widget@1"] });
-    const resent = { removed: [...shown.removed].reverse(), added: [...shown.added] };
+    expect(shown).toEqual({
+      added: ["other/thing@1"],
+      removed: ["extra/other@1", "extra/widget@1"],
+      updated: [],
+      packs: [
+        { id: "extra", from: 1, to: null },
+        { id: "other", from: null, to: 1 },
+      ],
+    });
+    const resent = { packs: [...shown.packs].reverse(), updated: [], removed: [...shown.removed].reverse(), added: [...shown.added] };
     expect(genui.changeCatalog([{ op: "install", pack: other }, { op: "remove", packId: "extra" }], resent)).toMatchObject({
       ok: true,
       changed: true,

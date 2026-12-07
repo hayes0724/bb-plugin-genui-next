@@ -25,6 +25,7 @@ import type Database from "better-sqlite3";
 import type { AppearanceStore, AppearanceView, Basis, WriteOutcome } from "../appearance/store";
 import { diffActiveSets, resolveActiveSet, type ActiveSet } from "./active-set";
 import { applyCatalogChanges, type CatalogChange, type CatalogSnapshot } from "./catalog";
+import { definitionRevisionIssues, materialize, withoutDefinition } from "./custom";
 import type { CatalogIssue } from "./issues";
 import type { CatalogTable } from "./persist";
 import { BINDINGS_PREFIX, COMPONENTS_PREFIX, LIBRARIES_PATH } from "./paths";
@@ -42,6 +43,16 @@ export interface SelectionPreview {
 export interface CatalogPreview {
   added: string[];
   removed: string[];
+  /** Contracts installed before and after whose committed descriptor changes. */
+  updated: string[];
+  /** Each pack the change touches, by ID: its revision before and after (`null`: not installed). */
+  packs: PackStep[];
+}
+
+export interface PackStep {
+  id: string;
+  from: number | null;
+  to: number | null;
 }
 
 export interface GenuiView {
@@ -63,10 +74,38 @@ export type SelectionOutcome =
   | { ok: false; code: "conflict"; reason: "preview"; preview: SelectionPreview; revision: number }
   | { ok: false; code: "invalid"; issues: Array<{ path: string; message: string }>; broken: string[] };
 
-export type CatalogOutcome =
-  | { ok: true; changed: boolean; revision: number; preview: CatalogPreview }
+export type CatalogOutcome<X extends object = object> =
+  | ({
+      ok: true;
+      changed: boolean;
+      revision: number;
+      preview: CatalogPreview;
+      /** The installed revision of every pack the changes name, read with the preview: what a commit names as `expected`. */
+      expected: Record<string, number | null>;
+    } & X)
   | { ok: false; code: "invalid"; issues: CatalogIssue[] }
-  | { ok: false; code: "conflict"; reason: "preview"; preview: CatalogPreview; revision: number };
+  | { ok: false; code: "conflict"; reason: "preview"; preview: CatalogPreview; revision: number }
+  | {
+      ok: false;
+      code: "conflict";
+      reason: "revision";
+      /** The packs that moved since the change was prepared. */
+      packs: Array<{ id: string; expected: number | null; actual: number | null }>;
+      /** The change's effect at the head, without the stale revisions. */
+      preview: CatalogPreview;
+      revision: number;
+    };
+
+/** What a definition save reports besides the catalog outcome. */
+export interface DefinitionResult {
+  contractId: string;
+  /** 1 for a new definition, one more for each change (the recipe's version minor + 1). */
+  definitionRevision: number;
+}
+export type CustomOutcome = CatalogOutcome<DefinitionResult>;
+
+/** A catalog change planned from the head, or why it cannot be. */
+type CatalogPlan<X extends object = object> = { changes: readonly CatalogChange[]; extra?: X } | { issues: CatalogIssue[] };
 
 export interface GenuiService {
   read(): GenuiView;
@@ -85,11 +124,62 @@ export interface GenuiService {
   previewCatalog(changes: readonly CatalogChange[]): CatalogOutcome;
   /** Applies packs fetched beforehand to the catalog head; with `preview`, only if its effect is still that. */
   changeCatalog(changes: readonly CatalogChange[], preview?: CatalogPreview): CatalogOutcome;
+  /**
+   * What saving a custom definition would do at the head. `expected` is the
+   * Custom pack revision the caller works from (`null`: none yet).
+   */
+  previewDefinition(definition: unknown, expected: number | null): CustomOutcome;
+  /** Saves a definition if the Custom pack is still at `expected` and the effect is still `preview`. */
+  saveDefinition(definition: unknown, expected: number | null, preview: CatalogPreview): CustomOutcome;
+  previewRemoveDefinition(contractId: string, expected: number | null): CatalogOutcome;
+  /** Removes a saved definition; the ledger keeps it, so replies that used it still read. */
+  removeDefinition(contractId: string, expected: number | null, preview: CatalogPreview): CatalogOutcome;
 }
 
 const sorted = (ids: Iterable<string>) => [...ids].sort();
 const SELECTION_FIELDS = ["gained", "lost", "broken", "rebound"] as const satisfies ReadonlyArray<keyof SelectionPreview>;
-const CATALOG_FIELDS = ["added", "removed"] as const satisfies ReadonlyArray<keyof CatalogPreview>;
+const CATALOG_FIELDS = ["added", "removed", "updated"] as const satisfies ReadonlyArray<keyof CatalogPreview>;
+
+/** Pack steps as comparable keys; anything malformed never matches. */
+function stepKeys(steps: unknown): string[] | null {
+  if (!Array.isArray(steps)) return null;
+  const keys: string[] = [];
+  for (const step of steps) {
+    if (typeof step !== "object" || step === null) return null;
+    const { id, from, to } = step as Record<string, unknown>;
+    keys.push(JSON.stringify([id, from, to]));
+  }
+  return keys;
+}
+
+const sameCatalogPreview = (a: CatalogPreview, b: CatalogPreview) =>
+  samePreview(CATALOG_FIELDS, a, b) && sameIds(stepKeys(a.packs), stepKeys(b.packs));
+
+const packIdOf = (change: CatalogChange): string | undefined =>
+  change.op === "remove"
+    ? change.packId
+    : typeof change.pack === "object" && change.pack !== null && typeof (change.pack as { id?: unknown }).id === "string"
+      ? (change.pack as { id: string }).id
+      : undefined;
+
+/** What `changes` do to `head`, as `after` shows it. */
+function catalogPreview(head: CatalogSnapshot, after: CatalogSnapshot): CatalogPreview {
+  const updated = [...after.contracts.keys()].filter((id) => {
+    const before = head.contracts.get(id);
+    return before !== undefined && JSON.stringify(before.descriptor) !== JSON.stringify(after.contracts.get(id)!.descriptor);
+  });
+  const packIds = new Set([...head.packs.keys(), ...after.packs.keys()]);
+  const packs = [...packIds]
+    .filter((id) => head.packs.get(id) !== after.packs.get(id))
+    .sort()
+    .map((id) => ({ id, from: head.packs.get(id)?.revision ?? null, to: after.packs.get(id)?.revision ?? null }));
+  return {
+    added: sorted([...after.contracts.keys()].filter((id) => !head.contracts.has(id))),
+    removed: sorted([...head.contracts.keys()].filter((id) => !after.contracts.has(id))),
+    updated: sorted(updated),
+    packs,
+  };
+}
 
 /** The same IDs, whatever their order; a missing or malformed list never matches. */
 function sameIds(a: unknown, b: unknown): boolean {
@@ -212,23 +302,89 @@ export function createGenuiService(
   const checkPreview = (expected: SelectionPreview) => (preview: SelectionPreview, revision: number) =>
     samePreview(SELECTION_FIELDS, preview, expected) ? null : ({ ok: false, code: "conflict", reason: "preview", preview, revision } as const);
 
-  function applyCatalog(changes: readonly CatalogChange[], expected: CatalogPreview | undefined, commit: boolean): CatalogOutcome {
-    const result = store.transact((tx) => {
-      const head = catalog.snapshot(db, catalog.head(db));
-      const result = applyCatalogChanges(head, changes, { expectedRevision: head.revision, env: catalog.env, builtins: catalog.builtins });
-      if (!result.ok) return { ok: false, code: "invalid", issues: result.issues } satisfies CatalogOutcome;
-      const after = result.snapshot;
-      const preview: CatalogPreview = {
-        added: sorted([...after.contracts.keys()].filter((id) => !head.contracts.has(id))),
-        removed: sorted([...head.contracts.keys()].filter((id) => !after.contracts.has(id))),
+  /** Saving a definition: the Custom pack it gives at the head, named against the revision the caller saw. */
+  const saving =
+    (definition: unknown, expected: number | null) =>
+    (head: CatalogSnapshot): CatalogPlan<DefinitionResult> => {
+      const made = materialize(definition, head, catalog.env);
+      if (!made.ok) return { issues: made.issues };
+      return {
+        changes: [{ op: "install", pack: made.pack, expected }],
+        extra: { contractId: made.contractId, definitionRevision: made.definitionRevision },
       };
-      if (expected !== undefined && !samePreview(CATALOG_FIELDS, preview, expected)) {
+    };
+
+  const removing =
+    (contractId: string, expected: number | null) =>
+    (head: CatalogSnapshot): CatalogPlan => {
+      const left = withoutDefinition(head, contractId);
+      if (!left.ok) return { issues: left.issues };
+      return { changes: [{ op: "install", pack: left.pack, expected }] };
+    };
+
+  /**
+   * A refused change. Packs that moved since it was prepared make it a
+   * `revision` conflict with its effect at the head, so the person reviews it
+   * again; if the head would refuse it anyway (its definition revision
+   * included), the head's issues are what there is to review.
+   */
+  function refusal(
+    head: CatalogSnapshot,
+    changes: readonly CatalogChange[],
+    issues: CatalogIssue[],
+    options: Parameters<typeof applyCatalogChanges>[2],
+  ): CatalogOutcome {
+    const stale = issues.filter((issue) => issue.code === "stale-pack");
+    if (stale.length === 0) return { ok: false, code: "invalid", issues };
+    const unnamed = changes.map(({ expected: _, ...change }) => change as CatalogChange);
+    const fresh = applyCatalogChanges(head, unnamed, options);
+    if (!fresh.ok) return { ok: false, code: "invalid", issues: fresh.issues };
+    const definitionIssues = definitionRevisionIssues(head, fresh.snapshot);
+    if (definitionIssues.length) return { ok: false, code: "invalid", issues: definitionIssues };
+    // Every change to one pack names the same revision, or the batch is invalid.
+    const packs = stale.map(({ packId }) => ({
+      id: packId!,
+      expected: changes.find((change) => packIdOf(change) === packId)!.expected ?? null,
+      actual: head.packs.get(packId!)?.revision ?? null,
+    }));
+    return { ok: false, code: "conflict", reason: "revision", packs, preview: catalogPreview(head, fresh.snapshot), revision: head.revision };
+  }
+
+  /**
+   * Plans a change from the head and applies it, inside one transaction. A
+   * plan reads the head it is applied to, so a definition is projected onto
+   * the contracts installed at commit, not at some earlier read.
+   */
+  function applyCatalog<X extends object = object>(
+    plan: (head: CatalogSnapshot) => CatalogPlan<X>,
+    expected: CatalogPreview | undefined,
+    commit: boolean,
+  ): CatalogOutcome<X> {
+    const result = store.transact((tx): CatalogOutcome<X> => {
+      const head = catalog.snapshot(db, catalog.head(db));
+      const planned = plan(head);
+      if ("issues" in planned) return { ok: false, code: "invalid", issues: planned.issues };
+      const { changes, extra } = planned;
+      const options = { expectedRevision: head.revision, env: catalog.env, builtins: catalog.builtins };
+      const result = applyCatalogChanges(head, changes, options);
+      if (!result.ok) return refusal(head, changes, result.issues, options);
+      const after = result.snapshot;
+      const definitionIssues = definitionRevisionIssues(head, after);
+      if (definitionIssues.length) return { ok: false, code: "invalid", issues: definitionIssues };
+      const preview = catalogPreview(head, after);
+      if (expected !== undefined && !sameCatalogPreview(preview, expected)) {
         return { ok: false, code: "conflict", reason: "preview", preview, revision: head.revision } satisfies CatalogOutcome;
       }
-      if (!commit || !result.changed) return { ok: true, changed: false, revision: head.revision, preview } satisfies CatalogOutcome;
+      const named = Object.fromEntries(
+        changes.flatMap((change) => {
+          const id = packIdOf(change);
+          return id === undefined ? [] : [[id, head.packs.get(id)?.revision ?? null]];
+        }),
+      );
+      if (!commit || !result.changed) return { ok: true, changed: false, revision: head.revision, preview, expected: named, ...extra } as CatalogOutcome<X>;
       catalog.insert(db, after);
       tx.rebaseCatalog();
-      return { ok: true, changed: true, revision: after.revision, preview } satisfies CatalogOutcome;
+      return { ok: true, changed: true, revision: after.revision, preview, expected: named, ...extra } as CatalogOutcome<X>;
     });
     announce(result);
     return result.value;
@@ -272,11 +428,27 @@ export function createGenuiService(
     },
 
     previewCatalog(changes) {
-      return applyCatalog(changes, undefined, false);
+      return applyCatalog(() => ({ changes }), undefined, false);
     },
 
     changeCatalog(changes, expected) {
-      return applyCatalog(changes, expected, true);
+      return applyCatalog(() => ({ changes }), expected, true);
+    },
+
+    previewDefinition(definition, expected) {
+      return applyCatalog(saving(definition, expected), undefined, false);
+    },
+
+    saveDefinition(definition, expected, preview) {
+      return applyCatalog(saving(definition, expected), preview, true);
+    },
+
+    previewRemoveDefinition(contractId, expected) {
+      return applyCatalog(removing(contractId, expected), undefined, false);
+    },
+
+    removeDefinition(contractId, expected, preview) {
+      return applyCatalog(removing(contractId, expected), preview, true);
     },
   };
 }

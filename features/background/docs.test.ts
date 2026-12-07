@@ -31,9 +31,10 @@ describe("skills/genui-next/SKILL.md", () => {
     const commands = host.harness.registrations.cli?.commands ?? [];
     expect(commands.length).toBeGreaterThanOrEqual(9);
     for (const command of commands) {
-      // `name` is a slug; `usage` is the invocation: `bb genui-next background use <entry> [--json]`.
+      // `name` is a slug; `usage` is the invocation: `bb genui-next background use <entry> [--json]`,
+      // or with a command group, `bb genui-next genui library import [files...]`.
       const path = command.usage.replace(/\s+[[<].*$/, "");
-      const [, feature] = /^bb genui-next (\w+) \w+$/.exec(path) ?? [];
+      const [, feature] = /^bb genui-next (\w+)(?: \w+){1,2}$/.exec(path) ?? [];
       expect(FEATURES, path).toContain(feature);
       expect(skill, `the skill mentions \`${path}\``).toContain(`\`${path}`);
     }

@@ -121,6 +121,75 @@ The ledger in each snapshot remembers every contract ever committed with its
 alias and last descriptor, also after its pack is removed. A reinstall is
 checked against it, and an alias never moves to a different contract.
 
+Each change may also name the pack revision it was prepared against
+(`expected`, `null` for a pack that should not be installed yet). It is checked
+first: a pack that moved since is `stale-pack`, even when the change would
+leave it identical. Every change to one pack in a batch names the same
+revision, or none. Without it nothing is checked, which is the built-in path.
+
+`maxPackBytes` (1 MiB) and `maxDescriptorBytes` (64 KiB) bound the JSON of a
+validated pack and of each descriptor. They are checked when a change brings a
+pack in, never on restore, so a lower limit later cannot make a stored catalog
+unreadable; an unchanged re-import is not brought in and is not re-checked.
+
+## Importing packs and local custom definitions
+
+Every catalog write is a preview, then a commit that names what was previewed.
+The service's preview reports the effect (contracts `added`, `removed` and
+`updated`, and each touched pack's revision `from` and `to`) and the installed
+revision of every pack it names (`expected`). A commit carries both and is
+applied at the head in one transaction: a pack that moved is a `revision`
+conflict with the change's effect at the head, and a different effect is a
+`preview` conflict. Nothing is announced unless something was committed.
+
+`import.ts` reads the sources first, outside any transaction:
+
+- **A local file** holds one pack. `bb genui-next genui library import
+  <file>…` reads each path with the theme packages' reader
+  (`shared/package-file.ts`), rooted at the CLI's working directory, as
+  `fonts add --file` does. The path, relative or absolute, must resolve
+  inside that directory. The file is opened without following a final
+  symlink, and must be a regular file no larger than `MAX_FILE_TEXT_BYTES`.
+  Its bytes must be exactly those checked. Its text is then sent on. The RPCs
+  only take text; the server never opens a path it was sent.
+- **An installed provider** answers `packs.get` with `{format: 1}` (see
+  `contract/README.md`). The envelope is read like `preset.get`'s; a failed
+  call or an `unavailable` answer is an issue on the import. A provider may
+  not ship the local `custom` pack.
+
+Each source has a digest of its parsed packs. A commit reads its sources again
+and is a `source-changed` conflict if any digest differs, so it installs
+exactly what was previewed. A provider re-import is matched by digest only:
+nothing records which provider brought a pack, so importing the same pack ID
+from a file or another provider later is an ordinary revision-checked update.
+Custom packs do not merge across instances: an export from one instance is
+refused by another whose `custom` pack is at a higher revision
+(`invalid-revision`). `exportPack` writes an installed pack as stored, and
+importing it back changes nothing.
+
+`custom.ts` turns a **definition** (name, optional major, alias, purpose,
+props, a template whose `use` names an installed contract by ID or alias, and
+examples) into a recipe contract `custom/<name>@<major>` in the local `custom`
+pack (owner `local`), created by the first save:
+
+- The template is projected onto contract IDs at the head, and the
+  descriptor's dependencies are the contracts it uses directly. The catalog
+  then checks the projection: type flow, slots, bounds, cycles.
+- The **definition revision** is the recipe's version minor plus one. A
+  change raises it; a re-save of the same content does not; saving a removed
+  definition continues from the ledger, never from zero, and saving it
+  unchanged restores it as it was. An import that changes a recipe in `custom`
+  must raise its minor (`definition-revision`), so the count survives export
+  and re-import. A new major starts at 0.
+- A breaking edit under the same ID is refused by the compatibility rule; it
+  needs a new major and a new alias, and the old contract stays until it is
+  removed.
+- Each save and removal names the Custom pack revision it was prepared
+  against, so two editors working from one revision cannot both commit.
+
+Recipe contracts are installed and validated but stand in, with reason
+`recipe`, until custom components render in fences.
+
 ## When the engine cannot serve a pack
 
 Checks are structural (format, IDs, aliases, ledger, compatibility, cycles,

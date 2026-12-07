@@ -33,6 +33,32 @@ export function canonicalJson<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
+/**
+ * The byte limits of a validated pack: each descriptor, then the whole pack.
+ * Paths are relative to the pack. The catalog applies these to the packs a
+ * change brings in, never on restore.
+ */
+export function packByteIssues(pack: Pack): CatalogIssue[] {
+  const issues: CatalogIssue[] = [];
+  pack.components.forEach((d, i) => {
+    const bytes = jsonBytes(d);
+    if (bytes > GENUI_LIMITS.maxDescriptorBytes) {
+      issues.push({
+        code: "too-large",
+        packId: pack.id,
+        contractId: d.id,
+        path: `components[${i}]`,
+        message: `${d.id} is ${bytes} bytes; the limit is ${GENUI_LIMITS.maxDescriptorBytes}`,
+      });
+    }
+  });
+  const bytes = jsonBytes(pack);
+  if (bytes > GENUI_LIMITS.maxPackBytes) {
+    issues.push({ code: "too-large", packId: pack.id, path: "", message: `${pack.id} is ${bytes} bytes; the limit is ${GENUI_LIMITS.maxPackBytes}` });
+  }
+  return issues;
+}
+
 function formatPath(path: readonly PropertyKey[]): string {
   return path.reduce<string>((out, part) => {
     if (typeof part === "number") return `${out}[${part}]`;
