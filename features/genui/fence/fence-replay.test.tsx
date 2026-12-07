@@ -13,6 +13,7 @@ import type { ActiveSetAnswer } from "../active-answer";
 import { APPEARANCE_CHANGED_CHANNEL } from "../../appearance/model";
 import { bindingPath, componentPath } from "../paths";
 import { coreAnswer } from "./fixtures";
+import { loadedFenceMemory, releaseFenceMemories } from "./fence-memory.fixture";
 
 type Status = "streaming" | "closed" | "unclosed";
 type UseFenceState = typeof import("./fence-state").useFenceState;
@@ -37,6 +38,7 @@ async function load(rpc: Record<string, () => unknown> = {}): Promise<Loaded> {
   const { activeStore } = await import("../active-store");
   const { FENCE_VIEWS } = await import("./views");
   const { useFenceState } = await import("./fence-state");
+  await loadedFenceMemory();
   const registration = app.codeFenceRenderers.find((r) => r.id === "openui-fence")!;
   const sync = app.appOverlays.find((r) => r.id === "genui-sync")!;
   const props = (code: string, status: Status) => ({
@@ -174,8 +176,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   for (const slot of slots.splice(0)) slot.lifecycle.unmount();
-  // This test's module graph has its own window memory: drop its pending flush so it cannot write into the next test's storage.
-  (await import("./fence-memory")).fenceMemory.dispose();
+  releaseFenceMemories();
   expect(requests).toEqual([]);
   vi.useRealTimers();
   vi.restoreAllMocks();

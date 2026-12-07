@@ -13,6 +13,7 @@ import { componentPath } from "../paths";
 import { scanFence } from "../fence-scan";
 import { createFenceMemory, fenceCode, FENCE_MEMORY, type FenceMemory } from "./fence-memory";
 import { coreAnswer, customAnswer, RECIPES } from "./fixtures";
+import { loadedFenceMemory, releaseFenceMemories } from "./fence-memory.fixture";
 
 type Status = "streaming" | "closed" | "unclosed";
 const message = { id: "m1", threadId: "t1", turnId: null, projectId: "p1" };
@@ -24,13 +25,8 @@ const withButtons = (seq = 1): ActiveSetAnswer => coreAnswer({}, [], seq);
 async function load() {
   const app = await loadPluginApp(() => import("../../../app"));
   const { activeStore } = await import("../active-store");
-  const { fenceMemory } = await import("./fence-memory");
+  const fenceMemory = await loadedFenceMemory();
   const sdk = await import("@get-bb/plugin-sdk/app");
-  // clearAll leaves sent answers pending; dispose drops that flush, which would otherwise land in the next test's storage.
-  teardown.push(() => {
-    fenceMemory.clearAll();
-    fenceMemory.dispose();
-  });
   const fenceReg = app.codeFenceRenderers.find((r) => r.id === "openui-fence")!;
   const syncReg = app.appOverlays.find((r) => r.id === "genui-sync")!;
   const Sync = syncReg.component;
@@ -89,7 +85,7 @@ const summary = (slot: RenderedSlot) => slot.container.querySelector("[data-gnx-
 const click = (el: Element) => act(() => void fireEvent.click(el));
 
 let requests: string[] = [];
-/** Every slot and memory this test made, so none outlives it: an old fence memory would flush into the next test's storage. */
+/** Every slot this test made, so none outlives it. */
 let teardown: Array<() => void> = [];
 beforeEach(() => {
   vi.resetModules();
@@ -104,13 +100,14 @@ beforeEach(() => {
   );
   vi.spyOn(XMLHttpRequest.prototype, "open").mockImplementation(() => void requests.push("xhr"));
 });
-/** Unmounts every slot and drops every memory's pending writes. */
+/** Unmounts every slot. */
 function tearDown() {
   for (const fn of teardown.reverse()) fn();
   teardown = [];
 }
 afterEach(() => {
   tearDown();
+  releaseFenceMemories();
   localStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -405,8 +402,9 @@ describe("a Button pick on the fake host", () => {
       await click(button(card, "Deploy"));
       await act(() => overlay.handle().submit());
       expect(status(card)).toBe("Submitted answer · Yes, deploy it");
-      // The sent answer waits for the memory's flush; the next test starts after this teardown.
+      // The sent answer waits for the memory's flush; the next test starts after this teardown, the afterEach's.
       tearDown();
+      releaseFenceMemories();
       localStorage.clear();
       await vi.advanceTimersByTimeAsync(FENCE_MEMORY.flushMs * 4);
       expect(Object.keys(localStorage)).toEqual([]);

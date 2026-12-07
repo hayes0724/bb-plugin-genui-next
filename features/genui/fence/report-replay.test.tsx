@@ -16,6 +16,7 @@ import { loadPluginApp, renderSlot, type RenderedSlot } from "@get-bb/plugin-sdk
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActiveSetAnswer } from "../active-answer";
 import { liftPrepared, majorTwo, mixedReply, reportServer, reportsTwo, revisedSummary, SUMMARY, TABLE, type Prepared, type ReportServer } from "../report-world.fixture";
+import { loadedFenceMemory, releaseFenceMemories } from "./fence-memory.fixture";
 
 const message = { id: "m1", threadId: "t1", turnId: null, projectId: "p1" };
 type Status = "streaming" | "closed" | "unclosed";
@@ -24,9 +25,8 @@ type Status = "streaming" | "closed" | "unclosed";
 async function loadApp(answer: () => ActiveSetAnswer) {
   const app = await loadPluginApp(() => import("../../../app"));
   const { activeStore } = await import("../active-store");
-  const { fenceMemory } = await import("./fence-memory");
+  await loadedFenceMemory();
   const sdk = await import("@get-bb/plugin-sdk/app");
-  teardown.push(() => fenceMemory.clearAll());
   const fenceReg = app.codeFenceRenderers.find((r) => r.id === "openui-fence")!;
   const Sync = app.appOverlays.find((r) => r.id === "genui-sync")!.component;
   const rpc = { "genui.activeSet": () => answer() };
@@ -99,6 +99,7 @@ beforeEach(() => {
 afterEach(async () => {
   for (const fn of teardown.reverse()) fn();
   teardown = [];
+  releaseFenceMemories();
   await Promise.all(servers.splice(0).map((s) => s.dispose()));
   localStorage.clear();
   vi.unstubAllGlobals();
@@ -291,6 +292,8 @@ describe("a restart and a cold reload", () => {
     act(() => void window.dispatchEvent(new Event("pagehide")));
     card.lifecycle.unmount();
     overlay.lifecycle.unmount();
+    // The old page is gone: its memory writes nothing more.
+    (await import("./fence-memory")).fenceMemory.dispose();
     await server.restart();
     const answer = await server.answer();
     expect(answer.catalogRev).toBe(before);

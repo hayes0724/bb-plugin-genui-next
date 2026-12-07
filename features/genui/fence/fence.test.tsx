@@ -11,6 +11,7 @@ import type { ActiveSetAnswer } from "../active-answer";
 import { bindingPath, componentPath } from "../paths";
 import { component, pack } from "../test-fixtures";
 import { coreAnswer } from "./fixtures";
+import { loadedFenceMemory, releaseFenceMemories } from "./fence-memory.fixture";
 import { DEFAULT_LIBRARIES } from "../paths";
 import { agentContextOf } from "../agent/context";
 import { poolOf } from "../agent/pool";
@@ -58,6 +59,7 @@ async function load(rpc: Record<string, () => unknown> = {}): Promise<Loaded> {
   const app = await loadPluginApp(() => import("../../../app"));
   const { activeStore } = await import("../active-store");
   const { FENCE_VIEWS } = await import("./views");
+  await loadedFenceMemory();
   const registration = app.codeFenceRenderers.find((r) => r.id === "openui-fence")!;
   expect(registration.languages).toEqual(["openui-lang"]);
   const sync = app.appOverlays.find((r) => r.id === "genui-sync")!;
@@ -95,8 +97,7 @@ beforeEach(() => {
   rendered.responses = [];
 });
 afterEach(async () => {
-  // This test's module graph has its own window memory: drop its pending flush so it cannot write into the next test's storage.
-  (await import("./fence-memory")).fenceMemory.dispose();
+  releaseFenceMemories();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   document.body.innerHTML = "";

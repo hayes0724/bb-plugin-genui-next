@@ -16,6 +16,7 @@ import type { ActiveSetAnswer } from "../active-answer";
 import { scanFence } from "../fence-scan";
 import { componentPath } from "../paths";
 import { fenceCode } from "./fence-memory";
+import { loadedFenceMemory, releaseFenceMemories } from "./fence-memory.fixture";
 import { component, pack } from "../test-fixtures";
 import { coreAnswer, REACTIVE_EXAMPLE } from "./fixtures";
 
@@ -46,7 +47,7 @@ async function load(): Promise<Loaded> {
   const app = await loadPluginApp(() => import("../../../app"));
   const { activeStore } = await import("../active-store");
   const { FENCE_VIEWS } = await import("./views");
-  const { fenceMemory } = await import("./fence-memory");
+  const fenceMemory = await loadedFenceMemory();
   const registration = app.codeFenceRenderers.find((r) => r.id === "openui-fence")!;
   const props = (code: string, status: Status) => ({ code, status, language: "openui-lang", index: 0, message, Original: () => <pre data-gnx-test-original="">{code}</pre> });
   return {
@@ -119,7 +120,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   for (const slot of slots.splice(0)) slot.lifecycle.unmount();
-  (await import("./fence-memory")).fenceMemory.dispose();
+  releaseFenceMemories();
   expect(requests).toEqual([]);
   vi.useRealTimers();
   vi.restoreAllMocks();
