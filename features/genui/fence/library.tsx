@@ -203,7 +203,7 @@ export function buildFenceLibrary(
       targets.set(entry.id, { kind: "recipe", recipe: entry.recipe });
       byAlias.set(entry.alias, { kind: "recipe", recipe: entry.recipe });
     } else {
-      byAlias.set(entry.alias, { kind: "stand-in", note: withHint(entry.note, entry.reason === undefined ? null : HINTS.chat(entry.reason, entry.library)) });
+      byAlias.set(entry.alias, { kind: "stand-in", note: withHint(entry.note, entry.reason === undefined ? null : HINTS.chat(entry.reason)) });
     }
   }
   const components = entries.map((entry) =>

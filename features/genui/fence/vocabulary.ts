@@ -157,8 +157,8 @@ export const withHint = (note: string, hint: string | null): string => (hint ===
 export type VocabularyEntry =
   | { kind: "callable"; alias: string; id: string; rendererKey: string; signature: AnswerSignature; props: z.ZodObject; description: string }
   | { kind: "recipe"; alias: string; id: string; recipe: AnswerRecipe; props: z.ZodObject; description: string }
-  // reason and library: an answer's unavailable entry's, for the surfaces' HINTS.
-  | { kind: "stand-in"; alias: string; id: string; props: z.ZodObject; description: string; note: string; reason?: UnavailableReason; library?: string };
+  // reason: an answer's unavailable entry's, for the chat's hint (HINTS.chat).
+  | { kind: "stand-in"; alias: string; id: string; props: z.ZodObject; description: string; note: string; reason?: UnavailableReason };
 
 export interface Vocabulary extends Pick<FenceVocabulary, "callable" | "unavailable" | "slots" | "recipes" | "shapes"> {
   /** The library's components, in definition order. */
@@ -240,7 +240,6 @@ export function vocabularyOf(answer: ActiveSetAnswer, hasView: (rendererKey: str
       description: entry.signature.text,
       note,
       reason: entry.reason,
-      ...(entry.library === undefined ? {} : { library: entry.library }),
     });
   }
   // Callable entries whose view is missing still need a stand-in component.
