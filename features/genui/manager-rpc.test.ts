@@ -409,6 +409,20 @@ describe("the CLI's reads and style commands answer what the manager answers", (
     expect(revision(genui)).toBe(before);
   });
 
+  it("style set to the value you would get anyway is still a write: it makes the value your own, as genui.style.set does", async () => {
+    const byCli = varied();
+    const byManager = varied();
+    expect(answer(byCli).style.shared.surface).toMatchObject({ value: "flat", source: "default", own: false });
+    const before = revision(byCli);
+    const done = await cli(byCli, "genui style set", { setting: "surface", value: "flat" });
+    expect(done.value).toMatchObject({ changed: true, revision: { before, after: before + 1 } });
+    expect(handlers(byManager)["genui.style.set"]({ expected: at(byManager), leaf: "surface", value: "flat" })).toMatchObject({ ok: true, changed: true });
+    expect(answer(byCli).style.shared.surface).toMatchObject({ value: "flat", source: "own", own: true });
+    expect(portable(answer(byCli).style)).toEqual(portable(answer(byManager).style));
+    // Now it is yours, so inherit has something to give back.
+    expect((await cli(byCli, "genui style inherit", { setting: "surface" })).value).toMatchObject({ changed: true });
+  });
+
   it("style set previews with a token and commits exactly that; setting your own value again or inheriting what is not yours changes nothing", async () => {
     const genui = varied();
     const before = revision(genui);
