@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 //
-// Settings → Generative UI → Components against a real store and service
-// seeded with 100 components, 80 active: totals that no filter changes, the
-// filters, a batch that would break dependants (nothing written, or one
-// write that turns them off too), inline panels and their focus, unavailable
-// and inactive rows, a failed import's issues, and previews that keep nothing.
+// Settings → Generative UI → Components against a real store and service.
+// The rows that read the catalog's size or shape (totals that no filter
+// changes, the filters, a batch that would break dependants: nothing
+// written, or one write that turns them off too; libraries, inactive rows
+// and a binding) run over 100 seeded components, 80 active. The rows that
+// only need a panel (Add library, custom definitions, and previews that keep
+// nothing) run over the built-in libraries, which draw far fewer rows.
 // Add library's late answers are a table of their own, in
 // components-section-late.test.tsx; the harness is components-section.fixture.tsx.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
@@ -18,6 +20,7 @@ import type { PackInput } from "./schema";
 import type { GenuiService } from "./service";
 import { component, pack } from "./test-fixtures";
 import {
+  builtInService,
   button,
   choosePlugin,
   click,
@@ -244,7 +247,7 @@ describe("libraries", () => {
 
 describe("add library", () => {
   it("lists each issue of a library that can’t be added, with its code and place, and adds nothing", async () => {
-    const view = await open();
+    const view = await open(builtInService());
     const before = view.genui.read().catalog.revision;
     await click(screen.getByRole("button", { name: "Add library…" }));
     const bad = { ...pack("broken", [component("broken/x@1", { dependencies: ["nowhere/y@1"] })]) };
@@ -268,7 +271,7 @@ describe("add library from an installed plugin", () => {
   };
 
   it("opens on Files as before; the plugin choice lists what offers libraries as “Name (ID)”, and nothing is checked until Check", async () => {
-    const view = await open(service(), { published: PROVIDERS, packs: async () => packsOkSample() });
+    const view = await open(builtInService(), { published: PROVIDERS, packs: async () => packsOkSample() });
     await click(screen.getByRole("button", { name: "Add library…" }));
     expect(screen.getByRole("radiogroup", { name: "Add from" })).toBeTruthy();
     expect(radio("Files").getAttribute("aria-checked")).toBe("true");
@@ -288,7 +291,7 @@ describe("add library from an installed plugin", () => {
 
   it("checks the chosen plugin's libraries, shows the review, and adds exactly that", async () => {
     const asked: string[] = [];
-    const view = await open(service(), { published: PROVIDERS, packs: async (pluginId) => (asked.push(pluginId), packsOkSample()) });
+    const view = await open(builtInService(), { published: PROVIDERS, packs: async (pluginId) => (asked.push(pluginId), packsOkSample()) });
     await fromPlugin();
     await click(button("Check"));
     await screen.findByText(/new, revision 1/);
@@ -303,7 +306,7 @@ describe("add library from an installed plugin", () => {
   });
 
   it("lists a refusal's issues under the plugin's name, and adds nothing", async () => {
-    const view = await open(service(), { published: PROVIDERS, packs: async () => ({ envelopeVersion: 1, status: "none" }) });
+    const view = await open(builtInService(), { published: PROVIDERS, packs: async () => ({ envelopeVersion: 1, status: "none" }) });
     const before = view.genui.read().catalog.revision;
     await fromPlugin();
     await click(button("Check"));
@@ -318,7 +321,7 @@ describe("add library from an installed plugin", () => {
   it("adds nothing when the plugin's libraries changed after the check: says so, keeps the plugin, clears the review and asks for a new check", async () => {
     let answers = 0;
     const extra = { ...(packsOkSample().packs as object[])[0]!, id: "acme.extra", name: "Acme extra", components: [] as object[] };
-    const view = await open(service(), {
+    const view = await open(builtInService(), {
       published: PROVIDERS,
       packs: async () => (answers++ === 0 ? packsOkSample() : { ...packsOkSample(), packs: [...(packsOkSample().packs as object[]), extra] }),
     });
@@ -341,7 +344,7 @@ describe("add library from an installed plugin", () => {
   });
 
   it("drops a checked review once another plugin is chosen", async () => {
-    await open(service(), { published: PROVIDERS, packs: async () => packsOkSample() });
+    await open(builtInService(), { published: PROVIDERS, packs: async () => packsOkSample() });
     await fromPlugin();
     await click(button("Check"));
     await screen.findByText(/new, revision 1/);
@@ -351,7 +354,7 @@ describe("add library from an installed plugin", () => {
   });
 
   it("drops a check that answers after the source changed, or after the panel was closed and opened again", async () => {
-    await open(service(), { published: PROVIDERS, packs: async () => packsOkSample() });
+    await open(builtInService(), { published: PROVIDERS, packs: async () => packsOkSample() });
     await fromPlugin();
     let release = hold("genui.import.preview");
     await click(button("Check"));
@@ -376,7 +379,7 @@ describe("add library from an installed plugin", () => {
   it("drops an Add that answers after the source changed: its refusal never shows on Files", async () => {
     let answers = 0;
     const extra = { ...(packsOkSample().packs as object[])[0]!, id: "acme.extra", name: "Acme extra", components: [] as object[] };
-    await open(service(), {
+    await open(builtInService(), {
       published: PROVIDERS,
       packs: async () => (answers++ === 0 ? packsOkSample() : { ...packsOkSample(), packs: [...(packsOkSample().packs as object[]), extra] }),
     });
@@ -393,7 +396,7 @@ describe("add library from an installed plugin", () => {
   });
 
   it("says when no plugin offers libraries, pointing to Files", async () => {
-    await open(service(), { published: async () => [published("genui-next", "GenUI Next")] });
+    await open(builtInService(), { published: async () => [published("genui-next", "GenUI Next")] });
     await click(screen.getByRole("button", { name: "Add library…" }));
     await click(radio("An installed plugin"));
     await screen.findByText("No plugins are offering component libraries here. You can add a library from Files.");
@@ -403,7 +406,7 @@ describe("add library from an installed plugin", () => {
 
   it("says when the plugins can't be listed, and lists them on Try again", async () => {
     let failing = true;
-    const view = await open(service(), {
+    const view = await open(builtInService(), {
       published: async () => {
         if (failing) throw new Error("discovery is off");
         return PROVIDERS();
@@ -434,7 +437,7 @@ describe("details and previews", () => {
 
   it("keeps nothing a person does in a preview: no fence memory or storage is written", async () => {
     const kept = vi.spyOn(fenceMemory, "setState");
-    await open();
+    await open(builtInService());
     search("interactive/slider");
     await click(within(rowOf("interactive/slider@1")).getByRole("button", { name: "Details" }));
     const preview = await waitFor(() => {
@@ -457,7 +460,7 @@ describe("details and previews", () => {
   it("stages nothing in a thread's message box when a previewed Button is pressed", async () => {
     const picked = vi.spyOn(answersStore, "pick");
     const said = vi.spyOn(answersStore, "say");
-    await open();
+    await open(builtInService());
     search("interactive/button");
     await click(within(rowOf("interactive/button@1")).getByRole("button", { name: "Details" }));
     const deploy = await within(rowOf("interactive/button@1")).findByRole("button", { name: /^Deploy/ });
@@ -483,7 +486,7 @@ describe("custom definitions", () => {
   const saved = (genui: GenuiService) => [...genui.read().catalog.contracts.values()].filter((c) => c.packId === "custom").map((c) => [c.id, c.descriptor.purpose, c.descriptor.implementation.version]);
 
   it("never saves a check of earlier text: an answer that comes after an edit is dropped", async () => {
-    const view = await open();
+    const view = await open(builtInService());
     await click(button("Add custom component…"));
     type(definition("alpha"));
     const answer = hold("genui.custom.preview");
@@ -501,7 +504,7 @@ describe("custom definitions", () => {
   });
 
   it("takes back a passing check once the text changes: Save turns off and the preview goes", async () => {
-    await open();
+    await open(builtInService());
     await click(button("Add custom component…"));
     type(definition("alpha"));
     await click(button("Check and preview"));
@@ -514,7 +517,7 @@ describe("custom definitions", () => {
   });
 
   it("saves exactly the checked text, with the text read-only while the save runs", async () => {
-    const view = await open();
+    const view = await open(builtInService());
     await click(button("Add custom component…"));
     type(definition("alpha"));
     await click(button("Check and preview"));
@@ -529,7 +532,7 @@ describe("custom definitions", () => {
   });
 
   it("edits a saved definition from its row: the definition as saved, checked and previewed, then saved as its next revision", async () => {
-    const genui = service();
+    const genui = builtInService();
     const first = genui.previewDefinition(JSON.parse(definition("status-card")), null);
     if (!first.ok) throw new Error(JSON.stringify(first));
     expect(genui.saveDefinition(JSON.parse(definition("status-card")), null, first.preview)).toMatchObject({ ok: true });
@@ -555,7 +558,7 @@ describe("custom definitions", () => {
     expect(saved(genui)).toEqual([["custom/status-card@1", "A titled status card, edited.", "1.1.0"]]);
   });
   it("refuses a breaking edit of a saved definition inline, with its path, and saves nothing", async () => {
-    const genui = service();
+    const genui = builtInService();
     const first = genui.previewDefinition(JSON.parse(definition("status-card")), null);
     if (!first.ok) throw new Error(JSON.stringify(first));
     expect(genui.saveDefinition(JSON.parse(definition("status-card")), null, first.preview)).toMatchObject({ ok: true });
