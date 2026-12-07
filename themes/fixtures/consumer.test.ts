@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { sniffMedia } from "../../features/background/media";
 import { MAX_MEDIA_BYTES } from "../../features/background/model";
+import { checkFontFile } from "../../features/fonts/format";
 import { assetIdentity, presetDigest } from "../../features/contract/digest";
 import { presetAnswerSchema, readPresetCall, type PresetReading } from "../../features/contract/envelope";
 import { presetAssets, presetContract } from "../../features/settings";
@@ -162,7 +163,13 @@ function assetFiles(fixture: Fixture): string[] {
     .sort();
 }
 
-describe.each(Object.entries(fixtures))("the %s fixture package", (_, fixture) => {
+/** Each package's palettes, in manifest order. */
+const PALETTES: Readonly<Record<string, readonly string[]>> = {
+  dawn: ["dawn", "dawn-plain"],
+  dusk: ["dusk", "dusk-malformed", "dusk-type", "dusk-type-plain"],
+};
+
+describe.each(Object.entries(fixtures))("the %s fixture package", (name, fixture) => {
   const manifest = manifestOf(fixture);
 
   it("has the manifest fields BB requires of a plugin", () => {
@@ -173,9 +180,9 @@ describe.each(Object.entries(fixtures))("the %s fixture package", (_, fixture) =
     expect(readFileSync(packageFile(fixture, bb.server as string), "utf8")).toMatch(/themeServer\(/);
   });
 
-  it("declares two palettes, each with its CSS inside the package", () => {
+  it("declares its palettes, each with its CSS inside the package", () => {
     const ids = manifestThemeIds(manifest);
-    expect(ids).toHaveLength(2);
+    expect(ids).toEqual(PALETTES[name]);
     expect(ids).toEqual(manifest.bb.themes.map((theme) => theme.id));
     for (const theme of manifest.bb.themes) {
       const css = readFileSync(packageFile(fixture, theme.css), "utf8");
@@ -239,6 +246,22 @@ describe("reading the fixture palettes", () => {
     }
   });
 
+  it("reads dusk-type as ok: fonts only, its packaged face a licensed font inside the package, and a declared system family", async () => {
+    const fixture = fixtures.dusk!;
+    const host = await load(fixture);
+    const reading = expectOk(await callPreset(host, "dusk-type"));
+    expect(reading).toMatchObject({ themeId: "dusk-type", source: "v2", unsupported: [] });
+    const written = JSON.parse(readFileSync(join(fixture.dir, "presets", "dusk-type.json"), "utf8"));
+    expect(reading.preset).toEqual(written);
+    expect(reading.values).toMatchObject({ "fonts.sans": "GenUI Fixture Block", "fonts.mono": "GenUI Fixture Missing", "fonts.terminal": "GenUI Fixture Block" });
+    const references = presetAssets.flatMap((asset) => (Object.hasOwn(reading.assets, asset.key) ? asset.references(reading.assets[asset.key]) : []));
+    expect(references.map((reference) => [reference.kind, reference.location])).toEqual([["file", "./assets/fonts/fixture-block.ttf"]]);
+    const bytes = readFileSync(packageFile(fixture, references[0]!.location));
+    expect(checkFontFile(bytes)).toMatchObject({ ok: true, format: "ttf" });
+    expect(notices(fixture).get("assets/fonts/fixture-block.ttf")).toBe("CC0-1.0");
+    expect(reading.assets.fonts).toContainEqual({ family: "GenUI Fixture Missing", system: true });
+  });
+
   it("finds opposite settings in dawn and dusk, so switching between them shows", async () => {
     const dawn = expectOk(await callPreset(await load(fixtures.dawn!), "dawn"));
     const dusk = expectOk(await callPreset(await load(fixtures.dusk!), "dusk"));
@@ -285,6 +308,7 @@ describe("reading the fixture palettes", () => {
     const dawn = await load(fixtures.dawn!);
     const dusk = await load(fixtures.dusk!);
     expect(await callPreset(dawn, "dawn-plain")).toEqual({ status: "none", themeId: "dawn-plain" });
+    expect(await callPreset(dusk, "dusk-type-plain")).toEqual({ status: "none", themeId: "dusk-type-plain" });
     expect(await callPreset(dusk, "dusk-malformed")).toMatchObject({
       status: "unavailable",
       reason: "supplier",

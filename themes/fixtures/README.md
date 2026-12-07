@@ -6,7 +6,7 @@ BB plugin that can be path-installed. They are test fixtures, not releases.
 | Package | Plugin id | Palettes |
 | --- | --- | --- |
 | `theme-fixture-dawn/` | `theme-fixture-dawn` | `dawn` (warm light, with a preset), `dawn-plain` (no preset) |
-| `theme-fixture-dusk/` | `theme-fixture-dusk` | `dusk` (violet dark, with a preset), `dusk-malformed` (an invalid preset) |
+| `theme-fixture-dusk/` | `theme-fixture-dusk` | `dusk` (violet dark, with a preset), `dusk-malformed` (an invalid preset), `dusk-type` (a fonts-only preset: a packaged face and a missing system family), `dusk-type-plain` (no preset, its own code stack) |
 
 Each package's server is the template's theme server
 (`themes/shared/theme-server.ts`) over its own `package.json`, its
@@ -54,7 +54,7 @@ generator's output; `npm run fixture-assets` rewrites them.
 `consumer.test.ts` loads both packages on fake hosts and reads them as GenUI
 Next does: it finds the advertised `preset.get`, calls it for every palette
 the manifests declare, reads each answer, and checks that every file a preset
-names (the clip: neither fixture preset declares fonts) exists inside its
+names (dawn's and dusk's clips, and dusk-type's font) exists inside its
 package, is listed in the package's README with a licence, and holds media the background library accepts. It tells apart a
 palette without a preset (`none`), a malformed preset (`unavailable` from the
 theme) and a supplier that is not loaded (the call fails). It also installs

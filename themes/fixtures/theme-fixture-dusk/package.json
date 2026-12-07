@@ -10,13 +10,15 @@
   },
   "bb": {
     "name": "Fixture Dusk [Test]",
-    "description": "A throwaway dark theme for testing GenUI Next presets: a violet palette with a GenUI Next preset, and a variant whose preset is malformed. Installing it doesn't change your theme. Colours work on their own. Install GenUI Next for Fixture Dusk's background.",
+    "description": "A throwaway dark theme for testing GenUI Next presets: a violet palette with a GenUI Next preset, a variant whose preset is malformed, and a fonts preset with its plain variant. Installing it doesn't change your theme. Colours work on their own. Install GenUI Next for Fixture Dusk's background.",
     "branding": { "icon": "Moon" },
     "server": "./server.ts",
     "skills": [],
     "themes": [
       { "id": "dusk", "name": "Fixture Dusk", "description": "Violet dark palette with a GenUI Next preset.", "css": "./themes/dusk.css" },
-      { "id": "dusk-malformed", "name": "Fixture Dusk Malformed", "description": "The same palette with a preset GenUI Next must refuse.", "css": "./themes/dusk-malformed.css" }
+      { "id": "dusk-malformed", "name": "Fixture Dusk Malformed", "description": "The same palette with a preset GenUI Next must refuse.", "css": "./themes/dusk-malformed.css" },
+      { "id": "dusk-type", "name": "Fixture Dusk Type", "description": "The same palette with a fonts-only preset: a packaged face and a system family no device has.", "css": "./themes/dusk-type.css" },
+      { "id": "dusk-type-plain", "name": "Fixture Dusk Type Plain", "description": "The same palette without a preset, and a code stack of its own.", "css": "./themes/dusk-type-plain.css" }
     ]
   },
   "genuiNext": { "firstInstall": null }
