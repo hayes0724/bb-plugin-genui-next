@@ -13,6 +13,7 @@ import { buttonVariants } from "../../../../components/ui/button";
 import { answersStore, readSent } from "../../answers/live";
 import { FenceActionContext } from "../actions";
 import { FencePlaceContext, NodePlaceContext } from "../fence-state";
+import { cutText } from "../prop-types";
 import type { ViewProps } from "../views";
 
 const textOf = (value: unknown): string => (typeof value === "string" ? value : typeof value === "number" ? String(value) : "");
@@ -25,8 +26,9 @@ export const ANSWER_BUTTON_CLASS = cn(
 );
 
 export function ButtonView({ props }: ViewProps) {
-  const label = textOf(props.label);
-  const answer = textOf(props.answer) || label;
+  // A joined answer moves with the card's state; past its bound it is cut, never refused.
+  const label = cutText(textOf(props.label), 80);
+  const answer = cutText(textOf(props.answer) || label, 500);
   const place = useContext(FencePlaceContext);
   const actions = useContext(FenceActionContext);
   const node = useContext(NodePlaceContext);
