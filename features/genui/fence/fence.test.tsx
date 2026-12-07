@@ -10,7 +10,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActiveSetAnswer } from "../active-answer";
 import { componentPath } from "../paths";
 import { component, pack } from "../test-fixtures";
-import { INTERACTIVE_BUTTON } from "../answers/contract";
 import { coreAnswer } from "./fixtures";
 
 const parserCalls = vi.hoisted(() => ({ count: 0 }));
@@ -309,7 +308,7 @@ describe("what a fence puts in the page", () => {
 
   it("uses only the allowed tags and attributes, whatever the props hold", async () => {
     const host = await load();
-    host.admit(coreAnswer({ [componentPath("core/stack@1")]: true }, [pack("interactive", [INTERACTIVE_BUTTON], { minEngineVersion: "1.0.0" })]));
+    host.admit(coreAnswer({ [componentPath("core/stack@1")]: true }));
     const cases = [
       CARD,
       'root = CoreStackV1([InteractiveButtonV1("Yes", "Yes, go"), InteractiveButtonV1("No")])',

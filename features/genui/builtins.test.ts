@@ -26,7 +26,7 @@ const core = BUILTIN_PACKS.find((p) => p.id === "core")!;
 const interactive = BUILTIN_PACKS.find((p) => p.id === "interactive")!;
 const env: CatalogEnvironment = {
   engineVersion: GENUI_ENGINE.engineVersion,
-  nativeRenderers: new Set([...GENUI_ENGINE.nativeRenderers, "other.thing", "other.metrics"]),
+  nativeRenderers: new Set([...GENUI_ENGINE.nativeRenderers, "other.thing", "other.metrics", "asks.button"]),
 };
 const options = { env, builtins: BUILTIN_PACKS };
 const installed = () => {
@@ -67,14 +67,15 @@ describe("the interactive pack", () => {
     return result.snapshot;
   };
 
-  it("ships a slider and a metric, the slider's value bound to state, on engine 1.1.0", () => {
-    expect(interactive).toMatchObject({ id: "interactive", name: "Interactive", owner: "GenUI Next", version: "1.0.0", revision: 1, minEngineVersion: "1.1.0" });
+  it("ships a slider, a metric and a button, the slider's value bound to state, the button's answer declared, on engine 1.2.0", () => {
+    expect(interactive).toMatchObject({ id: "interactive", name: "Interactive", owner: "GenUI Next", version: "1.1.0", revision: 2, minEngineVersion: "1.2.0" });
     const snapshot = both();
     expect([...snapshot.contracts.values()].filter((c) => c.id.startsWith("interactive/")).map((c) => [c.id, c.alias, c.available])).toEqual([
       ["interactive/slider@1", "InteractiveSliderV1", true],
       ["interactive/metric@1", "InteractiveMetricV1", true],
+      ["interactive/button@1", "InteractiveButtonV1", true],
     ]);
-    const [slider, metric] = interactive.components!;
+    const [slider, metric, button] = interactive.components!;
     expect(slider!.props.map((p) => [p.name, (p.type as { type: string }).type, p.optional])).toEqual([
       ["label", "string", false],
       ["value", "number", false],
@@ -89,9 +90,15 @@ describe("the interactive pack", () => {
       ["unit", "string", true],
     ]);
     expect(metric!.stateBindings ?? []).toEqual([]);
-    expect([...INTERACTIVE_RENDERERS]).toEqual(["interactive.slider", "interactive.metric"]);
+    expect(button!.props.map((p) => [p.name, p.type, p.optional])).toEqual([
+      ["label", { type: "string", maxLength: 80 }, false],
+      ["answer", { type: "string", maxLength: 500 }, true],
+    ]);
+    expect(button!.actions).toEqual([{ name: "answer", payload: [{ name: "text", type: { type: "string", maxLength: 500 }, optional: false }] }]);
+    expect(button!.stateBindings ?? []).toEqual([]);
+    expect([...INTERACTIVE_RENDERERS]).toEqual(["interactive.slider", "interactive.metric", "interactive.button"]);
     expect([...GENUI_ENGINE.nativeRenderers].sort()).toEqual([...CORE_RENDERERS, ...INTERACTIVE_RENDERERS].sort());
-    expect(GENUI_ENGINE.engineVersion).toBe("1.1.0");
+    expect(GENUI_ENGINE.engineVersion).toBe("1.2.0");
     expect(core.minEngineVersion).toBe("1.0.0");
   });
 
@@ -117,6 +124,35 @@ describe("the engine a pack needs", () => {
     // The same rule against an older engine: a pack that binds state needs 1.1.0 whatever it asks for.
     const old = { ...options, env: { ...env, engineVersion: "1.0.0" } };
     expect(applyCatalogChanges(emptyCatalog(), [{ op: "install", pack: bound("1.0.0") }], { expectedRevision: 0, ...old }).ok).toBe(false);
+  });
+
+  const acting = (minEngineVersion: string) =>
+    pack("asks", [component("asks/button@1", { actions: [{ name: "answer", payload: [{ name: "text", type: { type: "string", maxLength: 500 }, optional: false }] }] })], { minEngineVersion });
+
+  it("is 1.2.0 at least for a pack that declares actions: an install asking for less is refused", () => {
+    const refused = applyCatalogChanges(installed(), [{ op: "install", pack: acting("1.1.0") }], { expectedRevision: 1, ...options });
+    expect(refused).toMatchObject({ ok: false, issues: [{ code: "engine-too-old", packId: "asks", message: expect.stringContaining("declares actions") }] });
+    expect(applyCatalogChanges(installed(), [{ op: "install", pack: acting("1.2.0") }], { expectedRevision: 1, ...options }).ok).toBe(true);
+  });
+
+  it("asks for the newest capability a pack uses when it both binds state and declares actions", () => {
+    const thing = bound("1.1.0").components![0]!;
+    const both = pack("other", [{ ...thing, actions: acting("1.2.0").components![0]!.actions }], { minEngineVersion: "1.1.0" });
+    const refused = applyCatalogChanges(installed(), [{ op: "install", pack: both }], { expectedRevision: 1, ...options });
+    expect(refused).toMatchObject({ ok: false, issues: [{ code: "engine-too-old", message: expect.stringContaining("declares actions, which needs engine 1.2.0") }] });
+    expect(applyCatalogChanges(installed(), [{ op: "install", pack: { ...both, minEngineVersion: "1.2.0" } }], { expectedRevision: 1, ...options }).ok).toBe(true);
+  });
+
+  it("leaves a pack installed before the rule in the catalog, unavailable, when it declares actions and asks for less", () => {
+    const result = applyCatalogChanges(installed(), [{ op: "install", pack: acting("1.2.0") }], { expectedRevision: 1, ...options });
+    if (!result.ok) throw new Error(JSON.stringify(result.issues));
+    const state = JSON.parse(JSON.stringify(result.snapshot.state)) as { packs: Array<{ id: string; minEngineVersion: string }> };
+    state.packs.find((p) => p.id === "asks")!.minEngineVersion = "1.0.0";
+    const restored = restoreCatalog(state, env);
+    expect(restored.ok).toBe(true);
+    expect(restored.snapshot.packs.has("asks")).toBe(true);
+    expect(restored.snapshot.unavailablePacks.get("asks")).toMatch(/declares actions/);
+    expect(restored.snapshot.contracts.get("asks/button@1")!.available).toBe(false);
   });
 
   it("leaves a pack installed before the rule in the catalog, unavailable, when it binds state and asks for less", () => {
@@ -182,7 +218,7 @@ describe("prepare on every start", () => {
     const t = table();
     t.prepare(db);
     expect(t.head(db)).toBe(2);
-    expect(packIds(db)).toEqual([["core", 1], ["interactive", 1]]);
+    expect(packIds(db)).toEqual([["core", core.revision], ["interactive", interactive.revision]]);
     t.prepare(db);
     expect(t.head(db)).toBe(2);
   });
@@ -212,6 +248,6 @@ describe("prepare on every start", () => {
     const good = table();
     good.prepare(db);
     expect(good.builtinIssues(db)).toEqual([]);
-    expect(packIds(db, good)).toEqual([["core", 1], ["interactive", 1]]);
+    expect(packIds(db, good)).toEqual([["core", core.revision], ["interactive", interactive.revision]]);
   });
 });

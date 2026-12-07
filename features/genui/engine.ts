@@ -17,15 +17,16 @@ import type { PackInput } from "./schema";
 export const CORE_RENDERERS = Object.freeze(["core.card", "core.stack", "core.text"] as const);
 
 /** The interactive pack's native renderer keys, one per component. */
-export const INTERACTIVE_RENDERERS = Object.freeze(["interactive.slider", "interactive.metric"] as const);
+export const INTERACTIVE_RENDERERS = Object.freeze(["interactive.slider", "interactive.metric", "interactive.button"] as const);
 
 /**
- * 1.1.0 is the first engine that honours `stateBindings`: a reply's
- * `$variables` bound to reactive props. A pack that binds state needs it
- * (catalog.ts, `requiredEngine`).
+ * Each engine version names the capability it adds, in merge order: 1.1.0
+ * honours `stateBindings` (a reply's `$variables` bound to reactive props),
+ * and 1.2.0 honours declared `actions` (a Button's answer). A pack that uses
+ * one needs that engine (catalog.ts, `requiredEngine`).
  */
 export const GENUI_ENGINE: CatalogEnvironment = Object.freeze({
-  engineVersion: "1.1.0",
+  engineVersion: "1.2.0",
   nativeRenderers: Object.freeze(new Set<string>([...CORE_RENDERERS, ...INTERACTIVE_RENDERERS])) as ReadonlySet<string>,
 });
 
@@ -76,17 +77,19 @@ export const CORE_PACK: PackInput = Object.freeze({
 });
 
 /**
- * A slider and a metric: a reply binds the slider's value to a `$variable`
- * and the metric shows an expression of it, recomputed locally.
+ * A slider, a metric and a button: a reply binds the slider's value to a
+ * `$variable`, the metric shows an expression of it, recomputed locally,
+ * and a button stages an answer in the thread's message box for the person
+ * to send.
  */
 export const INTERACTIVE_PACK: PackInput = Object.freeze({
   format: 1,
   id: "interactive",
   name: "Interactive",
   owner: "GenUI Next",
-  version: "1.0.0",
-  revision: 1,
-  minEngineVersion: "1.1.0",
+  version: "1.1.0",
+  revision: 2,
+  minEngineVersion: "1.2.0",
   components: [
     {
       id: "interactive/slider@1",
@@ -114,6 +117,22 @@ export const INTERACTIVE_PACK: PackInput = Object.freeze({
       ],
       implementation: native("interactive.metric"),
       examples: [{ title: "A percentage", props: { label: "Doubled", value: 80, unit: "%" } }],
+    },
+    {
+      id: "interactive/button@1",
+      alias: "InteractiveButtonV1",
+      purpose:
+        "A button that adds its answer (the label when omitted) to the person's message box for them to send; it never sends. Buttons in one block answer one question: a pick replaces the block's earlier pick.",
+      props: [
+        { name: "label", type: { type: "string", maxLength: 80 }, optional: false },
+        { name: "answer", type: { type: "string", maxLength: 500 }, optional: true },
+      ],
+      actions: [{ name: "answer", payload: [{ name: "text", type: { type: "string", maxLength: 500 }, optional: false }] }],
+      implementation: native("interactive.button"),
+      examples: [
+        { title: "An answer", props: { label: "Deploy", answer: "Yes, deploy it" } },
+        { title: "The label as the answer", props: { label: "Leave it" } as Record<string, string> },
+      ],
     },
   ],
 });

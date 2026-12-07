@@ -73,7 +73,7 @@ describe("the active set answer", () => {
           },
         ],
       }),
-    ]);
+    ], { minEngineVersion: "1.2.0" });
     const catalog = catalogOf([{ op: "install", pack: asks }], emptyCatalog(), envFor([asks]));
     const answer = projectActiveSet(source(catalog, { [LIBRARIES_PATH]: ["asks"] }), []);
     expect(answer.callable.find((c) => c.id === "asks/button@1")!.actions).toEqual([

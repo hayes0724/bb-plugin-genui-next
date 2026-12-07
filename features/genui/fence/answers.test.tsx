@@ -9,9 +9,7 @@ import { loadPluginApp, renderSlot, type RenderedSlot } from "@get-bb/plugin-sdk
 import type { PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActiveSetAnswer } from "../active-answer";
-import { INTERACTIVE_BUTTON } from "../answers/contract";
 import { componentPath } from "../paths";
-import { pack } from "../test-fixtures";
 import { coreAnswer } from "./fixtures";
 
 type Status = "streaming" | "closed" | "unclosed";
@@ -19,7 +17,7 @@ const message = { id: "m1", threadId: "t1", turnId: null, projectId: "p1" };
 const KEY = "m1#openui-lang#0";
 const QUESTION = 'root = CoreCardV1("Deploy now?", [CoreStackV1([yes, no], "horizontal")])\nyes = InteractiveButtonV1("Deploy", "Yes, deploy it")\nno = InteractiveButtonV1("Wait")';
 
-const withButtons = (seq = 1): ActiveSetAnswer => coreAnswer({}, [pack("interactive", [INTERACTIVE_BUTTON], { minEngineVersion: "1.0.0" })], seq);
+const withButtons = (seq = 1): ActiveSetAnswer => coreAnswer({}, [], seq);
 
 async function load() {
   const app = await loadPluginApp(() => import("../../../app"));
@@ -241,7 +239,7 @@ describe("a Button pick on the fake host", () => {
     await flush();
     const yes = button(card, "Deploy");
     // The snapshot changes; the click lands before React re-renders the card.
-    host.activeStore.admit(coreAnswer({ [componentPath("interactive/button@1")]: false }, [pack("interactive", [INTERACTIVE_BUTTON], { minEngineVersion: "1.0.0" })], 2));
+    host.activeStore.admit(coreAnswer({ [componentPath("interactive/button@1")]: false }, [], 2));
     fireEvent.click(yes);
     await flush();
     expect(overlay.inspection.composer.draft.text).toBe("Hi");

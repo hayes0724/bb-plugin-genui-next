@@ -228,12 +228,13 @@ missing is unavailable on its own while the canonical implementation keeps
 working. Under an engine that serves it again, the pack is available with no
 edit.
 
-A pack whose descriptors bind state (a non-empty `stateBindings`) needs
-engine 1.1.0, the first that honours bindings, and must say so in its
-`minEngineVersion`. `requiredEngine(pack)` in `catalog.ts` is the one rule:
-installing such a pack with a lower `minEngineVersion` is refused, and one
-already installed is unavailable at the next start (`buildSnapshot`), kept
-in the catalog.
+Each engine version names the capability it adds: 1.1.0 honours
+`stateBindings`, and 1.2.0 honours declared `actions`. `requiredEngine(pack)`
+in `catalog.ts` is the one rule: it raises a pack's `minEngineVersion` to the
+newest capability its components use, since an older engine would render
+them without it. An install asking for less is refused, and a pack already
+installed that asks for less is unavailable at the next start
+(`buildSnapshot`), with the reason, and kept in the catalog.
 
 ## The active set
 

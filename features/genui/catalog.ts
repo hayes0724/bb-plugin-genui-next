@@ -445,16 +445,26 @@ export function createCatalogStore(env: CatalogEnvironment, initial: CatalogSnap
 /** The first engine that honours `stateBindings` (reactive props bound to a reply's `$variables`). */
 export const STATE_ENGINE_VERSION = "1.1.0";
 
+/** The first engine that honours declared `actions` (a view raising a typed event, such as a Button's answer). */
+export const ACTIONS_ENGINE_VERSION = "1.2.0";
+
 /**
- * The engine a pack needs and why: its `minEngineVersion`, raised to
- * STATE_ENGINE_VERSION when any descriptor binds state, since an older
- * engine would render it static. The one rule for installing a pack and
- * for judging one already installed.
+ * The engine a pack needs and why: its `minEngineVersion`, raised to the
+ * newest capability it uses, since an older engine would render it without
+ * that capability. Binding state needs STATE_ENGINE_VERSION, and declaring
+ * an action needs ACTIONS_ENGINE_VERSION; `actions` was accepted and
+ * ignored before that. The one rule for installing a pack and for judging
+ * one already installed.
  */
 export function requiredEngine(pack: Pack): { version: string; because: string } {
-  const binds = pack.components.some((d) => d.stateBindings.length > 0);
-  if (binds && compareVersions(pack.minEngineVersion, STATE_ENGINE_VERSION) < 0) {
-    return { version: STATE_ENGINE_VERSION, because: `binds state, which needs engine ${STATE_ENGINE_VERSION} or later; it asks for ${pack.minEngineVersion}` };
+  const capabilities: Array<[boolean, string, string]> = [
+    [pack.components.some((d) => d.actions.length > 0), ACTIONS_ENGINE_VERSION, "declares actions"],
+    [pack.components.some((d) => d.stateBindings.length > 0), STATE_ENGINE_VERSION, "binds state"],
+  ];
+  for (const [uses, version, what] of capabilities) {
+    if (uses && compareVersions(pack.minEngineVersion, version) < 0) {
+      return { version, because: `${what}, which needs engine ${version} or later; it asks for ${pack.minEngineVersion}` };
+    }
   }
   return { version: pack.minEngineVersion, because: `needs engine ${pack.minEngineVersion} or later` };
 }
