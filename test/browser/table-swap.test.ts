@@ -175,14 +175,14 @@ describe("after a swap", () => {
     expect(checks(await run(stub.browser, "after", "core.table-stacked"))).toContain("the Table shows through core.table-stacked");
   });
 
-  it("counts requests: exactly one activeSet read, at most one catch-up read per feature panel, and none other to the plugin, its assets or another origin; the empty orphan chunk is allowed", async () => {
+  it("counts requests: exactly one activeSet read, and none other to the plugin (no feature panel re-reads), its assets or another origin; the empty orphan chunk is allowed", async () => {
     const cases: Array<[string[], string[]]> = [
       [[], ["one genui.activeSet read"]],
       [[ACTIVE_SET, ACTIVE_SET], ["one genui.activeSet read"]],
       [[ACTIVE_SET, `${BASE}/api/v1/plugins/genui-next/rpc/genui.import.preview`], ["no plugin request"]],
-      // theme-sync's catch-up: one re-read per feature panel of the seq the swap's write made.
-      [[ACTIVE_SET, ...["background.get", "chat.get", "fonts.get"].map((m) => `${BASE}/api/v1/plugins/genui-next/rpc/${m}`)], []],
-      [[ACTIVE_SET, `${BASE}/api/v1/plugins/genui-next/rpc/fonts.get`, `${BASE}/api/v1/plugins/genui-next/rpc/fonts.get`], ["at most one catch-up read per panel"]],
+      // theme-sync's catch-up signals only the channels a write touched; the swap's write touches
+      // appearance alone, so the background, chat and fonts panels do not re-read.
+      ...["background.get", "chat.get", "fonts.get"].map((m): [string[], string[]] => [[ACTIVE_SET, `${BASE}/api/v1/plugins/genui-next/rpc/${m}`], ["no plugin request"]]),
       [[ACTIVE_SET, `${BASE}/api/v1/plugins/genui-next/rpc/background.updateSettings`], ["no plugin request"]],
       [[ACTIVE_SET, `${BASE}/api/v1/plugins/genui-next/rpc/genui.get`], ["no plugin request"]],
       [[ACTIVE_SET, `${BASE}/api/v1/plugins/genui-next/rpc/theme.get`], ["no plugin request"]],

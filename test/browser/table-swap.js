@@ -38,9 +38,9 @@
 //   through `expect` in the same frame node, with the same accessible table;
 //   the note and card are still there; the draft is still in the composer,
 //   which still has focus. Since the previous step the page made exactly one
-//   `genui.activeSet` read; besides it only theme-sync's catch-up re-reads
-//   (background.get, chat.get, fonts.get, at most once each, see CATCH_UP),
-//   and no request to the plugin's own assets (other than the empty ci-info
+//   `genui.activeSet` read and no other plugin request (theme-sync's catch-up
+//   signals only the channels a write touched, so no feature panel re-reads),
+//   no request to the plugin's own assets (other than the empty ci-info
 //   orphan chunk) or another origin. BB's own requests are counted, not failed.
 // - look: for design review. The page is asked for `scheme` at `width`, loads
 //   `path` again and shows the Table through `expect`; the runner takes the
@@ -87,10 +87,6 @@ const DRAFT = "Half-written reply";
 const COMPOSER = "[data-follow-up-composer] [contenteditable]";
 const PLUGIN_HTTP = "/api/v1/plugins/genui-next/";
 const ACTIVE_SET = `${PLUGIN_HTTP}rpc/genui.activeSet`;
-// theme-sync's catch-up: when its poll run ends past the last signal (here, the swap's write, which
-// signals only the appearance channel), it signals that seq on every feature channel, and each panel
-// that has not seen it re-reads once. Allowed, at most once each, and recorded.
-const CATCH_UP = ["background.get", "chat.get", "fonts.get"].map((method) => `${PLUGIN_HTTP}rpc/${method}`);
 const OWN_ASSETS = `/plugin-app-assets/${PARAMS.bundleHash}/`;
 const ORPHAN = /\/chunks\/ci-info-[A-Z0-9]{8}\.js$/;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -249,7 +245,6 @@ const kindOf = (url) => {
   }
   if (parsed.origin !== origin) return parsed.hostname === "127.0.0.1" && parsed.pathname === "/status" ? "daemon-status" : "other";
   if (parsed.pathname === ACTIVE_SET) return "active-set";
-  if (CATCH_UP.includes(parsed.pathname)) return "catch-up";
   if (parsed.pathname.startsWith(PLUGIN_HTTP)) return "plugin";
   if (parsed.pathname.includes(OWN_ASSETS)) return ORPHAN.test(parsed.pathname) ? "orphan" : "own";
   return "server";
@@ -374,8 +369,6 @@ try {
     }
     const count = (kind) => requests.byKind[kind]?.length ?? 0;
     expect("one genui.activeSet read", count("active-set") === 1, 1, count("active-set"));
-    const repeated = (requests.byKind["catch-up"] ?? []).filter((url, i, all) => all.indexOf(url) !== i);
-    expect("at most one catch-up read per panel", repeated.length === 0, [], repeated);
     for (const kind of ["plugin", "own", "other", "data", "blob"]) expect(`no ${kind} request`, count(kind) === 0, 0, requests.byKind[kind] ?? []);
     await page.evaluate(() => {
       const state = window.__gnxTableSwap;
