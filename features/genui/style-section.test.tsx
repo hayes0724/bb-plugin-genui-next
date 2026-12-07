@@ -171,7 +171,7 @@ describe("the sample's preview", () => {
     expect(shown.examples).toEqual([
       {
         title: "Sample",
-        code: 'root = CoreCardV1("Sample", [n1, n2, n3])\nn1 = CoreTextV1("How replies with components look.")\nn2 = InteractiveSliderV1("Level", 40, 0, 100, 5)\nn3 = InteractiveButtonV1("Choose")',
+        code: 'root = CoreCardV1("Build status", [n1, n2, n3])\nn1 = CoreTextV1("How a reply\'s components look with this style.")\nn2 = InteractiveSliderV1("Level", 40, 0, 100, 5)\nn3 = InteractiveButtonV1("Choose")',
         reason: null,
       },
     ]);

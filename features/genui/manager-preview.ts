@@ -59,9 +59,9 @@ export const STYLE_SAMPLE: { readonly id: string; readonly example: Example } = 
   example: ({
     title: "Sample",
     props: {
-      title: "Sample",
+      title: "Build status",
       children: [
-        { use: "core/text@1", props: { value: "How replies with components look." } },
+        { use: "core/text@1", props: { value: "How a reply's components look with this style." } },
         { use: "interactive/slider@1", props: { label: "Level", value: 40, min: 0, max: 100, step: 5 } },
         { use: "interactive/button@1", props: { label: "Choose" } },
       ],

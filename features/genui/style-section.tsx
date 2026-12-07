@@ -75,8 +75,8 @@ export function StyleSection() {
         {STYLE_LEAF_NAMES.map((leaf) => {
           const cell = answer.style.shared[leaf];
           return (
-            <div key={leaf} className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <span id={`${ids}-${leaf}`} className="w-32 text-sm text-foreground">
+            <div key={leaf} className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-x-3">
+              <span id={`${ids}-${leaf}`} className="text-sm text-foreground sm:w-32 sm:shrink-0">
                 {LEAF_TITLES[leaf]}
               </span>
               <RadioGroup label={LEAF_TITLES[leaf]} value={cell.value} options={sharedChoices(leaf, cell)} onChange={(value) => void write(leaf, value)} />
@@ -115,9 +115,9 @@ export function StyleSection() {
             {chosen.style.map((leaf) => {
               const choices = componentChoices(leaf, answer.style.shared[leaf], answer.style.perComponent[chosen.id]?.[leaf]);
               return (
-                <label key={leaf} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-foreground">
-                  <span className="w-32">{LEAF_TITLES[leaf]}</span>
-                  <select value={choices.value} onChange={(event) => void write(leaf, event.target.value === "" ? null : event.target.value, chosen.id)} className={SELECT}>
+                <label key={leaf} className="flex flex-col gap-1 text-sm text-foreground sm:flex-row sm:items-center sm:gap-x-3">
+                  <span className="sm:w-32 sm:shrink-0">{LEAF_TITLES[leaf]}</span>
+                  <select value={choices.value} onChange={(event) => void write(leaf, event.target.value === "" ? null : event.target.value, chosen.id)} className={`${SELECT} w-full sm:w-auto sm:min-w-0`}>
                     {choices.options.map((option) => (
                       <option key={option.value} value={option.value}>
                         {option.label}
