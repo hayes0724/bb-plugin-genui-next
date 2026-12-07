@@ -11,6 +11,9 @@
   "bb": {
     "name": "Fixture Packs [Test]",
     "description": "A throwaway provider for testing GenUI Next: it offers one small component library through packs.get.",
+    "branding": {
+      "icon": "Package"
+    },
     "server": "./server.ts",
     "skills": []
   }

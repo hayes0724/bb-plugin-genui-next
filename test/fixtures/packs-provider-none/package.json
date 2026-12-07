@@ -11,6 +11,9 @@
   "bb": {
     "name": "Fixture No Packs [Test]",
     "description": "A throwaway provider for testing GenUI Next: its packs.get answers that it offers no libraries now.",
+    "branding": {
+      "icon": "Package"
+    },
     "server": "./server.ts",
     "skills": []
   }

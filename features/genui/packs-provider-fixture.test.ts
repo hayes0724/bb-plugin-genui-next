@@ -49,6 +49,6 @@ describe("the fixture providers", () => {
     ["packs-provider", okManifest],
     ["packs-provider-none", noneManifest],
   ])("%s is a test plugin with a server and nothing else", (_, manifest) => {
-    expect(manifest.bb).toEqual({ name: expect.stringMatching(/\[Test\]$/), description: expect.any(String), server: "./server.ts", skills: [] });
+    expect(manifest.bb).toEqual({ name: expect.stringMatching(/\[Test\]$/), description: expect.any(String), branding: { icon: "Package" }, server: "./server.ts", skills: [] });
   });
 });
