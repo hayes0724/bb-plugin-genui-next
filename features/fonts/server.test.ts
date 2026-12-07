@@ -17,6 +17,7 @@ import { assetIdentity } from "../contract/digest";
 import { runMigrations } from "../migrations";
 import { MAX_FONT_FILES } from "./format";
 import { addFontBytes } from "./library";
+import { listFaces } from "./store";
 import { FONTS_CHANGED_CHANNEL, type FontsSnapshot, type FontsUpdateReply } from "./model";
 import { registerFontsServer } from "./server";
 import { woff2 } from "./test-helpers";
@@ -74,11 +75,11 @@ const json = async (host: Host, ...argv: string[]) => JSON.parse((await run(host
 const signals = (host: Host, channel: string) =>
   host.harness.inspection.realtimeSignals.filter((signal) => signal.channel === channel).map((signal) => signal.payload as { seq: number });
 
-async function refusal(promise: Promise<unknown>): Promise<{ code: string; issues?: Array<{ message: string }> }> {
+async function refusal(promise: Promise<unknown>): Promise<{ code: string; message?: string; issues?: Array<{ message: string }> }> {
   try {
     await promise;
   } catch (error) {
-    return error as { code: string; issues?: Array<{ message: string }> };
+    return error as { code: string; message?: string; issues?: Array<{ message: string }> };
   }
   throw new Error("Expected a refusal.");
 }
@@ -235,12 +236,15 @@ describe("fonts server: RPC", () => {
     expect(signals(host, FONTS_CHANGED_CHANNEL).map((signal) => signal.seq)).toEqual([added.seq]);
     const again = await rpc<FontsSnapshot & { outcome: string }>(host, "addFromFile", { base64, family: "Local Sans", weight: "100 900" });
     expect([again.outcome, again.seq]).toEqual(["exists", added.seq]);
+    expect(listFaces(db(host)).map((face) => [face.family, face.source, face.sourceUrl])).toEqual([["Local Sans", "file", null]]);
   });
 
   it("refuses a sent file that is not intact, not a font, or for a bad face, and one past the cap at the schema", async () => {
     const host = await load();
     const rows: Array<[Record<string, unknown>, string, string | undefined]> = [
       [{ base64: "not base64!", family: "A" }, "invalid", "unsupported_type"],
+      // A valid font's base64 with one stray character: a lenient decoder would skip it and add the font.
+      [{ base64: `${LOCAL.toString("base64").slice(0, 40)}!${LOCAL.toString("base64").slice(40)}`, family: "A" }, "invalid", "unsupported_type"],
       [{ base64: Buffer.from("not a font").toString("base64"), family: "A" }, "invalid", "unsupported_type"],
       [{ base64: LOCAL.toString("base64"), family: "Evil}" }, "invalid", "invalid_face"],
       [{ base64: LOCAL.toString("base64"), family: "A", style: "oblique" }, "invalid", "invalid_face"],
@@ -250,6 +254,8 @@ describe("fonts server: RPC", () => {
       const error = await refusal(rpc(host, "addFromFile", input));
       expect([error.code, reason === undefined ? undefined : error.issues?.[0]?.message]).toEqual([code, reason]);
     }
+    // The stray character is caught by the base64 check, not the font's.
+    expect((await refusal(rpc(host, "addFromFile", rows[1]![0]))).message).toBe("The file did not arrive intact. Choose it again.");
     expect((await rpc(host, "get")).library).toEqual([]);
   });
 
@@ -361,6 +367,7 @@ describe("fonts server: CLI", () => {
     expect(result.exitCode).toBe(0);
     const added = JSON.parse(result.stdout!);
     expect(added).toMatchObject({ outcome: "added", face: { family: "Local Sans", weight: "400", style: "normal", content: assetIdentity(LOCAL), sourceUrl: null, origin: null } });
+    expect(listFaces(db(host)).map((face) => [face.family, face.source])).toEqual([["Local Sans", "file"]]);
     const snapshot = await rpc(host, "get");
     expect(snapshot.seq).toBeGreaterThan(start);
     expect(signals(host, FONTS_CHANGED_CHANNEL).at(-1)?.seq).toBe(snapshot.seq);

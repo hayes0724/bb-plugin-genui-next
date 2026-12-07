@@ -562,6 +562,19 @@ describe("the Fonts view", () => {
       expect(held()).toEqual([false, false, false, false]);
     });
 
+    it("keeps a URL typed before switching to File when the file is added", async () => {
+      await renderEditor(await load());
+      const radio = (name: string) => within(form()).getByRole("radio", { name });
+      await act(async () => fireEvent.click(radio("URL")));
+      await act(async () => fireEvent.change(within(form()).getByLabelText(/Font file URL/), { target: { value: "https://fonts.example/kept.woff2" } }));
+      await act(async () => fireEvent.click(radio("File")));
+      await pick(fileOf("Inter-Regular.woff2", FONT));
+      await submit();
+      await within(form()).findByText("Added Inter.");
+      await act(async () => fireEvent.click(radio("URL")));
+      expect(within(form()).getByLabelText<HTMLInputElement>(/Font file URL/).value).toBe("https://fonts.example/kept.woff2");
+    });
+
     it("refuses a file past 8 MB before reading or sending it, and asks for a file when none is chosen", async () => {
       const { calls } = await renderEditor(await load());
       await act(async () => fireEvent.change(familyInput(), { target: { value: "Big" } }));

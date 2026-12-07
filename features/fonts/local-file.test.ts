@@ -2,7 +2,7 @@
 // file's bytes or is refused with the reason the CLI shows. Real temp
 // directories, a FIFO and a device included.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -77,6 +77,18 @@ describe("readLocalFont", () => {
     const swap = (real: string) => {
       unlinkSync(real);
       symlinkSync(join(t.outside, "b.woff2"), real);
+    };
+    expect(await outcome(readLocalFont(t.cwd, "fonts/a.woff2", { beforeOpen: swap }))).toBe("escape");
+  });
+
+  it("refuses a parent folder swapped for a link out between the check and the open, by the opened descriptor's path", async () => {
+    const t = setup();
+    // O_NOFOLLOW guards only the final component: the open follows the linked folder to outside/a.woff2,
+    // a regular font file, so only the descriptor's own path shows it left the working directory.
+    writeFileSync(join(t.outside, "a.woff2"), FONT);
+    const swap = () => {
+      renameSync(join(t.cwd, "fonts"), join(t.cwd, "fonts-moved"));
+      symlinkSync(t.outside, join(t.cwd, "fonts"));
     };
     expect(await outcome(readLocalFont(t.cwd, "fonts/a.woff2", { beforeOpen: swap }))).toBe("escape");
   });
