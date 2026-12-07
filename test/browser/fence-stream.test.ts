@@ -153,6 +153,12 @@ describe("fence-stream probe: growing", () => {
     expect(checks(result)).toContain("nothing is written to a fence record while it streams");
   });
 
+  it("fails when a record there at load is written while the fence streams, even unchanged", async () => {
+    localStorage.setItem(PREFIX + OLD_KEY, recordOf(OLD_CODE, [[700, 100]]));
+    const { result } = await run("growing", stream({ writes: [[STEP * 2 + 10, OLD_KEY, recordOf(OLD_CODE, [[700, 100]])], [AFTER, NEW_KEY, recordOf(CODE, [[700, 120]])]] }));
+    expect(checks(result)).toEqual(["nothing is written to a fence record while it streams"]);
+  });
+
   it("fails when a new record is written before the stream starts", async () => {
     const { result } = await run("growing", stream({ writes: [[10, NEW_KEY, recordOf("1:x", [[700, 60]])], [AFTER, NEW_KEY, recordOf(CODE, [[700, 120]])]] }));
     expect(checks(result)).toContain("nothing is written to a new fence record before the stream closes");
