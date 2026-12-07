@@ -172,6 +172,19 @@ describe("configure and contributeInstructions", () => {
     expect(h.contribute("t1")).toBeNull();
   });
 
+  it("A1: each of two stalled denials blocks one later decision, so neither can take an allowed one", () => {
+    const h = harness();
+    h.configure("t1", { parentThreadId: "t0" });
+    h.configure("t1", { parentThreadId: "t0" });
+    h.advance(61_000);
+    expect(h.configure("t1").tools).toEqual([...TOOL_NAMES]);
+    expect(h.contribute("t1")).toBeNull();
+    expect(h.configure("t1").tools).toEqual([...TOOL_NAMES]);
+    expect(h.contribute("t1")).toBeNull();
+    h.configure("t1");
+    expect(h.contribute("t1")).toBe("LIBRARIES");
+  });
+
   it("A1: an expired decision that agrees leaves the next one clean", () => {
     const h = harness();
     h.configure("t1");
@@ -213,6 +226,32 @@ describe("configure and contributeInstructions", () => {
     expect(h.configure("first").tools).toEqual([...TOOL_NAMES]);
     // The stalled resolution and the new one cannot be told apart: neither is granted.
     expect([h.contribute("first"), h.contribute("first")]).toEqual([null, null]);
+    h.configure("first");
+    expect(h.contribute("first")).toBe("LIBRARIES");
+  });
+
+  it("blocks one later decision for each disagreeing decision forgotten past the thread bound", () => {
+    const h = harness();
+    h.configure("first", { parentThreadId: "t0" });
+    h.configure("first", { parentThreadId: "t0" });
+    for (let i = 0; i < GATE_LIMITS.threads; i++) h.configure(`t${i}`);
+    h.configure("first");
+    h.configure("first");
+    expect([h.contribute("first"), h.contribute("first"), h.contribute("first"), h.contribute("first")]).toEqual([null, null, null, null]);
+    h.configure("first");
+    expect(h.contribute("first")).toBe("LIBRARIES");
+  });
+
+  it("keeps what a thread forgotten past the thread bound still owed", () => {
+    const h = harness();
+    h.configure("first", { parentThreadId: "t0" });
+    h.configure("first", { parentThreadId: "t0" });
+    h.advance(61_000);
+    h.configure("first");
+    expect(h.contribute("first")).toBeNull();
+    for (let i = 0; i < GATE_LIMITS.threads; i++) h.configure(`t${i}`);
+    h.configure("first");
+    expect(h.contribute("first")).toBeNull();
     h.configure("first");
     expect(h.contribute("first")).toBe("LIBRARIES");
   });

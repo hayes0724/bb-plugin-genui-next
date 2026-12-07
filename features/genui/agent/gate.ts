@@ -7,15 +7,17 @@
 // contribution provider is told only the thread and project. So each
 // configure leaves one pending entry that exactly one contribute may take,
 // oldest first. When a thread's pending entries disagree, every one of them
-// is poisoned and no contribute in that overlap grants anything; an expired
-// entry that disagrees poisons the next one too, since its resolution may
-// still contribute. A thread forgotten past the thread bound is remembered
-// the same way: its entries are compared with its next one. Every bound
-// fails closed: it can only cost the library list, never grant it. The one
-// exception is a second overflow, the forgotten entries themselves past the
-// same bound (4,096 threads with pending decisions at once). The primer travels in configure's own result, so an
-// allowed session keeps its tools and primer either way, and tool handlers
-// recheck on every call (tools.ts).
+// is poisoned and no contribute in that overlap grants anything. Each
+// expired entry that disagrees with the decision after it poisons one later
+// decision of its thread, since its resolution may still contribute and take
+// one. A thread forgotten past the thread bound is remembered the same way:
+// its entries are compared with its next one, and what it still owed is
+// kept. Every bound fails closed: it can only cost the library list, never
+// grant it. The one exception is a second overflow, the forgotten entries
+// themselves past the same bound (4,096 threads with pending decisions at
+// once). The primer travels in configure's own result, so an allowed session
+// keeps its tools and primer either way, and tool handlers recheck on every
+// call (tools.ts).
 import { createHash } from "node:crypto";
 import type { PluginAgentConfiguration, PluginAgentConfigurationContext } from "@get-bb/plugin-sdk";
 import { projectAllowed, type AgentPolicy } from "./policy";
@@ -118,25 +120,39 @@ function touch<V>(map: Map<string, V>, key: string, value: V, max: number): [str
   return oldest!;
 }
 
+/** A thread's pending entries, and how many of its later decisions stalled resolutions may still take. */
+interface Ledger {
+  entries: Entry[];
+  /** One per expired or forgotten entry that disagreed, less the decisions poisoned for it since. */
+  owed: number;
+}
+
 export function createGate(deps: GateDeps) {
-  const pending = new Map<string, Entry[]>();
-  /** The entries of threads forgotten past the thread bound, until each thread's next decision. */
-  const forgotten = new Map<string, Entry[]>();
+  const pending = new Map<string, Ledger>();
+  /** The ledgers of threads forgotten past the thread bound, until each thread's next decision. */
+  const forgotten = new Map<string, Ledger>();
   const last = new Map<string, LastDecision>();
 
   /**
    * Appends `entry` after dropping expired ones; disagreement or overflow
-   * poisons. An expired or forgotten entry that disagrees poisons `entry`.
+   * poisons. Each expired or forgotten entry that disagrees with `entry` is
+   * owed one poisoned decision, `entry` first.
    */
   function leave(threadId: string, entry: Entry): void {
-    const all = pending.get(threadId) ?? [];
-    const live = all.filter((e) => entry.at - e.at <= GATE_LIMITS.pendingMs);
-    const gone = [...(forgotten.get(threadId) ?? []), ...all.filter((e) => !live.includes(e))];
+    const held = pending.get(threadId);
+    const kept = forgotten.get(threadId);
     forgotten.delete(threadId);
-    if (gone.some((e) => !agree(e, entry))) entry.poisoned = true;
+    const all = held?.entries ?? [];
+    const live = all.filter((e) => entry.at - e.at <= GATE_LIMITS.pendingMs);
+    const gone = [...(kept?.entries ?? []), ...all.filter((e) => !live.includes(e))];
+    let owed = (held?.owed ?? 0) + (kept?.owed ?? 0) + gone.filter((e) => !agree(e, entry)).length;
+    if (owed > 0) {
+      entry.poisoned = true;
+      owed -= 1;
+    }
     const next = [...live, entry];
     if (next.length > GATE_LIMITS.perThread || next.some((e) => !agree(e, entry))) for (const e of next) e.poisoned = true;
-    const dropped = touch(pending, threadId, next, GATE_LIMITS.threads);
+    const dropped = touch(pending, threadId, { entries: next, owed }, GATE_LIMITS.threads);
     if (dropped !== null) touch(forgotten, dropped[0], dropped[1], GATE_LIMITS.threads);
   }
 
@@ -163,12 +179,14 @@ export function createGate(deps: GateDeps) {
     // Takes the oldest live entry. Expired ones stay for the next configure
     // to compare against (A1): dropping them here would forget a denial that
     // a stalled resolution may still contribute for.
-    const entries = pending.get(threadId) ?? [];
+    // What the thread still owes stays with it too.
+    const ledger = pending.get(threadId);
+    const entries = ledger?.entries ?? [];
     const index = entries.findIndex((e) => now - e.at <= GATE_LIMITS.pendingMs);
     const entry = index < 0 ? undefined : entries[index];
-    if (index >= 0) {
+    if (ledger !== undefined && index >= 0) {
       const rest = entries.filter((_, i) => i !== index);
-      if (rest.length > 0) pending.set(threadId, rest);
+      if (rest.length > 0 || ledger.owed > 0) pending.set(threadId, { entries: rest, owed: ledger.owed });
       else pending.delete(threadId);
     }
     let text: string | null = null;
