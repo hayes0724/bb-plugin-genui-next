@@ -2,12 +2,13 @@
 // host: configure and contributeInstructions as BB calls them, the tools'
 // recheck on every call, and the genui.agent.* RPCs and `genui status`,
 // `genui enable` and `genui disable` commands.
+import { createHash } from "node:crypto";
 import type { PluginAgentConfigurationContext } from "@get-bb/plugin-sdk";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import plugin from "../../server";
 import { COEXISTENCE_NOTICE } from "./agent/register";
-import { PRIMER } from "./agent/instructions";
+import { CHECK_INSTRUCTIONS, EXAMPLES_INSTRUCTIONS, PRIMER } from "./agent/instructions";
 
 type Host = ReturnType<typeof createFakePluginHost>;
 const hosts: Host[] = [];
@@ -146,6 +147,18 @@ describe("genui status, enable and disable", () => {
     expect(text.stdout).toContain("Changes apply when an agent's session next starts.");
     const json = JSON.parse((await cli("status", "--json")).stdout);
     expect(json).toMatchObject({ policy: { enabled: true, projects: [], revision: 1 }, notice: COEXISTENCE_NOTICE });
+  });
+
+  it("gives the length and SHA-256 of each fixed section in JSON only, so a session's copy can be found", async () => {
+    const { cli } = await load();
+    const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+    const json = JSON.parse((await cli("status", "--json")).stdout);
+    expect(json.sections).toEqual({
+      primer: { length: PRIMER.length, sha256: sha(PRIMER) },
+      check: { length: CHECK_INSTRUCTIONS.length, sha256: sha(CHECK_INSTRUCTIONS) },
+      examples: { length: EXAMPLES_INSTRUCTIONS.length, sha256: sha(EXAMPLES_INSTRUCTIONS) },
+    });
+    expect((await cli("status")).stdout).not.toContain("sha256");
   });
 
   it("turns the master and projects on and off", async () => {

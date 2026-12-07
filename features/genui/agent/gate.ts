@@ -79,7 +79,8 @@ export interface Digest {
   sha256: string;
 }
 
-const digest = (text: string): Digest => ({ length: text.length, sha256: createHash("sha256").update(text).digest("hex") });
+/** A section's length and SHA-256: how a copy of it is found in what a session received. */
+export const digest = (text: string): Digest => ({ length: text.length, sha256: createHash("sha256").update(text).digest("hex") });
 
 /** What configure last decided for a thread on this load, for `genui status --thread`. Holds no metadata. */
 export interface LastDecision {
