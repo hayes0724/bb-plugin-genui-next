@@ -225,6 +225,10 @@ service as the manager (`library import`, alias `add`, is `cli.ts`).
   `genui.manager.details` reads one component's signature, dependencies,
   dependants, implementations, examples and definition. `genui.style.set`
   writes one shared or per-component style leaf, or inherits it with `null`.
+  `genui.manager.preview` (`manager-preview.ts`) answers the active set a
+  fence would render against with one component, or an unsaved definition
+  (`service.draftCatalog`, in memory), turned on with what it and its
+  examples need, plus each example as fence source. It writes nothing.
 
 ## When the engine cannot serve a pack
 

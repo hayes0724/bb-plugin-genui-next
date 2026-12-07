@@ -185,3 +185,61 @@ describe("style", () => {
     expect(revision(genui)).toBe(before + 1);
   });
 });
+
+describe("preview", () => {
+  const draft = {
+    name: "banner",
+    alias: "BannerV1",
+    purpose: "A titled banner.",
+    props: [{ name: "heading", type: { type: "string", maxLength: 100 }, optional: false }],
+    template: { use: "Card", props: { title: { input: "heading" }, children: { nodes: [{ use: "Text", props: { label: { value: "Hi" } } }] } } },
+    examples: [{ title: "Basic", props: { heading: "Build" } }],
+  };
+  const unchanged = (genui: GenuiService) => {
+    const { appearance, catalog } = genui.read();
+    return { revision: appearance.revision, catalog: catalog.revision, custom: catalog.packs.get("custom")?.revision };
+  };
+
+  it("draws an inactive component as if it were on, with its examples as fence source, and writes nothing", () => {
+    const genui = service();
+    const before = unchanged(genui);
+    const shown = handlers(genui)["genui.manager.preview"]({ id: "alt/a@1" });
+    if (!shown.ok) throw new Error(JSON.stringify(shown));
+    expect(shown.active).toBe(false);
+    expect(shown.answer.callable.map((c) => c.id)).toContain("alt/a@1");
+    expect(shown.examples).toEqual([{ title: "Basic", code: 'root = AltAV1("Hello")', reason: null }]);
+    expect(unchanged(genui)).toEqual(before);
+    expect(handlers(genui)["genui.manager"]().components.find((r) => r.id === "alt/a@1")!.status).toBe("pack-off");
+  });
+
+  it("turns on what its examples use, so an example is drawable while that component is off", () => {
+    const genui = service();
+    choose(genui, { [componentPath("core/text@1")]: false, [componentPath("custom/status-card@1")]: false });
+    const shown = handlers(genui)["genui.manager.preview"]({ id: "core/card@1" });
+    if (!shown.ok) throw new Error(JSON.stringify(shown));
+    expect(shown.active).toBe(true);
+    expect(shown.examples[0]).toEqual({ title: "Card with text", code: 'root = Card("Status", [n1])\nn1 = Text("OK")', reason: null });
+  });
+
+  it("draws an unsaved definition, and saves nothing", () => {
+    const genui = service();
+    const before = unchanged(genui);
+    const shown = handlers(genui)["genui.manager.preview"]({ definition: draft });
+    if (!shown.ok) throw new Error(JSON.stringify(shown));
+    expect(shown.id).toBe("custom/banner@1");
+    expect(shown.answer.recipes.map((r) => r.alias)).toContain("BannerV1");
+    expect(shown.examples).toEqual([{ title: "Basic", code: 'root = BannerV1("Build")', reason: null }]);
+    expect(unchanged(genui)).toEqual(before);
+    expect(genui.read().catalog.contracts.has("custom/banner@1")).toBe(false);
+  });
+
+  it("answers an invalid definition with its issues, each with its place", () => {
+    const genui = service();
+    const shown = handlers(genui)["genui.manager.preview"]({ definition: { ...draft, template: { use: "Nope", props: {} } } });
+    expect(shown).toMatchObject({ ok: false, issues: [expect.objectContaining({ code: expect.any(String), path: expect.stringContaining("template"), message: expect.stringContaining("Nope") })] });
+  });
+
+  it("refuses a component that is not installed", () => {
+    expect(handlers(service())["genui.manager.preview"]({ id: "core/nope@1" })).toMatchObject({ ok: false, issues: [{ code: "unknown_component" }] });
+  });
+});

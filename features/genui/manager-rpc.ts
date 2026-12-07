@@ -6,6 +6,8 @@
 //   and write cores (commands.ts), so a change made here is the change the
 //   command makes, with the same preview token and the same refusal codes.
 //   Preview first; the commit names the preview's token.
+// - `genui.manager.preview` draws one component, or an unsaved definition,
+//   in memory only (manager-preview.ts).
 // - `genui.style.set` writes one themed style leaf, shared or for one
 //   component, through the same service; `null` gives it back to the theme.
 import { PluginCliError } from "@get-bb/plugin-sdk";
@@ -13,6 +15,7 @@ import { z } from "zod";
 import type { Basis } from "../appearance/store";
 import { catalogResult, planBind, planComponents, planDisable, planEnable, planRemovePack, planSwap, selectionResult, type Reply } from "./commands";
 import { detailsAnswerSchema, managerAnswerSchema, projectDetails, projectManager } from "./manager";
+import { previewAnswerSchema, previewOf } from "./manager-preview";
 import { componentStylePath, stylePath } from "./paths";
 import { STYLE_LEAF_NAMES, STYLE_LEAVES, type StyleLeaf } from "./schema";
 import type { GenuiService, GenuiView } from "./service";
@@ -49,6 +52,10 @@ export const managerRpcMethods = {
   "genui.manager.details": { input: z.strictObject({ id: z.string().min(1).max(96) }), output: detailsAnswerSchema.nullable() },
   "genui.selection": { input: z.strictObject({ intent: intentSchema, ...writeInput }), output: resultSchema },
   "genui.library.remove": { input: z.strictObject({ packId: z.string().min(1).max(96), ...writeInput }), output: resultSchema },
+  "genui.manager.preview": {
+    input: z.union([z.strictObject({ id: z.string().min(1).max(96) }), z.strictObject({ definition: z.json() })]),
+    output: previewAnswerSchema,
+  },
   "genui.style.set": {
     input: z.strictObject({ expected: basisSchema, leaf: leafSchema, value: z.string().max(32).nullable(), component: z.string().min(1).max(96).optional() }),
     output: styleResultSchema,
@@ -85,6 +92,7 @@ export function managerHandlers(genui: GenuiService, builtins: ReadonlySet<strin
   return {
     "genui.manager": () => projectManager(genui.read(), builtins),
     "genui.manager.details": ({ id }: { id: string }) => projectDetails(genui.read(), id),
+    "genui.manager.preview": (input: { id: string } | { definition: unknown }) => previewOf(genui, input),
     "genui.selection": (input: { intent: Intent; preview: boolean; expect?: string | undefined }): WriteResult =>
       run(() => selectionResult(genui, flags(input), planOf(input.intent), "disableDependants" in input.intent && input.intent.disableDependants === true)),
     "genui.library.remove": (input: { packId: string; preview: boolean; expect?: string | undefined }): WriteResult =>

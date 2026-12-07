@@ -25,7 +25,7 @@ import type Database from "better-sqlite3";
 import type { AppearanceStore, AppearanceView, Basis, WriteOutcome } from "../appearance/store";
 import { diffActiveSets, resolveActiveSet, type ActiveSet } from "./active-set";
 import { applyCatalogChanges, type CatalogChange, type CatalogSnapshot } from "./catalog";
-import { definitionRevisionIssues, materialize, withoutDefinition } from "./custom";
+import { CUSTOM_PACK_ID, definitionRevisionIssues, materialize, withoutDefinition } from "./custom";
 import type { CatalogIssue } from "./issues";
 import type { CatalogTable } from "./persist";
 import { BINDINGS_PREFIX, COMPONENTS_PREFIX, LIBRARIES_PATH } from "./paths";
@@ -134,6 +134,11 @@ export interface GenuiService {
   previewRemoveDefinition(contractId: string, expected: number | null): CatalogOutcome;
   /** Removes a saved definition; the ledger keeps it, so replies that used it still read. */
   removeDefinition(contractId: string, expected: number | null, preview: CatalogPreview): CatalogOutcome;
+  /**
+   * The catalog head with `definition` saved, in memory only, or why it
+   * cannot be: what a preview of an unsaved definition draws against.
+   */
+  draftCatalog(definition: unknown): { ok: true; snapshot: CatalogSnapshot; contractId: string } | { ok: false; issues: CatalogIssue[] };
 }
 
 const sorted = (ids: Iterable<string>) => [...ids].sort();
@@ -449,6 +454,17 @@ export function createGenuiService(
 
     removeDefinition(contractId, expected, preview) {
       return applyCatalog(removing(contractId, expected), preview, true);
+    },
+
+    draftCatalog(definition) {
+      const head = catalog.snapshot(db, catalog.head(db));
+      const planned = saving(definition, head.packs.get(CUSTOM_PACK_ID)?.revision ?? null)(head);
+      if ("issues" in planned) return { ok: false, issues: planned.issues };
+      const result = applyCatalogChanges(head, planned.changes, { expectedRevision: head.revision, env: catalog.env, builtins: catalog.builtins });
+      if (!result.ok) return { ok: false, issues: result.issues };
+      const definitionIssues = definitionRevisionIssues(head, result.snapshot);
+      if (definitionIssues.length) return { ok: false, issues: definitionIssues };
+      return { ok: true, snapshot: result.snapshot, contractId: planned.extra!.contractId };
     },
   };
 }
