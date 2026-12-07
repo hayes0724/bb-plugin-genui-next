@@ -6,7 +6,8 @@
 // Inputs (prefix the script with them):
 //   const BASE = "<BB server URL>";
 //   const PARAMS = {
-//     phase: "open" | "filter" | "preview" | "batch" | "style" | "narrow" | "restore",
+//     phase: "open" | "filter" | "preview" | "confirm" | "batch" | "swap" | "swap-back"
+//          | "style" | "override" | "inherit" | "narrow" | "restore",
 //     path: "/settings/plugins/genui-next",   // the plugin's settings page
 //     timeoutMs: 20000,                        // optional
 //   };
@@ -22,18 +23,36 @@
 //            disclosure, the preview draws a range input, and arrow keys move
 //            it. Nothing is written: no fence record in localStorage and no
 //            write method called.
-//   batch    Selects the Metric and asks to turn it off: an inline panel
-//            names the count and takes focus; Escape closes it, writes
-//            nothing and gives focus back. Asking again and confirming turns
-//            it off on the server in one write.
+//   confirm  Saves a custom definition that draws with the Core card (so it
+//            depends on it), selects the card and asks to turn it off: the
+//            panel, left open for the screenshot, names both and says the
+//            other one needs the card. Nothing is written.
+//   batch    Escape closes that panel, writes nothing and gives focus back.
+//            Then selects the Metric and asks to turn it off: an inline
+//            panel names the count and takes focus; confirming turns it off
+//            on the server in one write.
+//   swap     Opens the Table's Details and picks its stacked implementation:
+//            the picker, the server's binding and the preview all follow,
+//            with Details still open.
+//   swap-back  Picks the canonical implementation again: the same three
+//            follow back.
 //   style    Picks Compact for Density: the server holds it as the person's
-//            own and a reset appears; the reset gives it back.
-//   narrow   At 390 px wide, the filter selects stack in one column.
-//   restore  Turns the Metric back on and inherits Density. The runner runs
-//            it after the phases whatever happened.
+//            own, a reset appears, and the shared sample under the controls
+//            draws it (the card's padding shrinks).
+//   override Gives the card its own Density, Roomy: the sample's card and the
+//            card's own preview draw it, while the sample's slider keeps
+//            the shared Compact.
+//   inherit  Removes the card's override: the sample's card draws the shared
+//            Compact again.
+//   narrow   At 390 px wide, the filter selects stack in one column, and the
+//            Style sample fits the width.
+//   restore  Turns the Metric back on, unbinds the Table, inherits Density
+//            and the card's override, and removes the custom definition. The
+//            runner runs it after the phases whatever happened.
 //
 // Returns { probe, phase, path, pass, failures: [{ check, expected, actual }], ... }.
-// Writes only the Metric's choice and the Density style, and restores both.
+// Writes the Metric's choice, the Table's binding, the Density style, the
+// card's Density and one custom definition, and restores them all.
 if (typeof BASE !== "string" || !/^https?:\/\//.test(BASE)) throw new Error("Prefix the script with const BASE = <BB server URL>;");
 if (typeof PARAMS !== "object" || PARAMS === null || typeof PARAMS.phase !== "string") throw new Error("Prefix the script with const PARAMS = { phase, path };");
 const PHASE = PARAMS.phase;
@@ -41,6 +60,17 @@ const PATH = PARAMS.path ?? "/settings/plugins/genui-next";
 const TIMEOUT_MS = PARAMS.timeoutMs ?? 20000;
 const METRIC = "interactive/metric@1";
 const SLIDER = "interactive/slider@1";
+const CARD = "core/card@1";
+const TABLE = "core/table@1";
+const PROBE_CARD = "custom/probe-card@1";
+const PROBE_DEFINITION = {
+  name: "probe-card",
+  alias: "ProbeCardV1",
+  purpose: "A live-check card that draws with the Core card.",
+  props: [{ name: "heading", type: { type: "string", maxLength: 100 }, optional: false }],
+  template: { use: "CoreCardV1", props: { title: { input: "heading" } } },
+  examples: [{ title: "Basic", props: { heading: "Probe" } }],
+};
 const WRITES = ["genui.selection", "genui.library.remove", "genui.style.set", "genui.custom.save", "genui.custom.remove", "genui.import.commit"];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const page = await browser.getPage("main");
@@ -112,6 +142,60 @@ const setField = (label, value) =>
   );
 const row = (id) => `[data-gnx-component="${id}"]`;
 const manager = () => rpc("genui.manager", null);
+const status = async (id) => (await manager()).components.find((c) => c.id === id)?.status ?? null;
+/** Polls `read` until `ok` holds for its value or the time runs out; the last value. */
+async function settle(read, ok) {
+  const started = Date.now();
+  let value = await read();
+  while (!ok(value) && Date.now() - started < TIMEOUT_MS) {
+    await sleep(200);
+    value = await read();
+  }
+  return value;
+}
+const clickText = (scope, text) =>
+  page.evaluate(([scope, text]) => [...document.querySelectorAll(`${scope} button`)].find((b) => b.textContent.trim() === text)?.click() !== undefined, [scope, text]);
+/** Sets the select labelled `label` (its label's span or first text) inside `scope`. */
+const choose = (scope, label, value) =>
+  page.evaluate(
+    ([scope, label, value]) => {
+      const select = [...document.querySelectorAll(`${scope} label`)]
+        .filter((l) => (l.querySelector("span")?.textContent ?? l.firstChild?.textContent ?? "").trim() === label)
+        .map((l) => l.querySelector("select"))
+        .find((el) => el !== null);
+      if (select === undefined) return false;
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(select, value);
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      return true;
+    },
+    [scope, label, value],
+  );
+/** A drawn view's computed padding-top, its data-gnx-look and right edge, under `scope`. */
+const drawnView = (scope, key) =>
+  page.evaluate(
+    ([scope, key]) => {
+      const view = document.querySelector(`${scope} [data-gnx-fence-view="${key}"]`);
+      if (view === null) return null;
+      return { padding: getComputedStyle(view).paddingTop, look: view.getAttribute("data-gnx-look"), right: Math.round(view.getBoundingClientRect().right) };
+    },
+    [scope, key],
+  );
+const lookHas = (scope, key, part) =>
+  until(`${scope} ${key} draws ${part}`, ([scope, key, part]) => (document.querySelector(`${scope} [data-gnx-fence-view="${key}"]`)?.getAttribute("data-gnx-look") ?? "").split(" ").includes(part), [scope, key, part]);
+const scrollTo = (selector) => page.evaluate((selector) => document.querySelector(selector)?.scrollIntoView({ block: "start" }), selector);
+const SAMPLE = "[data-gnx-style-sample]";
+const OWN = "[data-gnx-style-component]";
+const cardDensity = async () => (await manager()).style.perComponent[CARD]?.density ?? null;
+/** Saves the custom definition through the plugin's commands, unless it is saved already. */
+async function saveProbeCard() {
+  const answer = await manager();
+  if (answer.components.some((c) => c.id === PROBE_CARD)) return;
+  const expected = answer.libraries.find((l) => l.origin === "custom")?.revision ?? null;
+  const shown = await rpc("genui.custom.preview", { definition: PROBE_DEFINITION, expected });
+  if (!shown.ok) throw new Error(`custom.preview: ${JSON.stringify(shown.issues ?? shown)}`);
+  const done = await rpc("genui.custom.save", { definition: PROBE_DEFINITION, expected, preview: shown.preview });
+  if (!done.ok) throw new Error(`custom.save: ${JSON.stringify(done.issues ?? done)}`);
+}
 
 try {
   if (PHASE === "open") {
@@ -171,7 +255,35 @@ try {
     const writes = await writesSeen();
     expect("no write method called", writes.length === 0, [], writes);
     await setField("Search", "");
+  } else if (PHASE === "confirm") {
+    await saveProbeCard();
+    await setField("Search", "core/card@1");
+    await until("the Core card row", (sel) => document.querySelector(sel) !== null, row(CARD));
+    await countWrites();
+    await page.click(`${row(CARD)} button[role="checkbox"]`);
+    await clickText("[data-gnx-components]", "Turn off selected");
+    const panel = await until("the dependency confirmation", () => document.querySelector("[data-gnx-manager-panel]")?.getAttribute("aria-label") ?? null);
+    const shown = await page.evaluate(() => {
+      const panel = document.querySelector("[data-gnx-manager-panel]");
+      return { text: panel?.textContent ?? "", items: [...(panel?.querySelectorAll("li") ?? [])].map((li) => li.textContent.trim()) };
+    });
+    out.confirm = { panel, ...shown };
+    expect("the panel names both", panel === "Turn off 2 components", "Turn off 2 components", panel);
+    expect("it lists the card and its dependant", JSON.stringify(shown.items) === JSON.stringify(["CoreCardV1", "ProbeCardV1"]), ["CoreCardV1", "ProbeCardV1"], shown.items);
+    expect("it says the other one needs it", shown.text.includes("1 other component needs what this turns off"), "1 other component needs what this turns off", shown.text);
+    expect("nothing written yet", (await writesSeen()).length === 0, [], await writesSeen());
+    expect("the card still on", (await status(CARD)) === "callable", "callable", await status(CARD));
+    await scrollTo("[data-gnx-manager-panel]");
   } else if (PHASE === "batch") {
+    if (await page.evaluate(() => document.querySelector("[data-gnx-manager-panel]") !== null)) {
+      await page.focus("[data-gnx-manager-panel] button");
+      await page.keyboard.press("Escape");
+      await until("the confirmation closed", () => document.querySelector("[data-gnx-manager-panel]") === null);
+      const back = await until("focus back on the trigger", () => document.activeElement?.textContent.trim() === "Turn off selected");
+      expect("focus back on the trigger after Escape", back === true, true, back);
+      expect("the card still on after Escape", (await status(CARD)) === "callable", "callable", await status(CARD));
+      await page.click(`${row(CARD)} button[role="checkbox"]`);
+    }
     await setField("Search", "interactive/metric");
     await until("the Metric row", (sel) => document.querySelector(sel) !== null, row(METRIC));
     await page.click(`${row(METRIC)} button[role="checkbox"]`);
@@ -196,19 +308,72 @@ try {
     expect("the server turned it off", (await off()) === "component-off", "component-off", await off());
     await until("the row says so", (sel) => document.querySelector(`${sel} [data-gnx-status]`)?.textContent.trim() === "Inactive · turned off", row(METRIC));
     await setField("Search", "");
+  } else if (PHASE === "swap" || PHASE === "swap-back") {
+    const target = PHASE === "swap" ? "core.table-stacked" : "core.table";
+    if (PHASE === "swap") {
+      await setField("Search", "core/table@1");
+      await until("the Table row", (sel) => document.querySelector(sel) !== null, row(TABLE));
+      await page.click(`${row(TABLE)} button[aria-expanded]`);
+    }
+    const picker = `${row(TABLE)} select[aria-label="CoreTableV1 implementation"]`;
+    await until("the implementation picker", (sel) => document.querySelector(sel) !== null, picker);
+    await page.evaluate(
+      ([sel, value]) => {
+        const select = document.querySelector(sel);
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(select, value);
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      },
+      [picker, target],
+    );
+    const details = await settle(
+      () => rpc("genui.manager.details", { id: TABLE }),
+      (d) => (PHASE === "swap" ? d?.binding === target : d?.binding === null),
+    );
+    out.binding = details?.binding ?? null;
+    expect("the server's binding follows", PHASE === "swap" ? out.binding === target : out.binding === null, PHASE === "swap" ? target : null, out.binding);
+    const picked = await until("the picker shows it", ([sel, value]) => document.querySelector(sel)?.value === value, [picker, target]);
+    expect("the picker shows it", picked === true, target, await page.evaluate((sel) => document.querySelector(sel)?.value, picker));
+    const drawn = await until("the preview draws it", ([sel, key]) => document.querySelector(`${sel} [data-gnx-manager-preview] [data-gnx-fence-view="${key}"]`) !== null, [row(TABLE), target]);
+    expect("the preview draws it", drawn === true, target, await page.evaluate((sel) => [...document.querySelectorAll(`${sel} [data-gnx-manager-preview] [data-gnx-fence-view]`)].map((v) => v.getAttribute("data-gnx-fence-view")), row(TABLE)));
+    const open = await page.evaluate((sel) => document.querySelector(`${sel} button[aria-expanded]`)?.getAttribute("aria-expanded"), row(TABLE));
+    expect("Details stays open", open === "true", "true", open);
+    await scrollTo(row(TABLE));
   } else if (PHASE === "style") {
+    await setField("Search", "");
+    await until("the sample's card", (sel) => document.querySelector(`${sel} [data-gnx-fence-view="core.card"]`) !== null, SAMPLE);
+    const before = await drawnView(SAMPLE, "core.card");
     await page.evaluate(() => [...document.querySelectorAll('[role="radiogroup"][aria-label="Density"] [role="radio"]')].find((r) => r.textContent.startsWith("Compact")).click());
-    const own = async () => (await manager()).style.shared.density;
-    const started = Date.now();
-    while ((await own()).value !== "compact" && Date.now() - started < TIMEOUT_MS) await sleep(200);
-    out.density = await own();
+    out.density = await settle(async () => (await manager()).style.shared.density, (d) => d.value === "compact");
     expect("the server holds Compact as the person's own", out.density.value === "compact" && out.density.own === true, { value: "compact", own: true }, out.density);
     const reset = await until("a reset for Density", () => [...document.querySelectorAll("[data-gnx-style] button")].some((b) => (b.getAttribute("aria-label") ?? "").startsWith("Density: reset")));
     expect("a reset appears", reset === true, true, reset);
-    await page.evaluate(() => [...document.querySelectorAll("[data-gnx-style] button")].find((b) => (b.getAttribute("aria-label") ?? "").startsWith("Density: reset")).click());
-    const back = Date.now();
-    while ((await own()).own && Date.now() - back < TIMEOUT_MS) await sleep(200);
-    expect("the reset gives it back", (await own()).own === false, false, (await own()).own);
+    await lookHas(SAMPLE, "core.card", "density=compact");
+    const after = await drawnView(SAMPLE, "core.card");
+    out.sample = { before, after };
+    expect("the sample's card draws Compact, with less padding", after !== null && after.padding !== before?.padding, `padding other than ${before?.padding}`, after);
+    await scrollTo('[data-gnx-style] [role="radiogroup"][aria-label="Density"]');
+  } else if (PHASE === "override") {
+    const chosen = await choose("[data-gnx-style]", "Component", CARD);
+    expect("the card can be chosen", chosen === true, true, chosen);
+    await until("the card's own settings", () => [...document.querySelectorAll("[data-gnx-style] label")].some((l) => l.querySelector("span")?.textContent.trim() === "Density" && l.querySelector("select") !== null));
+    await choose("[data-gnx-style]", "Density", "roomy");
+    const mine = await settle(cardDensity, (cell) => cell?.value === "roomy");
+    expect("the server holds the card's own Roomy", mine?.value === "roomy" && mine?.own === true, { value: "roomy", own: true }, mine);
+    await lookHas(SAMPLE, "core.card", "density=roomy");
+    await lookHas(OWN, "core.card", "density=roomy");
+    out.sample = { card: await drawnView(SAMPLE, "core.card"), slider: await drawnView(SAMPLE, "interactive.slider"), own: await drawnView(OWN, "core.card") };
+    expect("the override wins in the sample", (out.sample.card?.look ?? "").includes("density=roomy"), "density=roomy", out.sample.card);
+    expect("the slider keeps the shared Compact", (out.sample.slider?.look ?? "").includes("density=compact"), "density=compact", out.sample.slider);
+    expect("the card's own preview draws it too", out.sample.own?.padding === out.sample.card?.padding, out.sample.card?.padding, out.sample.own);
+    await scrollTo(SAMPLE);
+  } else if (PHASE === "inherit") {
+    await choose("[data-gnx-style]", "Density", "");
+    const mine = await settle(cardDensity, (cell) => cell === null || cell.own === false);
+    expect("the server drops the card's own value", mine === null || mine.own === false, "not own", mine);
+    await lookHas(SAMPLE, "core.card", "density=compact");
+    out.sample = { card: await drawnView(SAMPLE, "core.card"), slider: await drawnView(SAMPLE, "interactive.slider") };
+    expect("the sample's card inherits Compact", (out.sample.card?.look ?? "").includes("density=compact"), "density=compact", out.sample.card);
+    await scrollTo(SAMPLE);
   } else if (PHASE === "narrow") {
     const viewport = page.viewport();
     out.viewport = viewport;
@@ -220,21 +385,47 @@ try {
     });
     out.columns = columns;
     expect("filters stack in one column", columns === 1, 1, columns);
+    await scrollTo('[data-gnx-style] [role="radiogroup"][aria-label="Density"]');
+    await sleep(300);
+    const card = await drawnView(SAMPLE, "core.card");
+    const width = await page.evaluate(() => window.innerWidth);
+    out.sample = { card, width };
+    expect("the sample fits the width", card !== null && card.right <= width, `right edge at most ${width}`, card);
   } else if (PHASE === "restore") {
-    const answer = await manager();
-    const metric = answer.components.find((c) => c.id === METRIC);
-    if (metric !== undefined && metric.status === "component-off") {
-      const intent = { kind: "components", ids: [METRIC], on: true };
+    let answer = await manager();
+    const basis = () => ({ epoch: answer.stamp.epoch, revision: answer.stamp.revision });
+    const apply = async (intent) => {
       const shown = await rpc("genui.selection", { intent, preview: true });
       if (shown.ok) await rpc("genui.selection", { intent, preview: false, expect: shown.value.token });
+    };
+    if (answer.components.find((c) => c.id === METRIC)?.status === "component-off") await apply({ kind: "components", ids: [METRIC], on: true });
+    if ((await rpc("genui.manager.details", { id: TABLE }))?.binding != null) await apply({ kind: "bind", id: TABLE, implementation: "canonical" });
+    answer = await manager();
+    if (answer.style.perComponent[CARD]?.density?.own) await rpc("genui.style.set", { expected: basis(), leaf: "density", value: null, component: CARD });
+    answer = await manager();
+    if (answer.style.shared.density.own) await rpc("genui.style.set", { expected: basis(), leaf: "density", value: null });
+    answer = await manager();
+    if (answer.components.some((c) => c.id === PROBE_CARD)) {
+      const expected = answer.libraries.find((l) => l.origin === "custom")?.revision ?? null;
+      const shown = await rpc("genui.custom.previewRemove", { contractId: PROBE_CARD, expected });
+      if (shown.ok) await rpc("genui.custom.remove", { contractId: PROBE_CARD, expected, preview: shown.preview });
     }
-    if (answer.style.shared.density.own) await rpc("genui.style.set", { expected: { epoch: answer.stamp.epoch, revision: answer.stamp.revision }, leaf: "density", value: null });
     const after = await manager();
-    out.restored = { metric: after.components.find((c) => c.id === METRIC)?.status, density: after.style.shared.density };
+    const binding = (await rpc("genui.manager.details", { id: TABLE }))?.binding ?? null;
+    out.restored = {
+      metric: after.components.find((c) => c.id === METRIC)?.status,
+      density: after.style.shared.density,
+      card: after.style.perComponent[CARD]?.density ?? null,
+      binding,
+      custom: after.components.some((c) => c.id === PROBE_CARD),
+    };
     expect("the Metric back on", out.restored.metric === "callable", "callable", out.restored.metric);
     expect("Density inherited", out.restored.density.own === false, false, out.restored.density);
+    expect("the card's Density inherited", out.restored.card === null || out.restored.card.own === false, "not own", out.restored.card);
+    expect("the Table unbound", binding === null, null, binding);
+    expect("the custom definition removed", out.restored.custom === false, false, out.restored.custom);
   } else {
-    expect("a known phase", false, "open|filter|preview|batch|style|narrow|restore", PHASE);
+    expect("a known phase", false, "open|filter|preview|confirm|batch|swap|swap-back|style|override|inherit|narrow|restore", PHASE);
   }
 } catch (error) {
   expect("the phase ran", false, "no error", String(error && error.message ? error.message : error));
