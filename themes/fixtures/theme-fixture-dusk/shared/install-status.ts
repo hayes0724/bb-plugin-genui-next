@@ -88,8 +88,10 @@ export const ENGINE_KEYS = ["colours-only", "needs-engine", "engine-off", "engin
 export type EngineKey = (typeof ENGINE_KEYS)[number];
 
 /** What a preset supplies, as far as this template's contract can tell. */
-export type PresetFeature = "background" | "chat" | "genui";
-const FEATURE_OF: Record<string, PresetFeature> = { clip: "background", background: "background", chat: "chat", genui: "genui" };
+export const PRESET_FEATURES = ["background", "chat", "fonts", "genui"] as const;
+export type PresetFeature = (typeof PRESET_FEATURES)[number];
+/** The preset key (top level or under settings) each feature comes from: a clip is background, `fonts` either place is fonts. */
+const FEATURE_OF: Record<string, PresetFeature> = { clip: "background", background: "background", chat: "chat", fonts: "fonts", genui: "genui" };
 
 /**
  * The features a valid preset sets, in contract order. Empty when it sets
@@ -100,7 +102,7 @@ export function presetFeatures(preset: unknown): PresetFeature[] {
   const value = (preset ?? {}) as { settings?: Record<string, unknown> } & Record<string, unknown>;
   const keys = [...Object.keys(value).filter((key) => key !== "version" && key !== "themeId" && key !== "settings"), ...Object.keys(value.settings ?? {})];
   if (keys.some((key) => !Object.hasOwn(FEATURE_OF, key))) return [];
-  return (["background", "chat", "genui"] as const).filter((feature) => keys.some((key) => FEATURE_OF[key] === feature));
+  return PRESET_FEATURES.filter((feature) => keys.some((key) => FEATURE_OF[key] === feature));
 }
 
 /** Each palette whose preset.get answers ok, with what its preset supplies. */
@@ -224,7 +226,7 @@ const viewSchema = z.object({
     key: z.enum(ENGINE_KEYS),
     action: z.enum(["get-engine", "open-plugins"]).nullable(),
     palette: z.string().nullable(),
-    features: z.array(z.enum(["background", "chat", "genui"])),
+    features: z.array(z.enum(PRESET_FEATURES)),
   }),
   refetchAt: z.number().nullable(),
 });

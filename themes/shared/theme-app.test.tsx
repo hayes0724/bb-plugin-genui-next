@@ -152,6 +152,8 @@ describe("the install section", () => {
       expect(featureText(["background"])).toBe("background");
       expect(featureText(["background", "chat"])).toBe("background and chat styling");
       expect(featureText(["background", "chat", "genui"])).toBe("background, chat styling and generative UI styling");
+      expect(featureText(["fonts"])).toBe("fonts");
+      expect(featureText(["background", "chat", "fonts", "genui"])).toBe("background, chat styling, fonts and generative UI styling");
       expect(featureText([])).toBe("preset");
     });
   });

@@ -4,6 +4,7 @@
 // rule tables, written out below as data.
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, it } from "vitest";
+import presetSchema from "../../contract/preset.schema.json" with { type: "json" };
 import { DEADLINE_MS, RECEIPT_KEY, type Receipt } from "./install-hook";
 import {
   deriveInstall,
@@ -185,11 +186,27 @@ describe("deriveInstall over every combination", () => {
       [{ version: 2, themeId: "a", clip: { name: "x", file: "./a.png" }, settings: { background: { enabled: true } } }, ["background"]],
       [{ version: 2, themeId: "a", settings: { chat: {}, genui: {} } }, ["chat", "genui"]],
       [{ version: 2, themeId: "a", settings: { genui: {}, background: {} } }, ["background", "genui"]],
-      [{ version: 2, themeId: "a", fonts: {}, settings: { background: {} } }, []],
+      // Fonts: the families a preset ships (top level), the roles it sets (settings), or both.
+      [{ version: 2, themeId: "a", fonts: [{ family: "A", system: true }], settings: { background: {} } }, ["background", "fonts"]],
+      [{ version: 2, themeId: "a", settings: { fonts: { sans: "A" } } }, ["fonts"]],
+      [{ version: 2, themeId: "a", fonts: [{ family: "A", system: true }], settings: { fonts: { mono: "A" } } }, ["fonts"]],
+      [{ version: 2, themeId: "a", fonts: [], settings: { genui: {}, fonts: {}, chat: {}, background: {} } }, ["background", "chat", "fonts", "genui"]],
+      [{ version: 2, themeId: "a", fonts: [], settings: { fonts: {}, motion: {} } }, []],
       [{ version: 2, themeId: "a", settings: { background: {}, motion: {} } }, []],
       [{ version: 2, themeId: "a" }, []],
     ];
     for (const [preset, features] of rows) expect(presetFeatures(preset), JSON.stringify(preset)).toEqual(features);
+  });
+
+  it("knows every key the preset contract allows, at the top level and under settings", () => {
+    // A key the contract allows but the template doesn't map makes presetFeatures answer [] for
+    // every preset using it, as fonts once did.
+    const properties = (schema: unknown) => Object.keys((schema as { properties?: Record<string, unknown> }).properties ?? {});
+    const top = properties(presetSchema).filter((key) => key !== "version" && key !== "themeId" && key !== "settings");
+    const settings = properties((presetSchema as { properties: { settings: unknown } }).properties.settings);
+    expect(top.length + settings.length).toBeGreaterThan(0);
+    for (const key of top) expect(presetFeatures({ version: 2, themeId: "a", [key]: {} }), `top-level ${key}`).toHaveLength(1);
+    for (const key of settings) expect(presetFeatures({ version: 2, themeId: "a", settings: { [key]: {} } }), `settings.${key}`).toHaveLength(1);
   });
 
   it("treats a receipt it can't read (an older or foreign shape) as interrupted, never as selected", () => {
@@ -217,7 +234,8 @@ describe("the install.status output schema", () => {
     const good = deriveInstall({ receipt: null, themeId: "nord", pluginId: PKG, palettes: PALETTES, firstInstall: "dawn", presets: PRESETS, engine: ENGINES.running, now: NOW });
     expect(output.safeParse(status({ ...good, history: "new-history" })).success).toBe(false);
     expect(output.safeParse(status({ ...good, engine: { ...good.engine, key: "engine-applies" } })).success).toBe(false);
-    expect(output.safeParse(status({ ...good, engine: { ...good.engine, features: ["fonts"] } })).success).toBe(false);
+    expect(output.safeParse(status({ ...good, engine: { ...good.engine, features: ["motion"] } })).success).toBe(false);
+    expect(output.safeParse(status({ ...good, engine: { ...good.engine, features: ["background", "chat", "fonts", "genui"] } })).success).toBe(true);
   });
 });
 
