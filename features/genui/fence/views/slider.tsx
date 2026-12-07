@@ -11,7 +11,9 @@
 //   Page Up and Down are the browser's.
 // - Exact entry: typing is a local draft that is never state; Enter or blur
 //   commits a valid value once, Escape restores, and an invalid value keeps
-//   the last valid one and says why beside the field.
+//   the last valid one and says why beside the field. Moving this Slider's
+//   own range drops the draft and the note; another control moving the
+//   variable keeps them.
 // - A commit (pointer release, keyup after repeats, exact entry) is reported
 //   to the fence (CommitContext), which announces the results.
 // - Disabled while the fence streams: a change there would be dropped.
@@ -79,6 +81,15 @@ export function SliderView({ props }: ViewProps) {
     if (bound !== null) field.setValue(value);
     else setLocal(value);
   };
+  // The exact field's draft and its note. Another control moving the variable
+  // keeps them; this Slider's own range moving drops them.
+  const [draft, setDraft] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const move = (next: number) => {
+    setDraft(null);
+    setProblem(null);
+    write(next);
+  };
 
   // A pointer or touch release is the native change event (React's onChange is input).
   const rangeRef = useRef<HTMLInputElement>(null);
@@ -101,9 +112,9 @@ export function SliderView({ props }: ViewProps) {
     keysDown.current.add(event.key);
     if (action === "browser") return;
     event.preventDefault();
-    if (action === "min") write(range.min);
-    else if (action === "max") write(range.max);
-    else write(shown + (action === "up" ? range.step : -range.step));
+    if (action === "min") move(range.min);
+    else if (action === "max") move(range.max);
+    else move(shown + (action === "up" ? range.step : -range.step));
   };
   const onRangeKeyUp = (event: KeyboardEvent<HTMLInputElement>) => {
     if (!keysDown.current.delete(event.key)) return;
@@ -112,8 +123,6 @@ export function SliderView({ props }: ViewProps) {
 
   // Exact entry.
   const locale = pageLocale();
-  const [draft, setDraft] = useState<string | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
   const fieldText = draft ?? formatNumber(shown, locale);
   const tryCommit = () => {
     if (draft === null) return;
@@ -162,7 +171,7 @@ export function SliderView({ props }: ViewProps) {
           disabled={streaming}
           onChange={(event) => {
             const next = event.currentTarget.valueAsNumber;
-            if (Number.isFinite(next)) write(next);
+            if (Number.isFinite(next)) move(next);
           }}
           onKeyDown={onRangeKeyDown}
           onKeyUp={onRangeKeyUp}

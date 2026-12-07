@@ -385,6 +385,21 @@ describe("exact entry", () => {
     expect(field.hasAttribute("aria-invalid")).toBe(false);
   });
 
+  it.each([
+    ["a key", (input: HTMLInputElement) => press(input, "ArrowRight"), ["45", "45", ["90%"]]],
+    ["the pointer", (input: HTMLInputElement) => fireEvent.change(input, { target: { value: "60" } }), ["60", "60", ["120%"]]],
+  ] as const)("drops its own draft and note when its range moves by %s", async (_, move, expected) => {
+    const { slot } = await shown();
+    const field = entry(slot);
+    fireEvent.change(field, { target: { value: "57" } });
+    fireEvent.blur(field);
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    move(range(slot));
+    expect([range(slot).value, field.value, metrics(slot)]).toEqual(expected);
+    expect(field.hasAttribute("aria-invalid")).toBe(false);
+    expect(field.hasAttribute("aria-describedby")).toBe(false);
+  });
+
   it("keeps a draft while another Slider moves the variable", async () => {
     const text = program(["$a = 2", 'root = CoreCardV1("Two", [InteractiveSliderV1("One", $a, 0, 10), InteractiveSliderV1("Other", $a, 0, 10)])']);
     const { slot } = await shown(text);
