@@ -772,11 +772,13 @@ A Custom recipe call renders from the answer alone: no request, no import.
 
 ## Agent tools
 
-`agent/` answers three agent tools from the same component list a fence
+`agent/` answers four agent tools from the same component list a fence
 renders against: `genui_catalog` (search, or one exact describe),
-`genui_examples` and `genui_check`. `agent/tools.ts` exports their
-definitions as `genuiAgentTools({ read, issues, eligible })`;
-`agent/register.ts` registers them behind the gate below.
+`genui_examples`, `genui_check` and `genui_prepare` (a test report as a
+block to send; see [Preparing a Tests report](#preparing-a-tests-report)).
+`agent/tools.ts` exports their definitions as
+`genuiAgentTools({ read, issues, eligible, reports })`; `agent/register.ts`
+registers them behind the gate below.
 
 - **One read.** Each call checks `eligible` first, then makes exactly one
   genui service read and answers from it (`agent/context.ts`).
@@ -807,10 +809,63 @@ definitions as `genuiAgentTools({ read, issues, eligible })`;
   slot does not take among them), then refuses calls to stand-ins: the
   fence draws a note there, but an agent should not write one.
 - **Answers** are plain text whose first line is a stable code: `ok <rev>`,
-  `diagnostics <rev> <count>`, or `refused: <reason>` (an error result:
-  `stale`, `not-eligible`, `unavailable`, `bad-cursor`, `stale-cursor`,
-  `unknown`). Every answer is at most 8,192 UTF-8 bytes; each part that
-  could pass it says what it left out.
+  `diagnostics <rev> <count>`, `unavailable <rev> <reason>` (a report not
+  shown, with a block that says why), or `refused: <reason>` (an error
+  result: `stale`, `not-eligible`, `unavailable`, `bad-cursor`,
+  `stale-cursor`, `unknown`, `vocabulary-missing`, `cancelled`,
+  `internal-check`). Every answer is at most 8,192 UTF-8 bytes; each part
+  that could pass it says what it left out.
+
+## Preparing a Tests report
+
+`genui_prepare` (`{ kind: "tests", path }`) turns a vitest or jest JSON
+report (`--reporter=json`) into a block the agent sends in its reply, before
+it replies. The block is a Core Card holding a summary Text and a Table with
+the rows inline, the Source in its footer; the fence renders it like any
+other block and has nothing to request. Durable references to a report are
+not supported: the rows are in the block.
+
+- **The path** names one of two roots, each resolved on the call:
+  `$BB_THREAD_STORAGE/…` the thread's storage (`threads.storageLocation`),
+  a relative path the workspace of the thread's environment, an absolute
+  path the root that holds it (the deeper one when both do). The workspace
+  is used only when the environment is this project's, `ready`, `active`
+  and on an active host; otherwise `unknown-environment`. No other folder is
+  read.
+- **The read** (`reports/source.ts`) checks the path against its root
+  lexically first, then reads it on the root's own host with an absolute
+  path inside an absolute root (`files.read` with `rootPath`). Symlinks are
+  the host's to resolve: it realpaths the root and the target and refuses a
+  target outside the root, or a root that is itself a symlink. A report over
+  2 MiB is refused (`too-large`), and so is content that is not UTF-8
+  (`not-text`). The host reads a file whole before the size check (up to its
+  own 25 MiB limit), since BB has no stat call.
+- **The parser** (`reports/tests.ts`) reads only the vitest/jest JSON shape,
+  walking at most 5,000 files and 20,000 assertions; past either, the
+  counts say "at least". A failure without a line is located from its
+  first app frame in its own file.
+- **The rows** (`reports/rows.ts`): failures first, then skipped, then
+  passed; columns Status, Test, Where (relative to the root, else the
+  report's folder, else its last two parts) and Message (the first line,
+  colours stripped). Cells are cut to 20, 100, 80 and 140 code points, then
+  to the Table's 200 UTF-16 units. At most 50 rows, and no more than keep
+  the answer within 8,192 bytes; the caption says how many are shown.
+- **When the report is not shown**, the answer is `unavailable <rev>
+  <reason>` with a Card that says why and names the Source: `not-found`,
+  `not-a-file`, `outside-root`, `unknown-environment`, `root-unavailable`,
+  `host-unavailable`, `too-large`, `not-text`, `invalid-report`,
+  `unsupported-format`, `empty-report` or `read-failed`. This is not an
+  error result: the agent still has a correct block to send.
+- **Refusals** (error results): `not-eligible` (nothing is read),
+  `vocabulary-missing` when Card, Text or Table is off (the file is not
+  read), `cancelled`, and `internal-check` if the written block ever fails
+  the check `genui_check` makes.
+- **Licence.** `reports/tests.ts` is adapted from
+  [ComicBit/bb-plugin-genui](https://github.com/ComicBit/bb-plugin-genui)
+  0.3.2 (`core/test-results.ts`), under the Apache License 2.0; the notice
+  and the licence are in `LICENSE-bb-plugin-genui`, and the file's header
+  lists the changes. `reports/tests.fixture.json` is an original report
+  written for these tests.
 
 ## Button answers
 
@@ -887,7 +942,7 @@ reads any of this: a handwritten fence renders in every project.
   a side chat, or one marked `audience: "person"` in this plugin's thread
   metadata. A top-level thread another plugin created is left out on
   purpose; that plugin marks the ones a person reads.
-- **configure** gives an allowed session the three tools and the primer
+- **configure** gives an allowed session the four tools and the primer
   (`agent/instructions.ts`); a denied one gets nothing.
   **contributeInstructions** adds the list of libraries on now. BB may
   interleave two resolutions of one thread between the two calls, and the

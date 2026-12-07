@@ -27,7 +27,7 @@ import { createHash } from "node:crypto";
 import type { PluginAgentConfiguration, PluginAgentConfigurationContext } from "@get-bb/plugin-sdk";
 import { projectAllowed, type AgentPolicy } from "./policy";
 
-export const TOOL_NAMES = ["genui_catalog", "genui_examples", "genui_check"] as const;
+export const TOOL_NAMES = ["genui_catalog", "genui_examples", "genui_check", "genui_prepare"] as const;
 
 export const GATE_LIMITS = Object.freeze({
   /** How long a decision waits for its contribute. */

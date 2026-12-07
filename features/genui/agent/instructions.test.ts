@@ -17,6 +17,7 @@ import {
 } from "./instructions";
 import { poolOf } from "./pool";
 import { hundred, viewOf, withBuiltins } from "./scenarios.fixture";
+import { NO_REPORTS } from "../reports/host.fixture";
 import { genuiAgentTools } from "./tools";
 
 const coreContext = () => agentContextOf(viewOf(withBuiltins(), DEFAULT_LIBRARIES).source, []);
@@ -108,7 +109,7 @@ describe("the library list's runtime cap", () => {
 });
 
 describe("the standing cost", () => {
-  const tools = genuiAgentTools({ read: () => { throw new Error("unused"); }, issues: () => [], eligible: () => true });
+  const tools = genuiAgentTools({ read: () => { throw new Error("unused"); }, issues: () => [], eligible: () => true, reports: NO_REPORTS });
   it.each([
     ["3 active", () => coreContext()],
     ["80 active", () => {
@@ -122,6 +123,13 @@ describe("the standing cost", () => {
     expect(cost.pessimistic).toBeLessThan(6_432);
     expect(cost.tokens).toBe(Math.ceil(cost.chars / 4));
     expect(cost.pessimistic).toBe(Math.ceil(cost.chars / 3));
+  });
+
+  it("gives genui_prepare a share under 300 tokens, with no instructions of its own", () => {
+    const { prepare, ...others } = tools;
+    const share = standingCost(tools, "").chars - standingCost(others, "").chars;
+    expect(Math.ceil(share / 4)).toBeLessThan(300);
+    expect("instructions" in prepare).toBe(false);
   });
 
   it("counts the primer, the library list and every tool's description, instructions and schema", () => {

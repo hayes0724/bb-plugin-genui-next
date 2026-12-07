@@ -1,0 +1,607 @@
+{
+ "numTotalTestSuites": 6,
+ "numPassedTestSuites": 2,
+ "numFailedTestSuites": 4,
+ "numPendingTestSuites": 0,
+ "numTotalTests": 37,
+ "numPassedTests": 32,
+ "numFailedTests": 3,
+ "numPendingTests": 1,
+ "numTodoTests": 1,
+ "startTime": 1800000000000,
+ "success": false,
+ "testResults": [
+  {
+   "assertionResults": [
+    {
+     "ancestorTitles": [
+      "money"
+     ],
+     "fullName": "money adds amounts in the same currency",
+     "status": "passed",
+     "title": "adds amounts in the same currency",
+     "duration": 1.2,
+     "failureMessages": [],
+     "location": {
+      "line": 8,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "money"
+     ],
+     "fullName": "money refuses to add amounts in different currencies",
+     "status": "passed",
+     "title": "refuses to add amounts in different currencies",
+     "duration": 0.8,
+     "failureMessages": [],
+     "location": {
+      "line": 14,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "money",
+      "rounding"
+     ],
+     "fullName": "money rounding rounds half to even at two places",
+     "status": "passed",
+     "title": "rounds half to even at two places",
+     "duration": 0.6,
+     "failureMessages": [],
+     "location": {
+      "line": 22,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "money",
+      "rounding"
+     ],
+     "fullName": "money rounding keeps three places for currencies that use them",
+     "status": "passed",
+     "title": "keeps three places for currencies that use them",
+     "duration": 0.5,
+     "failureMessages": [],
+     "location": {
+      "line": 29,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "money",
+      "format"
+     ],
+     "fullName": "money format groups thousands with the locale separator",
+     "status": "passed",
+     "title": "groups thousands with the locale separator",
+     "duration": 2.4,
+     "failureMessages": [],
+     "location": {
+      "line": 38,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "money",
+      "format"
+     ],
+     "fullName": "money format puts the sign before the symbol",
+     "status": "passed",
+     "title": "puts the sign before the symbol",
+     "duration": 0.7,
+     "failureMessages": [],
+     "location": {
+      "line": 45,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "money",
+      "format"
+     ],
+     "fullName": "money format shows zero as 0.00, not -0.00",
+     "status": "passed",
+     "title": "shows zero as 0.00, not -0.00",
+     "duration": 0.4,
+     "failureMessages": [],
+     "location": {
+      "line": 51,
+      "column": 5
+     }
+    }
+   ],
+   "startTime": 1800000000000,
+   "endTime": 1800000000047,
+   "status": "passed",
+   "message": "",
+   "name": "/work/acme/src/money.test.ts"
+  },
+  {
+   "assertionResults": [
+    {
+     "ancestorTitles": [
+      "invoice"
+     ],
+     "fullName": "invoice totals its lines",
+     "status": "passed",
+     "title": "totals its lines",
+     "duration": 3.1,
+     "failureMessages": [],
+     "location": {
+      "line": 10,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "invoice"
+     ],
+     "fullName": "invoice applies a discount before tax",
+     "status": "passed",
+     "title": "applies a discount before tax",
+     "duration": 2.2,
+     "failureMessages": [],
+     "location": {
+      "line": 18,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "invoice"
+     ],
+     "fullName": "invoice applies a credit note to the right lines",
+     "status": "failed",
+     "title": "applies a credit note to the right lines",
+     "duration": 5.6,
+     "failureMessages": [
+      "\u001b[31mAssertionError\u001b[39m: expected \u001b[32m120.5\u001b[39m to equal \u001b[31m118\u001b[39m\n    at Object.<anonymous> (/work/acme/node_modules/vitest/dist/chunk-expect.js:812:12)\n    at /work/acme/src/invoice.test.ts:33:28\n    at runTest (/work/acme/node_modules/@vitest/runner/dist/index.js:781:11)"
+     ]
+    },
+    {
+     "ancestorTitles": [
+      "invoice"
+     ],
+     "fullName": "invoice numbers invoices without gaps",
+     "status": "passed",
+     "title": "numbers invoices without gaps",
+     "duration": 1.9,
+     "failureMessages": [],
+     "location": {
+      "line": 41,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "invoice",
+      "due date"
+     ],
+     "fullName": "invoice due date is thirty days after the issue date by default",
+     "status": "passed",
+     "title": "is thirty days after the issue date by default",
+     "duration": 0.9,
+     "failureMessages": [],
+     "location": {
+      "line": 49,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "invoice",
+      "due date"
+     ],
+     "fullName": "invoice due date moves to the next working day from a weekend",
+     "status": "passed",
+     "title": "moves to the next working day from a weekend",
+     "duration": 1.1,
+     "failureMessages": [],
+     "location": {
+      "line": 56,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "invoice",
+      "due date"
+     ],
+     "fullName": "invoice due date follows the customer's own payment terms",
+     "status": "skipped",
+     "title": "follows the customer's own payment terms",
+     "duration": 0,
+     "failureMessages": [],
+     "location": {
+      "line": 63,
+      "column": 8
+     }
+    },
+    {
+     "ancestorTitles": [
+      "invoice"
+     ],
+     "fullName": "invoice merges two drafts for the same customer",
+     "status": "todo",
+     "title": "merges two drafts for the same customer",
+     "duration": 0,
+     "failureMessages": [],
+     "location": {
+      "line": 70,
+      "column": 6
+     }
+    }
+   ],
+   "startTime": 1800000000052,
+   "endTime": 1800000000107,
+   "status": "failed",
+   "message": "",
+   "name": "/work/acme/src/invoice.test.ts"
+  },
+  {
+   "assertionResults": [
+    {
+     "ancestorTitles": [
+      "tax"
+     ],
+     "fullName": "tax uses the rate of the delivery country",
+     "status": "passed",
+     "title": "uses the rate of the delivery country",
+     "duration": 0.9,
+     "failureMessages": [],
+     "location": {
+      "line": 7,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "tax"
+     ],
+     "fullName": "tax charges no tax across borders inside the union for businesses",
+     "status": "passed",
+     "title": "charges no tax across borders inside the union for businesses",
+     "duration": 1,
+     "failureMessages": [],
+     "location": {
+      "line": 15,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "tax",
+      "reverse charge"
+     ],
+     "fullName": "tax reverse charge names \"reverse charge\" on the line, not C:\\notes",
+     "status": "failed",
+     "title": "names \"reverse charge\" on the line, not C:\\notes",
+     "duration": 2.3,
+     "failureMessages": [
+      "Error: expected the line note to be \"Reverse charge\"\n+ Received: \"reverse charge\"\n- Expected: \"Reverse charge\"\n\n    at /work/acme/src/tax.test.ts:27:31"
+     ],
+     "location": {
+      "line": 24,
+      "column": 3
+     }
+    },
+    {
+     "ancestorTitles": [
+      "tax",
+      "reverse charge"
+     ],
+     "fullName": "tax reverse charge keeps the buyer's tax number on the invoice",
+     "status": "passed",
+     "title": "keeps the buyer's tax number on the invoice",
+     "duration": 0.6,
+     "failureMessages": [],
+     "location": {
+      "line": 34,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "tax",
+      "rounding"
+     ],
+     "fullName": "tax rounding rounds tax per line, then sums",
+     "status": "passed",
+     "title": "rounds tax per line, then sums",
+     "duration": 0.5,
+     "failureMessages": [],
+     "location": {
+      "line": 42,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "tax",
+      "rounding"
+     ],
+     "fullName": "tax rounding rounds tax on the total when the country asks for it",
+     "status": "passed",
+     "title": "rounds tax on the total when the country asks for it",
+     "duration": 0.5,
+     "failureMessages": [],
+     "location": {
+      "line": 49,
+      "column": 5
+     }
+    }
+   ],
+   "startTime": 1800000000112,
+   "endTime": 1800000000158,
+   "status": "failed",
+   "message": "",
+   "name": "/work/acme/src/tax.test.ts"
+  },
+  {
+   "assertionResults": [
+    {
+     "ancestorTitles": [
+      "csv export"
+     ],
+     "fullName": "csv export writes one row per invoice line",
+     "status": "passed",
+     "title": "writes one row per invoice line",
+     "duration": 4.2,
+     "failureMessages": [],
+     "location": {
+      "line": 9,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "csv export"
+     ],
+     "fullName": "csv export quotes fields that hold a comma or a quote",
+     "status": "passed",
+     "title": "quotes fields that hold a comma or a quote",
+     "duration": 1.3,
+     "failureMessages": [],
+     "location": {
+      "line": 17,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "csv export"
+     ],
+     "fullName": "csv export uses the semicolon where the locale uses a decimal comma",
+     "status": "passed",
+     "title": "uses the semicolon where the locale uses a decimal comma",
+     "duration": 1,
+     "failureMessages": [],
+     "location": {
+      "line": 25,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "csv export"
+     ],
+     "fullName": "csv export keeps a byte order mark only when the spreadsheet asks for one",
+     "status": "failed",
+     "title": "keeps a byte order mark only when the spreadsheet asks for one",
+     "duration": 3.8,
+     "failureMessages": [
+      "Error: Snapshot `csv export > keeps a byte order mark` mismatched\nthe first three bytes differ\nexpected EF BB BF, received 49 6E 76\n(the export wrote no byte order mark)"
+     ],
+     "location": {
+      "line": 31,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "csv export",
+      "a very long describe block about exports that run overnight for every customer"
+     ],
+     "fullName": "csv export a very long describe block about exports that run overnight for every customer writes the overnight file for every customer whose invoices changed since the last run, in customer order",
+     "status": "passed",
+     "title": "writes the overnight file for every customer whose invoices changed since the last run, in customer order",
+     "duration": 12.7,
+     "failureMessages": [],
+     "location": {
+      "line": 44,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "csv export"
+     ],
+     "fullName": "csv export writes an empty file with only the header row",
+     "status": "passed",
+     "title": "writes an empty file with only the header row",
+     "duration": 0.7,
+     "failureMessages": [],
+     "location": {
+      "line": 52,
+      "column": 5
+     }
+    }
+   ],
+   "startTime": 1800000000163,
+   "endTime": 1800000000227,
+   "status": "failed",
+   "message": "",
+   "name": "/work/acme/src/export/csv.test.ts"
+  },
+  {
+   "assertionResults": [],
+   "startTime": 1800000000232,
+   "endTime": 1800000000272,
+   "status": "failed",
+   "message": "Failed to load url ./retry (resolved id: ./retry) in /work/acme/src/api/client.ts. Does the file exist?",
+   "name": "/work/acme/src/api/client.test.ts"
+  },
+  {
+   "assertionResults": [
+    {
+     "ancestorTitles": [
+      "dates"
+     ],
+     "fullName": "dates parses ISO dates without a time",
+     "status": "passed",
+     "title": "parses ISO dates without a time",
+     "duration": 0.4,
+     "failureMessages": [],
+     "location": {
+      "line": 6,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "dates"
+     ],
+     "fullName": "dates keeps the date when the time zone is behind UTC",
+     "status": "passed",
+     "title": "keeps the date when the time zone is behind UTC",
+     "duration": 0.6,
+     "failureMessages": [],
+     "location": {
+      "line": 13,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "dates"
+     ],
+     "fullName": "dates counts working days between two dates",
+     "status": "passed",
+     "title": "counts working days between two dates",
+     "duration": 0.8,
+     "failureMessages": [],
+     "location": {
+      "line": 21,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "dates"
+     ],
+     "fullName": "dates knows the bank holidays of the issuing country",
+     "status": "passed",
+     "title": "knows the bank holidays of the issuing country",
+     "duration": 1.5,
+     "failureMessages": [],
+     "location": {
+      "line": 29,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "dates",
+      "periods"
+     ],
+     "fullName": "dates periods starts a quarter on its first day",
+     "status": "passed",
+     "title": "starts a quarter on its first day",
+     "duration": 0.3,
+     "failureMessages": [],
+     "location": {
+      "line": 37,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "dates",
+      "periods"
+     ],
+     "fullName": "dates periods ends a month on its last day, in a leap year too",
+     "status": "passed",
+     "title": "ends a month on its last day, in a leap year too",
+     "duration": 0.4,
+     "failureMessages": [],
+     "location": {
+      "line": 44,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "dates",
+      "periods"
+     ],
+     "fullName": "dates periods names the fiscal year by the year it ends in",
+     "status": "passed",
+     "title": "names the fiscal year by the year it ends in",
+     "duration": 0.4,
+     "failureMessages": [],
+     "location": {
+      "line": 51,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "dates",
+      "periods"
+     ],
+     "fullName": "dates periods splits a period at a rate change",
+     "status": "passed",
+     "title": "splits a period at a rate change",
+     "duration": 0.9,
+     "failureMessages": [],
+     "location": {
+      "line": 58,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "dates",
+      "format"
+     ],
+     "fullName": "dates format writes dates the way the customer's locale does",
+     "status": "passed",
+     "title": "writes dates the way the customer's locale does",
+     "duration": 1.6,
+     "failureMessages": [],
+     "location": {
+      "line": 66,
+      "column": 5
+     }
+    },
+    {
+     "ancestorTitles": [
+      "dates",
+      "format"
+     ],
+     "fullName": "dates format writes the due date in words on reminders",
+     "status": "passed",
+     "title": "writes the due date in words on reminders",
+     "duration": 0.8,
+     "failureMessages": [],
+     "location": {
+      "line": 73,
+      "column": 5
+     }
+    }
+   ],
+   "startTime": 1800000000277,
+   "endTime": 1800000000325,
+   "status": "passed",
+   "message": "",
+   "name": "/work/acme/src/dates.test.ts"
+  }
+ ]
+}

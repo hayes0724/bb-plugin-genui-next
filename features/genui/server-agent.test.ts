@@ -3,6 +3,7 @@
 // recheck on every call, and the genui.agent.* RPCs and `genui status`,
 // `genui enable` and `genui disable` commands.
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { PluginAgentConfigurationContext } from "@get-bb/plugin-sdk";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, it } from "vitest";
@@ -20,20 +21,40 @@ interface World {
   threads: Record<string, { projectId: string; parentThreadId: string | null; originKind: string | null; originPluginId: string | null }>;
   metadata: Record<string, Record<string, unknown>>;
   plugins: Array<{ id: string; enabled: boolean }>;
+  /** threads.storageLocation, by thread. */
+  storage: Record<string, { hostId: string; storageRootPath: string }>;
+  /** The environment threads.get includes, by thread. */
+  environments: Record<string, Record<string, unknown> | null>;
+  /** Files files.read finds, by host and absolute path. */
+  files: Record<string, string>;
+  fileReads: Array<{ hostId?: string; rootPath?: string; path: string }>;
 }
 
 async function load(world: Partial<World> = {}) {
-  const w: World = { threads: { t1: { projectId: "p", parentThreadId: null, originKind: null, originPluginId: null } }, metadata: {}, plugins: [], ...world };
+  const w: World = { threads: { t1: { projectId: "p", parentThreadId: null, originKind: null, originPluginId: null } }, metadata: {}, plugins: [], storage: {}, environments: {}, files: {}, fileReads: [], ...world };
   const host = createFakePluginHost({
     pluginId: "genui-next",
     sdk: {
       threads: {
-        get: async ({ threadId }: { threadId: string }) => {
+        get: async ({ threadId, include }: { threadId: string; include?: string }) => {
           const thread = w.threads[threadId];
           if (thread === undefined) throw new Error("not found");
-          return { id: threadId, ...thread };
+          return { id: threadId, ...thread, ...(include === "environment" ? { environment: w.environments[threadId] ?? null } : {}) };
         },
         getPluginMetadata: async ({ threadId }: { threadId: string }) => w.metadata[threadId] ?? {},
+        storageLocation: async ({ threadId }: { threadId: string }) => {
+          const location = w.storage[threadId];
+          if (location === undefined) throw new Error("no storage");
+          return location;
+        },
+      },
+      files: {
+        read: async ({ hostId, rootPath, path }: { hostId?: string; rootPath?: string; path: string }) => {
+          w.fileReads.push({ hostId, rootPath, path });
+          const content = w.files[`${hostId}:${path}`];
+          if (content === undefined) throw Object.assign(new Error("Path does not exist"), { code: "ENOENT", body: { code: "ENOENT", message: `Path does not exist: ${path}` } });
+          return { content, contentEncoding: "utf8", sizeBytes: Buffer.byteLength(content), sha256: "x", path };
+        },
       },
       plugins: { list: async () => ({ plugins: w.plugins }) },
       projects: { list: async () => [{ id: "p", name: "Payroll" }, { id: "q", name: "Quarterly" }] },
@@ -72,7 +93,7 @@ describe("agent availability", () => {
     const { cli, configure, contribute } = await load();
     expect((await cli("enable", "--project", "p")).exitCode).toBe(0);
     const resolved = await configure("t1");
-    expect(resolved.tools.map((t) => t.name)).toEqual(["genui_catalog", "genui_examples", "genui_check"]);
+    expect(resolved.tools.map((t) => t.name)).toEqual(["genui_catalog", "genui_examples", "genui_check", "genui_prepare"]);
     expect(resolved.instructions).toBe(PRIMER);
     expect(contribute("t1")).toContain('- "Core" (core): 4 callable');
   });
@@ -102,6 +123,39 @@ describe("agent availability", () => {
     world.metadata.child = { audience: "person" };
     expect(textOf(await tool("genui_catalog", {}, "child"))).toMatch(/^ok /);
     expect(await tool("genui_catalog", {}, "missing")).toMatchObject({ isError: true });
+  });
+});
+
+describe("genui_prepare through BB", () => {
+  const FIXTURE = readFileSync(new URL("./reports/tests.fixture.json", import.meta.url), "utf8");
+  const environment = (overrides: Record<string, unknown> = {}) => ({ path: "/w/acme", hostId: "h-work", projectId: "p", status: "ready", lifecycle: { phase: "active" }, hostLifecycle: "active", ...overrides });
+
+  it("reads thread storage on its own host, with an absolute path inside an absolute root", async () => {
+    const { cli, tool, world } = await load({ storage: { t1: { hostId: "h-store", storageRootPath: "/bb/threads/t1" } }, files: { "h-store:/bb/threads/t1/reports/vitest.json": FIXTURE } });
+    await cli("enable", "--project", "p");
+    const result = textOf(await tool("genui_prepare", { kind: "tests", path: "$BB_THREAD_STORAGE/reports/vitest.json" }));
+    expect(result.split("\n").slice(1, 3)).toEqual(["tests 4 failed, 32 passed, 2 skipped (38); 38 rows inline", "Source: thread storage reports/vitest.json"]);
+    expect(world.fileReads).toEqual([{ hostId: "h-store", rootPath: "/bb/threads/t1", path: "/bb/threads/t1/reports/vitest.json" }]);
+  });
+
+  it("reads the workspace on the environment's host, and refuses one that is not ready without reading", async () => {
+    const { cli, tool, world } = await load({ storage: { t1: { hostId: "h-store", storageRootPath: "/bb/threads/t1" } }, environments: { t1: environment() }, files: { "h-work:/w/acme/out/r.json": FIXTURE } });
+    await cli("enable", "--project", "p");
+    expect(textOf(await tool("genui_prepare", { kind: "tests", path: "out/r.json" })).split("\n")[2]).toBe("Source: workspace out/r.json");
+    expect(world.fileReads).toEqual([{ hostId: "h-work", rootPath: "/w/acme", path: "/w/acme/out/r.json" }]);
+    for (const overrides of [{ status: "provisioning" }, { lifecycle: { phase: "retiring" } }, { hostLifecycle: "removing" }, { projectId: "q" }, { path: null }]) {
+      world.environments.t1 = environment(overrides);
+      expect(textOf(await tool("genui_prepare", { kind: "tests", path: "out/r.json" })), JSON.stringify(overrides)).toMatch(/^unavailable \S+ unknown-environment\n/);
+    }
+    world.environments.t1 = null;
+    expect(textOf(await tool("genui_prepare", { kind: "tests", path: "out/r.json" }))).toMatch(/^unavailable \S+ unknown-environment\n/);
+    expect(world.fileReads).toHaveLength(1);
+  });
+
+  it("answers BB's missing file with its reason", async () => {
+    const { cli, tool } = await load({ storage: { t1: { hostId: "h-store", storageRootPath: "/bb/threads/t1" } } });
+    await cli("enable", "--project", "p");
+    expect(textOf(await tool("genui_prepare", { kind: "tests", path: "$BB_THREAD_STORAGE/none.json" }))).toMatch(/^unavailable \S+ not-found\nSource: thread storage none\.json\n/);
   });
 });
 

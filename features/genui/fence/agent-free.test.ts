@@ -39,3 +39,17 @@ describe("the fence without the agent policy", () => {
     expect(AGENT_ONLY.filter((file) => !server.has(file))).toEqual([]);
   });
 });
+
+describe("the report reader", () => {
+  const REPORTS = ["features/genui/reports/source.ts", "features/genui/reports/tests.ts", "features/genui/reports/rows.ts", "features/genui/agent/prepare.ts"];
+
+  it("stays out of the app: a fence renders a prepared block, it never reads a report", () => {
+    const app = reachable("features/app.ts");
+    expect(REPORTS.filter((file) => app.has(file))).toEqual([]);
+  });
+
+  it("is reached from the server entry, so the walk follows imports", () => {
+    const server = reachable("server.ts");
+    expect(REPORTS.filter((file) => !server.has(file))).toEqual([]);
+  });
+});
