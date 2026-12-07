@@ -1,8 +1,10 @@
+import { execFile } from "node:child_process";
 import { readdirSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getConfig } from "@testing-library/dom";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import config from "../vitest.config";
 import { moduleRefs } from "../test/imports";
 import { describeRuntimeCheck } from "./test-limits-runtime";
@@ -14,6 +16,7 @@ import {
   PROJECT_LIMITS,
   UNIT_TIMEOUT_MS,
   limitError,
+  maxWorkersFrom,
 } from "../vitest.limits";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -169,5 +172,76 @@ describe("test projects", () => {
       // A project the limits do not name fails every test.
       expect(check("other", UNIT_TIMEOUT_MS)).not.toBeNull();
     });
+  });
+});
+
+/**
+ * Each project's maxWorkers as Vitest resolves this config, read in a child
+ * process (no test runs) with `env` and the command line's `cli` options.
+ */
+function resolvedWorkers(env: Record<string, string | undefined>, cli: Record<string, unknown> = {}): Promise<Record<string, number>> {
+  const probe = [
+    'import { createVitest } from "vitest/node";',
+    `const v = await createVitest("test", { config: "vitest.config.ts", run: true, watch: false, ...${JSON.stringify(cli)} });`,
+    "console.log(JSON.stringify(Object.fromEntries(v.projects.map((p) => [p.name, p.config.maxWorkers]))));",
+    "await v.close();",
+  ].join("\n");
+  // Nothing of this run's own Vitest (VITEST_MAX_WORKERS would override the config) or worker count.
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("VITEST") && key !== "HEAVY_MAX_WORKERS"));
+  return new Promise((done, fail) => {
+    execFile(process.execPath, ["--input-type=module", "-e", probe], { cwd: ROOT, env: { ...clean, ...env }, timeout: 25_000 }, (error, stdout) => {
+      if (error) fail(error);
+      else done(JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}"));
+    });
+  });
+}
+
+describe("the run's worker count (HEAVY_MAX_WORKERS)", () => {
+  it("is a worker count or a percentage of the cores; unset or empty keeps Vitest's default; anything else is refused", () => {
+    const rows: [string | undefined, number | string | undefined][] = [
+      [undefined, undefined],
+      ["", undefined],
+      ["  ", undefined],
+      ["2", 2],
+      [" 6 ", 6],
+      ["50%", "50%"],
+      ["1%", "1%"],
+      ["100%", "100%"],
+    ];
+    for (const [value, expected] of rows) expect(maxWorkersFrom({ HEAVY_MAX_WORKERS: value }), String(value)).toBe(expected);
+    for (const value of ["0", "0%", "101%", "-1", "2.5", "50 %", "half", "08", "%"]) {
+      expect(() => maxWorkersFrom({ HEAVY_MAX_WORKERS: value }), value).toThrow(
+        `HEAVY_MAX_WORKERS must be a worker count or a percentage of the cores (1%–100%), not ${JSON.stringify(value.trim())}`,
+      );
+    }
+  });
+
+  it("vitest.config.ts sets it at the root when given, and leaves maxWorkers out when not", async () => {
+    try {
+      vi.stubEnv("HEAVY_MAX_WORKERS", "50%");
+      vi.resetModules();
+      const given = (await import("../vitest.config")).default;
+      expect(given.test?.maxWorkers).toBe("50%");
+      vi.stubEnv("HEAVY_MAX_WORKERS", undefined);
+      vi.resetModules();
+      const unset = (await import("../vitest.config")).default;
+      expect(unset.test && "maxWorkers" in unset.test).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+
+  it("Vitest gives both projects the root's count: half the cores at 50%, its default unset, and --maxWorkers still wins", async () => {
+    const cores = availableParallelism();
+    const [unset, half, cli] = await Promise.all([
+      resolvedWorkers({}),
+      resolvedWorkers({ HEAVY_MAX_WORKERS: "50%" }),
+      resolvedWorkers({ HEAVY_MAX_WORKERS: "50%" }, { maxWorkers: 2 }),
+    ]);
+    const each = (n: number) => ({ integration: n, unit: n });
+    expect(unset).toEqual(each(Math.max(cores - 1, 1)));
+    expect(half).toEqual(each(Math.max(1, Math.round(cores / 2))));
+    expect(cli).toEqual(each(2));
   });
 });

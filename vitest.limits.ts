@@ -87,6 +87,23 @@ export const INTEGRATION_FILES: readonly string[] = [
   "scripts/paired-build.gate.test.ts",
 ];
 
+/**
+ * How many workers a run uses. A test lane that runs several suites side by
+ * side gives each its share in HEAVY_MAX_WORKERS: a worker count, or a
+ * percentage of the cores ("50%"). Unset or empty, it is undefined and Vitest
+ * keeps its default (all cores but one for a run). Anything else is refused,
+ * so a typo cannot silently run at full width. vitest.config.ts sets it at the
+ * root, which both projects inherit; --maxWorkers on the command line still
+ * overrides it.
+ */
+export function maxWorkersFrom(env: Readonly<Record<string, string | undefined>>): number | string | undefined {
+  const value = env.HEAVY_MAX_WORKERS?.trim();
+  if (value === undefined || value === "") return undefined;
+  if (/^[1-9]\d*$/.test(value)) return Number(value);
+  if (/^([1-9]\d?|100)%$/.test(value)) return value;
+  throw new Error(`HEAVY_MAX_WORKERS must be a worker count or a percentage of the cores (1%–100%), not ${JSON.stringify(value)}`);
+}
+
 /** Each project's effective limit; the setup file fails any test that runs with another. */
 export const PROJECT_LIMITS: Readonly<Record<string, number>> = {
   integration: INTEGRATION_TIMEOUT_MS,
