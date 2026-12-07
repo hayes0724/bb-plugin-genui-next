@@ -15,7 +15,7 @@
 //   open     Opens the page and selects the Generative UI tab: the sections
 //            are Availability, Components and Style in that order, each named
 //            by its heading, and the totals line matches genui.manager.
-//   filter   Searches for "slider", then picks Status Inactive: the totals
+//   filter   Searches for the Slider's alias, then picks Status Inactive: the totals
 //            line never changes, the shown count does; Clear filters brings
 //            every row back.
 //   preview  Opens the Slider's Details with the keyboard (Enter): it is a
@@ -131,7 +131,10 @@ try {
   } else if (PHASE === "filter") {
     const before = await totalsText();
     const answer = await manager();
-    await setField("Search", "slider");
+    // The alias names one row; a word such as "slider" also matches other
+    // rows' purposes.
+    const slider = answer.components.find((c) => c.id === "interactive/slider@1");
+    await setField("Search", slider.alias);
     await until("the search applied", () => document.querySelectorAll("[data-gnx-component]").length === 1);
     out.search = { totals: await totalsText(), shown: await shownText() };
     expect("totals unchanged by search", out.search.totals === before, before, out.search.totals);
