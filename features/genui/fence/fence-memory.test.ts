@@ -967,11 +967,16 @@ describe("a clear in another window", () => {
 
   it("is not heard after dispose, and a listen() after dispose adds nothing", () => {
     const memory = createFenceMemory(h.deps);
-    memory.listen();
+    const stop = memory.listen();
     expect(h.remote).toHaveLength(1);
     memory.dispose();
     expect(h.remote).toHaveLength(0);
-    memory.listen();
+    stop();
+    memory.listen(); // would be a first listen
+    expect(h.remote).toHaveLength(0);
+    const unused = createFenceMemory(h.deps);
+    unused.dispose();
+    unused.listen();
     expect(h.remote).toHaveLength(0);
   });
 
