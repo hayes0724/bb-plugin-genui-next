@@ -1,16 +1,20 @@
 // The paired-build gate's logic (scripts/paired-build.ts): the shell variant,
 // what a build measures, the check that both builds are the same build, and
-// the 400,000-byte budget for GenUI's raw dist/app.js delta. The builds
-// themselves run in paired-build.run.test.ts (npm run paired-build).
+// the 400,000-byte budget for GenUI's raw JS delta (dist/app.js and every
+// chunk). The builds themselves run in paired-build.run.ts and are checked in
+// paired-build.gate.test.ts (npm run paired-build).
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { BUILTIN_PACKS } from "../features/genui/engine";
-import { BUDGET_BYTES, budget, buildMismatches, measureDist, omitGenui, packSizes, shellGitignore, summarize, type BuildMeta } from "./paired-build";
+import { BUDGET_BYTES, SHELL_EDITS, budget, buildMismatches, jsBytes, measureDist, omitGenui, omitGenuiSettings, packSizes, shellGitignore, summarize, type BuildMeta } from "./paired-build";
 
 const REGISTRY = readFileSync(join(__dirname, "../features/app.ts"), "utf8");
+const SETTINGS = readFileSync(join(__dirname, "../features/settings.ts"), "utf8");
+/** The lines of `before` that `after` no longer has. */
+const removedLines = (before: string, after: string) => before.split("\n").filter((line) => !after.split("\n").includes(line));
 
 describe("the shell variant", () => {
   it("is the app registry with GenUI's feature and its import removed, and nothing else", () => {
@@ -28,6 +32,32 @@ describe("the shell variant", () => {
     expect(() => omitGenui(REGISTRY.replace('import { registerGenuiApp } from "./genui/app";\n', ""))).toThrow(/import/);
     expect(() => omitGenui(REGISTRY.replace("registerGenuiApp, ", ""))).toThrow(/appFeatures/);
     expect(() => omitGenui(`${REGISTRY}\nexport const again = [registerGenuiApp, registerGenuiApp];\n`)).toThrow();
+    expect(() => omitGenui(`${REGISTRY}\nexport const again = registerGenuiApp;\n`)).toThrow(/appFeatures/);
+  });
+
+  // The settings contract imports GenUI's preset section (its paths, schema and
+  // built-in pack descriptors), which would otherwise stay in the shell's app.js.
+  it("is the settings file with GenUI's preset section and its import removed, and nothing else", () => {
+    const shell = omitGenuiSettings(SETTINGS);
+    expect(shell).not.toMatch(/genui/i);
+    expect(removedLines(SETTINGS, shell)).toEqual(['import { genuiSection } from "./genui/paths";', "export const presetSections: readonly PresetSection[] = [genuiSection];"]);
+    expect(shell).toContain("export const presetSections: readonly PresetSection[] = [];");
+  });
+
+  it("refuses a settings file whose GenUI section it cannot find exactly once", () => {
+    expect(() => omitGenuiSettings(SETTINGS.replace('import { genuiSection } from "./genui/paths";\n', ""))).toThrow(/import/);
+    expect(() => omitGenuiSettings(SETTINGS.replace("[genuiSection]", "[]"))).toThrow(/presetSections/);
+    expect(() => omitGenuiSettings(`${SETTINGS}\nexport const again = genuiSection;\n`)).toThrow(/presetSections/);
+  });
+
+  it("applies every edit to the committed files, and leaves no GenUI import in the app's shared modules", () => {
+    expect(Object.keys(SHELL_EDITS).sort()).toEqual([".gitignore", "features/app.ts", "features/settings.ts"]);
+    for (const [file, edit] of Object.entries(SHELL_EDITS)) {
+      const committed = readFileSync(join(__dirname, "..", file), "utf8");
+      const shell = edit(committed);
+      expect(shell, file).not.toBe(committed);
+      if (file.endsWith(".ts")) expect(shell, file).not.toMatch(/genui/i);
+    }
   });
 });
 
@@ -85,6 +115,7 @@ describe("measuring a build", () => {
     writeFileSync(join(dist, "app.js"), "console.log('app');");
     writeFileSync(join(dist, "app.css"), ".a{color:red}");
     writeFileSync(join(dist, "chunks/ci-info-V6PAPRVH.js"), "");
+    writeFileSync(join(dist, "chunks/ci-info-V6PAPRVH.js.map"), "{}");
     writeFileSync(
       join(dist, "app.meta.json"),
       JSON.stringify({ sdkVersion: "0.6.216", artifactFormatVersion: 2, builtWith: { bbVersion: "0.51.0", pluginSdkVersion: "0.6.216" }, chunks: ["chunks/ci-info-V6PAPRVH.js"] }),
@@ -95,6 +126,29 @@ describe("measuring a build", () => {
     expect(measured.appJs.sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(measured.appCss).toMatchObject({ bytes: 13 });
     expect(measured.chunks).toEqual([{ file: "chunks/ci-info-V6PAPRVH.js", bytes: 0 }]);
+  });
+});
+
+describe("the JS a build ships", () => {
+  it("is app.js and every chunk", () => {
+    const meta: BuildMeta = { bbVersion: "0.51.0", pluginSdkVersion: "0.6.216", sdkVersion: "0.6.216", artifactFormatVersion: 2 };
+    const measured = { meta, appJs: { bytes: 1_000, gzipBytes: 400, sha256: "a".repeat(64) }, appCss: null, chunks: [{ file: "chunks/a.js", bytes: 30 }, { file: "chunks/b.js", bytes: 7 }] };
+    expect(jsBytes(measured)).toBe(1_037);
+    expect(jsBytes({ ...measured, chunks: [] })).toBe(1_000);
+  });
+});
+
+describe("gzip sizes", () => {
+  it("are at level 9", () => {
+    // Text whose level-6 and level-9 sizes differ, so the level is pinned.
+    const text = Array.from({ length: 4_000 }, (_, i) => `const v${i} = ${(i * 7919) % 1009} + "${(i * 31) % 97}";`).join("\n");
+    expect(gzipSync(text, { level: 6 }).length).not.toBe(gzipSync(text, { level: 9 }).length);
+    const dist = mkdtempSync(join(tmpdir(), "gnx-paired-"));
+    writeFileSync(join(dist, "app.js"), text);
+    writeFileSync(join(dist, "app.meta.json"), JSON.stringify({ sdkVersion: "0.6.216", artifactFormatVersion: 1, builtWith: { bbVersion: "0.51.0", pluginSdkVersion: "0.6.216" } }));
+    expect(measureDist(dist).appJs.gzipBytes).toBe(gzipSync(text, { level: 9 }).length);
+    expect(measureDist(dist).appCss).toBeNull();
+    expect(measureDist(dist).chunks).toEqual([]);
   });
 });
 

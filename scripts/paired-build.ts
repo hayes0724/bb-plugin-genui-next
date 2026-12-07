@@ -1,27 +1,31 @@
 // The paired-build gate for GenUI's bundle cost. Run it with
-// `npm run paired-build` on a BB host; rerun it for every pack addition.
+// `npm run paired-build` on a BB host (Node 22.18 or later, which runs the
+// step-1 script's TypeScript directly); rerun it for every pack addition.
 //
-// Procedure (paired-build.run.test.ts does each step):
+// Procedure (paired-build.run.ts does steps 1-3, paired-build.gate.test.ts
+// steps 4-5):
 // 1. Take one committed revision (the checkout must be clean) as two trees,
 //    `git archive` of the same commit, with dependencies from one `npm ci`.
-// 2. The shell tree omits GenUI: omitGenui() drops its app feature from
-//    features/app.ts, and shellGitignore() keeps GenUI's sources out of the
-//    Tailwind scan that makes app.css. Everything else is the same.
+// 2. The shell tree omits GenUI through SHELL_EDITS: omitGenui() drops its app
+//    feature from features/app.ts, omitGenuiSettings() its preset section from
+//    features/settings.ts, and shellGitignore() keeps GenUI's sources out of
+//    the Tailwind scan that makes app.css. Everything else is the same.
 // 3. Build both with the host's `bb plugin build .`; both builds must report
 //    the same BB and SDK (buildMismatches()).
 // 4. Measure each dist/ (measureDist()): raw and gzip bytes of app.js and
 //    app.css, every chunk, the build metadata. Size each built-in pack's
 //    descriptor (packSizes()); packs delivered apart from the bundle are
 //    listed separately (none yet).
-// 5. The raw dist/app.js delta must be at most BUDGET_BYTES (budget()); the
-//    run writes result.json and summary.md and fails over budget.
+// 5. The raw JS delta, app.js plus every chunk (jsBytes()), must be at most
+//    BUDGET_BYTES (budget()); the gate writes result.json and summary.md and
+//    fails over budget.
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import type { PackInput } from "../features/genui/schema";
 
-/** The most GenUI may add to the shell's raw dist/app.js (spec, bundle gate). */
+/** The most GenUI may add to the shell's raw JS: dist/app.js (spec, bundle gate), and every chunk. */
 export const BUDGET_BYTES = 400_000;
 
 const GENUI_IMPORT = 'import { registerGenuiApp } from "./genui/app";\n';
@@ -38,6 +42,22 @@ export function omitGenui(registry: string): string {
   return registry.replace(GENUI_IMPORT, "").replace(GENUI_FEATURE, "");
 }
 
+const SETTINGS_IMPORT = 'import { genuiSection } from "./genui/paths";\n';
+const SETTINGS_SECTIONS = "presetSections: readonly PresetSection[] = [genuiSection];";
+
+/**
+ * features/settings.ts without GenUI's preset section, so the shell's app.js
+ * leaves out GenUI's paths, schema and built-in pack descriptors. Throws if
+ * the file no longer has the shape this expects.
+ */
+export function omitGenuiSettings(settings: string): string {
+  if (count(settings, SETTINGS_IMPORT) !== 1) throw new Error("features/settings.ts: expected GenUI's import exactly once");
+  if (count(settings, "genuiSection") !== 2 || count(settings, SETTINGS_SECTIONS) !== 1) {
+    throw new Error("features/settings.ts: expected genuiSection exactly once, as all of presetSections");
+  }
+  return settings.replace(SETTINGS_IMPORT, "").replace(SETTINGS_SECTIONS, "presetSections: readonly PresetSection[] = [];");
+}
+
 /**
  * The shell tree's .gitignore. BB's builder scans the whole plugin directory
  * for Tailwind classes and skips what .gitignore names, so without this line
@@ -46,6 +66,13 @@ export function omitGenui(registry: string): string {
 export function shellGitignore(committed: string): string {
   return `${committed}${committed === "" || committed.endsWith("\n") ? "" : "\n"}features/genui/\n`;
 }
+
+/** How the shell tree differs from the committed one, by file. */
+export const SHELL_EDITS: Readonly<Record<string, (committed: string) => string>> = Object.freeze({
+  "features/app.ts": omitGenui,
+  "features/settings.ts": omitGenuiSettings,
+  ".gitignore": shellGitignore,
+});
 
 export interface Budget {
   shellBytes: number;
@@ -115,6 +142,11 @@ export function measureDist(dist: string): Measured {
   };
 }
 
+/** The JS a build ships: app.js and every chunk, in raw bytes. */
+export function jsBytes(measured: Measured): number {
+  return measured.chunks.reduce((sum, chunk) => sum + chunk.bytes, measured.appJs.bytes);
+}
+
 export interface PackSize {
   id: string;
   version: string;
@@ -155,7 +187,7 @@ export function summarize(result: PairedResult): string {
     row("shell", shell),
     row("shell + GenUI", genui),
     "",
-    `Raw app.js delta ${n(b.deltaBytes)} of ${n(BUDGET_BYTES)}: headroom ${n(b.headroomBytes)}. ${b.pass ? "PASS" : "FAIL"}.`,
+    `Raw JS delta (app.js and chunks) ${n(b.deltaBytes)} of ${n(BUDGET_BYTES)}: headroom ${n(b.headroomBytes)}. ${b.pass ? "PASS" : "FAIL"}.`,
     `Raw app.css delta ${shell.appCss === null || genui.appCss === null ? "unknown" : n(genui.appCss.bytes - shell.appCss.bytes)} (recorded, not budgeted).`,
     "",
     "Built-in packs (in app.js): " + (result.packs.map((p) => `${p.id} ${p.version}, ${p.contracts} contracts, ${n(p.descriptorBytes)} descriptor bytes`).join("; ") || "none") + ".",

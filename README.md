@@ -973,7 +973,7 @@ npm run setup                     # npm ci, then the one allowed install script 
 npm test                          # vitest: shell, migrations, settings contract, server, download, backdrop, overlay, editor
 npm run build                     # tsc --noEmit && bb plugin build .
 npm run build:scan                # build, then check dist/ for chunks, import() and telemetry markers (CI runs it too)
-npm run paired-build              # build HEAD with and without GenUI; fail if app.js grows over 400,000 bytes (features/genui/README.md, "Bundle budget")
+npm run paired-build              # build HEAD with and without GenUI; fail over the 400,000-byte JS budget
 npm run contract                  # regenerate contract/ after changing a settings descriptor
 npm run fixture-assets            # regenerate the fixture themes' asset bytes
 npm run catalog                   # validate the public catalog (docs/marketplace.json)

@@ -2,7 +2,8 @@
 // the shell with GenUI omitted and as shell + GenUI, with the host's
 // `bb plugin build .`. Node runs this file directly (type stripping), so it
 // only starts processes and copies files; paired-build.gate.test.ts checks
-// and measures what it leaves in the output directory.
+// and measures what it leaves in the output directory. Running a .ts file
+// with plain `node` needs Node 22.18 or later.
 //
 // Output directory: GNX_PAIRED_OUT, or gnx-paired-build in the system temp
 // directory. It holds shell/ and genui/ (each a built tree, dist/ included)
@@ -12,7 +13,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { omitGenui, shellGitignore } from "./paired-build.ts";
+import { SHELL_EDITS } from "./paired-build.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const OUT = resolve(process.env.GNX_PAIRED_OUT ?? join(tmpdir(), "gnx-paired-build"));
@@ -36,10 +37,7 @@ for (const tree of [genui, shell]) {
 run("npm", ["ci", "--prefer-offline", "--no-audit", "--no-fund"], genui);
 run("cp", ["-al", join(genui, "node_modules"), join(shell, "node_modules")]);
 
-const registry = join(shell, "features/app.ts");
-writeFileSync(registry, omitGenui(readFileSync(registry, "utf8")));
-const ignore = join(shell, ".gitignore");
-writeFileSync(ignore, shellGitignore(readFileSync(ignore, "utf8")));
+for (const [file, edit] of Object.entries(SHELL_EDITS)) writeFileSync(join(shell, file), edit(readFileSync(join(shell, file), "utf8")));
 
 for (const tree of [shell, genui]) run("bb", ["plugin", "build", "."], tree);
 
