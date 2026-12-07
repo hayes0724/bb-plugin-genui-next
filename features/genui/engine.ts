@@ -91,7 +91,7 @@ export const INTERACTIVE_PACK: PackInput = Object.freeze({
     {
       id: "interactive/slider@1",
       alias: "InteractiveSliderV1",
-      purpose: "A labelled numeric slider with an exact-value field. Bind its value to a $variable for other components to read.",
+      purpose: "A labelled numeric slider with an exact-value field, whose value binds to a $variable other components read.",
       props: [
         { name: "label", type: { type: "string", maxLength: 80 }, optional: false },
         { name: "value", type: { type: "number" }, optional: false },
@@ -106,7 +106,7 @@ export const INTERACTIVE_PACK: PackInput = Object.freeze({
     {
       id: "interactive/metric@1",
       alias: "InteractiveMetricV1",
-      purpose: "A labelled number, such as an expression of a slider's $variable, with an optional unit.",
+      purpose: "A labelled number with an optional unit, computed live from slider $variables.",
       props: [
         { name: "label", type: { type: "string", maxLength: 80 }, optional: false },
         { name: "value", type: { type: "number" }, optional: false },

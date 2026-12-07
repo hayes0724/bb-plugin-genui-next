@@ -70,7 +70,7 @@ describe("exact describe", () => {
         style: ["density", "accent"],
         examples: [{ title: "One", props: { value: 1 } }],
       }),
-    ]);
+    ], { minEngineVersion: "1.1.0" });
     const { context, pool } = setOf([rich], ["rich"]);
     expect(describeAnswer(context, pool, "RichPanelV1").text.split("\n").slice(4)).toEqual([
       "params, in call order:",
@@ -78,7 +78,7 @@ describe("exact describe", () => {
       "- body: Component, optional, takes CoreTextV1, rich/gone@1",
       "actions (not usable in fences yet):",
       "- pick(id: string). Picked.",
-      "state-bound props (not usable in fences yet): value",
+      "state-bound props: value (pass a $variable declared as `$name = number` to share its value)",
       "depends on: CoreTextV1",
       "style: density, accent",
       "example:",
