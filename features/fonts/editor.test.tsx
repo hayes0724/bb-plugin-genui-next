@@ -514,6 +514,54 @@ describe("the Fonts view", () => {
       expect(familyInput().value).toBe("My Lora");
     });
 
+    it("still refills a family it filled in after an add, and keeps one the person typed after an add", async () => {
+      await renderEditor(await load());
+      await pick(fileOf("Inter-Regular.woff2", FONT));
+      await submit();
+      await within(form()).findByText("Added Inter.");
+      await pick(fileOf("Lora-Regular.woff2", woff2(1400, 42)));
+      expect(familyInput().value).toBe("Lora");
+      await act(async () => fireEvent.change(familyInput(), { target: { value: "My Lora" } }));
+      await submit();
+      await within(form()).findByText("Added My Lora.");
+      await pick(fileOf("Mono-Regular.woff2", woff2(1400, 43)));
+      expect(familyInput().value).toBe("My Lora");
+    });
+
+    it("holds the form while an add is out, either way, so nothing chosen or typed meanwhile is lost to its answer", async () => {
+      const host = await load();
+      const { hold } = await renderEditor(host);
+      const radio = (name: string) => within(form()).getByRole<HTMLButtonElement>("radio", { name });
+      const held = () => [radio("File"), radio("URL"), familyInput(), within(form()).getByRole("button", { name: /Add font|Adding/ })].map((element) => element.matches(":disabled"));
+
+      // A file add out: the source cannot switch to URL, and nothing can be typed.
+      let release = () => {};
+      hold.gate = new Promise<void>((resolve) => (release = resolve));
+      await pick(fileOf("Inter-Regular.woff2", FONT));
+      await submit();
+      expect(held()).toEqual([true, true, true, true]);
+      await act(async () => fireEvent.click(radio("URL")));
+      expect(radio("File").getAttribute("aria-checked")).toBe("true");
+      hold.gate = null;
+      await act(async () => release());
+      await within(form()).findByText("Added Inter.");
+      expect(held()).toEqual([false, false, false, false]);
+
+      // A URL add out: the source cannot switch to File; the URL typed stays when it is refused.
+      await act(async () => fireEvent.click(radio("URL")));
+      await act(async () => fireEvent.change(within(form()).getByLabelText(/Font file URL/), { target: { value: "https://fonts.example/next.woff2" } }));
+      hold.gate = new Promise<void>((resolve) => (release = resolve));
+      await submit();
+      expect(held()).toEqual([true, true, true, true]);
+      await act(async () => fireEvent.click(radio("File")));
+      expect(radio("URL").getAttribute("aria-checked")).toBe("true");
+      hold.gate = null;
+      await act(async () => release());
+      await within(form()).findByRole("alert");
+      expect(within(form()).getByLabelText<HTMLInputElement>(/Font file URL/).value).toBe("https://fonts.example/next.woff2");
+      expect(held()).toEqual([false, false, false, false]);
+    });
+
     it("refuses a file past 8 MB before reading or sending it, and asks for a file when none is chosen", async () => {
       const { calls } = await renderEditor(await load());
       await act(async () => fireEvent.change(familyInput(), { target: { value: "Big" } }));

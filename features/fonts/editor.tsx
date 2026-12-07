@@ -364,20 +364,23 @@ function AddFont({ onAdd }: { onAdd: (input: AddInput) => Promise<string | null>
       setMessage({ kind: "error", text: problem });
       return;
     }
+    // The form is held (a disabled fieldset) until the answer, and the answer
+    // clears only what was sent: the chosen file or the URL, never the other.
     setBusy(true);
     setMessage(null);
+    const sent = source;
     const face = { family: family.trim(), weight: weight.trim(), style };
     let error: string | null;
     try {
-      error = await onAdd(source === "file" ? { ...face, source, base64: await base64Of(file!) } : { ...face, source, url: url.trim() });
+      error = await onAdd(sent === "file" ? { ...face, source: sent, base64: await base64Of(file!) } : { ...face, source: sent, url: url.trim() });
     } catch {
       error = "The file could not be read. Choose it again.";
     }
     setBusy(false);
     if (error === null) {
-      setUrl("");
-      setFile(null);
-      prefilled.current = "";
+      // The family stays, and so does whether it was filled in from a file name.
+      if (sent === "file") setFile(null);
+      else setUrl("");
       setMessage({ kind: "status", text: `Added ${face.family}.` });
     } else {
       setMessage({ kind: "error", text: error });
@@ -385,95 +388,99 @@ function AddFont({ onAdd }: { onAdd: (input: AddInput) => Promise<string | null>
   };
 
   return (
-    <form aria-label="Add a font" onSubmit={submit} className="flex flex-col gap-2">
-      <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        <span aria-hidden="true">Add from</span>
-        <RadioGroup
-          label="Add from"
-          value={source}
-          options={SOURCES}
-          onChange={(next) => {
-            setSource(next);
-            setMessage(null);
-          }}
-        />
-      </div>
-      {source === "file" ? (
-        <div
-          onDragOver={(event) => {
-            event.preventDefault();
-            if (!busy) setOver(true);
-          }}
-          onDragLeave={() => setOver(false)}
-          onDrop={(event) => {
-            event.preventDefault();
-            setOver(false);
-            const dropped = event.dataTransfer?.files?.[0];
-            if (dropped !== undefined && !busy) choose(dropped);
-          }}
-          className={cn("flex flex-wrap items-center gap-2 rounded-lg border border-dashed px-3 py-3 text-sm", over ? "border-foreground bg-muted" : "border-border")}
-        >
-          <Button type="button" size="sm" variant="outline" disabled={busy} aria-describedby={fileHintId} onClick={() => picker.current?.click()}>
-            {file === null ? "Choose a font file" : "Choose another"}
-          </Button>
-          <span id={fileHintId} className="min-w-0 truncate text-xs text-muted-foreground">
-            {file === null ? "WOFF2, WOFF, TTF or OTF, up to 8 MB, or drop it here" : `${file.name} · ${sizeText(file.size)}`}
-          </span>
-          <input
-            ref={picker}
-            type="file"
-            aria-label="Choose a font file"
-            accept={FONT_FILE_ACCEPT}
-            disabled={busy}
-            className="sr-only"
-            tabIndex={-1}
-            onChange={(event) => {
-              const chosen = event.target.files?.[0];
-              event.target.value = "";
-              if (chosen !== undefined) choose(chosen);
+    <form aria-label="Add a font" aria-busy={busy || undefined} onSubmit={submit}>
+      {/* Held while an add is out, so nothing typed or chosen meanwhile is lost to its answer. */}
+      <fieldset disabled={busy} className="m-0 flex min-w-0 flex-col gap-2 border-0 p-0">
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <span aria-hidden="true">Add from</span>
+          <RadioGroup
+            label="Add from"
+            value={source}
+            options={SOURCES}
+            onChange={(next) => {
+              if (busy) return;
+              setSource(next);
+              setMessage(null);
             }}
           />
         </div>
-      ) : (
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-          Font file URL (WOFF2, WOFF, TTF or OTF)
-          <Input type="url" required value={url} onChange={(event) => setUrl(event.target.value)} className="h-8 text-sm" />
-        </label>
-      )}
-      <div className="flex flex-wrap gap-2">
-        <label className="flex min-w-40 flex-1 flex-col gap-1 text-xs text-muted-foreground">
-          Family
-          <Input required value={family} onChange={(event) => setFamily(event.target.value)} className="h-8 text-sm" />
-        </label>
-        <label className="flex w-28 flex-col gap-1 text-xs text-muted-foreground">
-          Weight
-          <Input value={weight} onChange={(event) => setWeight(event.target.value)} placeholder="400 or 100 900" className="h-8 text-sm" />
-        </label>
-        <label className="flex w-28 flex-col gap-1 text-xs text-muted-foreground">
-          Style
-          <select
-            value={style}
-            onChange={(event) => setStyle(event.target.value)}
-            className="h-8 rounded-md border border-input bg-transparent px-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        {source === "file" ? (
+          <div
+            onDragOver={(event) => {
+              event.preventDefault();
+              if (!busy) setOver(true);
+            }}
+            onDragLeave={() => setOver(false)}
+            onDrop={(event) => {
+              event.preventDefault();
+              setOver(false);
+              const dropped = event.dataTransfer?.files?.[0];
+              if (dropped !== undefined && !busy) choose(dropped);
+            }}
+            className={cn("flex flex-wrap items-center gap-2 rounded-lg border border-dashed px-3 py-3 text-sm", over ? "border-foreground bg-muted" : "border-border")}
           >
-            {FONT_STYLES.map((entry) => (
-              <option key={entry} value={entry}>
-                {entry}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      <div className="flex items-center gap-2">
-        <Button type="submit" size="sm" disabled={busy}>
-          {busy ? "Adding…" : "Add font"}
-        </Button>
-        {message === null ? null : (
-          <span role={message.kind === "error" ? "alert" : "status"} className={message.kind === "error" ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
-            {message.text}
-          </span>
+            <Button type="button" size="sm" variant="outline" disabled={busy} aria-describedby={fileHintId} onClick={() => picker.current?.click()}>
+              {file === null ? "Choose a font file" : "Choose another"}
+            </Button>
+            <span id={fileHintId} className="min-w-0 truncate text-xs text-muted-foreground">
+              {file === null ? "WOFF2, WOFF, TTF or OTF, up to 8 MB, or drop it here" : `${file.name} · ${sizeText(file.size)}`}
+            </span>
+            <input
+              ref={picker}
+              type="file"
+              aria-label="Choose a font file"
+              accept={FONT_FILE_ACCEPT}
+              disabled={busy}
+              className="sr-only"
+              tabIndex={-1}
+              onChange={(event) => {
+                const chosen = event.target.files?.[0];
+                event.target.value = "";
+                if (chosen !== undefined) choose(chosen);
+              }}
+            />
+          </div>
+        ) : (
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+            Font file URL (WOFF2, WOFF, TTF or OTF)
+            <Input type="url" required value={url} onChange={(event) => setUrl(event.target.value)} className="h-8 text-sm" />
+          </label>
         )}
-      </div>
+        <div className="flex flex-wrap gap-2">
+          <label className="flex min-w-40 flex-1 flex-col gap-1 text-xs text-muted-foreground">
+            Family
+            <Input required value={family} onChange={(event) => setFamily(event.target.value)} className="h-8 text-sm" />
+          </label>
+          <label className="flex w-28 flex-col gap-1 text-xs text-muted-foreground">
+            Weight
+            <Input value={weight} onChange={(event) => setWeight(event.target.value)} placeholder="400 or 100 900" className="h-8 text-sm" />
+          </label>
+          <label className="flex w-28 flex-col gap-1 text-xs text-muted-foreground">
+            Style
+            <select
+              value={style}
+              onChange={(event) => setStyle(event.target.value)}
+              className="h-8 rounded-md border border-input bg-transparent px-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              {FONT_STYLES.map((entry) => (
+                <option key={entry} value={entry}>
+                  {entry}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button type="submit" size="sm" disabled={busy}>
+            {busy ? "Adding…" : "Add font"}
+          </Button>
+          {message === null ? null : (
+            <span role={message.kind === "error" ? "alert" : "status"} className={message.kind === "error" ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+              {message.text}
+            </span>
+          )}
+        </div>
+      </fieldset>
     </form>
   );
 }
