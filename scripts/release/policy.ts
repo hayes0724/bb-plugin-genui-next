@@ -94,7 +94,11 @@ export function parseIdentity(identity: string): { name: string; email: string }
 const RESERVED_DOMAIN = /(^|\.)(example\.(com|net|org)|example|invalid|test|localhost)$/i;
 export const isReservedDomain = (domain: string) => RESERVED_DOMAIN.test(domain);
 
-/** Whether `url` starts with an approved prefix and carries no credentials. Prefixes end in "/", so a longer host never matches. */
+/**
+ * Whether `url`, normalised, starts with an approved prefix, carries no
+ * credentials and has no dot segment. Prefixes end in "/", so a longer host
+ * never matches.
+ */
 export function approvedUrl(url: string, prefixes: readonly string[]): boolean {
   let parsed: URL;
   try {
@@ -103,7 +107,25 @@ export function approvedUrl(url: string, prefixes: readonly string[]): boolean {
     return false;
   }
   if (parsed.username !== "" || parsed.password !== "") return false;
-  return prefixes.some((prefix) => url.startsWith(prefix));
+  if (hasDotSegments(url)) return false;
+  return prefixes.some((prefix) => parsed.href.startsWith(prefix));
+}
+
+/**
+ * Whether the path as written holds a "." or ".." segment, encoded or not, or
+ * split by a backslash or an encoded slash: the parser would resolve it, so a
+ * URL under an approved owner could name another. A malformed escape counts.
+ */
+function hasDotSegments(url: string): boolean {
+  const path = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#\\]*([^?#]*)/.exec(url)?.[1];
+  if (path === undefined) return true;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(path);
+  } catch {
+    return true;
+  }
+  return decoded.split(/[/\\]/).some((segment) => segment === "." || segment === "..");
 }
 
 export interface Hit {

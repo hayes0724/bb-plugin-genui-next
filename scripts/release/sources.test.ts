@@ -90,8 +90,31 @@ describe("rule 1: sources", () => {
     ["a longer host past an approved prefix", "https://registry.npmjs.org.example.invalid/semver/-/semver-7.8.5.tgz"],
     ["credentials on an approved host", "https://user:token@registry.npmjs.org/semver/-/semver-7.8.5.tgz"],
     ["git over ssh", "git+ssh://git@github.com/public-owner/semver.git"],
+    ["dot segments out of an approved owner", "https://github.com/public-owner/../other-owner/semver.git"],
+    ["encoded dot segments", "https://github.com/public-owner/%2e%2e/other-owner/semver.git"],
+    ["mixed-case encoded dot segments", "https://github.com/public-owner/%2E./other-owner/semver.git"],
+    ["dot segments deeper in the path", "https://github.com/public-owner/x/../../evil/y"],
+    ["a backslash dot segment", "https://github.com/public-owner/..\\evil/y"],
+    ["an encoded slash around dot segments", "https://github.com/public-owner/x%2F..%2F..%2Fevil/y"],
+    ["a single-dot segment", "https://github.com/public-owner/./semver.git"],
+    ["a malformed escape", "https://github.com/public-owner/%zz/semver.git"],
   ])("refuses a lockfile resolved URL: %s", (_, url) => {
     expect(codes(lockResolved(url))).toEqual([`unapproved-source package-lock.json: node_modules/semver.resolved: ${url} (not on an approved source)`]);
+  });
+
+  it.each([
+    ["a host in capitals", "https://GitHub.COM/public-owner/semver.git"],
+    ["the default port", "https://github.com:443/public-owner/semver.git"],
+  ])("compares the normalised URL, so it approves %s", (_, url) => {
+    expect(codes(lockResolved(url))).toEqual([]);
+  });
+
+  it.each([
+    ["a host shorthand", "github:public-owner/../evil/x"],
+    ["a bare owner/repo shorthand", "public-owner/.."],
+  ])("refuses dot segments in %s", (_, spec) => {
+    const candidate = mutated((f) => editJson(f, "package.json", (m) => ((m.dependencies as Record<string, string>).semver = spec)));
+    expect(codes(candidate).filter((c) => c.startsWith("unapproved-source"))).toEqual([expect.stringMatching(new RegExp(`^unapproved-source package.json: dependencies.semver: ${spec.replace(/[.\\/]/g, "\\$&")} `))]);
   });
 
   it("judges a lockfile link entry by where it points", () => {
@@ -172,7 +195,7 @@ describe("rule 3: identities", () => {
   });
 
   it("refuses an unreserved address, ignores reserved ones and asset names, and accepts allowEmails", () => {
-    const text = `Ask ${unreserved("someone")} or someone@example.org; icon@2x.png; a@b.invalid\n`;
+    const text = `Ask ${unreserved("someone")} or someone@example.org; icon@2x.png; a@b.invalid; c@d.test\n`;
     expect(codes(mutated((f) => f.set("NOTICE", Buffer.from(text))))).toEqual([`unapproved-identity NOTICE: an e-mail address not approved: ${unreserved("someone")}`]);
     const allowing = makePolicy({ ...POLICY, allowEmails: [unreserved("someone")] });
     expect(codes(mutated((f) => f.set("NOTICE", Buffer.from(text))), { tag: "v1.0.0" }, allowing)).toEqual([]);
