@@ -60,7 +60,7 @@ function card({ counts = [4, 32, 2], rows = 38, first = FIRST, label = "Ask for 
 const source = (note: string) =>
   `<div data-gnx-fence="" data-gnx-fence-state="source"><ul role="status" data-gnx-fence-notes=""><li>${note}</li></ul><pre><code>root = CustomTestsSummaryV1("Tests", 4, 32, 2, [table, source], "${ANSWER}")</code></pre></div>`;
 const composer = (draft = "") => `<div data-app-composer=""><div contenteditable="true">${draft}</div></div>`;
-const thread = (fence: string, draft = "") => `<div data-message-column="">${fence}</div>${composer(draft)}`;
+const thread = (fence: string, draft = "") => `<div class="thread-scrollbar" data-message-column="">${fence}</div>${composer(draft)}`;
 
 // ---- The stub browser. ------------------------------------------------------
 interface Script {
@@ -97,6 +97,14 @@ function stubBrowser(script: Script) {
   };
   const page = {
     navigations: [] as string[],
+    mouse: {
+      move: async () => {},
+      /** A wheel scrolls the thread, unless it is stuck at its end. */
+      wheel: async ({ deltaY }: { deltaY: number }) => {
+        layout.wheels.push(deltaY);
+        if (!layout.stuck) layout.scrollTop = Math.max(0, Math.min(layout.scrollHeight - layout.clientHeight, layout.scrollTop + deltaY));
+      },
+    },
     on: (event: string, listener: (request: unknown) => void) => event === "request" && listeners.add(listener),
     off: (event: string, listener: (request: unknown) => void) => event === "request" && listeners.delete(listener),
     goto: async (url: string) => {
@@ -160,16 +168,32 @@ function settingsScript({ step = "new, revision 1", closes = true, manager = ["r
   };
 }
 
-/** The elements scrolled into view, and how, in order. */
-let scrolled: Array<{ fence: string | null; options: unknown }> = [];
+// --- Layout: jsdom lays nothing out, so the thread's scroller and the summary have these places.
+const SCROLLER_TOP = 48;
+const startLayout = () => ({ scrollTop: 1400, clientHeight: 600, scrollHeight: 2000, summaryAt: 1200, stuck: false, wheels: [] as number[] });
+/** At the thread's end, the summary's top 200 px above the view: the probe must wheel up to it. */
+let layout = startLayout();
+const isScroller = (el: Element) => el.classList.contains("thread-scrollbar");
+/** The summary's fence, drawn or as its source; another reply's fence is not it. */
+const isSummary = (el: Element) => el.hasAttribute("data-gnx-fence") && (el.textContent!.includes("CustomTestsSummaryV1") || el.querySelector('[data-gnx-fence-view="interactive.button"]') !== null);
 beforeAll(() => {
-  // jsdom lays nothing out; the probe scrolls the summary's top into view for the screenshot.
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
+  Object.defineProperty(Element.prototype, "getBoundingClientRect", {
     configurable: true,
-    value(this: Element, options: unknown) {
-      scrolled.push({ fence: this.getAttribute("data-gnx-fence-state"), options });
+    value(this: Element) {
+      const top = isScroller(this) ? SCROLLER_TOP : isSummary(this) ? SCROLLER_TOP + layout.summaryAt - layout.scrollTop : 0;
+      const height = isScroller(this) ? layout.clientHeight : 0;
+      return { top, left: 0, width: 800, height, right: 800, bottom: top + height, x: 0, y: top, toJSON: () => ({}) };
     },
   });
+  for (const [name, read] of [["scrollTop", () => layout.scrollTop], ["clientHeight", () => layout.clientHeight], ["scrollHeight", () => layout.scrollHeight]] as const) {
+    Object.defineProperty(HTMLElement.prototype, name, {
+      configurable: true,
+      get(this: HTMLElement) {
+        return isScroller(this) ? read() : 0;
+      },
+      set() {},
+    });
+  }
   // jsdom has no innerText; the probe reads the message box with it, as Chromium lays it out.
   Object.defineProperty(HTMLElement.prototype, "innerText", {
     configurable: true,
@@ -182,7 +206,7 @@ let script: Script | null = null;
 afterEach(() => {
   document.body.innerHTML = "";
   script = null;
-  scrolled = [];
+  layout = startLayout();
   vi.unstubAllGlobals();
 });
 /** Opens the Generative UI tab, Add library…, and Add library by clicking in the stub DOM. */
@@ -272,24 +296,39 @@ describe("reports probe: open and reload", () => {
     expect(result.backdropAfterCard).toEqual([media]);
   });
 
-  it("scrolls the summary's top into view after its checks in open, look and reload, and not in stage", async () => {
-    // Another reply's fence first: the summary is the one scrolled, not the last or the first fence.
+  it("wheels the thread, after its checks in open, look and reload, until the summary's top is at the top of the view; not in stage", async () => {
+    // Another reply's fence first: the summary is the one placed, not the first fence.
     const other = '<div data-gnx-fence="" data-gnx-fence-state="source"><pre>root = CoreTextV1("x")</pre></div>';
-    const page = thread(card()).replace('<div data-message-column="">', `<div data-message-column="">${other}`);
-    for (const phase of ["open", "reload"]) {
-      scrolled = [];
-      expect((await run({ phase, path: THREAD, expect: CARD }, { html: page })).checks).toEqual([]);
-      expect(scrolled).toEqual([{ fence: "rendered", options: { block: "start" } }]);
+    const page = thread(card()).replace('data-message-column="">', `data-message-column="">${other}`);
+    for (const phase of ["open", "reload", "look"]) {
+      layout = startLayout();
+      if (phase === "look") document.body.innerHTML = page;
+      const { checks, result } = await run({ phase, path: THREAD, expect: CARD }, { html: phase === "look" ? "" : page });
+      expect(checks).toEqual([]);
+      expect(layout.wheels.length).toBeGreaterThan(0);
+      expect(layout.wheels.every((d) => d < 0)).toBe(true);
+      const offset = (result.seen!.place as { offset: number }).offset;
+      expect(offset).toBeGreaterThanOrEqual(0);
+      expect(offset).toBeLessThanOrEqual(40);
     }
-    scrolled = [];
-    document.body.innerHTML = page;
-    expect((await run({ phase: "look", path: THREAD, expect: CARD }, { html: "" })).checks).toEqual([]);
-    expect(scrolled).toEqual([{ fence: "rendered", options: { block: "start" } }]);
-    scrolled = [];
+    layout = startLayout();
     document.body.innerHTML = thread(card());
     const staged = thread(card({ pressed: true, status: "Added to your message" }), ANSWER);
     expect((await run({ phase: "stage", path: THREAD, answer: ANSWER }, { html: "", click: staged })).checks).toEqual([]);
-    expect(scrolled).toEqual([]);
+    expect(layout.wheels).toEqual([]);
+  });
+
+  it("takes a summary at the thread's end as it lies, and fails when the thread will not scroll or has no scroller", async () => {
+    layout = { ...startLayout(), summaryAt: 1700 };
+    const end = await run({ phase: "open", path: THREAD, expect: CARD }, { html: thread(card()) });
+    expect(end.checks).toEqual([]);
+    expect(layout.wheels).toEqual([]);
+    layout = { ...startLayout(), stuck: true };
+    const stuck = await run({ phase: "open", path: THREAD, expect: CARD }, { html: thread(card()) });
+    expect(stuck.checks).toEqual(["the summary's top is at the top of the view"]);
+    layout = startLayout();
+    const bare = await run({ phase: "open", path: THREAD, expect: CARD }, { html: thread(card()).replace('class="thread-scrollbar" ', "") });
+    expect(bare.checks).toEqual(["the summary's top is at the top of the view"]);
   });
 
   it("lets its own empty orphan chunk load", async () => {

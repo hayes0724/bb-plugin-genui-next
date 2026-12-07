@@ -36,8 +36,10 @@
 //           message box holds `answer`.
 //   look    Checks `expect` on the page as it is, after the runner's change.
 //   reload  Loads the page again (after a restart, say) and checks as open.
-// After its checks, open, look and reload scroll the summary's top into view,
-// so the runner's screenshot shows its counts and the table's first rows.
+// After its checks, open, look and reload wheel the thread until the summary's
+// top is at the top of the view (BB keeps a thread at its end unless the
+// person scrolls, so the probe scrolls as a person does), so the runner's
+// screenshot shows its counts and the table's first rows.
 //
 // Evaluates to JSON: { probe, phase, path, pass, failures: [{ check, expected, actual }], seen, … }.
 if (typeof BASE !== "string" || !/^https?:\/\//.test(BASE)) throw new Error("Prefix the script with const BASE = <BB server URL>;");
@@ -99,14 +101,21 @@ const onRequest = (request) =>
   });
 
 /** The summary's fence as the page shows it. Runs in the page: self-contained. */
-const report = (scroll = false) => {
+const report = () => {
   const fences = [...document.querySelectorAll("[data-gnx-fence]")];
   const fence = fences.find((f) => f.textContent.includes("CustomTestsSummaryV1") || f.querySelector('[data-gnx-fence-view="interactive.button"]') !== null) ?? fences.at(-1) ?? null;
   const editor = document.querySelector('[data-app-composer] [contenteditable="true"]');
   const draft = editor === null ? null : editor.innerText.replace(/ /g, " ").replace(/\n+$/, "");
   if (fence === null) return { fence: null, draft };
-  // For the screenshot: the summary's top (its counts) at the top of the view, its first rows below.
-  if (scroll) fence.scrollIntoView({ block: "start" });
+  // Where the summary's top is in the thread's scroller, for the screenshot.
+  const scroller = document.querySelector(".thread-scrollbar");
+  const place =
+    scroller === null
+      ? null
+      : {
+          offset: Math.round(fence.getBoundingClientRect().top - scroller.getBoundingClientRect().top),
+          atEnd: scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2,
+        };
   const state = fence.getAttribute("data-gnx-fence-state");
   const button = fence.querySelector('[data-gnx-fence-view="interactive.button"]');
   const rows = [...fence.querySelectorAll('[data-gnx-fence-view="core.table"] tbody tr')].map((tr) => [...tr.children].map((td) => td.textContent));
@@ -121,6 +130,7 @@ const report = (scroll = false) => {
     pressed: button === null ? null : button.getAttribute("aria-pressed") === "true",
     status: fence.querySelector("[data-gnx-answer-status]")?.textContent ?? null,
     draft,
+    place,
   };
 };
 const seen = () => page.evaluate(report);
@@ -142,6 +152,33 @@ async function until(what, test) {
     await sleep(200);
   }
 }
+
+/** How far below the scroller's top the summary's top may sit and count as at the top. */
+const TOP_SLACK = 40;
+/**
+ * Wheels the thread, as a person scrolls, until the summary's top is at the top of the view (within
+ * TOP_SLACK), or as near as the thread lets it come (the thread at its end); the last view.
+ */
+async function summaryToTop() {
+  const center = await page.evaluate(() => {
+    const box = document.querySelector(".thread-scrollbar")?.getBoundingClientRect();
+    return box ? { x: box.left + box.width / 2, y: box.top + box.height / 2 } : null;
+  });
+  let now = await seen();
+  if (center === null || now.place == null) return now;
+  await page.mouse.move(center.x, center.y);
+  for (let i = 0; i < 40; i += 1) {
+    const { offset, atEnd } = now.place;
+    if (offset >= 0 && (offset <= TOP_SLACK || atEnd)) return now;
+    await page.mouse.wheel({ deltaY: Math.max(-2400, Math.min(2400, offset - TOP_SLACK / 2)) });
+    await sleep(200);
+    now = await seen();
+    if (now.place == null) return now;
+  }
+  return now;
+}
+/** Whether `now` has the summary's top at the top of the view, as summaryToTop leaves it. */
+const atTop = (now) => now.place != null && now.place.offset >= 0 && (now.place.offset <= TOP_SLACK || now.place.atEnd);
 
 /** Whether the page shows what `EXPECT` names. */
 const shows = (now) => {
@@ -247,8 +284,11 @@ try {
   } else {
     judge(await until("the change", shows));
   }
-  // The last view, with the summary's top in view where the runner takes its screenshot.
-  result.seen = await page.evaluate(report, PHASE === "open" || PHASE === "look" || PHASE === "reload");
+  if (PHASE === "open" || PHASE === "look" || PHASE === "reload") {
+    // The summary's top in view, where the runner takes its screenshot.
+    result.seen = await summaryToTop();
+    expect("the summary's top is at the top of the view", atTop(result.seen), `0 to ${TOP_SLACK} px below the thread's top`, result.seen.place ?? null);
+  } else result.seen = await seen();
 } catch (error) {
   failures.push({
     check: "the phase ran",
