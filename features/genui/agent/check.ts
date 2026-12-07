@@ -119,20 +119,29 @@ export function check(context: AgentContext, pool: readonly PoolEntry[], source:
 const order = (a: CheckDiagnostic, b: CheckDiagnostic) => a.line - b.line || a.column - b.column || (a.message < b.message ? -1 : a.message > b.message ? 1 : 0);
 const lineOf = (d: CheckDiagnostic) => cutBytes(`${d.line === 0 ? "block" : `line ${d.line}, column ${d.column}`}: ${d.message}`, ROW_MAX);
 
+/** The diagnostics as every answer lists them: by line, column and message, each distinct one once. */
+export function orderedDiagnostics(diagnostics: readonly CheckDiagnostic[]): CheckDiagnostic[] {
+  const unique = new Map<string, CheckDiagnostic>();
+  for (const d of [...diagnostics].sort(order)) unique.set(`${d.line}:${d.column}:${d.message}`, d);
+  return [...unique.values()];
+}
+
 /** What `genui_check` answers. */
 export function checkAnswer(context: AgentContext, pool: readonly PoolEntry[], source: string, rev: string): ToolAnswer {
-  const result = check(context, pool, source, rev);
+  return checkAnswerOf(context, check(context, pool, source, rev));
+}
+
+/** A check's result as `genui_check` writes it; `genui check` prints the same text. */
+export function checkAnswerOf(context: AgentContext, result: CheckResult): ToolAnswer {
   switch (result.kind) {
     case "stale":
-      return refusal(`stale ${context.rev}\nThe component list changed since that rev. Look up again, or check again with this rev.`);
+      return refusal(`stale ${context.rev}\n${STALE_MESSAGE}`);
     case "unavailable":
-      return refusal(`unavailable ${result.code}\n${result.message} A fence would show its source instead.`);
+      return refusal(`unavailable ${result.code}\n${unavailableMessage(result)}`);
     case "ok":
       return answer(`ok ${context.rev}\nroot: ${result.root}\nuses: ${result.uses.join(", ")}`);
     case "diagnostics": {
-      const unique = new Map<string, CheckDiagnostic>();
-      for (const d of [...result.diagnostics].sort(order)) unique.set(`${d.line}:${d.column}:${d.message}`, d);
-      const all = [...unique.values()];
+      const all = orderedDiagnostics(result.diagnostics);
       const head = `diagnostics ${context.rev} ${all.length}`;
       const more = (n: number) => `and ${n} more (not shown).`;
       let budget = TOOL_TEXT_MAX - bytesOf(head) - 1 - bytesOf(more(all.length));
@@ -148,3 +157,7 @@ export function checkAnswer(context: AgentContext, pool: readonly PoolEntry[], s
     }
   }
 }
+
+/** The refusal texts, shared with `genui check`. */
+export const STALE_MESSAGE = "The component list changed since that rev. Look up again, or check again with this rev.";
+export const unavailableMessage = (result: Extract<CheckResult, { kind: "unavailable" }>): string => `${result.message} A fence would show its source instead.`;

@@ -100,14 +100,46 @@ export function smallestExample(entry: PoolEntry, lookup: CallableLookup): strin
 /** Finds a pool entry by alias or contract ID, case-sensitive. */
 export const findEntry = (pool: readonly PoolEntry[], name: string): PoolEntry | undefined => pool.find((entry) => entry.alias === name || entry.id === name);
 
+/** One written example, or why it could not be written. Titles are on one line. */
+export type ExampleOf = { title: string; source: string } | { title: string; unwritten: string };
+
+/** One name asked for, as `genui_examples` finds it. */
+export type ExampleItem =
+  | { given: string; status: "unknown"; suggestions: string[] }
+  | { given: string; status: "unavailable"; alias: string; id: string; note: string; suggestions: string[] }
+  | { given: string; status: "ok"; alias: string; id: string; total: number; examples: ExampleOf[] };
+
+/** The examples for `ids` (1..5), up to `max` (1..4) each, every one written: what `genui_examples` and `genui examples` answer from. */
+export function examplesOf(pool: readonly PoolEntry[], ids: readonly string[], max: number): ExampleItem[] {
+  const lookup = callableLookup(pool);
+  return ids.map((given): ExampleItem => {
+    const entry = findEntry(pool, given);
+    if (entry === undefined) return { given, status: "unknown", suggestions: suggestionsFor(given, pool) };
+    if (entry.kind === "stand-in") return { given, status: "unavailable", alias: entry.alias, id: entry.id, note: entry.note ?? "", suggestions: suggestionsFor(entry.alias, pool) };
+    const examples = entry.descriptor.examples.slice(0, max).map((example): ExampleOf => {
+      const written = writeExample(entry.descriptor, example, lookup);
+      const title = oneLine(example.title);
+      return written.ok ? { title, source: written.source } : { title, unwritten: written.reason };
+    });
+    return { given, status: "ok", alias: entry.alias, id: entry.id, total: entry.descriptor.examples.length, examples };
+  });
+}
+
+/** Whether every name was unknown: `genui_examples` refuses then. */
+export const allUnknown = (items: readonly ExampleItem[]): boolean => items.every((item) => item.status === "unknown");
+
+/** The refusal's lines when every name was unknown, shared with `genui examples`. */
+export const unknownLines = (items: readonly ExampleItem[]): string[] =>
+  items.flatMap((item) => (item.status === "unknown" ? [cutBytes(`${shown(item.given)}: unknown.${didYouMean(item.suggestions)}`, ROW_MAX)] : []));
+
 /** What `genui_examples` answers for `ids` (1..5), up to `max` (1..4) examples each. */
 export function examplesAnswer(context: AgentContext, pool: readonly PoolEntry[], ids: readonly string[], max: number): ToolAnswer {
-  const lookup = callableLookup(pool);
-  const found = ids.map((id) => ({ id, entry: findEntry(pool, id) }));
-  if (found.every(({ entry }) => entry === undefined)) {
-    const lines = found.map(({ id }) => cutBytes(`${shown(id)}: unknown.${didYouMean(suggestionsFor(id, pool))}`, ROW_MAX));
-    return refusal(`unknown ${shown(ids[0]!)}\n${lines.join("\n")}`);
-  }
+  return examplesAnswerOf(context, examplesOf(pool, ids, max));
+}
+
+/** The items as `genui_examples` writes them; `genui examples` prints the same text. */
+export function examplesAnswerOf(context: AgentContext, items: readonly ExampleItem[]): ToolAnswer {
+  if (allUnknown(items)) return refusal(`unknown ${shown(items[0]!.given)}\n${unknownLines(items).join("\n")}`);
   // Every part, then the parts that fit: the header and notes first, examples while room is left.
   const reserve = ROW_MAX + 1;
   const parts: string[] = [`ok ${context.rev}`];
@@ -120,23 +152,21 @@ export function examplesAnswer(context: AgentContext, pool: readonly PoolEntry[]
       used += size;
     } else notShown.push(onFull);
   };
-  for (const { id, entry } of found) {
-    if (entry === undefined) {
-      push(cutBytes(`\n${shown(id)}: unknown.${didYouMean(suggestionsFor(id, pool))}`, ROW_MAX), shown(id));
+  for (const item of items) {
+    if (item.status === "unknown") {
+      push(cutBytes(`\n${shown(item.given)}: unknown.${didYouMean(item.suggestions)}`, ROW_MAX), shown(item.given));
       continue;
     }
-    const head = `\n${entry.alias} (${entry.id})`;
-    if (entry.kind === "stand-in") {
-      push(cutBytes(`${head}: unavailable: ${entry.note}${didYouMean(suggestionsFor(entry.alias, pool))}`, ROW_MAX), entry.alias);
+    const head = `\n${item.alias} (${item.id})`;
+    if (item.status === "unavailable") {
+      push(cutBytes(`${head}: unavailable: ${item.note}${didYouMean(item.suggestions)}`, ROW_MAX), item.alias);
       continue;
     }
-    const examples = entry.descriptor.examples.slice(0, max);
-    push(`${head}: ${examples.length} of ${entry.descriptor.examples.length} example${entry.descriptor.examples.length === 1 ? "" : "s"}`, entry.alias);
-    examples.forEach((example, i) => {
-      const written = writeExample(entry.descriptor, example, lookup);
-      const label = `${entry.alias} #${i + 1}`;
-      if (!written.ok) push(cutBytes(`# ${oneLine(example.title)}: not written (${written.reason})`, ROW_MAX), label);
-      else push(exampleBlock(example, written.source), label);
+    push(`${head}: ${item.examples.length} of ${item.total} example${item.total === 1 ? "" : "s"}`, item.alias);
+    item.examples.forEach((example, i) => {
+      const label = `${item.alias} #${i + 1}`;
+      if ("unwritten" in example) push(cutBytes(`# ${example.title}: not written (${example.unwritten})`, ROW_MAX), label);
+      else push(`# ${example.title}\n${example.source}`, label);
     });
   }
   if (notShown.length > 0) parts.push(cutBytes(`\nnot shown (size): ${notShown.join(", ")}`, ROW_MAX));

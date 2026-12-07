@@ -873,6 +873,16 @@ registers them behind the gate below.
   `stale-cursor`, `unknown`, `vocabulary-missing`, `cancelled`,
   `internal-check`). Every answer is at most 8,192 UTF-8 bytes; each part
   that could pass it says what it left out.
+- **From the command line.** `bb genui-next genui check FILE [--rev REV]`
+  and `genui examples ID… [--max N]` (`agent/cli.ts`) give the person the
+  same answers: the same read (`readAgentView`), the same cores (`check`,
+  `examplesOf`) and the same text writers, so the human output is the
+  tool's text. `--json` is the core's whole result, past the tools' 8,192
+  bytes. There is no agent gate. `check` takes the current rev unless
+  `--rev` names one, reads FILE inside the working directory, and exits 1
+  with diagnostics. Refusals carry stable codes: `check_stale`,
+  `check_unavailable`, `examples_unknown`, `source_too_large`,
+  `file_unreadable`.
 
 ## Preparing a Tests report
 

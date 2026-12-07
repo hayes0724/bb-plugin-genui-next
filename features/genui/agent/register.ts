@@ -1,8 +1,9 @@
 // Where agents may use generative UI, wired into BB. Server only.
 //
 // Registers the four tools once, the one `configure` callback this plugin
-// has and its contribution provider (gate.ts), and the genui.agent.* RPCs and
-// `genui status | enable | disable` commands over the policy (policy.ts).
+// has and its contribution provider (gate.ts), the genui.agent.* RPCs and
+// `genui status | enable | disable` commands over the policy (policy.ts), and
+// `genui check | examples`, the check and examples tools' answers (cli.ts).
 // BB allows one configure callback per plugin load: a second feature that
 // needs one shares this one.
 //
@@ -12,6 +13,7 @@ import { cliCommand, PluginCliError, type BbPluginApi, type PluginCliCommand } f
 import type Database from "better-sqlite3";
 import { z } from "zod";
 import type { AnswerSource } from "../active-answer";
+import { agentToolCommands } from "./cli";
 import { agentContextOf } from "./context";
 import { createEligibility, createGate, digest, type LastDecision } from "./gate";
 import { CHECK_INSTRUCTIONS, contributedSection, EXAMPLES_INSTRUCTIONS, PRIMER, standingCost } from "./instructions";
@@ -154,6 +156,7 @@ export function registerAgent(bb: BbPluginApi, deps: AgentDeps) {
     "genui status": statusCommand(status, gate.lastDecision),
     "genui enable": switchCommand(true, policy, update, status),
     "genui disable": switchCommand(false, policy, update, status),
+    ...agentToolCommands(deps),
   };
   return { handlers, commands };
 }

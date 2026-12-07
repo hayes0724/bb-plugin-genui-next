@@ -11,14 +11,14 @@ import { experimental_getHostPathDirname as getHostPathDirname, type PluginAgent
 import { z } from "zod";
 import type { AnswerSource } from "../active-answer";
 import { REV_MAX, SOURCE_MAX, checkAnswer } from "./check";
-import { agentContextOf } from "./context";
+import { agentContextOf, type AgentContext } from "./context";
 import { describeAnswer } from "./describe";
 import { examplesAnswer } from "./examples";
 import { missingVocabulary, prepareAnswer, type PrepareOutcome } from "./prepare";
 import { readReport, type ReportHost } from "../reports/source";
 import { readTestReport } from "../reports/tests";
 import { CHECK_INSTRUCTIONS, EXAMPLES_INSTRUCTIONS } from "./instructions";
-import { poolOf } from "./pool";
+import { poolOf, type PoolEntry } from "./pool";
 import { CURSOR_MAX, LIMIT_DEFAULT, LIMIT_MAX, QUERY_MAX, searchAnswer } from "./search";
 import { refusal, type ToolAnswer } from "./text";
 
@@ -66,12 +66,18 @@ export const prepareParameters = z.strictObject({
 
 const result = ({ text, refused }: ToolAnswer): PluginAgentToolResult => (refused ? { content: [{ type: "text", text }], isError: true } : text);
 
+/** One genui service read as the tools see it: the context and its pool. `genui check` and `genui examples` read the same way. */
+export function readAgentView(deps: Pick<GenuiToolDeps, "read" | "issues">): { context: AgentContext; pool: PoolEntry[] } {
+  const context = agentContextOf(deps.read(), deps.issues());
+  return { context, pool: poolOf(context) };
+}
+
 export function genuiAgentTools(deps: GenuiToolDeps) {
   /** The gate, then one read; `answer` gets the context and the pool. */
-  const run = async (ctx: PluginAgentToolContext, answer: (context: ReturnType<typeof agentContextOf>, pool: ReturnType<typeof poolOf>) => ToolAnswer) => {
+  const run = async (ctx: PluginAgentToolContext, answer: (context: AgentContext, pool: PoolEntry[]) => ToolAnswer) => {
     if (!(await deps.eligible(ctx))) return result(refusal("not-eligible\nGenerative UI tools are not available in this thread."));
-    const context = agentContextOf(deps.read(), deps.issues());
-    return result(answer(context, poolOf(context)));
+    const { context, pool } = readAgentView(deps);
+    return result(answer(context, pool));
   };
 
   const catalog = {
@@ -121,8 +127,7 @@ export function genuiAgentTools(deps: GenuiToolDeps) {
     parameters: prepareParameters,
     execute: async (params: z.output<typeof prepareParameters>, ctx: PluginAgentToolContext) => {
       if (!(await deps.eligible(ctx))) return result(refusal("not-eligible\nGenerative UI tools are not available in this thread."));
-      const context = agentContextOf(deps.read(), deps.issues());
-      const pool = poolOf(context);
+      const { context, pool } = readAgentView(deps);
       const missing = missingVocabulary(pool);
       if (missing.length > 0) return result(refusal(`vocabulary-missing\n${missing.join(", ")}\nA prepared block is written with these components; turn them on to prepare one.`));
       const read = await readReport(deps.reports, ctx, params.path);
