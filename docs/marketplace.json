@@ -56,6 +56,36 @@
           "tagPrefix": "theme-default/"
         }
       }
+    },
+    {
+      "id": "theme-tokyo-night",
+      "displayName": "Tokyo Night",
+      "description": "Always dark, in light mode too: a palette from the Tokyo Night colour scheme, with a night street in Shinjuku behind every thread. First install selects Tokyo Night. Colours work on their own. Install GenUI Next for the background, Inter and Fira Code. Tokyo Night Plain uses the same colours and keeps your current background and other GenUI Next settings.",
+      "icon": {
+        "url": "./icons/theme-tokyo-night.svg"
+      },
+      "category": "themes-and-appearance",
+      "screenshots": [
+        "./screenshots/theme-tokyo-night/new-thread.jpg",
+        "./screenshots/theme-tokyo-night/thread.jpg"
+      ],
+      "tags": [
+        "themes",
+        "appearance",
+        "palette",
+        "dark"
+      ],
+      "author": {
+        "name": "hayes0724",
+        "github": "hayes0724",
+        "url": "https://github.com/hayes0724"
+      },
+      "source": {
+        "git": {
+          "url": "https://github.com/hayes0724/bb-plugin-theme-tokyo-night.git",
+          "range": "^1.0.0"
+        }
+      }
     }
   ]
 }

@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { png, webp } from "./test-images";
-import { PUBLIC_REPO, homeResolver, normalizeGitUrl, publicRepositoryLinks, validateCatalog, type Finding, type Mode } from "./validate";
+import { CHECKOUTS_ENV, PUBLIC_REPO, catalogResolver, homeResolver, normalizeGitUrl, publicRepositoryLinks, validateCatalog, type Finding, type Mode } from "./validate";
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
@@ -283,14 +283,64 @@ describe("the catalog validator", () => {
   });
 });
 
+describe("the catalog resolver", () => {
+  const OTHER = "https://github.com/hayes0724/bb-plugin-theme-other";
+  const gitSource = (url: string, subdir?: string) => ({ git: { url, range: "^1.0.0", ...(subdir === undefined ? {} : { subdir }) } });
+
+  it("resolves this repository's public home to the checkout, and nothing else, with the variable unset or empty", () => {
+    for (const env of [{}, { [CHECKOUTS_ENV]: "" }, { [CHECKOUTS_ENV]: " ; " }]) {
+      const resolve = catalogResolver("/repo", env);
+      expect(resolve(gitSource(`${PUBLIC_REPO}.git`, "themes/theme-default"))).toBe("/repo/themes/theme-default");
+      expect(resolve(gitSource(PUBLIC_REPO))).toBe("/repo");
+      expect(resolve(gitSource(`${OTHER}.git`))).toBeNull();
+      expect(resolve({ npm: { package: "bb-plugin-theme-other", range: "^1.0.0" } } as never)).toBeNull();
+    }
+  });
+
+  it("resolves each repository the variable maps, with or without .git, to its checkout and subdirectory", () => {
+    const resolve = catalogResolver("/repo", { [CHECKOUTS_ENV]: `${OTHER}.git=/work/other ; https://github.com/hayes0724/bb-plugin-theme-third=/work/third/` });
+    expect(resolve(gitSource(OTHER))).toBe("/work/other");
+    expect(resolve(gitSource(`${OTHER}.git`, "pkg"))).toBe("/work/other/pkg");
+    expect(resolve(gitSource("https://github.com/hayes0724/bb-plugin-theme-third.git"))).toBe("/work/third");
+    expect(resolve(gitSource("https://github.com/hayes0724/bb-plugin-theme-fourth.git"))).toBeNull();
+    expect(resolve(gitSource(`${PUBLIC_REPO}.git`))).toBe("/repo");
+  });
+
+  it.each([
+    ["a pair without =", "https://github.com/hayes0724/bb-plugin-theme-other", "is not <git url>=<directory>"],
+    ["a relative checkout", "https://github.com/hayes0724/bb-plugin-theme-other=../other", "absolute directory"],
+    ["an empty checkout", "https://github.com/hayes0724/bb-plugin-theme-other=", "absolute directory"],
+    ["an empty URL", "=/work/other", "https git URL"],
+    ["a URL that is not https", "git@github.com:hayes0724/bb-plugin-theme-other.git=/work/other", "https git URL"],
+    ["this repository's own home", `${PUBLIC_REPO}=/work/elsewhere`, "maps this repository"],
+    ["a repository mapped twice", "https://github.com/hayes0724/bb-plugin-theme-other=/work/a;https://github.com/hayes0724/bb-plugin-theme-other.git=/work/b", "mapped twice"],
+  ])("refuses %s, naming the variable and the reason", (_label, value, reason) => {
+    expect(() => catalogResolver("/repo", { [CHECKOUTS_ENV]: value })).toThrow(/^GENUI_CATALOG_CHECKOUTS: /);
+    expect(() => catalogResolver("/repo", { [CHECKOUTS_ENV]: value })).toThrow(reason);
+  });
+});
+
 describe("the public catalog under docs/", () => {
   const root = fileURLToPath(new URL("../../", import.meta.url));
+  const catalogUrl = (id: string) => {
+    const catalog = JSON.parse(readFileSync(join(root, "docs/marketplace.json"), "utf8")) as { plugins: Array<{ id: string; source: { git: { url: string } } }> };
+    return catalog.plugins.find((plugin) => plugin.id === id)?.source.git.url;
+  };
+  // The checkout of Tokyo Night's own repository, when this run maps one.
+  const tokyoUrl = catalogUrl("theme-tokyo-night");
+  const tokyoMapped = tokyoUrl !== undefined && catalogResolver(root)({ git: { url: tokyoUrl, range: "^1.0.0" } }) !== null;
 
-  it("passes, but for the engine's missing licence", () => {
-    const findings = validateCatalog({ catalogDir: join(root, "docs"), repoRoot: root, mode: "public", resolve: homeResolver(root) });
+  it("passes, but for the engine's missing licence and the theme packages kept in their own repositories", () => {
+    const findings = validateCatalog({ catalogDir: join(root, "docs"), repoRoot: root, mode: "public", resolve: catalogResolver(root, {}) });
     // Pinned: the engine has no licence yet (no package.json "license", no
-    // LICENSE file). Once one is chosen, add both and drop this pin; the
-    // expectation becomes [].
+    // LICENSE file). Once one is chosen, add both and drop this pin.
+    // Tokyo Night lives in its own repository, so this checkout can't read
+    // its package; map a checkout of it in GENUI_CATALOG_CHECKOUTS to check it.
+    expect(codes(findings)).toEqual(["genui-next license", "theme-tokyo-night unresolved"]);
+  });
+
+  it.runIf(tokyoMapped)("passes Tokyo Night against the checkout GENUI_CATALOG_CHECKOUTS maps", () => {
+    const findings = validateCatalog({ catalogDir: join(root, "docs"), repoRoot: root, mode: "public", resolve: catalogResolver(root) });
     expect(codes(findings)).toEqual(["genui-next license"]);
   });
 
