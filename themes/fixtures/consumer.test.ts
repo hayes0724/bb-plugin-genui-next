@@ -415,4 +415,14 @@ describe("a fresh install, then the engine", () => {
     const status = (await dusk.harness.behavior.callRpc("install.status", {})) as { view: unknown };
     expect(status.view).toMatchObject({ state: "in-use", engine: { key: "colours-only", action: null, palette: "dusk-malformed", features: [] } });
   });
+
+  it("names what dusk-type supplies, fonts only, and dusk-type-plain as colours only", async () => {
+    const area = themeArea({ id: "genui-next", enabled: true, status: "running" });
+    area.selection.themeId = "plugin:theme-fixture-dusk:dusk-type";
+    const dusk = await load(fixtures.dusk!, area.sdk);
+    const status = async () => ((await dusk.harness.behavior.callRpc("install.status", {})) as { view: unknown }).view;
+    expect(await status()).toMatchObject({ state: "in-use", engine: { key: "engine-check", action: null, palette: "dusk-type", features: ["fonts"] } });
+    area.selection.themeId = "plugin:theme-fixture-dusk:dusk-type-plain";
+    expect(await status()).toMatchObject({ state: "in-use", engine: { key: "colours-only", action: null, palette: "dusk-type-plain", features: [] } });
+  });
 });
