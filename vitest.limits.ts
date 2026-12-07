@@ -95,6 +95,7 @@ export const INTEGRATION_FILES: readonly string[] = [
   "scripts/release/self-scan.test.ts",
   "scripts/release/history.test.ts",
   "scripts/release/reproducible.test.ts",
+  "scripts/release/cli.test.ts",
 ];
 
 /**
