@@ -215,7 +215,7 @@ another theme. A plain palette keeps the look the theme left behind.
 
 | Command | Effect |
 | --- | --- |
-| `bb genui-next theme status` | The theme the settings are applied for, its phase (applied, failed, plain, switching, running, waiting_retry, holding, waiting_supplier), the reason when something went wrong, and where each setting's value comes from. |
+| `bb genui-next theme status` | The theme the settings are applied for, its phase (applied, failed, plain, switching, running, waiting_retry, holding, waiting_supplier), the reason when something went wrong, where each setting's value comes from, and what woke the last run (`Last run:`, such as `event:system:config-changed`, `poll` or `request:reapply`). |
 | `bb genui-next theme inherit <path,…> [--expected <rev>]` | Give settings back to the layer below: an edit to the theme's value, a personal choice to the theme's suggestion, a plain palette's value to the default. |
 | `bb genui-next theme retry` | Try again what failed: only the theme's failed assets when the rest applied, or the whole theme. Waits up to 30 s. |
 | `bb genui-next theme reapply` | Reset to theme: fetch the theme again and, if that works, clear the edits made to it. Personal choices stay. |

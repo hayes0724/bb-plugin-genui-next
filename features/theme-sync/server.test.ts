@@ -332,6 +332,39 @@ describe("Reset to theme against what the person reviewed", () => {
   });
 });
 
+describe("what woke the last run, in theme status", () => {
+  it("RPC status and the CLI's JSON carry memory.lastRun; the CLI's text names it", async () => {
+    const bb = world();
+    bb.select("plugin:acme:a", { silent: true });
+    const host = await load(bb);
+    await until(async () => (await status(host)).phase === "applied", "A applied");
+    expect((await status(host)).memory.lastRun).toEqual({ cause: "startup", followUp: false, identity: "acme:plugin:acme:a", at: expect.any(Number) });
+
+    bb.answers.set("c", okAnswer("c", { background: { glass: 0.6 } }));
+    bb.select("plugin:other:c");
+    await until(async () => (await status(host)).memory.lastRun?.identity === "other:plugin:other:c", "C's run");
+    const shown = await status(host);
+    expect(shown.memory.lastRun).toMatchObject({ cause: "event:system:config-changed", followUp: false });
+    expect((await cli<ThemeStatus>(host, "status")).json.memory.lastRun).toEqual(shown.memory.lastRun);
+    const text = (await host.harness.behavior.runCli(["theme", "status"])).stdout;
+    expect(text).toContain(`Last run: event:system:config-changed for other:plugin:other:c at ${new Date(shown.memory.lastRun!.at).toISOString()}`);
+
+    await rpc<ThemeRunReply>(host, "reapply");
+    expect((await host.harness.behavior.runCli(["theme", "status"])).stdout).toContain("Last run: request:reapply for other:plugin:other:c");
+
+    // A second Reset to theme while one runs joins its follow-up.
+    const held = bb.hold();
+    const first = rpc<ThemeRunReply>(host, "reapply");
+    await until(() => bb.presetCalls.filter((id) => id === "c").length >= 3, "the first reset fetching");
+    const joined = rpc<ThemeRunReply>(host, "reapply");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    bb.gate = null;
+    held.release();
+    await Promise.all([first, joined]);
+    expect((await host.harness.behavior.runCli(["theme", "status"])).stdout).toContain("Last run: request:reapply (follow-up) for other:plugin:other:c");
+  });
+});
+
 describe("the contract and the palette selection", () => {
   it("a preset's generative UI settings reach the preset layer, not unsupported", async () => {
     const bb = world();

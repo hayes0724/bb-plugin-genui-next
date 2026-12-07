@@ -50,7 +50,7 @@ export function themeStatus(
     dropped: activation?.dropped ?? [],
     retry: sync.retry === null ? null : { at: sync.retry.at, attempt: sync.retry.attempt },
     leaves: {},
-    memory: { phase: sync.phase, observedThemeId: sync.observed?.themeId ?? null, hold: sync.hold },
+    memory: { phase: sync.phase, observedThemeId: sync.observed?.themeId ?? null, hold: sync.hold, lastRun: sync.lastRun },
     revision: view.revision,
     activationRev: view.activationRev,
     seq: view.seq,
