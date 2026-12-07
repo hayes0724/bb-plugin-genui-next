@@ -237,7 +237,8 @@ kept for up to 60 s.
 
 ## Generative UI components
 
-Generated views are built from component packs: the built-in Core pack, packs
+Generated views are built from component packs: the built-in Core and
+Interactive packs (Interactive has a Slider and a Metric that share a `$variable`), packs
 imported from JSON files or from another installed plugin, and the local
 Custom pack of components a person composes from installed ones.
 
@@ -252,7 +253,7 @@ Custom pack of components a person composes from installed ones.
 | `bb genui-next genui library enable <id…>` | Turn libraries on, in one change. |
 | `bb genui-next genui library disable <id…> [--disable-dependants]` | Turn libraries off; their components keep their own choices. |
 | `bb genui-next genui library swap <old> <new> [--disable-dependants]` | Turn one library off and another on in one change, listing the components gained and lost. |
-| `bb genui-next genui library remove <id>` | Uninstall a library. Refused (`has_dependants`, naming them) while another library's components depend on it, and for the built-in Core (`builtin`: disable it instead). |
+| `bb genui-next genui library remove <id>` | Uninstall a library. Refused (`has_dependants`, naming them) while another library's components depend on it, and for the built-in Core and Interactive (`builtin`: disable them instead). |
 | `bb genui-next genui component bind <id> <implementation>` | Choose the implementation that renders a component, e.g. `core/table@1 reports.table`; `canonical` gives back its default. The component keeps its alias and place, so nothing is gained or lost; the result shows its alias and the callable count before and after. |
 | `bb genui-next genui component save <file>` | Save a custom definition (JSON, inside the current directory) into the Custom library. A changed definition raises its definition revision. |
 | `bb genui-next genui component remove <id>` | Remove a custom definition; replies that used it still read. Only Custom definitions (`not_custom` otherwise). |
