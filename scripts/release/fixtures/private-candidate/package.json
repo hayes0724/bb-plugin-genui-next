@@ -1,0 +1,12 @@
+{
+  "name": "bb-plugin-example-theme",
+  "version": "1.0.1",
+  "description": "A placeholder package the release checks must refuse.",
+  "license": "MIT",
+  "author": "Private Person <private.person@example.invalid>",
+  "repository": "https://git.private.example.invalid/team/theme.git",
+  "homepage": "https://git.private.example.invalid/team/theme",
+  "dependencies": {
+    "semver": "7.8.5"
+  }
+}

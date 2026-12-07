@@ -1,0 +1,15 @@
+{
+  "name": "bb-plugin-example-theme",
+  "version": "1.0.0",
+  "description": "A placeholder package for the release checks.",
+  "license": "MIT",
+  "author": "Public Person <public.person@example.com>",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/public-owner/bb-plugin-example-theme.git"
+  },
+  "homepage": "https://github.com/public-owner/bb-plugin-example-theme#readme",
+  "dependencies": {
+    "semver": "7.8.5"
+  }
+}
