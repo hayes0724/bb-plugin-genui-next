@@ -1,6 +1,6 @@
 // Reading a file a theme package ships, for the stagers that import a
-// preset's packaged assets (features/background/stage.ts, features/fonts).
-// Server only.
+// preset's packaged assets (features/background/stage.ts, features/fonts),
+// and a font file the fonts CLI reads from its working directory. Server only.
 //
 // It works in two steps, so a stager can build its source key from the file's
 // stamp and answer from its memo without reading a byte:
@@ -29,6 +29,8 @@ export class PackageFileError extends Error {
 
 export interface PackageFileOptions {
   maxBytes: number;
+  /** What the root is, in messages (default "the theme package"); the fonts CLI reads from "the working directory". */
+  place?: string;
   /** Test seam: runs between the path check and the open, with the checked path. */
   beforeOpen?: (real: string) => void | Promise<void>;
   /** The path of an open descriptor, or null where it cannot be read. Default: /proc/self/fd. */
@@ -59,13 +61,15 @@ const limitText = (maxBytes: number) => (maxBytes % MiB === 0 ? `${maxBytes / Mi
 
 /** Opens `file` (`./`-relative) inside `rootDir` after canonical containment, and checks the descriptor it got. */
 async function openContained(rootDir: string, file: string, options: PackageFileOptions): Promise<FileHandle> {
+  const place = options.place ?? "the theme package";
+  const Place = place.charAt(0).toUpperCase() + place.slice(1);
   let root: string;
   try {
     root = await realpath(rootDir);
-    if (!(await stat(root)).isDirectory()) throw new PackageFileError("not_found", "The theme package is not a directory.");
+    if (!(await stat(root)).isDirectory()) throw new PackageFileError("not_found", `${Place} is not a directory.`);
   } catch (error) {
     if (error instanceof PackageFileError) throw error;
-    throw new PackageFileError("not_found", "The theme package cannot be found.");
+    throw new PackageFileError("not_found", `${Place} cannot be found.`);
   }
   const candidate = resolve(root, file);
   const inside = (path: string) => path.startsWith(root + sep);
@@ -74,9 +78,9 @@ async function openContained(rootDir: string, file: string, options: PackageFile
     real = await realpath(candidate);
   } catch (error) {
     if (errorCode(error) === "ELOOP") throw new PackageFileError("escape", `${file} is a symlink loop.`);
-    throw new PackageFileError("not_found", `${file} is not in the theme package.`);
+    throw new PackageFileError("not_found", `${file} is not in ${place}.`);
   }
-  if (!inside(real)) throw new PackageFileError("escape", `${file} resolves outside the theme package.`);
+  if (!inside(real)) throw new PackageFileError("escape", `${file} resolves outside ${place}.`);
   await options.beforeOpen?.(real);
   let handle: FileHandle;
   try {
@@ -90,12 +94,12 @@ async function openContained(rootDir: string, file: string, options: PackageFile
     // the open is caught. Where it cannot be read, check the path again.
     const opened = (options.openedPath ?? procPath)(handle.fd);
     if (opened !== null) {
-      if (opened !== real) throw new PackageFileError("escape", `${file} moved outside the theme package.`);
+      if (opened !== real) throw new PackageFileError("escape", `${file} moved outside ${place}.`);
     } else {
       const again = await realpath(candidate).catch(() => null);
       const [now, held] = await Promise.all([again === null ? null : stat(again, { bigint: true }), handle.stat({ bigint: true })]);
       if (again !== real || now === null || now.dev !== held.dev || now.ino !== held.ino) {
-        throw new PackageFileError("escape", `${file} moved outside the theme package.`);
+        throw new PackageFileError("escape", `${file} moved outside ${place}.`);
       }
     }
     return handle;
