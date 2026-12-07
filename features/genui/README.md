@@ -489,7 +489,11 @@ never calls RPC, `fetch` or `import()`.
 A Custom recipe call renders from the answer alone: no request, no import.
 
 - **Calls** are checked against the recipe's own signature, with the same
-  lang-core diagnostics as a native call.
+  lang-core diagnostics as a native call. A recipe slot that lists the
+  contracts it accepts is held to them like a native slot, with the same
+  words, in the fence and in the agent check. The catalog already holds a
+  slot input forwarded into a restricted slot to accept no more than that
+  slot, so the recipe's own list is the rule.
 - **Drawing.** The template expands on each render:
   - `{input}` takes the call's prop, left out while missing or streaming;
   - `{value}` is the literal;

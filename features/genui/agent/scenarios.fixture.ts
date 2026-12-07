@@ -77,6 +77,24 @@ export const BLIND_RECIPE_PACK: PackInput = pack("blind", [
   }),
 ]);
 
+/** A recipe whose own slot takes only Core text. */
+export const PANEL_RECIPE_PACK: PackInput = pack("panel", [
+  component("panel/panel@1", {
+    alias: "PanelPanelV1",
+    props: [{ name: "body", type: { type: "slot", multiple: true, maxItems: 5, accepts: ["core/text@1"] }, optional: true }],
+    dependencies: ["core/card@1", "core/text@1"],
+    implementation: { kind: "recipe", implementationId: "panel.panel", version: "1.0.0", template: { use: "core/card@1", props: { title: { value: "Panel" }, children: { input: "body" } } } },
+    examples: [{ title: "Basic", props: { body: [{ use: "core/text@1", props: { value: "x" } }] } }],
+  }),
+  component("panel/shelf@1", {
+    alias: "PanelShelfV1",
+    props: [{ name: "items", type: { type: "slot", multiple: true, maxItems: 5, accepts: ["panel/panel@1"] }, optional: true }],
+    dependencies: ["core/card@1", "panel/panel@1"],
+    implementation: { kind: "recipe", implementationId: "panel.shelf", version: "1.0.0", template: { use: "core/card@1", props: { title: { value: "Shelf" }, children: { input: "items" } } } },
+    examples: [{ title: "Empty", props: {} }],
+  }),
+]);
+
 /** The 100-contract scale catalog (no built-ins), every renderer with a view. */
 export function hundred(values: Record<string, unknown> = {}): Scenario {
   const packs = threePackFixture();
@@ -94,6 +112,7 @@ export function parityScenarios(): Scenario[] {
     builtin("core, Text off", withBuiltins(), DEFAULT_LIBRARIES, { [componentPath("core/text@1")]: false }),
     builtin("a renderer missing", withBuiltins([GAUGE_PACK]), [...DEFAULT_LIBRARIES, "acme"]),
     builtin("a recipe", withBuiltins([RECIPE_PACK]), [...DEFAULT_LIBRARIES, "mine"]),
+    builtin("a recipe with a restricted slot", withBuiltins([PANEL_RECIPE_PACK]), [...DEFAULT_LIBRARIES, "panel"]),
     builtin("a recipe over a missing renderer", withBuiltins([GAUGE_PACK, BLIND_RECIPE_PACK]), [...DEFAULT_LIBRARIES, "acme", "blind"]),
     builtin("a removed pack", withBuiltins([GAUGE_PACK], { remove: ["acme"] }), DEFAULT_LIBRARIES),
     { name: "a restricted slot", ...viewOf(withBuiltins([BOX_PACK]), [...DEFAULT_LIBRARIES, "box"]), views: new Set([...ENGINE_VIEWS, "box.box"]) },

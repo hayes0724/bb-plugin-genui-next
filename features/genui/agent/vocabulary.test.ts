@@ -36,6 +36,10 @@ describe("the server's vocabulary", () => {
     expect(byName.get("a removed pack")!.unavailable.get("AcmeGaugeV1")).toBe("AcmeGaugeV1 is no longer installed.");
     expect(byName.get("100 contracts")!.callable.size).toBeGreaterThan(90);
     expect([...byName.get("a restricted slot")!.slots.keys()]).toEqual(["BoxBoxV1"]);
+    expect([...byName.get("a recipe with a restricted slot")!.slots]).toEqual([
+      ["PanelPanelV1", [{ prop: "body", multiple: true, accepts: ["CoreTextV1"] }]],
+      ["PanelShelfV1", [{ prop: "items", multiple: true, accepts: ["PanelPanelV1"] }]],
+    ]);
   });
 
   it("says only that a component cannot be displayed when the answer does not name what a recipe reaches", () => {

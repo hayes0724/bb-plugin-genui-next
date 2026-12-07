@@ -15,7 +15,7 @@
 //   stand-in with the same signature and a note saying why it is not shown.
 // - Anything else is unknown; the pre-pass refuses it.
 // - A callable alias's slot that lists the contracts it accepts takes only
-//   their aliases; `slotProblems` is the one rule the fence and the agent
+//   their aliases, a recipe's own slots included; `slotProblems` is the one rule the fence and the agent
 //   checker both apply (the catalog's own `validateSlot`).
 import type { ElementNode, LibraryJSONSchema } from "@openuidev/lang-core";
 import { z } from "zod";
@@ -113,6 +113,15 @@ export function vocabularyOf(answer: ActiveSetAnswer, hasView: (rendererKey: str
   const callable = new Set<string>();
   const unavailable = new Map<string, string>();
   const slots = new Map<string, SlotRule[]>();
+  /** A callable alias's restricted slots, as rules. */
+  const restrict = (alias: string, signature: AnswerSignature) => {
+    const rules = signature.params.flatMap((param): SlotRule[] =>
+      param.type.type === "slot" && Array.isArray(param.type.accepts)
+        ? [{ prop: param.name, multiple: param.type.multiple === true, accepts: (param.type.accepts as string[]).map((id) => aliasOf.get(id) ?? id) }]
+        : [],
+    );
+    if (rules.length > 0) slots.set(alias, rules);
+  };
   const aliasOf = new Map([...answer.callable, ...answer.recipes, ...answer.unavailable].map((entry) => [entry.id, entry.alias]));
   for (const entry of answer.callable) {
     if (!hasView(entry.rendererKey)) {
@@ -121,12 +130,7 @@ export function vocabularyOf(answer: ActiveSetAnswer, hasView: (rendererKey: str
     }
     callable.add(entry.alias);
     entries.push({ kind: "callable", alias: entry.alias, id: entry.id, rendererKey: entry.rendererKey, signature: entry.signature, props: propsOf(entry.signature), description: entry.signature.text });
-    const rules = entry.signature.params.flatMap((param): SlotRule[] =>
-      param.type.type === "slot" && Array.isArray(param.type.accepts)
-        ? [{ prop: param.name, multiple: param.type.multiple === true, accepts: (param.type.accepts as string[]).map((id) => aliasOf.get(id) ?? id) }]
-        : [],
-    );
-    if (rules.length > 0) slots.set(entry.alias, rules);
+    restrict(entry.alias, entry.signature);
   }
   const recipes = new Map<string, AnswerRecipe["expansion"]>();
   const blockers = recipeBlockers(answer, new Set(entries.map((e) => e.id)));
@@ -146,6 +150,8 @@ export function vocabularyOf(answer: ActiveSetAnswer, hasView: (rendererKey: str
     }
     callable.add(recipe.alias);
     recipes.set(recipe.alias, recipe.expansion);
+    // The catalog holds a slot input forwarded into a restricted slot to accept no more than it, so the recipe's own rules suffice.
+    restrict(recipe.alias, recipe.signature);
     entries.push({ kind: "recipe", alias: recipe.alias, id: recipe.id, recipe, props, description: recipe.signature.text });
   }
   for (const entry of answer.unavailable) {

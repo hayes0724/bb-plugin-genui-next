@@ -13,7 +13,8 @@ import type { ElementNode, ParseResult } from "@openuidev/lang-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FENCE_LIMITS } from "../fence-scan";
 import { componentPath } from "../paths";
-import { BOX_PACK, coreAnswer, recipesAnswer } from "./fixtures";
+import type { CustomDefinition } from "../custom";
+import { BOX_PACK, coreAnswer, customAnswer, recipesAnswer } from "./fixtures";
 import { FENCE_VIEWS } from "./views";
 import { buildFenceLibrary } from "./library";
 import { prepass, type Prepass } from "./prepass";
@@ -235,6 +236,23 @@ describe("the pre-pass's second lines, on edited parses", () => {
       return { ...r, root };
     };
     expect(run(VALID).kind).toBe("render");
+  });
+});
+
+describe("the pre-pass on a recipe's restricted slot", () => {
+  const panel: CustomDefinition = {
+    name: "panel",
+    alias: "PanelV1",
+    purpose: "A card that takes only text.",
+    props: [{ name: "body", type: { type: "slot", multiple: true, maxItems: 5, accepts: ["core/text@1"] }, optional: true }],
+    template: { use: "CoreCardV1", props: { title: { value: "Panel" }, children: { input: "body" } } },
+    examples: [{ title: "Empty", props: {} }],
+  };
+  const fence = buildFenceLibrary(customAnswer([panel]), "k3");
+
+  it("refuses a child the recipe's slot does not take, in the same words as a native slot", () => {
+    expect(messages(run('root = PanelV1([CoreTextV1("a"), CoreCardV1("b")])', "closed", fence))).toEqual(["Item 2 in PanelV1.body is CoreCardV1. Use CoreTextV1 here."]);
+    expect(run('root = PanelV1([CoreTextV1("a")])', "closed", fence).kind).toBe("render");
   });
 });
 
