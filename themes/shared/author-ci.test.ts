@@ -254,6 +254,16 @@ describe("runtime imports, followed through a theme's own modules", () => {
     ]);
   });
 
+  it("with dependencies off, reports only imports that leave the package or name no file", () => {
+    const pkg = temp();
+    write(pkg, {
+      "server.ts": 'import { z } from "zod";\nimport "left-pad";\nimport "./lib/a";\nimport "../outside";\nimport "./missing";\nexport default z;\n',
+      "app.tsx": "export default null;\n",
+      "lib/a.ts": 'import "vitest";\n',
+    });
+    expect(runtimeProblems(pkg, manifest, { dependencies: false })).toEqual(["server.ts: ../outside leaves the package", "server.ts: ./missing names no file in the package"]);
+  });
+
   it("follows a symlink inside the package and reports one that leads out of it", () => {
     const outer = temp();
     write(outer, { "outside.ts": 'import "left-pad";\n' });

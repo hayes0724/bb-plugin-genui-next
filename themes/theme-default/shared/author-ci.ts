@@ -175,9 +175,16 @@ function resolveLocal(from: string, specifier: string): string | null {
  * through the package's own modules, whatever their JS/TS extension, and
  * checks each package import it reaches with runtimeImportProblem. An entry or
  * relative import must name a file inside the package, symlinks resolved.
- * Other files it reaches (CSS, JSON, assets) are not parsed.
+ * Other files it reaches (CSS, JSON, assets) are not parsed. With
+ * `dependencies: false` package imports are not checked, only that the
+ * sources stay inside the package (BB's server build refuses a source import
+ * from outside the plugin directory, even on a path install).
  */
-export function runtimeProblems(packageDir: string, manifest: { dependencies?: Record<string, string>; devDependencies?: Record<string, string>; bb?: { server?: unknown; app?: unknown } }): string[] {
+export function runtimeProblems(
+  packageDir: string,
+  manifest: { dependencies?: Record<string, string>; devDependencies?: Record<string, string>; bb?: { server?: unknown; app?: unknown } },
+  { dependencies = true }: { dependencies?: boolean } = {},
+): string[] {
   const root = realpathSync(packageDir);
   const queue: string[] = [];
   const problems: string[] = [];
@@ -207,6 +214,7 @@ export function runtimeProblems(packageDir: string, manifest: { dependencies?: R
         follow(name(file), file, specifier);
         continue;
       }
+      if (!dependencies) continue;
       const problem = runtimeImportProblem(specifier, manifest);
       if (problem !== null) problems.push(`${name(file)}: ${problem}`);
     }
@@ -243,12 +251,12 @@ export interface AuthorCheckOptions {
   packageDir: string;
   /** In the engine repository: where the vendored copies come from. Elsewhere: null (VENDORED.json). */
   engine: EngineSource | null;
-  /** The package vendors contract/ and shared/ and installs on its own (false for in-repo fixtures). */
+  /**
+   * The package installs from Git on its own: it names a licence and declares its dependencies (false
+   * for in-repo fixtures, which resolve them from the repository's node_modules). Every package vendors
+   * contract/ and shared/ either way.
+   */
   standalone?: boolean;
-  /** For a package that is not standalone: its contract directory. */
-  contractDir?: string;
-  /** For a package that is not standalone: its shared directory. */
-  sharedDir?: string;
   /** Palettes whose preset is deliberately invalid (a test fixture). */
   knownInvalid?: readonly string[];
 }
@@ -285,8 +293,8 @@ export function assetNotices(readme: string): Map<string, string> {
 export function authorChecks(options: AuthorCheckOptions): void {
   const { packageDir } = options;
   const standalone = options.standalone ?? true;
-  const contractDir = standalone ? join(packageDir, "contract") : options.contractDir!;
-  const sharedDir = standalone ? join(packageDir, "shared") : options.sharedDir!;
+  const contractDir = join(packageDir, "contract");
+  const sharedDir = join(packageDir, "shared");
   const manifest = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")) as Manifest;
   const palettes = manifestThemeIds(manifest);
   const readme = readFileSync(join(packageDir, "README.md"), "utf8");
@@ -295,24 +303,26 @@ export function authorChecks(options: AuthorCheckOptions): void {
   const schema = () => z.fromJSONSchema(withoutDefaults(JSON.parse(readFileSync(join(contractDir, "preset.schema.json"), "utf8"))) as never);
 
   describe(`theme package ${manifest.name}`, () => {
-    if (standalone) {
-      describe("vendored copies", () => {
-        it("contract/ and shared/ match their source", () => {
-          const recorded = JSON.parse(readFileSync(join(packageDir, "VENDORED.json"), "utf8")) as { contract: string; shared: string };
-          const actual = { contract: treeHash(contractDir), shared: treeHash(sharedDir) };
-          expect(actual, "the copies match VENDORED.json").toEqual(recorded);
-          if (options.engine !== null) {
-            const source = { contract: treeHash(options.engine.contract), shared: treeHash(options.engine.shared, sourceFilter) };
-            expect(actual, "the copies are stale: run `npm run theme-template`").toEqual(source);
-          }
-        });
-
-        it(".gitattributes keeps the copies' bytes on every checkout", () => {
-          const lines = readFileSync(join(packageDir, ".gitattributes"), "utf8").split("\n");
-          for (const line of GITATTRIBUTES) expect(lines).toContain(line);
-        });
+    describe("vendored copies", () => {
+      it("contract/ and shared/ match their source", () => {
+        const recorded = JSON.parse(readFileSync(join(packageDir, "VENDORED.json"), "utf8")) as { contract: string; shared: string };
+        const actual = { contract: treeHash(contractDir), shared: treeHash(sharedDir) };
+        expect(actual, "the copies match VENDORED.json").toEqual(recorded);
+        if (options.engine !== null) {
+          const source = { contract: treeHash(options.engine.contract), shared: treeHash(options.engine.shared, sourceFilter) };
+          expect(actual, "the copies are stale: run `npm run theme-template`").toEqual(source);
+        }
       });
-    }
+
+      it(".gitattributes keeps the copies' bytes on every checkout", () => {
+        const lines = readFileSync(join(packageDir, ".gitattributes"), "utf8").split("\n");
+        for (const line of GITATTRIBUTES) expect(lines).toContain(line);
+      });
+    });
+
+    it("its sources import nothing from outside the package, which BB's server build refuses", () => {
+      expect(runtimeProblems(packageDir, manifest, { dependencies: false })).toEqual([]);
+    });
 
     it("shared/ imports only siblings, node: builtins, its dependencies and host-provided packages", () => {
       const dependencies = standalone ? Object.keys(manifest.dependencies ?? {}) : ["zod"];
