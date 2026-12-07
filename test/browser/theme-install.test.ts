@@ -23,13 +23,13 @@ function loadProbe(): (browser: unknown, base: string, params: unknown) => Promi
   return new Function("browser", "BASE", "PARAMS", `return (async () => {${body}\n})();`) as never;
 }
 
-/** A page whose goto runs `onGoto` (the app rendering after a delay) and whose evaluate runs in jsdom. */
-function stubBrowser(onGoto: (url: string) => void) {
+/** A page whose goto runs `onGoto` (the app rendering after a delay), or never answers when it returns "hang", and whose evaluate runs in jsdom. */
+function stubBrowser(onGoto: (url: string) => void | "hang") {
   const visited: string[] = [];
   const page = {
     goto: async (url: string) => {
       visited.push(url);
-      onGoto(url);
+      if (onGoto(url) === "hang") await new Promise(() => {});
     },
     evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => fn(arg),
   };
@@ -40,17 +40,28 @@ const THREAD = "/projects/p1/threads/t1";
 const CANVAS = { light: "#eef6f5", dark: "#12201f" };
 const later = (ms: number, fn: () => void) => setTimeout(fn, ms / 50);
 
-function threadPage({ canvasAfter, imageAfter }: { canvasAfter: number | null; imageAfter: number | null }) {
+/** BB's own default canvas, which a page shows when the palette never applies. */
+const DEFAULT_CANVAS = "oklch(100% 0 0)";
+
+function threadPage({ canvasAfter, imageAfter, canvas = CANVAS.light, loaded = true, outsidePanel = false, video = false }: { canvasAfter: number | null; imageAfter: number | null; canvas?: string; loaded?: boolean; outsidePanel?: boolean; video?: boolean }) {
   return () => {
     document.documentElement.className = "light";
-    document.body.innerHTML = '<div id="thread-detail-timeline-panel"></div>';
-    if (canvasAfter !== null) later(canvasAfter, () => document.documentElement.style.setProperty("--canvas", CANVAS.light));
+    document.body.innerHTML = '<div id="thread-detail-timeline-panel"></div><div id="elsewhere"></div>';
+    if (canvasAfter !== null) later(canvasAfter, () => document.documentElement.style.setProperty("--canvas", canvas));
     if (imageAfter !== null) {
       later(imageAfter, () => {
         const layer = document.createElement("div");
         layer.className = "gnx-bg-layer";
-        layer.innerHTML = '<img src="/api/v1/plugins/genui-next/http/background/media?id=abc">';
-        document.getElementById("thread-detail-timeline-panel")!.append(layer);
+        // jsdom loads no media: say whether this has.
+        const media = document.createElement(video ? "video" : "img");
+        media.src = "/api/v1/plugins/genui-next/http/background/media?id=abc";
+        if (video) Object.defineProperty(media, "readyState", { value: loaded ? 2 : 1 });
+        else {
+          Object.defineProperty(media, "complete", { value: loaded });
+          Object.defineProperty(media, "naturalWidth", { value: loaded ? 640 : 0 });
+        }
+        layer.append(media);
+        document.getElementById(outsidePanel ? "elsewhere" : "thread-detail-timeline-panel")!.append(layer);
       });
     }
   };
@@ -62,7 +73,7 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-const run = async (params: Record<string, unknown>, onGoto: (url: string) => void) => {
+const run = async (params: Record<string, unknown>, onGoto: (url: string) => void | "hang") => {
   const { browser, visited } = stubBrowser(onGoto);
   const result = JSON.parse(await loadProbe()(browser, "http://bb.test", params)) as Result;
   return { result, visited };
@@ -104,13 +115,66 @@ describe("theme-install visible", () => {
     const { result } = await run({ ...base, since: Date.now(), background: false, gateMs: 200, timeoutMs: 300 }, threadPage({ canvasAfter: null, imageAfter: null }));
     expect(result.failures.map((f) => f.check)).toContain("visible: the palette's colours apply");
   });
+
+  it("fails on a page that shows BB's default canvas, not the palette's", async () => {
+    const { result } = await run(
+      { ...base, since: Date.now(), background: false, gateMs: 200, timeoutMs: 300 },
+      threadPage({ canvasAfter: 0, imageAfter: null, canvas: DEFAULT_CANVAS }),
+    );
+    expect(result.failures.map((f) => f.check)).toEqual(["visible: the palette's colours apply"]);
+    expect(result.timings!.colours).toBeNull();
+  });
+
+  it("fails the gate when the colours apply only after it", async () => {
+    const { result } = await run({ ...base, since: Date.now(), background: false, gateMs: 60, timeoutMs: 1000 }, threadPage({ canvasAfter: 10_000, imageAfter: null }));
+    expect(result.failures.map((f) => f.check)).toEqual(["visible: the palette's colours apply within the gate"]);
+    expect(result.timings!.colours).toBeGreaterThan(60);
+  });
+
+  it("does not count media in an engine layer outside the thread panel", async () => {
+    const { result } = await run(
+      { ...base, since: Date.now(), background: true, gateMs: 200, timeoutMs: 300 },
+      threadPage({ canvasAfter: 0, imageAfter: 0, outsidePanel: true }),
+    );
+    expect(result.failures.map((f) => f.check)).toEqual(["visible: the background shows"]);
+  });
+
+  it.each([
+    ["an image", false],
+    ["a video", true],
+  ])("counts %s only once it can be seen", async (_name, video) => {
+    const params = { ...base, since: Date.now(), background: true, gateMs: 200, timeoutMs: 300 };
+    const unloaded = await run(params, threadPage({ canvasAfter: 0, imageAfter: 0, loaded: false, video }));
+    expect(unloaded.result.failures.map((f) => f.check)).toEqual(["visible: the background shows"]);
+    const loaded = await run({ ...params, since: Date.now() }, threadPage({ canvasAfter: 0, imageAfter: 0, video }));
+    expect(loaded.result.failures).toEqual([]);
+  });
+
+  it("fails, naming it, when the page never loads", async () => {
+    const { result } = await run({ ...base, since: Date.now(), background: false, gateMs: 100, timeoutMs: 200 }, () => "hang");
+    expect(result.failures.map((f) => f.check)).toEqual(["visible: the thread page loads"]);
+  });
+
+  it.each([
+    ["an empty light canvas", { canvas: { light: "", dark: CANVAS.dark } }],
+    ["a missing dark canvas", { canvas: { light: CANVAS.light } }],
+    ["a zero gate", { gateMs: 0 }],
+    ["a negative timeout", { timeoutMs: -1 }],
+    ["a timeout that is not a number", { timeoutMs: "30000" }],
+    ["an endless timeout", { timeoutMs: Number.POSITIVE_INFINITY }],
+  ])("refuses %s before it navigates", async (_name, wrong) => {
+    const { browser, visited } = stubBrowser(() => {});
+    await expect(loadProbe()(browser, "http://bb.test", { ...base, since: Date.now(), background: false, ...wrong })).rejects.toThrow(/PARAMS/);
+    expect(visited).toEqual([]);
+  });
 });
 
 describe("theme-install disclosure", () => {
-  const section = (text: string) => () => {
-    later(300, () => {
-      document.body.innerHTML = `<div data-gnx-theme-install="in-use"><p role="status">In use: Sample.</p><p>${text}</p><a href="https://github.com/hayes0724/bb-plugin-genui-next">Get GenUI Next</a></div>`;
-    });
+  const render = (state: string, status: string, text: string) => {
+    document.body.innerHTML = `<div data-gnx-theme-install="${state}"><p role="status">${status}</p><p>${text}</p><a href="https://github.com/hayes0724/bb-plugin-genui-next">Get GenUI Next</a></div>`;
+  };
+  const section = (text: string, status = "In use: Sample.") => () => {
+    later(300, () => render("in-use", status, text));
   };
   const base = { step: "disclosure", pluginId: "genui-theme-default", timeoutMs: 10_000 };
 
@@ -133,5 +197,24 @@ describe("theme-install disclosure", () => {
       'disclosure: does not say "Install GenUI Next"',
       "disclosure: no Get GenUI Next link",
     ]);
+  });
+
+  it("fails when the section shows a different headline", async () => {
+    const { result } = await run({ ...base, timeoutMs: 300, status: "In use: Sample.", link: true }, section("Sample is a theme.", "Not in use."));
+    expect(result.failures.map((f) => f.check)).toEqual(["disclosure: headline"]);
+  });
+
+  it("waits through a pending section for the expected headline", async () => {
+    const { result } = await run({ ...base, timeoutMs: 5000, status: "In use: Sample.", says: ["Sample's background"], link: true }, () => {
+      later(300, () => render("pending", "Not in use yet.", "Checking."));
+      later(25_000, () => render("in-use", "In use: Sample.", "Install GenUI Next to use Sample's background."));
+    });
+    expect(result.failures).toEqual([]);
+    expect(result.timings!.headline).toBeGreaterThanOrEqual(result.timings!.section!);
+  });
+
+  it("fails, naming it, when the settings page never loads", async () => {
+    const { result } = await run({ ...base, timeoutMs: 200, status: "In use: Sample.", link: true }, () => "hang");
+    expect(result.failures.map((f) => f.check)).toEqual(["disclosure: the settings page loads"]);
   });
 });
