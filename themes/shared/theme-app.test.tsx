@@ -82,8 +82,11 @@ for (const presets of PRESET_SETS) {
   }
 }
 
+/** BB's realtime events, for rows that send none. */
+const QUIET = { subscribe: () => () => {} } as never;
+
 const render = (status: InstallStatus | (() => InstallStatus)) =>
-  renderSlot({ component: InstallSection }, {}, { pluginId: PKG, rpc: { "install.status": () => (typeof status === "function" ? status() : status) } as never });
+  renderSlot({ component: InstallSection }, {}, { pluginId: PKG, rpc: { "install.status": () => (typeof status === "function" ? status() : status) } as never, sdk: QUIET });
 
 describe("the install section", () => {
   it("is the theme's one settings section", async () => {
@@ -196,6 +199,7 @@ describe("the install section", () => {
     let fail = true;
     const status = statusFor({ receipt: receipt({}), themeId: full("dawn"), firstInstall: "dawn", presets: { dawn: ["background"] }, engine: ENGINES.running });
     const slot = renderSlot({ component: InstallSection }, {}, {
+      sdk: QUIET,
       rpc: {
         "install.status": () => {
           if (fail) throw new Error("plugin is restarting");
@@ -221,6 +225,7 @@ describe("the install section", () => {
     let fail = false;
     const status = statusFor({ receipt: receipt({}), themeId: full("dawn"), firstInstall: "dawn", presets: { dawn: ["background"] }, engine: ENGINES.running });
     const slot = renderSlot({ component: InstallSection }, {}, {
+      sdk: QUIET,
       rpc: {
         "install.status": () => {
           if (fail) throw new Error("timed out");
@@ -243,5 +248,186 @@ describe("the install section", () => {
     expect((await slot.findByRole("status")).textContent).toBe("In use: Dawn.");
     expect(slot.queryByRole("alert")).toBeNull();
     expect(slot.inspection.rpcCalls).toHaveLength(3);
+  });
+});
+
+describe("a selection made elsewhere (the CLI, another window)", () => {
+  type Listener = (payload: unknown) => void;
+  type Connection = { state: "connected" | "connecting" | "disconnected"; reconnected: boolean; reconnectDelayMs: number | null };
+  /**
+   * BB's realtime client (0.51), faked where the section depends on it: a
+   * system frame reaches every system:changed listener and, when it carries
+   * config-changed, every system:config-changed listener too; a new
+   * realtime:connection listener is sent the last connection event in a
+   * microtask.
+   */
+  function bbEvents(last: Connection | null = null) {
+    const listeners = new Map<string, Set<Listener>>();
+    const order: string[] = [];
+    const subscribe = vi.fn(({ event, callback }: { event: string; callback: Listener }) => {
+      order.push(`subscribe ${event}`);
+      const set = listeners.get(event) ?? new Set<Listener>();
+      listeners.set(event, set);
+      set.add(callback);
+      if (event === "realtime:connection" && last !== null) {
+        const replayed = last;
+        queueMicrotask(() => set.has(callback) && last === replayed && callback(replayed));
+      }
+      return () => void set.delete(callback);
+    });
+    const send = (event: string, payload: unknown) => {
+      for (const callback of [...(listeners.get(event) ?? [])]) callback(payload);
+    };
+    const frame = (changes: string[]) =>
+      act(async () => {
+        const payload = { entity: "system", changes };
+        send("system:changed", payload);
+        if (changes.includes("config-changed")) send("system:config-changed", payload);
+      });
+    const connection = (event: Connection) =>
+      act(async () => {
+        last = event;
+        send("realtime:connection", event);
+      });
+    const live = () => [...listeners.entries()].filter(([, set]) => set.size > 0).map(([event]) => event).sort();
+    return { subscribe, frame, connection, live, order };
+  }
+  /** install.status answers the test releases one by one, in any order. */
+  function heldReads(order?: string[]) {
+    const reads: Array<{ resolve(status: InstallStatus): void; reject(error: Error): void }> = [];
+    const handler = () => {
+      order?.push("read");
+      return new Promise<InstallStatus>((resolve, reject) => reads.push({ resolve, reject }));
+    };
+    const answer = (i: number, status: InstallStatus) => act(async () => reads[i]!.resolve(status));
+    const fail = (i: number, message: string) => act(async () => reads[i]!.reject(new Error(message)));
+    return { handler, reads, answer, fail };
+  }
+  const CONFIG = ["config-changed"];
+  const connected = (reconnected: boolean): Connection => ({ state: "connected", reconnected, reconnectDelayMs: null });
+  const base = { receipt: receipt({}), firstInstall: "dawn", presets: { dawn: ["background"] as PresetFeature[] }, engine: ENGINES.running };
+  const DAWN = statusFor({ ...base, themeId: full("dawn") });
+  const DUSK = statusFor({ ...base, themeId: full("dusk") });
+  const mount = (events: ReturnType<typeof bbEvents>, read: () => Promise<InstallStatus> | InstallStatus) =>
+    renderSlot({ component: InstallSection }, {}, { pluginId: PKG, rpc: { "install.status": read } as never, sdk: { subscribe: events.subscribe } as never });
+  const headline = (slot: ReturnType<typeof mount>) => slot.getByRole("status").textContent;
+  const reads = (slot: ReturnType<typeof mount>) => slot.inspection.rpcCalls.filter((call) => call.method === "install.status").length;
+
+  it.each([
+    ["a theme selection's config frame", CONFIG],
+    ["any other system frame", ["plugins-changed"]],
+  ])("re-reads once on %s: the headline and the engine line follow, with no focus or reload", async (_, changes) => {
+    const events = bbEvents();
+    let current = DAWN;
+    const slot = mount(events, () => current);
+    expect((await slot.findByRole("status")).textContent).toBe("In use: Dawn.");
+    expect(slot.getByText("GenUI Next → Theme shows whether Dawn's background applied.")).toBeTruthy();
+    current = DUSK;
+    await events.frame(changes);
+    expect(headline(slot)).toBe("In use: Dusk.");
+    expect(slot.getByText("Choosing Dusk applies its BB colours and keeps your current background and other GenUI Next settings.")).toBeTruthy();
+    expect(reads(slot)).toBe(2);
+  });
+
+  it("subscribes before its first read", async () => {
+    const events = bbEvents();
+    const held = heldReads(events.order);
+    mount(events, held.handler);
+    await act(async () => {});
+    expect(events.order).toEqual(["subscribe system:changed", "subscribe realtime:connection", "read"]);
+  });
+
+  it("drops a read that answers after a newer one", async () => {
+    const events = bbEvents();
+    const held = heldReads();
+    const slot = mount(events, held.handler);
+    await held.answer(0, DAWN);
+    await events.frame(CONFIG);
+    await events.frame(CONFIG);
+    await held.answer(2, DUSK);
+    expect(headline(slot)).toBe("In use: Dusk.");
+    await held.answer(1, DAWN);
+    expect(headline(slot)).toBe("In use: Dusk.");
+  });
+
+  it("keeps the newer read when the older answers first", async () => {
+    const events = bbEvents();
+    const held = heldReads();
+    const slot = mount(events, held.handler);
+    await held.answer(0, DAWN);
+    await events.frame(CONFIG);
+    await events.frame(["plugins-changed"]);
+    await held.answer(1, DAWN);
+    expect(headline(slot)).toBe("In use: Dawn.");
+    await held.answer(2, DUSK);
+    expect(headline(slot)).toBe("In use: Dusk.");
+  });
+
+  it("shows no error for an older read that fails after a newer one answered", async () => {
+    const events = bbEvents();
+    const held = heldReads();
+    const slot = mount(events, held.handler);
+    await held.answer(0, DAWN);
+    await events.frame(CONFIG);
+    await events.frame(CONFIG);
+    await held.answer(2, DUSK);
+    await held.fail(1, "timed out");
+    expect(slot.queryByRole("alert")).toBeNull();
+    expect(headline(slot)).toBe("In use: Dusk.");
+  });
+
+  it("through an outage, re-reads once, when connected: not on disconnected, nor on each connecting attempt", async () => {
+    const events = bbEvents();
+    let current = DAWN;
+    const slot = mount(events, () => current);
+    expect((await slot.findByRole("status")).textContent).toBe("In use: Dawn.");
+    await events.connection({ state: "disconnected", reconnected: false, reconnectDelayMs: 1000 });
+    await events.connection({ state: "connecting", reconnected: true, reconnectDelayMs: null });
+    await events.connection({ state: "disconnected", reconnected: false, reconnectDelayMs: 2000 });
+    await events.connection({ state: "connecting", reconnected: true, reconnectDelayMs: null });
+    expect(reads(slot)).toBe(1);
+    current = DUSK;
+    await events.connection(connected(true));
+    expect(headline(slot)).toBe("In use: Dusk.");
+    expect(reads(slot)).toBe(2);
+  });
+
+  it("catches a selection made before the first connection: BB delivers system frames only from then", async () => {
+    const events = bbEvents();
+    const held = heldReads();
+    const slot = mount(events, held.handler);
+    await held.answer(0, DAWN);
+    expect(headline(slot)).toBe("In use: Dawn.");
+    // The selection changes to dusk before the socket opens: no frame reaches the section.
+    await events.connection({ state: "connecting", reconnected: false, reconnectDelayMs: null });
+    await events.connection(connected(false));
+    await held.answer(1, DUSK);
+    expect(headline(slot)).toBe("In use: Dusk.");
+  });
+
+  it("re-reads on the connection event BB replays to a new listener when the socket is already open", async () => {
+    const events = bbEvents(connected(false));
+    let current = DAWN;
+    const slot = mount(events, () => {
+      const answer = current;
+      current = DUSK;
+      return answer;
+    });
+    await act(async () => {});
+    expect(reads(slot)).toBe(2);
+    expect(headline(slot)).toBe("In use: Dusk.");
+  });
+
+  it("drops both subscriptions when it unmounts, and a late answer then sets nothing", async () => {
+    const events = bbEvents();
+    const held = heldReads();
+    const slot = mount(events, held.handler);
+    await held.answer(0, DAWN);
+    await events.frame(CONFIG);
+    expect(events.live()).toEqual(["realtime:connection", "system:changed"]);
+    slot.lifecycle.unmount();
+    expect(events.live()).toEqual([]);
+    await held.answer(1, DUSK);
+    await held.fail(1, "late");
   });
 });
