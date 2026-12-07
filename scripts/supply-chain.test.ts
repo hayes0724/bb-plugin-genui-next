@@ -138,3 +138,58 @@ describe("the OpenUI packages", () => {
     expect(locked).toEqual(audited);
   });
 });
+
+/**
+ * The bb CLI that CI's build scan runs: its own package root under
+ * tools/bb-app, one exact bb-app version (the BB hosts' version), a lockfile
+ * from the public registry, installed by `npm ci` with install scripts off.
+ */
+describe("the CI's bb CLI", () => {
+  const TOOL = "tools/bb-app/";
+  const toolManifest = () => JSON.parse(read(`${TOOL}package.json`)) as { private?: boolean; dependencies: Record<string, string> };
+  const toolLock = () =>
+    JSON.parse(read(`${TOOL}package-lock.json`)) as {
+      lockfileVersion: number;
+      packages: Record<string, LockEntry & { dependencies?: Record<string, string>; inBundle?: boolean }>;
+    };
+
+  it("is one exact bb-app version, in the manifest and the lockfile alike", () => {
+    const manifest = toolManifest();
+    expect(manifest.private).toBe(true);
+    expect(Object.keys(manifest.dependencies)).toEqual(["bb-app"]);
+    const version = manifest.dependencies["bb-app"]!;
+    expect(version).toMatch(/^\d+\.\d+\.\d+$/);
+    const lock = toolLock();
+    expect(lock.lockfileVersion).toBe(3);
+    expect(lock.packages[""]?.dependencies).toEqual(manifest.dependencies);
+    expect(lock.packages["node_modules/bb-app"]?.version).toBe(version);
+  });
+
+  it("is locked from the public registry, every package with its integrity (npm's bundled ones ship inside npm)", () => {
+    const entries = Object.entries(toolLock().packages).filter(([key]) => key !== "");
+    expect(entries.length).toBeGreaterThan(1);
+    expect(entries.filter(([, entry]) => entry.resolved !== undefined && !entry.resolved.startsWith("https://registry.npmjs.org/")).map(([key]) => key)).toEqual([]);
+    expect(entries.filter(([, entry]) => entry.inBundle !== true && (entry.integrity === undefined || entry.resolved === undefined)).map(([key]) => key)).toEqual([]);
+  });
+
+  it("installs with install scripts off: its own .npmrc says so, since the repository's is not read there", () => {
+    expect(npmrc(read(`${TOOL}.npmrc`)).get("ignore-scripts")).toBe("true");
+    const value = execFileSync("npm", ["config", "get", "ignore-scripts"], { cwd: `${ROOT}${TOOL}`, encoding: "utf8" });
+    expect(value.trim()).toBe("true");
+  });
+
+  it("is what CI installs: npm ci in the tool directory with scripts off, and no bb-app installed by version", () => {
+    const ci = read(".gitea/workflows/ci.yml");
+    const step = /- name: Install the bb CLI\n((?: {8}.*\n)+)/.exec(ci)?.[1] ?? "";
+    expect(step).toContain("working-directory: tools/bb-app");
+    expect(step).toMatch(/^ +npm ci --ignore-scripts$/m);
+    expect(ci).not.toMatch(/npm (install|i|add)\b[^\n]*bb-app/);
+    expect(ci).not.toContain("bb-app@");
+  });
+
+  it("is checked against the pin before the build scan runs", () => {
+    const step = /- name: Build scan\n((?: {8}.*\n)+)/.exec(read(".gitea/workflows/ci.yml"))?.[1] ?? "";
+    expect(step).toContain(`require("./tools/bb-app/package.json").dependencies["bb-app"]`);
+    expect(step).toMatch(/if \[ "\$\{found\}" != "\$\{pinned\}" \]; then .*exit 1; fi\n[^\n]*npm run build:scan/);
+  });
+});
