@@ -32,6 +32,32 @@ function stringLiteral(r: Rng): string {
   return quote + body.replaceAll(quote === "'" ? "\\\"" : "'", quote === "'" ? '"' : "\\'") + (r.chance(0.95) ? quote : "");
 }
 
+/** An expression for a call's argument, good or not: numbers, $variables, operators, groups and some things operators refuse. */
+function expression(r: Rng, depth: number): string {
+  if (depth > 3 || r.chance(0.4)) return r.pick(["$a", "$b", "$v", "1", "-2", "3.5", '"s"', 'CoreTextV1("x")', "a", "$"]);
+  switch (r.int(3)) {
+    case 0:
+      return `${r.pick(["-", "- "])}${expression(r, depth + 1)}`;
+    case 1:
+      return `(${expression(r, depth + 1)}${r.chance(0.05) ? "" : ")"}`;
+    default:
+      return `${expression(r, depth + 1)}${r.pick([" + ", "-", " - ", " * ", "*", " / ", "/", " % "])}${expression(r, depth + 1)}`;
+  }
+}
+
+/** A well-formed expression over $a, $b and numbers. */
+function cleanExpression(r: Rng, depth: number): string {
+  if (depth > 4 || r.chance(0.35)) return r.pick(["$a", "$b", "1", "-2", "0.5", "1e3", "$a"]);
+  switch (r.int(4)) {
+    case 0:
+      return `-${r.pick(["$a", "$b", `(${cleanExpression(r, depth + 1)})`])}`;
+    case 1:
+      return `(${cleanExpression(r, depth + 1)})`;
+    default:
+      return `${cleanExpression(r, depth + 1)}${r.pick([" + ", " - ", "-", " * ", "*", " / ", "/"])}${cleanExpression(r, depth + 1)}`;
+  }
+}
+
 function value(r: Rng, depth: number): string {
   const roll = r.int(depth > 3 ? 4 : 8);
   switch (roll) {
@@ -45,7 +71,7 @@ function value(r: Rng, depth: number): string {
       return r.pick(["true", "false", "null", "a.b", "a ? b : c", "missing"]);
     case 4:
     case 5: {
-      const args = Array.from({ length: r.int(4) }, () => value(r, depth + 1));
+      const args = Array.from({ length: r.int(4) }, () => (r.chance(0.25) ? expression(r, 0) : value(r, depth + 1)));
       return `${r.pick(TYPES)}(${args.join(r.pick([", ", ",", " ,\n  "]))}${r.chance(0.1) ? "," : ""})${r.chance(0.05) ? ")" : ""}`;
     }
     case 6: {
@@ -73,9 +99,18 @@ function chain(r: Rng): string[] {
 
 /** A tricky fence program: mostly near-valid, often broken in the ways a scanner must catch. */
 export function program(r: Rng): string {
-  const rows: string[] = r.chance(0.2) ? chain(r) : [];
-  for (let i = r.int(6); i > 0; i--) rows.push(`${r.pick(NAMES)}${r.pick([" = ", "=", " =", " = \n"])}${value(r, 0)}`);
-  if (r.chance(0.5) && !rows.some((row) => row.startsWith("root"))) rows.unshift(`root = ${value(r, 0)}`);
+  const rows: string[] = [];
+  if (r.chance(0.25)) {
+    // Mostly well formed: two $variables and a root of expressions.
+    rows.push(`$a = ${r.pick(["3", "-1", "0.5"])}`, `$b = ${r.pick(["2", "-4", "10"])}`);
+    const texts = Array.from({ length: 1 + r.int(3) }, () => `CoreTextV1(${cleanExpression(r, 0)})`);
+    rows.push(`root = CoreStackV1([${texts.join(", ")}])`);
+  } else {
+    if (r.chance(0.2)) rows.push(...chain(r));
+    for (let i = r.int(6); i > 0; i--) rows.push(`${r.pick(NAMES)}${r.pick([" = ", "=", " =", " = \n"])}${value(r, 0)}`);
+    for (let i = r.chance(0.3) ? r.int(3) + 1 : 0; i > 0; i--) rows.unshift(`${r.pick(["$a", "$b", "$v", "$a"])} = ${r.pick([...NUMBERS, '"x"', "$b", "1 + 2"])}`);
+    if (r.chance(0.5) && !rows.some((row) => row.startsWith("root"))) rows.unshift(`root = ${value(r, 0)}`);
+  }
   // Decorate lines: indentation, trailing comments, stray lines, fences.
   const decorated = rows.flatMap((row) => {
     const out: string[] = [];

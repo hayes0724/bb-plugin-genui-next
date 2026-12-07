@@ -16,9 +16,15 @@
 //   program   = { line }                    ; lines end at "\n" or "\r\n"
 //   line      = blank | statement           ; leading spaces and tabs allowed
 //   statement = NAME "=" value              ; newlines only inside brackets
+//             | STATE "=" number            ; a $variable and its default
 //   value     = call | array | object | string | number
 //             | "true" | "false" | "null" | NAME
-//   call      = TYPE "(" [ value { "," value } [ "," ] ] ")"
+//   call      = TYPE "(" [ arg { "," arg } [ "," ] ] ")"
+//   arg       = value | expr                ; only a call's argument may be an expression
+//   expr      = term { ("+" | "-") term }
+//   term      = factor { ("*" | "/") factor }
+//   factor    = number | STATE | "-" factor | "(" expr ")"
+//   STATE     = "$" [a-z_][A-Za-z0-9_]*
 //   array     = "[" [ value { "," value } [ "," ] ] "]"
 //   object    = "{" [ key ":" value { "," key ":" value } [ "," ] ] "}"
 //   key       = NAME | string
@@ -28,13 +34,20 @@
 //   number    = -?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?
 //
 // `//` and `#` start a comment that runs to the end of the line, outside a
-// string. Everything else is refused: a backtick (so any code fence), `$`,
-// `@`, `?`, `.`, operators, `/* */`, a lone carriage return, a closing
-// bracket without its opener, a TYPE that is not called, a name defined
-// twice, and the runtime's action and data names as a TYPE.
+// string; a single `/` is division. Everything else is refused: a backtick
+// (so any code fence), `@`, `?`, `.`, other operators, `/* */`, a lone
+// carriage return, a closing bracket without its opener, a TYPE that is not
+// called, a name defined twice, and the runtime's action and data names as
+// a TYPE. An expression is numbers only: an operator next to a string, call,
+// array, object, literal or NAME is refused, and so is a $variable anywhere
+// but a call's argument. Bounds: FENCE_LIMITS.stateVariables declarations,
+// and expressionNodes parts nested at most expressionDepth deep in each
+// argument. A $variable read but never declared is reported
+// (`undeclaredState`), not refused: while streaming it may still come.
 //
 // The normalized text has one statement per line, `name = value`, with
-// `", "` and `": "` as separators and object keys as strings. Strings are
+// `", "` and `": "` as separators and object keys as strings, and each
+// operator between single spaces with every inner operation in parentheses. Strings are
 // written as JSON, which lang-core decodes with JSON.parse, with `#`, `/`,
 // `'`, the backtick, `$`, `@`, U+2028 and U+2029 also written as \uXXXX. So
 // the text contains none of the characters lang-core's fence extraction,
@@ -53,6 +66,16 @@ export const FENCE_LIMITS = {
   values: 4000,
   /** Nested values along any path, references expanded; also the scanner's own nesting bound. */
   valueDepth: 64,
+  /** `$variable` declarations in a fence. */
+  stateVariables: 16,
+  /** Parts (numbers, $variables, operations) of one expression. */
+  expressionNodes: 32,
+  /**
+   * Parenthesized groups nested in one expression, the outermost level
+   * counting 1. A flat chain such as `$a + 1 + 1` is one level; the parts
+   * limit bounds how deep lang-core's own tree of it can be.
+   */
+  expressionDepth: 8,
 } as const;
 
 /** TYPE names that are runtime actions or data access, never components. */
@@ -103,6 +126,10 @@ export type FenceScan =
       undefinedNames: string[];
       /** Component names the statements call, sorted. */
       types: string[];
+      /** `$variable` declarations in order, with their number defaults. */
+      state: Array<{ name: string; value: number }>;
+      /** `$variable`s read but declared by no statement, sorted. */
+      undeclaredState: string[];
       /** True when an incomplete last statement was held back (streaming only). */
       pending: boolean;
     }
@@ -111,7 +138,7 @@ export type FenceScan =
 // ---------------------------------------------------------------------------
 // Tokens
 
-type TokenKind = "name" | "type" | "string" | "number" | "punct" | "newline" | "end";
+type TokenKind = "name" | "type" | "state" | "op" | "string" | "number" | "punct" | "newline" | "end";
 
 interface Token {
   kind: TokenKind;
@@ -149,6 +176,10 @@ const isDigit = (c: string) => c >= "0" && c <= "9";
 const isIdentStart = (c: string) => (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || c === "_";
 const isIdentPart = (c: string) => isIdentStart(c) || isDigit(c);
 const isHex = (c: string) => isDigit(c) || (c >= "a" && c <= "f") || (c >= "A" && c <= "F");
+const isStateStart = (c: string) => (c >= "a" && c <= "z") || c === "_";
+/** Whether a token ends a value, so a "-" after it is subtraction, not a sign. */
+const endsValue = (t: Token | undefined) =>
+  t !== undefined && (t.kind === "number" || t.kind === "state" || t.kind === "name" || t.kind === "string" || (t.kind === "punct" && (t.value === ")" || t.value === "]" || t.value === "}")));
 
 function describeChar(c: string): string {
   if (c === "`") return "a backtick (code fences are not allowed inside a fence)";
@@ -194,7 +225,29 @@ function tokenize(src: string): Token[] {
     }
     if (c === "/") {
       if (i + 1 === n) return end(true); // may become "//"
-      refuse(i, src[i + 1] === "*" ? "block comments (/* */) are not allowed" : 'a "/" outside a string or comment');
+      if (src[i + 1] === "*") refuse(i, "block comments (/* */) are not allowed");
+      tokens.push({ kind: "op", value: "/", line, column: col(i) });
+      i++;
+      continue;
+    }
+    if (c === "+" || c === "*") {
+      tokens.push({ kind: "op", value: c, line, column: col(i) });
+      i++;
+      continue;
+    }
+    if (c === "-" && (endsValue(tokens[tokens.length - 1]) || (i + 1 < n && !isDigit(src[i + 1]!)))) {
+      tokens.push({ kind: "op", value: "-", line, column: col(i) });
+      i++;
+      continue;
+    }
+    if (c === "$") {
+      if (i + 1 === n) return end(true);
+      if (!isStateStart(src[i + 1]!)) refuse(i, 'a "$" that does not start a $variable name');
+      const start = i;
+      i++;
+      while (i < n && isIdentPart(src[i]!)) i++;
+      tokens.push({ kind: "state", value: src.slice(start, i), line, column: col(start) });
+      continue;
     }
     if (PUNCT.has(c)) {
       tokens.push({ kind: "punct", value: c, line, column: col(i) });
@@ -212,7 +265,6 @@ function tokenize(src: string): Token[] {
       const start = i;
       if (c === "-") i++;
       if (i === n) return end(true);
-      if (!isDigit(src[i]!)) refuse(start, 'a "-" that does not start a number');
       if (src[i] === "0") i++;
       else while (i < n && isDigit(src[i]!)) i++;
       if (src[i] === ".") {
@@ -283,7 +335,10 @@ type Value =
   | { kind: "string"; value: string }
   | { kind: "number"; text: string }
   | { kind: "literal"; text: "true" | "false" | "null" }
-  | { kind: "ref"; name: string; line: number; column: number };
+  | { kind: "ref"; name: string; line: number; column: number }
+  | { kind: "state"; name: string; line: number; column: number }
+  | { kind: "binary"; op: "+" | "-" | "*" | "/"; left: Value; right: Value }
+  | { kind: "negate"; operand: Value };
 
 interface Statement {
   name: string;
@@ -293,6 +348,13 @@ interface Statement {
 }
 
 const CLOSER: Readonly<Record<string, string>> = { "(": ")", "[": "]", "{": "}" };
+
+/** An expression's parts: numbers, $variables and operations. Bounded by the parser's depth limit. */
+function parts(value: Value): number {
+  if (value.kind === "binary") return parts(value.left) + parts(value.right) + 1;
+  if (value.kind === "negate") return parts(value.operand) + 1;
+  return 1;
+}
 
 /** Reads statements from `tokens`. Recursion is bounded by FENCE_LIMITS.valueDepth. */
 function parseProgram(tokens: Token[]): { statements: Statement[]; incomplete: boolean; lastRunsToEnd: boolean } {
@@ -327,8 +389,10 @@ function parseProgram(tokens: Token[]): { statements: Statement[]; incomplete: b
         if (REFUSED_TYPES.has(token.value)) at(token, `${token.value} is not allowed in a fence`);
         const open = next(inside);
         if (open.value !== "(" || open.kind !== "punct") at(token, `the component name ${token.value} is not called`);
-        return { kind: "call", type: token.value, line: token.line, column: token.column, args: list(")", depth) };
+        return { kind: "call", type: token.value, line: token.line, column: token.column, args: list(")", depth, argument) };
       }
+      case "state":
+        return at(token, `${token.value} can only be a component's argument`);
       case "punct":
         if (token.value === "[") return { kind: "array", items: list("]", depth) };
         if (token.value === "{") return { kind: "object", entries: entries(depth) };
@@ -338,15 +402,77 @@ function parseProgram(tokens: Token[]): { statements: Statement[]; incomplete: b
     }
   }
 
-  /** Comma-separated values up to `close`, a trailing comma allowed. */
-  function list(close: string, depth: number): Value[] {
+  const NUMBERS_ONLY = "operators work on numbers and $variables only";
+  const startsExpression = (t: Token) => t.kind === "number" || t.kind === "state" || (t.kind === "op" && t.value === "-") || (t.kind === "punct" && t.value === "(");
+
+  /** A call's argument: a value, or an expression of numbers and $variables within the expression bounds. */
+  function argument(depth: number): Value {
+    const first = peekInside();
+    if (!startsExpression(first)) {
+      const v = value(depth, true);
+      const after = peekInside();
+      if (after.kind === "op") at(after, NUMBERS_ONLY);
+      return v;
+    }
+    const e = sum(depth, 1);
+    if (parts(e) > FENCE_LIMITS.expressionNodes) at(first, `an expression with more than ${FENCE_LIMITS.expressionNodes} parts`);
+    return e;
+  }
+
+  // `level` is 1 plus the parentheses around the current part.
+  function sum(depth: number, level: number): Value {
+    let left = product(depth, level);
+    for (;;) {
+      const op = peekInside();
+      if (op.kind !== "op" || (op.value !== "+" && op.value !== "-")) return left;
+      next(true);
+      left = { kind: "binary", op: op.value, left, right: product(depth, level) };
+    }
+  }
+
+  function product(depth: number, level: number): Value {
+    let left = factor(depth, level);
+    for (;;) {
+      const op = peekInside();
+      if (op.kind !== "op" || (op.value !== "*" && op.value !== "/")) return left;
+      next(true);
+      left = { kind: "binary", op: op.value, left, right: factor(depth, level) };
+    }
+  }
+
+  function factor(depth: number, level: number): Value {
+    const token = next(true);
+    if (depth > FENCE_LIMITS.valueDepth) at(token, `values nested more than ${FENCE_LIMITS.valueDepth} deep`);
+    if (token.kind === "number") return { kind: "number", text: token.value };
+    if (token.kind === "state") return { kind: "state", name: token.value, line: token.line, column: token.column };
+    if (token.kind === "op" && token.value === "-") {
+      const operand = factor(depth + 1, level);
+      // A sign on a plain number is that number: "- 5" and "-(5)" are -5.
+      if (operand.kind === "number" && !operand.text.startsWith("-")) return { kind: "number", text: `-${operand.text}` };
+      return { kind: "negate", operand };
+    }
+    if (token.kind === "punct" && token.value === "(") {
+      if (level + 1 > FENCE_LIMITS.expressionDepth) at(token, `an expression nested more than ${FENCE_LIMITS.expressionDepth} deep`);
+      if (peekInside().kind === "punct" && peekInside().value === ")") at(peekInside(), `")" where a value should be`);
+      if (!startsExpression(peekInside())) at(peekInside(), NUMBERS_ONLY);
+      const inner = sum(depth + 1, level + 1);
+      const close = next(true);
+      if (close.kind !== "punct" || close.value !== ")") at(close, `${describe(close)} where an operator or ")" should be`);
+      return inner;
+    }
+    if (token.kind === "op") return at(token, `${describe(token)} where a value should be`);
+    return at(token, NUMBERS_ONLY);
+  }
+
+  /** Comma-separated values (or a call's arguments) up to `close`, a trailing comma allowed. */
+  function list(close: string, depth: number, item: (depth: number) => Value = (d) => value(d, true)): Value[] {
     const items: Value[] = [];
     for (;;) {
       if (peekInside().value === close && peekInside().kind === "punct") {
         next(true);
         return items;
       }
-      items.push(value(depth + 1, true));
+      items.push(item(depth + 1));
       const sep = next(true);
       if (sep.kind === "punct" && sep.value === close) return items;
       if (sep.kind !== "punct" || sep.value !== ",") at(sep, `${describe(sep)} where "," or "${close}" should be`);
@@ -378,6 +504,7 @@ function parseProgram(tokens: Token[]): { statements: Statement[]; incomplete: b
   }
 
   const seen = new Set<string>();
+  let declared = 0;
   for (;;) {
     while (peek().kind === "newline") pos++;
     const head = peek();
@@ -385,6 +512,27 @@ function parseProgram(tokens: Token[]): { statements: Statement[]; incomplete: b
     const start = pos;
     try {
       const name = next(false);
+      if (name.kind === "state") {
+        const eq = next(false);
+        if (eq.kind !== "punct" || eq.value !== "=") at(eq, `${describe(eq)} where "=" should be`);
+        let v = next(false);
+        let text = v.value;
+        if (v.kind === "op" && v.value === "-") {
+          const digits = next(false);
+          if (digits.kind !== "number" || digits.value.startsWith("-")) at(v, `${name.value}'s default must be a number`);
+          text = `-${digits.value}`;
+          v = digits;
+        } else if (v.kind !== "number") at(v, `${name.value}'s default must be a number`);
+        const after = peek();
+        if (after.kind === "end" && after.truncated === true) throw new Incomplete();
+        if (after.kind !== "newline" && after.kind !== "end") at(after, `${describe(after)} after the end of the statement`);
+        if (seen.has(name.value)) at(name, `${name.value} is defined twice`);
+        if (++declared > FENCE_LIMITS.stateVariables) at(name, `more than ${FENCE_LIMITS.stateVariables} $variables`);
+        seen.add(name.value);
+        statements.push({ name: name.value, line: name.line, column: name.column, value: { kind: "number", text } });
+        if (after.kind === "end") return { statements, incomplete: false, lastRunsToEnd: true };
+        continue;
+      }
       if (name.kind !== "name") {
         if (name.kind === "punct" && Object.values(CLOSER).includes(name.value)) at(name, `"${name.value}" without its opening bracket`);
         at(name, `${describe(name)} where a statement name should be`);
@@ -426,10 +574,12 @@ interface Local {
   elementDepth: number;
   /** Each reference occurrence, with the value nesting it sits at and the calls around it. */
   refs: Array<{ name: string; line: number; column: number; valueNesting: number; elementNesting: number }>;
+  /** Each $variable read. */
+  stateRefs: Set<string>;
 }
 
 function localCounts(root: Value): Local {
-  const local: Local = { types: new Set(), values: 0, elements: 0, valueDepth: 0, elementDepth: 0, refs: [] };
+  const local: Local = { types: new Set(), values: 0, elements: 0, valueDepth: 0, elementDepth: 0, refs: [], stateRefs: new Set() };
   const stack: Array<{ value: Value; valueNesting: number; elementNesting: number }> = [{ value: root, valueNesting: 1, elementNesting: 0 }];
   while (stack.length > 0) {
     const { value, valueNesting, elementNesting } = stack.pop()!;
@@ -439,8 +589,19 @@ function localCounts(root: Value): Local {
     }
     local.values++;
     local.valueDepth = Math.max(local.valueDepth, valueNesting);
+    if (value.kind === "state") local.stateRefs.add(value.name);
     const children =
-      value.kind === "call" ? value.args : value.kind === "array" ? value.items : value.kind === "object" ? value.entries.map(([, v]) => v) : [];
+      value.kind === "call"
+        ? value.args
+        : value.kind === "array"
+          ? value.items
+          : value.kind === "object"
+            ? value.entries.map(([, v]) => v)
+            : value.kind === "binary"
+              ? [value.left, value.right]
+              : value.kind === "negate"
+                ? [value.operand]
+                : [];
     const inner = value.kind === "call" ? elementNesting + 1 : elementNesting;
     if (value.kind === "call") {
       local.types.add(value.type);
@@ -546,7 +707,14 @@ function write(value: Value): string {
     case "literal":
       return value.text;
     case "ref":
+    case "state":
       return value.name;
+    case "binary": {
+      const side = (v: Value) => (v.kind === "binary" ? `(${write(v)})` : write(v));
+      return `${side(value.left)} ${value.op} ${side(value.right)}`;
+    }
+    case "negate":
+      return value.operand.kind === "state" ? `-${value.operand.name}` : `-(${write(value.operand)})`;
   }
 }
 
@@ -588,18 +756,23 @@ export function scanFence(code: string, { complete }: { complete: boolean }): Fe
     }
     const defined = new Set(statements.map((s) => s.name));
     const undefinedNames = new Set<string>();
+    const undeclaredState = new Set<string>();
     const types = new Set<string>();
     for (const statement of statements) {
       const local = localCounts(statement.value);
       for (const ref of local.refs) if (!defined.has(ref.name)) undefinedNames.add(ref.name);
+      for (const name of local.stateRefs) if (!defined.has(name)) undeclaredState.add(name);
       for (const type of local.types) types.add(type);
     }
+    const state = statements.filter((s) => s.name.startsWith("$")).map((s) => ({ name: s.name, value: Number((s.value as { text: string }).text) }));
     return {
       ok: true,
       text: statements.map((s) => `${s.name} = ${write(s.value)}`).join("\n"),
       statements: statements.map((s) => ({ name: s.name, line: s.line, column: s.column, calls: callsOf(s.value), called: s.value.kind === "call", counts: counts.get(s.name)! })),
       undefinedNames: [...undefinedNames].sort(),
       types: [...types].sort(),
+      state,
+      undeclaredState: [...undeclaredState].sort(),
       pending,
     };
   } catch (error) {

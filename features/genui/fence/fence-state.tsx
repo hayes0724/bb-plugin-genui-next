@@ -2,11 +2,12 @@
 //
 // The fence provides where it is (its key and settled code), and each node
 // provides who it is (lang-core's componentId and its contract). A view
-// asks with useFenceState. State is applied only under the same contract,
+// asks with useFenceState. Hooks on one entry follow each other's sets
+// (memory.watch). State is applied only under the same contract,
 // kept when another major, a stand-in or nothing reads it, and never kept
 // while the fence streams. A value that may not persist stays in memory for
 // the session.
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import type { FenceMemory } from "./fence-memory";
 
 /** Where the fence is: null while it streams or has no settled program. */
@@ -39,9 +40,20 @@ export function useFenceState<T>(initial: T, options: FenceStateOptions = {}): [
   const node = useContext(NodePlaceContext);
   const [value, setValue] = useState<T>(() => {
     if (fence === null || node === null) return initial;
-    const kept = fence.memory.getState(fence.key, node.componentId, node.contract);
+    const kept = fence.memory.getState(fence.key, fence.code, node.componentId, node.contract);
     return kept === undefined ? initial : (kept as T);
   });
+  // Copies of one entry (a node placed twice) follow each other's sets live.
+  const key = fence?.key;
+  const code = fence?.code;
+  const componentId = node?.componentId;
+  const contract = node?.contract;
+  useEffect(() => {
+    if (fence === null || node === null) return undefined;
+    return fence.memory.watch(fence.key, fence.code, node.componentId, node.contract, (v) => setValue(v as T));
+    // The entry, not the context objects' identity, decides the subscription.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fence?.memory, key, code, componentId, contract]);
   const set = (next: T) => {
     if (fence !== null && node !== null) {
       const result = fence.memory.setState(fence.key, fence.code, node.componentId, node.contract, next, options.persist === true);
@@ -51,3 +63,18 @@ export function useFenceState<T>(initial: T, options: FenceStateOptions = {}): [
   };
   return [value, set];
 }
+
+/**
+ * A $variable's value for the first render (F2): react-lang's store fills
+ * after the first commit, so until then a read falls back to the kept value
+ * the fence passed in, then the declared default. Null outside a fence's
+ * program.
+ */
+export const StateFallbackContext = createContext<((name: string) => unknown) | null>(null);
+
+/**
+ * Says a person finished an adjustment (a release, a keyup after repeats, an
+ * exact-entry commit): the fence then announces each Metric whose result
+ * changed. A no-op outside a fence's program.
+ */
+export const CommitContext = createContext<() => void>(() => {});

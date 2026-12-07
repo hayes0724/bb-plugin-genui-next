@@ -1,13 +1,17 @@
-// The native views of the core pack, and the stand-in for a component that
-// is not callable. App side.
+// The native views of the core pack, the interactive pack's (in views/),
+// and the stand-in for a component that is not callable. App side.
 //
 // Views are total over partial props: while a fence streams, any prop may be
-// missing, empty or of the wrong type, and a view renders what it has. They
-// use only div, section, header, h3, p, span, ul and li, with class, role,
-// aria-* and data-* attributes. A prop value only ever becomes text, so a
+// missing, empty or of the wrong type, and a view renders what it has
+// (the Slider throws on a range that is not one, and its node says so). They
+// use only div, section, header, h3, p, span, ul, li, and the Slider's label
+// and inputs, with class, role, aria-*, data-* and the inputs' own
+// attributes. A prop value only ever becomes text, so a
 // URL or markup in a prop is harmless text; no view writes a URL-bearing
 // attribute or a style.
 import type { ComponentType, ReactNode } from "react";
+import { MetricView } from "./views/metric";
+import { SliderView } from "./views/slider";
 
 export interface ViewProps {
   props: Record<string, unknown>;
@@ -56,6 +60,8 @@ export const FENCE_VIEWS: Record<string, ComponentType<ViewProps>> = {
   "core.card": CardView,
   "core.stack": StackView,
   "core.text": TextView,
+  "interactive.slider": SliderView,
+  "interactive.metric": MetricView,
 };
 
 /** Where a component that is not callable would be: why it is not shown. */

@@ -76,8 +76,24 @@ describe("the fence scanner refuses", () => {
   it.each([
     ["an extra closing bracket after a statement", lines("a = CoreStackV1([b])])", "b = 1"), { line: 1, column: 21 }, /"]" without its opening bracket/],
     ["a closing bracket on its own line", lines("a = 1", ")", "b = 2"), { line: 2, column: 1 }, /"\)" without its opening bracket/],
-    ["a $-name as a statement", "$a = 1", { line: 1, column: 1 }, /"\$" is outside/],
-    ["a $-name as a reference", "a = CoreTextV1($b)", { line: 1, column: 16 }, /"\$" is outside/],
+    ["a $ that does not start a variable name", "a = CoreTextV1($B)", { line: 1, column: 16 }, /"\$" that does not start a \$variable name/],
+    ["a $variable whose default is a string", '$a = "x"', { line: 1, column: 6 }, /\$a's default must be a number/],
+    ["a $variable whose default is true", "$a = true", { line: 1, column: 6 }, /\$a's default must be a number/],
+    ["a $variable whose default reads another", "$a = $b", { line: 1, column: 6 }, /\$a's default must be a number/],
+    ["a $variable whose default is an expression", "$a = 1 + 2", { line: 1, column: 8 }, /"\+" after the end of the statement/],
+    ["a $variable defined twice", lines("$a = 1", "$a = 2"), { line: 2, column: 1 }, /\$a is defined twice/],
+    ["a $variable as a statement's whole value", "a = $b", { line: 1, column: 5 }, /\$b can only be a component's argument/],
+    ["a $variable in an array", "a = CoreStackV1([$b])", { line: 1, column: 18 }, /\$b can only be a component's argument/],
+    ["a $variable in an object", "a = CoreTextV1({ v: $b })", { line: 1, column: 21 }, /\$b can only be a component's argument/],
+    ["an expression as a statement's value", "a = 1 + 2", { line: 1, column: 7 }, /"\+" after the end of the statement/],
+    ["an expression in an array", "a = CoreStackV1([1 + 2])", { line: 1, column: 20 }, /"\+" where "," or "\]" should be/],
+    ["an operator on a string", 'a = CoreTextV1("x" + 1)', { line: 1, column: 20 }, /operators work on numbers and \$variables only/],
+    ["an operator on a call", 'a = CoreTextV1(CoreTextV1("x") * 2)', { line: 1, column: 32 }, /operators work on numbers and \$variables only/],
+    ["an operator on a reference", "a = CoreTextV1(b * 2)", { line: 1, column: 18 }, /operators work on numbers and \$variables only/],
+    ["a comparison", "a = CoreTextV1($b > 1)", { line: 1, column: 19 }, /">" is outside/],
+    ["a remainder", "a = CoreTextV1($b % 2)", { line: 1, column: 19 }, /"%" is outside/],
+    ["empty parentheses", "a = CoreTextV1(())", { line: 1, column: 17 }, /"\)" where a value should be/],
+    ["parentheses around a string", 'a = CoreTextV1(("x"))', { line: 1, column: 17 }, /operators work on numbers and \$variables only/],
     ["a line break in a double-quoted string", lines('a = CoreTextV1("one', 'two")'), { line: 1, column: 20 }, /line break inside a string/],
     ["a line break in a single-quoted string", lines("a = CoreTextV1('one", "two')"), { line: 1, column: 20 }, /line break inside a string/],
     ["a block comment", lines("/* note */", "a = 1"), { line: 1, column: 1 }, /block comments/],
@@ -114,6 +130,26 @@ describe("the fence scanner refuses", () => {
   it("values nested past 64 through a reference", () => {
     const code = lines(`a = ${"[".repeat(40)}b${"]".repeat(40)}`, `b = ${"[".repeat(40)}1${"]".repeat(40)}`);
     expect(refused(code).message).toMatch(/a has values nested more than 64 deep/);
+  });
+
+  it("17 $variables, and accepts 16", () => {
+    const declare = (n: number) => Array.from({ length: n }, (_, i) => `$v${i} = ${i}`);
+    expect(accepted(lines(...declare(16), "root = CoreTextV1($v0)")).state).toHaveLength(16);
+    expect(refused(lines(...declare(17), "root = CoreTextV1($v0)"))).toMatchObject({ line: 17, column: 1, message: expect.stringMatching(/more than 16 \$variables/) });
+  });
+
+  it("an expression of 33 nodes, and accepts 32", () => {
+    // $a + 1 + 1 … : n terms make 2n - 1 nodes.
+    const sum = (terms: number) => ["$a", ...Array.from({ length: terms - 1 }, () => "1")].join(" + ");
+    // 16 terms are 31 nodes; a leading minus on $a makes 32. 17 terms are 33.
+    expect(accepted(lines("$a = 0", `root = CoreTextV1(-${sum(16)})`)).ok).toBe(true);
+    expect(refused(lines("$a = 0", `root = CoreTextV1(${sum(17)})`))).toMatchObject({ line: 2, message: expect.stringMatching(/more than 32 parts/) });
+  });
+
+  it("an expression nested 9 deep, and accepts 8", () => {
+    const nest = (depth: number) => "-(".repeat(depth - 1) + "$a" + ")".repeat(depth - 1);
+    expect(accepted(lines("$a = 0", `root = CoreTextV1(${nest(8)})`)).ok).toBe(true);
+    expect(refused(lines("$a = 0", `root = CoreTextV1(${nest(9)})`))).toMatchObject({ line: 2, message: expect.stringMatching(/nested more than 8 deep/) });
   });
 
   it("a source over 32 KiB, before scanning", () => {
@@ -207,6 +243,52 @@ describe("the fence scanner accepts and normalizes", () => {
   it("counts every occurrence of a reference, and an undefined one as a single leaf", () => {
     const result = accepted(lines('t = CoreTextV1("x")', "root = CoreStackV1([t, t, t, gone])"));
     expect(result.statements.find((s) => s.name === "root")!.counts).toEqual({ elements: 4, elementDepth: 2, values: 9, valueDepth: 4 });
+  });
+});
+
+describe("the fence scanner's $variables and expressions", () => {
+  it("normalizes declarations and expressions, parenthesizing every inner operation", () => {
+    const result = accepted(
+      lines(
+        "$level = 40",
+        "$low = -3",
+        "root = CoreStackV1([CoreTextV1($level), CoreTextV1($level*2+1), CoreTextV1(-$level), CoreTextV1(($level - 1) / 2),",
+        "  CoreTextV1($level-1), CoreTextV1(- 5), CoreTextV1(-(5)), CoreTextV1(1 - -2), CoreTextV1(2 * ($low + 1)), CoreTextV1(-($level * 2))])",
+      ),
+    );
+    expect(result.text).toBe(
+      lines(
+        "$level = 40",
+        "$low = -3",
+        "root = CoreStackV1([CoreTextV1($level), CoreTextV1(($level * 2) + 1), CoreTextV1(-$level), CoreTextV1(($level - 1) / 2), CoreTextV1($level - 1), CoreTextV1(-5), CoreTextV1(-5), CoreTextV1(1 - -2), CoreTextV1(2 * ($low + 1)), CoreTextV1(-($level * 2))])",
+      ),
+    );
+    expect(result.state).toEqual([
+      { name: "$level", value: 40 },
+      { name: "$low", value: -3 },
+    ]);
+    expect(result.undeclaredState).toEqual([]);
+    const parsed = createStreamingParser(FENCE_TEST_SCHEMA).set(result.text, true);
+    expect(parsed.stateDeclarations).toEqual({ $level: 40, $low: -3 });
+  });
+
+  it("lists a $variable read but never declared", () => {
+    expect(accepted("root = CoreTextV1($b * $a)").undeclaredState).toEqual(["$a", "$b"]);
+  });
+
+  it("still escapes a $ inside a string", () => {
+    expect(accepted('$a = 1\nroot = CoreTextV1("$a")').text).toBe('$a = 1\nroot = CoreTextV1("\\u0024a")');
+  });
+
+  it("keeps division apart from comments", () => {
+    expect(accepted("$a = 4\nroot = CoreTextV1($a / 2) // half\n# note").text).toBe("$a = 4\nroot = CoreTextV1($a / 2)");
+  });
+
+  it("holds back a declaration whose number may still grow, and an expression cut at an operator", () => {
+    expect(accepted("$a = 4", false)).toMatchObject({ text: "", pending: true });
+    expect(accepted("$a = 4\nroot = CoreTextV1($a /", false)).toMatchObject({ text: "$a = 4", pending: true });
+    expect(accepted("$a = 4\nroot = CoreTextV1($a *", false)).toMatchObject({ text: "$a = 4", pending: true });
+    expect(accepted("$a = 4\nroot = CoreTextV1(($a", false)).toMatchObject({ text: "$a = 4", pending: true });
   });
 });
 

@@ -87,7 +87,9 @@ beforeEach(() => {
   parserCalls.count = 0;
   rendered.responses = [];
 });
-afterEach(() => {
+afterEach(async () => {
+  // This test's module graph has its own window memory: drop its pending flush so it cannot write into the next test's storage.
+  (await import("./fence-memory")).fenceMemory.dispose();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   document.body.innerHTML = "";

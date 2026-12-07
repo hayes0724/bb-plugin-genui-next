@@ -24,13 +24,15 @@ const activeSet = (host: Host) => host.harness.behavior.callRpc("genui.activeSet
 const appearance = (host: Host) => host.harness.behavior.callRpc("appearance.get", null) as Promise<AppearanceSnapshot>;
 
 describe("genui.activeSet", () => {
-  it("answers the core pack as callable on a fresh install, stamped like the appearance view", async () => {
+  it("answers the core and interactive packs as callable on a fresh install, stamped like the appearance view", async () => {
     const host = await load();
     const answer = activeSetAnswerSchema.parse(await activeSet(host));
     expect(answer.callable.map((c) => [c.alias, c.rendererKey])).toEqual([
       ["CoreCardV1", "core.card"],
       ["CoreStackV1", "core.stack"],
       ["CoreTextV1", "core.text"],
+      ["InteractiveSliderV1", "interactive.slider"],
+      ["InteractiveMetricV1", "interactive.metric"],
     ]);
     expect(answer).toMatchObject({ enabled: true, unavailable: [], issues: [] });
     const view = await appearance(host);

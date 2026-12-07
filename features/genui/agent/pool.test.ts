@@ -18,6 +18,8 @@ describe("the lookup pool", () => {
       { alias: "CoreCardV1", kind: "callable", reason: undefined, note: undefined },
       { alias: "CoreStackV1", kind: "callable", reason: undefined, note: undefined },
       { alias: "CoreTextV1", kind: "callable", reason: undefined, note: undefined },
+      { alias: "InteractiveMetricV1", kind: "callable", reason: undefined, note: undefined },
+      { alias: "InteractiveSliderV1", kind: "callable", reason: undefined, note: undefined },
     ]);
     expect(byAlias[0]!.descriptor.purpose).toBe("Show a gauge.");
   });
@@ -70,7 +72,7 @@ describe("suggestions", () => {
 
   it("ranks by a stand-in's tags and purpose", () => {
     const pool = poolOf(contextOf("core, Text off"));
-    // CoreTextV1 is off: "A paragraph of plain text." shares no word with Card or Stack, and no alias is near.
+    // CoreTextV1 is off: "A paragraph of plain text." shares no word with Card, Stack, Slider or Metric, and no alias is near.
     expect(suggestionsFor("CoreTextV1", pool)).toEqual([]);
     expect(suggestionsFor("CoreTextV2", pool)).toEqual([]);
     const gauge = poolOf(contextOf("a renderer missing"));

@@ -79,7 +79,7 @@ describe("end to end", () => {
     const host = await load();
     expect((await cli(host, ["genui", "library", "import", "summary.json"], withSample())).exitCode).toBe(0);
     const listed = JSON.parse((await genui(host, "library", "list", "--json")).stdout);
-    expect(listed.libraries.map((row: { id: string; on: boolean }) => [row.id, row.on])).toEqual([["acme.reports", false], ["core", true]]);
+    expect(listed.libraries.map((row: { id: string; on: boolean }) => [row.id, row.on])).toEqual([["acme.reports", false], ["core", true], ["interactive", true]]);
 
     const shown = JSON.parse((await genui(host, "library", "enable", "acme.reports", "--preview", "--json")).stdout);
     expect(shown.preview).toEqual({ gained: ["acme.reports/summary@1"], lost: [], broken: [], rebound: [] });

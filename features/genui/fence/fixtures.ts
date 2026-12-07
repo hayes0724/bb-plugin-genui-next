@@ -164,3 +164,15 @@ export const RECIPES = {
 /** Every recipe of RECIPES, saved in order. */
 export const recipesAnswer = (values: Record<string, unknown> = {}, seq = 1) =>
   customAnswer([RECIPES.status, RECIPES.twice, RECIPES.four, RECIPES.wrapped, RECIPES.unused], values, [], seq);
+
+/**
+ * The reactive example: a Slider and a Metric that reads its $variable,
+ * inside one card. Keys move the Slider; the Metric follows with no request;
+ * the level is kept across remount and reload.
+ */
+export const REACTIVE_EXAMPLE = [
+  "$level = 40",
+  'root = CoreCardV1("Volume", [slider, metric])',
+  'slider = InteractiveSliderV1("Level", $level, 0, 100, 5)',
+  'metric = InteractiveMetricV1("Doubled", $level * 2, "%")',
+].join("\n");

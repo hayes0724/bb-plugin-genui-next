@@ -217,7 +217,7 @@ describe("recipe projections, against the validators", () => {
         stateBindings: bound?.target ? ["t"] : [],
         examples: [{ title: "x", props: { t: samples(target.type)[0] } as never }],
       }),
-    ]);
+    ], { minEngineVersion: "1.1.0" });
     const recipePack = pack("custom", [
       component("custom/r@1", {
         props: [own],
@@ -231,7 +231,7 @@ describe("recipe projections, against the validators", () => {
         },
         examples: [{ title: "x", props: (own.optional ? {} : { v: samples(own.type)[0] }) as never }],
       }),
-    ]);
+    ], { minEngineVersion: "1.1.0" });
     const result = applyCatalogChanges(emptyCatalog(), [{ op: "install", pack: targetPack }, { op: "install", pack: recipePack }], {
       expectedRevision: 0,
       env: envFor([targetPack]),

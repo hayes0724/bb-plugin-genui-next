@@ -11,9 +11,9 @@ import { vocabularyOf, type FenceVocabulary } from "../fence/vocabulary";
 const engineHasView = (rendererKey: string) => GENUI_ENGINE.nativeRenderers.has(rendererKey);
 
 export function serverVocabulary(answer: ActiveSetAnswer, hasView: (rendererKey: string) => boolean = engineHasView): FenceVocabulary {
-  const { entries, callable, unavailable, slots, recipes } = vocabularyOf(answer, hasView);
+  const { entries, callable, unavailable, slots, recipes, shapes } = vocabularyOf(answer, hasView);
   const library = createLibrary({
     components: entries.map((entry) => defineComponent({ name: entry.alias, props: entry.props, description: entry.description, component: null })),
   });
-  return { schema: library.toJSONSchema(), callable, unavailable, slots, recipes };
+  return { schema: library.toJSONSchema(), callable, unavailable, slots, recipes, shapes };
 }

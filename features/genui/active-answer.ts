@@ -1,8 +1,9 @@
 // genui.activeSet: what a fence renders against, projected from one read of
 // the genui service. Browser-safe: the schema is shared with the app.
 //
-// - `callable`: each callable native contract's signature and the native
-//   renderer that serves it. Signatures only, never examples or descriptions.
+// - `callable`: each callable native contract's signature, the native
+//   renderer that serves it, and the props it binds to state. Signatures
+//   only, never examples or descriptions.
 // - `recipes`: each callable recipe's signature, its template as stored (each
 //   `use` a contract ID that is callable in the same answer, native or
 //   recipe) and its expansion, which the fence's bounds count.
@@ -66,7 +67,10 @@ export const activeSetAnswerSchema = z.strictObject({
   seq: z.number().int(),
   catalogRev: z.number().int(),
   enabled: z.boolean(),
-  callable: z.array(z.strictObject({ id: z.string(), alias: z.string(), signature: signatureSchema, rendererKey: z.string() })),
+  callable: z.array(
+    // stateBindings: the props a reply's $variables may bind to (two-way); the fence stores what they write.
+    z.strictObject({ id: z.string(), alias: z.string(), signature: signatureSchema, rendererKey: z.string(), stateBindings: z.array(z.string()) }),
+  ),
   recipes: z.array(recipeSchema),
   unavailable: z.array(
     z.strictObject({ id: z.string(), alias: z.string(), signature: signatureSchema, reason: z.enum(UNAVAILABLE_REASONS), message: z.string() }),
@@ -124,7 +128,7 @@ export function projectActiveSet(
     const descriptor = catalog.contracts.get(entry.id)!.descriptor;
     const signature = signatureOf(descriptor);
     if (entry.callable && entry.implementation.kind === "native" && entry.implementation.rendererKey !== undefined) {
-      callable.push({ id: entry.id, alias: entry.alias, signature, rendererKey: entry.implementation.rendererKey });
+      callable.push({ id: entry.id, alias: entry.alias, signature, rendererKey: entry.implementation.rendererKey, stateBindings: [...descriptor.stateBindings] });
       perComponent[entry.id] = { ...entry.style } as Record<string, string>;
     } else if (entry.callable && descriptor.implementation.kind === "recipe") {
       const summary = expand(descriptor)!;

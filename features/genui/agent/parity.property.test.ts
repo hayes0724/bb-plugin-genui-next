@@ -81,12 +81,17 @@ function varyLiterals(r: Rng, source: string): string {
 const LITERALS = ["null", '"x"', "1", "true", "[]", "{}", "-2.5"];
 
 /** One seeded mutation; most break the program. */
-/** A child statement's alias swapped for another callable one: often a child its slot does not take. */
-function swapChild(r: Rng, lines: Line[], callable: readonly string[]): Line[] {
+/**
+ * A child statement's alias swapped for another callable one: often a child
+ * its slot does not take. `swaps` leaves out aliases with a required number
+ * prop (the interactive Slider and Metric): the child's arguments never
+ * supply one, so the call would fail validation before its slot is judged.
+ */
+function swapChild(r: Rng, lines: Line[], swaps: readonly string[]): Line[] {
   const children = lines.filter((l) => l.name !== "root");
   if (children.length === 0) return lines;
   const child = r.pick(children);
-  return lines.map((l) => (l === child ? { ...l, alias: r.pick(callable) } : l));
+  return lines.map((l) => (l === child ? { ...l, alias: r.pick(swaps) } : l));
 }
 
 function mutate(r: Rng, lines: Line[], standIns: readonly string[]): Line[] {
@@ -174,10 +179,11 @@ function setUp(scenario: Scenario) {
     .flatMap((e) => e.descriptor.examples.map((example) => writeExample(e.descriptor, example, lookup)))
     .flatMap((written) => (written.ok ? [written.source] : []));
   const standIns = pool.filter((e) => e.kind === "stand-in").map((e) => e.alias);
-  const callable = pool.filter((e) => e.kind === "callable").map((e) => e.alias);
+  const callable = pool.filter((e) => e.kind === "callable");
+  const swaps = callable.filter((e) => !e.descriptor.props.some((p) => !p.optional && p.type.type === "number")).map((e) => e.alias);
   const parents = [...context.vocabulary.slots.keys()];
   const slotted = examples.filter((source) => parents.some((alias) => source.includes(`${alias}(`)));
-  return { context, pool, app, examples, standIns, callable, slotted };
+  return { context, pool, app, examples, standIns, swaps, slotted };
 }
 
 /**
@@ -187,11 +193,11 @@ function setUp(scenario: Scenario) {
  * another callable alias.
  */
 function inputOf(index: number, i: number, setup: ReturnType<typeof setUp>): { seed: number; source: string; valid: boolean } {
-  const { examples, standIns, callable, slotted } = setup;
+  const { examples, standIns, swaps, slotted } = setup;
   const seed = (index + 1) * 1_000_000 + i;
   const r = rng(seed);
   if (i >= VALID) return { seed, source: program(r), valid: false };
-  if (i % 3 === 0 && slotted.length > 0 && r.chance(0.5)) return { seed, source: unparse(swapChild(r, parse(varyLiterals(r, r.pick(slotted))), callable)), valid: true };
+  if (i % 3 === 0 && slotted.length > 0 && r.chance(0.5)) return { seed, source: unparse(swapChild(r, parse(varyLiterals(r, r.pick(slotted))), swaps)), valid: true };
   let lines = parse(varyLiterals(r, r.pick(examples)));
   if (i % 3 === 0) for (let m = 1 + r.int(2); m > 0; m--) lines = mutate(r, lines, standIns);
   return { seed, source: unparse(lines), valid: true };

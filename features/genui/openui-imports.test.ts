@@ -1,13 +1,19 @@
-// Application code may import only seven values from the OpenUI packages:
-// Renderer, useRenderNode, createLibrary and defineComponent from
-// react-lang, and createStreamingParser, createLibrary and defineComponent
-// from lang-core. The last two let the server's checker build the fence's
-// library schema without React (agent/vocabulary.ts). useRenderNode reads
-// the Renderer's context, so the fence can render its tree without
-// react-lang's default content wrapper, which writes inline styles. The others either pull lang-core's
-// telemetry into the bundle (createParser, parse, validate, parseMessage) or
-// are not needed (generatePrompt). Type-only imports are erased and allowed.
-// A few test files are exempt, each for named values only.
+// Application code may import only these values from the OpenUI packages.
+// - Rendering: Renderer, useRenderNode, createLibrary and defineComponent
+//   from react-lang, and createStreamingParser from lang-core. useRenderNode
+//   reads the Renderer's context, so the fence can render its tree without
+//   react-lang's default content wrapper, which writes inline styles.
+// - The server's checker: createLibrary and defineComponent from lang-core
+//   build the fence's library schema without React (agent/vocabulary.ts).
+// - $variables: reactive (a prop a variable binds), useStateField and
+//   useIsStreaming (the Slider), useDataSources (the store's values) from
+//   react-lang, and evaluateElementProps and isReactiveAssign from
+//   lang-core, so the fence evaluates its own tree. They evaluate and read
+//   state; none parses, so none reaches lang-core's telemetry.
+// The others either pull lang-core's telemetry into the bundle
+// (createParser, parse, validate, parseMessage) or are not needed
+// (generatePrompt). Type-only imports are erased and allowed. A few test
+// files are exempt, each for named values only.
 import { readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,8 +24,8 @@ const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const SKIP = new Set(["node_modules", "dist", ".git"]);
 
 export const ALLOWED: Readonly<Record<string, readonly string[]>> = {
-  "@openuidev/react-lang": ["Renderer", "useRenderNode", "createLibrary", "defineComponent"],
-  "@openuidev/lang-core": ["createStreamingParser", "createLibrary", "defineComponent"],
+  "@openuidev/react-lang": ["Renderer", "useRenderNode", "createLibrary", "defineComponent", "reactive", "useStateField", "useIsStreaming", "useDataSources"],
+  "@openuidev/lang-core": ["createStreamingParser", "createLibrary", "defineComponent", "evaluateElementProps", "isReactiveAssign"],
 };
 
 /** Test files that may import more, and exactly what. */
@@ -87,7 +93,7 @@ export function violations(file: string, text: string): string[] {
 }
 
 describe("imports from the OpenUI packages", () => {
-  it("are only the seven allowed values, outside the exempt test files", () => {
+  it("are only the allowed values, outside the exempt test files", () => {
     // Only a file that names a package can import it; the rest are not parsed.
     const found = sourceFiles().flatMap((file) => {
       const text = readFileSync(join(ROOT, file), "utf8");

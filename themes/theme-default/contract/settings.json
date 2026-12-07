@@ -416,7 +416,8 @@
       "kind": "personal",
       "family": false,
       "default": [
-        "core"
+        "core",
+        "interactive"
       ]
     },
     {

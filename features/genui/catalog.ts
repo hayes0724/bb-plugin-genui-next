@@ -442,14 +442,33 @@ export function createCatalogStore(env: CatalogEnvironment, initial: CatalogSnap
 
 // --- Validation across packs --------------------------------------------------
 
+/** The first engine that honours `stateBindings` (reactive props bound to a reply's `$variables`). */
+export const STATE_ENGINE_VERSION = "1.1.0";
+
+/**
+ * The engine a pack needs and why: its `minEngineVersion`, raised to
+ * STATE_ENGINE_VERSION when any descriptor binds state, since an older
+ * engine would render it static. The one rule for installing a pack and
+ * for judging one already installed.
+ */
+export function requiredEngine(pack: Pack): { version: string; because: string } {
+  const binds = pack.components.some((d) => d.stateBindings.length > 0);
+  if (binds && compareVersions(pack.minEngineVersion, STATE_ENGINE_VERSION) < 0) {
+    return { version: STATE_ENGINE_VERSION, because: `binds state, which needs engine ${STATE_ENGINE_VERSION} or later; it asks for ${pack.minEngineVersion}` };
+  }
+  return { version: pack.minEngineVersion, because: `needs engine ${pack.minEngineVersion} or later` };
+}
+
+/** Why this engine cannot serve `pack`, or null when it can. */
+function engineProblem(pack: Pack, env: CatalogEnvironment): string | null {
+  const needed = requiredEngine(pack);
+  if (needed.version !== pack.minEngineVersion) return needed.because;
+  return compareVersions(needed.version, env.engineVersion) <= 0 ? null : `${needed.because}; this is ${env.engineVersion}`;
+}
+
 function checkEngine(pack: Pack, env: CatalogEnvironment, path: string): CatalogIssue | null {
-  if (compareVersions(pack.minEngineVersion, env.engineVersion) <= 0) return null;
-  return {
-    code: "engine-too-old",
-    packId: pack.id,
-    path,
-    message: `${pack.id} needs engine ${pack.minEngineVersion} or later; this is ${env.engineVersion}`,
-  };
+  const problem = engineProblem(pack, env);
+  return problem === null ? null : { code: "engine-too-old", packId: pack.id, path, message: `${pack.id} ${problem}` };
 }
 
 /**
@@ -832,8 +851,9 @@ function buildSnapshot(
         ? [d.implementation.rendererKey]
         : [],
     );
-    if (compareVersions(pack.minEngineVersion, env.engineVersion) > 0) {
-      unavailablePacks.set(pack.id, `needs engine ${pack.minEngineVersion} or later; this is ${env.engineVersion}`);
+    const engine = engineProblem(pack, env);
+    if (engine !== null) {
+      unavailablePacks.set(pack.id, engine);
     } else if (missing.length) {
       unavailablePacks.set(pack.id, `this engine does not ship renderer ${missing.join(", ")}`);
     }

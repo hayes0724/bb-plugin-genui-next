@@ -228,6 +228,13 @@ missing is unavailable on its own while the canonical implementation keeps
 working. Under an engine that serves it again, the pack is available with no
 edit.
 
+A pack whose descriptors bind state (a non-empty `stateBindings`) needs
+engine 1.1.0, the first that honours bindings, and must say so in its
+`minEngineVersion`. `requiredEngine(pack)` in `catalog.ts` is the one rule:
+installing such a pack with a lower `minEngineVersion` is refused, and one
+already installed is unavailable at the next start (`buildSnapshot`), kept
+in the catalog.
+
 ## The active set
 
 `active-set.ts` resolves which installed contracts can be called, through
@@ -282,11 +289,19 @@ manager import can carry its own preview.
 
 ## Built-in packs
 
-`engine.ts` ships the `core` pack: `CoreCardV1` (`core/card@1`),
-`CoreStackV1` (`core/stack@1`) and `CoreTextV1` (`core/text@1`), with the
-native renderers `core.card`, `core.stack` and `core.text`. It is on by
-default, so `genui.libraries` defaults to `["core"]`. Someone whose base or
-theme already holds an explicit list gets it installed but off.
+`engine.ts` (engine 1.1.0) ships two packs, both on by default, so
+`genui.libraries` defaults to `["core", "interactive"]`. Someone whose base
+or theme already holds an explicit list gets a built-in it does not name
+installed but off.
+
+- `core`: `CoreCardV1` (`core/card@1`), `CoreStackV1` (`core/stack@1`) and
+  `CoreTextV1` (`core/text@1`), with the native renderers `core.card`,
+  `core.stack` and `core.text`.
+- `interactive` (engine 1.1.0 or later): `InteractiveSliderV1`
+  (`interactive/slider@1`: label, value, min, max, optional step; `value`
+  binds state) and `InteractiveMetricV1` (`interactive/metric@1`: label,
+  value, optional unit), with the native renderers `interactive.slider` and
+  `interactive.metric`. See "Reactive state" below.
 
 - **Every start** (`persist.ts`, `prepare`) installs each built-in that is
   missing or older than shipped, leaves an identical or newer one alone, and
@@ -352,16 +367,21 @@ not count toward the delta.
 
 Fences are parsed and rendered with `@openuidev/react-lang` and
 `@openuidev/lang-core`, pinned and audited (top-level README, "Installing
-dependencies"). Application code imports exactly seven values from them:
-`Renderer`, `useRenderNode`, `createLibrary` and `defineComponent` from
-react-lang, and `createStreamingParser`, `createLibrary` and
-`defineComponent` from lang-core. The agent checker builds its library
-schema with lang-core's two, so the server bundle carries no React or
-react-lang; the build scan checks that. `useRenderNode`
-lets the fence render its tree without react-lang's default content
-wrapper, which writes inline styles. `openui-imports.test.ts` fails on
-any other value import, re-export, `import()` or `require`. Type-only
-imports are allowed.
+dependencies"). Application code imports only these values from them:
+- for rendering, `Renderer`, `useRenderNode`, `createLibrary` and
+  `defineComponent` from react-lang, and `createStreamingParser` from
+  lang-core. `useRenderNode` lets the fence render its tree without
+  react-lang's default content wrapper, which writes inline styles;
+- for the agent checker, `createLibrary` and `defineComponent` from
+  lang-core, which build its library schema so the server bundle carries
+  no React or react-lang; the build scan checks that;
+- for `$variables`, `reactive`, `useStateField`, `useIsStreaming` and
+  `useDataSources` from react-lang, and `evaluateElementProps` and
+  `isReactiveAssign` from lang-core. They evaluate and read state; none
+  parses.
+
+`openui-imports.test.ts` fails on any other value import, re-export,
+`import()` or `require`. Type-only imports are allowed.
 
 `createParser`, `parse`, `validate` and `parseMessage` carry lang-core's
 runtime telemetry. In a browser it never sends, but on a server it sends a
@@ -386,8 +406,15 @@ column.
 
 - **Accepted and dropped:** `\r\n` line ends, indentation, blank lines, and
   `//` or `#` comments outside strings. None of them reach the text.
+- **`$variables` and number expressions:** `$name = number` declares a
+  variable with a number default. A component's argument may be a
+  variable or an expression of numbers and variables with `+ - * /`, unary
+  minus and parentheses; nowhere else. A variable read but never declared
+  is listed (`undeclaredState`); the pre-pass refuses it once the fence is
+  complete.
 - **Refused:** anything else outside the grammar, including backticks (so
-  any nested code fence), `$`, `@`, `?`, `.`, `/* */` and a lone `\r`. Also
+  any nested code fence), `$` not starting a variable, `@`, `?`, `.`,
+  comparisons, `/* */` and a lone `\r`. Also
   refused: a closing bracket without its opener, a line break inside a
   string, a name defined twice, `true`/`false`/`null` as a statement name,
   `Query`/`Mutation`/`Run`/`Set`/`Reset`, and a reference cycle.
@@ -395,7 +422,9 @@ column.
   occurrence expanded and an undefined name counted as one leaf:
   - 32 KiB of source;
   - 400 components, nested 24 deep;
-  - 4000 values, nested 64 deep.
+  - 4000 values, nested 64 deep;
+  - 16 `$variables`, and 32 parts per expression with parentheses nested 8
+    deep.
 - **Streaming:** an incomplete last statement is held back (`pending`), and
   so is a last value that may still grow (`a = 12`). Completeness never
   depends on a trailing newline. Once the fence is complete, an incomplete
@@ -412,7 +441,8 @@ lang-core's parse stays within the scanner's counts.
 service for rendering (`active-answer.ts`):
 - the stamp and catalog revision;
 - `enabled`, which is always true until `genui.enabled` lands;
-- the callable native contracts' signatures and renderer keys;
+- the callable native contracts' signatures, renderer keys and the props
+  they bind to state (`stateBindings`);
 - the callable recipes (`recipes`): each one's signature, state bindings,
   template as stored (every `use` a contract ID callable in the same
   answer) and expansion (`nodes`, `depth`, and per slot input its
@@ -457,10 +487,17 @@ never calls RPC, `fetch` or `import()`.
 - **The pre-pass** (`fence/prepass.ts`) runs on every chunk:
   1. the scanner;
   2. unknown names refuse the whole fence;
-  3. the normalized text is parsed, the parse is walked against an
-     allowlist, and a second count checks the scanner;
-  4. once the fence is complete, a parse error or a missing root refuses it;
-  5. a child placed in a slot that does not take it refuses it, saying
+  3. a `$variable` read but never declared refuses the fence once it is
+     complete; while it streams, the fence waits;
+  4. the normalized text is parsed, the parse is walked against an
+     allowlist, and a second count checks the scanner. Queries, mutations
+     and top-level expressions refuse. A variable or expression may only be
+     the whole value of a number prop (the line and alias are reported
+     otherwise), and holds only declared variables, numbers, `+ - * /` and
+     negation. A custom recipe takes no variable or expression yet, and
+     binds none;
+  5. once the fence is complete, a parse error or a missing root refuses it;
+  6. a child placed in a slot that does not take it refuses it, saying
      what the slot takes ("Item 2 in CoreStackV1.children is CoreCardV1.
      Use CoreTextV1 here."; a single slot's note has no item number). A slot that lists the contracts it accepts takes
      only their aliases (`slotProblems` in `fence/vocabulary.ts`, the
@@ -468,7 +505,11 @@ never calls RPC, `fetch` or `import()`.
      since its note shows in their place. Once the child's statement is
      complete this refuses while streaming too, since more text cannot fix
      it;
-  6. an unavailable root refuses it.
+  7. an unavailable root refuses it.
+
+  A rendered decision carries each variable's declared default and its
+  writer signature: the sorted `contract#prop` of each callable binding to
+  it. A variable nothing writes is a constant.
 
   While streaming, errors that more text could fix are not shown.
 - **What a fence shows** (`fence/fence.tsx`):
@@ -486,9 +527,11 @@ never calls RPC, `fetch` or `import()`.
   A fence-level boundary catches anything outside the nodes, so nothing
   reaches the host's.
 - **The DOM:** views use only `div`, `section`, `header`, `h3`, `p`, `span`,
-  `ul` and `li`, with `class`, `role`, `aria-*` and `data-*` attributes. A
-  prop only ever becomes text. The tree is rendered through `useRenderNode`
-  rather than react-lang's default content, which writes inline styles.
+  `ul` and `li`, and the Slider's `label` and inputs, with `class`, `role`,
+  `aria-*`, `data-*` and the inputs' own attributes. A prop only ever
+  becomes text. The tree is evaluated by the fence (`evaluateElementProps`)
+  and rendered through `useRenderNode` rather than react-lang's default
+  content, which writes inline styles.
 - **Replay** (`fence/fence-memory.ts`, `fence/fence-state.tsx`): each fence
   is keyed by message id, language and ordinal, and remembers in
   `localStorage` (bounded, least recently used first) the normalized
@@ -507,7 +550,63 @@ never calls RPC, `fetch` or `import()`.
     only under the same contract (`id@major`) and kept while another major
     or a stand-in shows. A value persists only when the view says the
     contract allows it; otherwise it lasts for the session. Nothing is kept
-    while the fence streams.
+    while the fence streams. A kept value is read only under the same
+    settled program (its code); hooks on one entry follow each other's sets
+    (`memory.watch`).
+  - A different settled program for the same fence (edited, regenerated)
+    mounts fresh views, so nothing of the old one carries over. The
+    stream's close is not a change.
+  - Tests call `fenceMemory.dispose()` in teardown, so a test's pending
+    flush never writes into the next test's storage.
+
+## Reactive state
+
+A fence program can declare `$variables` and bind them (design: the
+reactive Slider and Metric):
+
+```
+$level = 40
+root = CoreCardV1("Volume", [slider, metric])
+slider = InteractiveSliderV1("Level", $level, 0, 100, 5)
+metric = InteractiveMetricV1("Doubled", $level * 2, "%")
+```
+
+- **Binding.** A prop listed in its contract's `stateBindings` is reactive
+  (`reactive()` in react-lang): passed a whole variable, the view writes it
+  with `useStateField`. Any other number prop that reads variables is
+  evaluated on every store change. There is no request, ever: no Query,
+  Mutation or `@` call, and the Renderer's `toolProvider` is null.
+- **Kept state.** Each variable some component writes is one fence-memory
+  entry, `$name`, under its writer signature. Numbers persist; anything
+  else would last the session. At mount (or at the stream's close) the kept
+  values go in once as `initialState`, and each later change goes out
+  through `onStateUpdate`. Nothing is written on mount or while streaming.
+  A signature change (a Slider turned off, another major) mounts a fresh
+  store; turning the Slider back on restores the value.
+- **First render.** react-lang's store fills after the first commit, so
+  until then the fence reads a variable as the kept value, then the
+  declared default.
+- **The Slider** (`fence/views/slider.tsx`) pairs a labelled native range
+  with a text field for exact entry ("Level" and "Level, exact value"),
+  which is also the readout. Arrows move one step, Home and End go to the
+  ends. Typing is a draft until Enter or blur commits a valid value once;
+  an invalid one says why beside the field, and Escape restores. Clamp and
+  snap only change what is shown, never what is kept. It is disabled while
+  the fence streams, and a range that is not one (min not below max, a step
+  not above 0) shows that the node could not be shown.
+- **The Metric** (`fence/views/metric.tsx`) shows its label and the
+  formatted value as plain text, on every change.
+- **Numbers** (`fence/numbers.ts`) follow the page's locale (`<html lang>`,
+  else the browser's): ordinary grouping, Latin digits, a safe integer in
+  full, anything else to 15 significant digits. `%` is percentage points in
+  the locale's spacing; another unit follows a no-break space; Infinity and
+  NaN show "—". Typed entry reads the same format back.
+- **Announcements.** One polite, atomic status region per program with
+  variables, empty at first. After a commit (a pointer release, a keyup
+  after held keys, an exact-entry commit), it says "label, value" for each
+  Metric whose result changed, in document order ("label, no value" for a
+  result that is not finite). Mount, restore, remount and streaming are
+  silent.
 
 ## Recipes in a fence
 

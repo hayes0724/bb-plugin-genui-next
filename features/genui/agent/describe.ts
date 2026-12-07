@@ -48,7 +48,7 @@ function linesOf(context: AgentContext, pool: readonly PoolEntry[], entry: PoolE
     lines.push("actions (not usable in fences yet):");
     for (const action of descriptor.actions) lines.push(`- ${action.name}(${fieldsText(action.payload)})${action.description === undefined ? "" : `. ${oneLine(action.description)}`}`);
   }
-  if (descriptor.stateBindings.length > 0) lines.push(`state-bound props (not usable in fences yet): ${descriptor.stateBindings.join(", ")}`);
+  if (descriptor.stateBindings.length > 0) lines.push(`state-bound props: ${descriptor.stateBindings.join(", ")} (pass a $variable declared as \`$name = number\` to share its value)`);
   if (descriptor.dependencies.length > 0) lines.push(`depends on: ${descriptor.dependencies.map(aliasOf).join(", ")}`);
   lines.push(`style: ${descriptor.style.length > 0 ? descriptor.style.join(", ") : "none"}`);
   if (entry.kind === "callable") {
