@@ -143,6 +143,50 @@ describe("a theme's fonts", () => {
     expect(listFaces(w.db).map((face) => face.style).sort()).toEqual(["italic", "normal"]);
   });
 
+  it("retry PATH reads again only the failed files that asset or setting names: one file, then a role's family; an asset in use has nothing to retry", async () => {
+    const MONO = woff2(1300, 13);
+    const w = world({ stage: true });
+    const dawn = await loadFixture(w, "dawn");
+    mkdirSync(join(dawn.dir, "fonts"), { recursive: true });
+    writeFileSync(join(dawn.dir, "fonts", "dawn-sans.woff2"), SANS);
+    const preset = dawn.preset("dawn") as { settings?: Record<string, Record<string, unknown>> };
+    dawn.writePreset("dawn", {
+      ...preset,
+      settings: { ...preset.settings, fonts: { ...preset.settings?.fonts, mono: "Dawn Mono" } },
+      fonts: [
+        {
+          family: "Dawn Sans",
+          files: [
+            { file: "./fonts/dawn-sans.woff2", weight: "100 900", style: "normal" },
+            { file: "./fonts/dawn-sans-italic.woff2", weight: 400, style: "italic" },
+          ],
+        },
+        { family: "Dawn Mono", files: [{ file: "./fonts/dawn-mono.woff2", weight: 400, style: "normal" }] },
+      ],
+    });
+    await dawn.reload();
+    w.bb.select(dawn.palette("dawn"), { silent: true });
+    await w.start();
+    await steady(w);
+    expect(w.head().activation?.assets).toMatchObject({ "fonts/0/1": { outcome: "not_found" }, "fonts/1/0": { outcome: "not_found" } });
+    writeFileSync(join(dawn.dir, "fonts", "dawn-sans-italic.woff2"), ITALIC);
+    writeFileSync(join(dawn.dir, "fonts", "dawn-mono.woff2"), MONO);
+
+    // One file: the mono file stays failed although it could now be read.
+    expect(await w.sync.request("retry", 10_000, { path: "fonts/0/1" })).toMatchObject({ kind: "ran", outcome: { kind: "published" } });
+    await steady(w);
+    expect(w.head().activation?.assets).toMatchObject({ "fonts/0/1": { outcome: "promoted", identity: assetIdentity(ITALIC) }, "fonts/1/0": { outcome: "not_found" } });
+
+    // A role: the files of the family it resolves to.
+    expect(await w.sync.request("retry", 10_000, { path: "fonts.mono" })).toMatchObject({ kind: "ran", outcome: { kind: "published" } });
+    await steady(w);
+    expect(w.head().activation?.assets).toMatchObject({ "fonts/1/0": { outcome: "promoted", identity: assetIdentity(MONO) } });
+
+    // The clip is in use; a setting no asset feeds is refused.
+    expect(await w.sync.request("retry", 10_000, { path: "background.media" })).toEqual({ kind: "nothing" });
+    expect(await w.sync.request("retry", 10_000, { path: "chat.loader" })).toMatchObject({ kind: "refused", message: expect.stringContaining("clip, fonts/0/0, fonts/0/1, fonts/1/0") });
+  });
+
   it("resolve a role naming the theme's family to its declared file before the person's own, in the published revision", async () => {
     const mine = woff2(1600, 21);
     const { w } = await dawnWithFonts((w) => {

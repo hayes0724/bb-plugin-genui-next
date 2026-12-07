@@ -7,7 +7,7 @@ import {
 } from "@get-bb/plugin-sdk";
 import { ensureAppearanceHead } from "./features/appearance/server";
 import { runMigrations } from "./features/migrations";
-import { serverFeatures } from "./features/server";
+import { serverFeatures, type SharedServices } from "./features/server";
 
 export default async function plugin(bb: BbPluginApi) {
   // One shared migration list for every feature; see features/migrations.ts.
@@ -17,7 +17,7 @@ export default async function plugin(bb: BbPluginApi) {
   ensureAppearanceHead(bb);
 
   const commands: Record<string, PluginCliCommand> = {};
-  const shared = {};
+  const shared: SharedServices = { commands };
   for (const registerFeature of serverFeatures) {
     const registration = await registerFeature(bb, shared);
     for (const [path, command] of Object.entries(registration.commands)) {

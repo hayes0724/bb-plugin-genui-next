@@ -7,7 +7,10 @@ import { join } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import plugin from "../../server";
+import { presetJsonSchema, settingsInventory } from "../contract/contract";
+import { presetAssets, presetSections, settingsGroups } from "../settings";
 import type { ThemeInheritReply, ThemeRunReply, ThemeStatus } from "./model";
+import type { ThemePreview } from "./preview";
 import { FakeBb, okAnswer } from "./harness";
 import { THEME_SYNC_SERVICE } from "./server";
 
@@ -439,4 +442,126 @@ describe("the contract and the palette selection", () => {
     expect(sources().filter(({ text }) => /theme\s*\.\s*set\s*\(/.test(text)).map(({ name }) => name)).toEqual([]);
   });
 
+});
+
+describe("theme status --filter, theme schema and theme preview", () => {
+  const MISSING_MEDIA = "0".repeat(24);
+
+  it("--filter overrides keeps only your edits and personal choices; problems only issues, fallbacks and assets not in use; RPC and CLI agree", async () => {
+    const bb = world();
+    bb.select("plugin:acme:a", { silent: true });
+    const host = await load(bb);
+    await until(async () => (await status(host)).phase === "applied", "A applied");
+    await host.harness.behavior.runCli(["background", "set", "glass", "0.2"]);
+    // A personal choice of a library entry, then the entry removed: base, resolving to its fallback.
+    const db = host.bb.storage.database();
+    db.prepare(
+      `INSERT INTO background_media (id, name, kind, mime, size, bytes, source, source_url, created_at, content_hash)
+       VALUES (?, 'gone', 'image', 'image/png', 1, x'00', 'upload', NULL, 1, 'sha256:gone')`,
+    ).run(MISSING_MEDIA);
+    expect((await host.harness.behavior.runCli(["background", "use", MISSING_MEDIA])).exitCode).toBe(0);
+    expect((await host.harness.behavior.runCli(["background", "remove", MISSING_MEDIA])).exitCode).toBe(0);
+
+    const overrides = await rpc<ThemeStatus>(host, "status", { filter: "overrides" });
+    expect(Object.keys(overrides.leaves)).toEqual(["background.glass"]);
+    expect(overrides.leaves["background.glass"]).toMatchObject({ value: 0.2, source: "edit", preset: 0.4 });
+    expect(overrides).toMatchObject({ phase: "applied", identity: "acme:plugin:acme:a" });
+    expect((await cli<ThemeStatus>(host, "status", "--filter", "overrides")).json).toEqual({ ...overrides, memory: expect.any(Object) });
+
+    const problems = await rpc<ThemeStatus>(host, "status", { filter: "problems" });
+    expect(Object.keys(problems.leaves)).toEqual(["background.media"]);
+    expect(problems.leaves["background.media"]).toMatchObject({ source: "fallback", requested: MISSING_MEDIA, issue: "The referenced asset does not exist." });
+    expect(problems.assets).toEqual({});
+    expect((await cli<ThemeStatus>(host, "status", "--filter", "problems")).json).toEqual({ ...problems, memory: expect.any(Object) });
+
+    const text = await host.harness.behavior.runCli(["theme", "status", "--filter", "overrides"]);
+    expect(text.stdout).toContain("background.glass = 0.2 (edit)");
+    expect((await host.harness.behavior.runCli(["theme", "status", "--filter", "everything"])).exitCode).toBe(2);
+  });
+
+  it("--filter on a theme with nothing to show says so in words", async () => {
+    const host = await load(world());
+    await until(async () => (await status(host)).identity === "plain:default", "the startup run");
+    expect((await host.harness.behavior.runCli(["theme", "status", "--filter", "overrides"])).stdout).toContain("No overrides");
+    expect((await host.harness.behavior.runCli(["theme", "status", "--filter", "problems"])).stdout).toContain("No problems in the settings.");
+  });
+
+  it("theme schema: the registry's inventory and the author's JSON Schema, as the vendored contract is generated; the text lists each setting", async () => {
+    const host = await load(world());
+    const json = await cli<Record<string, unknown>>(host, "schema");
+    expect(json.exitCode).toBe(0);
+    expect(json.json).toEqual({
+      version: 2,
+      settings: settingsInventory(settingsGroups, presetAssets, presetSections),
+      presetSchema: presetJsonSchema(settingsGroups, presetAssets, presetSections),
+    });
+    const text = (await host.harness.behavior.runCli(["theme", "schema"])).stdout;
+    expect(text).toContain("background.glass: 0 to 1 (default 0).");
+    expect(text).toContain("chat.loader: ");
+    expect(text).toContain("genui.libraries: Libraries, personal");
+    expect(text).toContain("clip (background): Background clip");
+  });
+
+  it("theme preview: a preset palette, one that fails, and a plain one, each without choosing it or writing anything", async () => {
+    const bb = world();
+    const host = await load(bb);
+    await until(async () => (await status(host)).identity === "plain:default", "the startup run");
+    const before = await status(host);
+
+    const a = await rpc<ThemePreview>(host, "preview", { themeId: "plugin:acme:a" });
+    expect(a).toMatchObject({ outcome: "preset", identity: "acme:plugin:acme:a", kind: "plugin", retiresEdits: false, revision: before.revision });
+    expect(a.changes).toEqual([{ path: "background.glass", now: { value: 0, source: "default" }, after: { value: 0.4, source: "preset" } }]);
+    expect((await cli<ThemePreview>(host, "preview", "plugin:acme:a")).json).toEqual(a);
+
+    expect(await rpc<ThemePreview>(host, "preview", { themeId: "plugin:acme:b" })).toMatchObject({
+      outcome: "unavailable",
+      reason: "invalid_preset",
+      path: "preset.settings.background.glass",
+      changes: [],
+    });
+    expect(await rpc<ThemePreview>(host, "preview", { themeId: "file:sepia" })).toMatchObject({ outcome: "plain", kind: "file", changes: [] });
+    bb.setPlugin("other", { status: "starting" });
+    expect(await rpc<ThemePreview>(host, "preview", { themeId: "plugin:other:c" })).toMatchObject({ outcome: "waiting_supplier", reason: "supplier_not_running" });
+
+    const text = (await host.harness.behavior.runCli(["theme", "preview", "plugin:acme:a"])).stdout;
+    expect(text).toContain("background.glass: 0 (default) -> 0.4 (preset)");
+    expect(text).toContain("Nothing was changed.");
+    // Nothing chosen, nothing written.
+    expect(bb.themeId).toBe("default");
+    expect(bb.counts.set).toBe(0);
+    expect((await status(host)).revision).toBe(before.revision);
+  });
+
+  it("theme preview of the current theme keeps your edits; of another theme it retires them", async () => {
+    const bb = world();
+    bb.answers.set("c", okAnswer("c", { background: { glass: 0.9 } }));
+    bb.select("plugin:acme:a", { silent: true });
+    const host = await load(bb);
+    await until(async () => (await status(host)).phase === "applied", "A applied");
+    await host.harness.behavior.runCli(["background", "set", "glass", "0.2"]);
+    expect(await rpc<ThemePreview>(host, "preview", { themeId: "plugin:acme:a" })).toMatchObject({ outcome: "preset", retiresEdits: false, changes: [] });
+    expect(await rpc<ThemePreview>(host, "preview", { themeId: "plugin:other:c" })).toMatchObject({
+      outcome: "preset",
+      retiresEdits: true,
+      changes: [{ path: "background.glass", now: { value: 0.2, source: "edit" }, after: { value: 0.9, source: "preset" } }],
+    });
+  });
+});
+
+describe("theme retry PATH, over RPC and the CLI", () => {
+  it("a path naming none of the theme's assets is refused with a hint; under a failed theme, a path is refused and plain retry runs it", async () => {
+    const bb = world();
+    bb.select("plugin:acme:a", { silent: true });
+    const host = await load(bb);
+    await until(async () => (await status(host)).phase === "applied", "A applied");
+    await expect(rpc(host, "retry", { path: "background.media" })).rejects.toThrow(/names none of the current theme's assets \(it has none\)/);
+    const refused = await host.harness.behavior.runCli(["theme", "retry", "chat.loader", "--json"]);
+    expect(refused.exitCode).toBe(1);
+    expect(JSON.parse(refused.stdout)).toMatchObject({ ok: false, error: { code: "invalid_path", hint: expect.stringContaining("--filter problems") } });
+
+    bb.select("plugin:acme:b");
+    await until(async () => (await status(host)).phase === "failed", "B failed");
+    await expect(rpc(host, "retry", { path: "clip" })).rejects.toThrow(/could not be read \(invalid_preset\); run `theme retry` without a path/);
+    expect(await rpc<ThemeRunReply>(host, "retry")).toMatchObject({ outcome: "failed", reason: "invalid_preset" });
+  });
 });

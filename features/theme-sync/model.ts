@@ -46,6 +46,19 @@ export const lastRunSchema = z.strictObject({
 });
 export type LastRun = z.infer<typeof lastRunSchema>;
 
+/** Asset outcomes that leave the asset in use; any other outcome is a problem Retry reads again. */
+export const PRESENT_OUTCOMES: ReadonlySet<string> = new Set(["promoted", "reused"]);
+
+/**
+ * `theme status --filter`: `overrides`, the settings whose value is the
+ * person's own (an edit, or a base entry); `problems`, the settings with an
+ * issue or a fallback and the assets not in use, beside the theme's own
+ * failure, unsupported and dropped paths.
+ */
+export const STATUS_FILTERS = ["overrides", "problems"] as const;
+export type StatusFilter = (typeof STATUS_FILTERS)[number];
+export const themeStatusInputSchema = z.union([z.null(), z.strictObject({ filter: z.enum(STATUS_FILTERS) })]);
+
 export const themeStatusSchema = z.strictObject({
   /** The identity the head's claim names: `<pluginId>:<themeId>` or `plain:<themeId>`. */
   identity: z.string().nullable(),
@@ -96,6 +109,9 @@ export const reviewedThemeSchema = basisSchema.extend({ identity: z.string().min
 export type ReviewedThemeInput = z.infer<typeof reviewedThemeSchema>;
 
 /** Omitted (or null), Reset to theme is blind, as the CLI's is. */
+/** Omitted (or null), Retry reads again every failed step; with a path, only that setting's or asset's failed assets. */
+export const themeRetryInputSchema = z.union([z.null(), z.strictObject({ path: z.string().min(1) })]);
+
 export const themeReapplyInputSchema = z.union([z.null(), z.strictObject({ expected: reviewedThemeSchema })]);
 
 export const themeInheritInputSchema = z.strictObject({
@@ -110,3 +126,24 @@ export const themeInheritReplySchema = z.strictObject({
   status: themeStatusSchema,
 });
 export type ThemeInheritReply = z.infer<typeof themeInheritReplySchema>;
+
+const previewSideSchema = z.strictObject({ value: z.unknown().optional(), source: z.enum(["edit", "preset", "base", "default", "fallback"]).optional() });
+
+/** `theme.preview`: what choosing a BB palette would do, without choosing it (preview.ts). */
+export const themePreviewInputSchema = z.strictObject({ themeId: z.string().min(1).max(512) });
+export const themePreviewSchema = z.strictObject({
+  themeId: z.string(),
+  identity: z.string(),
+  kind: z.enum(["builtin", "file", "plugin"]),
+  outcome: z.enum(["preset", "plain", "unavailable", "waiting_supplier"]),
+  reason: z.string().optional(),
+  path: z.string().optional(),
+  message: z.string(),
+  supplier: z.strictObject({ pluginId: z.string(), version: z.string(), status: z.string() }).nullable(),
+  retiresEdits: z.boolean(),
+  assets: z.record(z.string(), z.unknown()),
+  unsupported: z.array(z.string()),
+  changes: z.array(z.strictObject({ path: z.string(), now: previewSideSchema, after: previewSideSchema })),
+  revision: z.number().int(),
+  epoch: z.string(),
+});

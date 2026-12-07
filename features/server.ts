@@ -29,6 +29,12 @@ export interface ServerFeatureRegistration {
 export interface SharedServices {
   /** The background feature's content hasher; theme sync's staging waits on it. */
   mediaHasher?: MediaHasher;
+  /**
+   * Every feature's CLI commands, merged by `server.ts` as each registers:
+   * complete once all have registered, so read it only when a command runs
+   * (the root `status` runs each feature's own status command).
+   */
+  commands?: Readonly<Record<string, PluginCliCommand>>;
 }
 
 export type ServerFeature = (

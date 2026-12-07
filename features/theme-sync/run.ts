@@ -10,12 +10,14 @@
 // readTimeoutMs, and the asset step by assetTimeoutMs. A run never waits
 // on the host for good.
 import type { ChangeSignal } from "../appearance/model";
+import { FAILURE_CODES, type FailureCode } from "../background/content";
 import type { Activation, AppearanceStore } from "../appearance/store";
 import { presetDigest } from "../contract/digest";
 import { readPresetCall, type PresetReading, type UnavailableReason } from "../contract/envelope";
 import { presetContract } from "../settings";
 import type { AssetStep } from "./assets";
 import { commitStep, type CommitOp, type Fault } from "./commit";
+import { PRESENT_OUTCOMES } from "./model";
 import { isRunning, supplierState, type Observation, type ObservationHost, type Target, type Timers } from "./observe";
 
 export interface RunHost extends ObservationHost {
@@ -31,6 +33,8 @@ export interface Intent {
   reapply: boolean;
   /** Which assets are read again: none, those whose head outcome failed, or all. */
   refetch: "none" | "failed" | "all";
+  /** With refetch "failed": only these asset reference ids (`theme retry PATH`); omitted, every failed one. */
+  only?: readonly string[];
   /** With reapply: edits written after this revision (the one the person reviewed) are kept. */
   keepEditsAfter?: number;
 }
@@ -69,8 +73,6 @@ export interface RunInput {
 
 /** Only these say nothing about the theme itself, so only they are retried. */
 export const RETRYABLE: ReadonlySet<FailureReason> = new Set(["supplier_unreachable", "timeout"]);
-
-const PRESENT_OUTCOMES = new Set(["promoted", "reused"]);
 
 function commit(deps: RunDeps, op: CommitOp) {
   return commitStep(
@@ -231,7 +233,19 @@ export async function executeRun(deps: RunDeps, input: RunInput): Promise<RunOut
       supplier: { pluginId: supplier.pluginId, version: supplier.version, rootDir: supplier.rootDir },
       refetch: (key) =>
         input.intent.refetch === "all" ||
-        (input.intent.refetch === "failed" && headAssets[key] !== undefined && !PRESENT_OUTCOMES.has(headAssets[key]!.outcome)),
+        (input.intent.refetch === "failed" &&
+          (input.intent.only === undefined || input.intent.only.includes(key)) &&
+          headAssets[key] !== undefined &&
+          !PRESENT_OUTCOMES.has(headAssets[key]!.outcome)),
+      // A retry scoped to other assets keeps this one's staging failure without reading it.
+      held: (key, source) => {
+        const head = headAssets[key];
+        const { only } = input.intent;
+        if (input.intent.refetch !== "failed" || only === undefined || only.includes(key) || head === undefined) return null;
+        return (FAILURE_CODES as readonly string[]).includes(head.outcome) && JSON.stringify(head.source) === JSON.stringify(source)
+          ? (head.outcome as FailureCode)
+          : null;
+      },
       signal,
     }),
   );

@@ -278,6 +278,12 @@ export interface AppearanceStore {
    * it. Each conflict lists the current values, as a checked write does.
    */
   checkReview(reviewed: ReviewedTheme): ReviewCheck;
+  /**
+   * How these layers would resolve, as a revision holding them does (slots
+   * checked against their tables), with `active` saying whether an activation
+   * would hold them (edits count only under one). Reads; commits nothing.
+   */
+  resolveWith(layers: { base: Layer; preset: Layer | null; edits: Layer }, active: boolean): Pick<AppearanceView, "values" | "sources" | "issues">;
 }
 
 /** What Reset to theme's confirmation showed: the head it was built from, and the palette and activation. */
@@ -988,5 +994,11 @@ export function createAppearanceStore(db: Database.Database, options: StoreOptio
     })();
   }
 
-  return { start, read, transact, claim, publishPreset, failActivation, foldPlain, underClaim, lastFold, checkReview } as AppearanceStore;
+  function resolveWith(layers: { base: Layer; preset: Layer | null; edits: Layer }, active: boolean) {
+    return db.transaction(() =>
+      resolve({ id: 0, catalogRev: null, activation: active ? { identity: "preview" } : null, ...layers, touched: {} }),
+    )();
+  }
+
+  return { start, read, transact, claim, publishPreset, failActivation, foldPlain, underClaim, lastFold, checkReview, resolveWith } as AppearanceStore;
 }

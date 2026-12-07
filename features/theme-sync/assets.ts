@@ -13,6 +13,7 @@ import type { ActivationAsset, Layer } from "../appearance/store";
 import type { PresetReading } from "../contract/envelope";
 import type { PresetClip } from "../background/preset";
 import { promoteStaged, type PromotionRef } from "../background/promote";
+import type { FailureCode, StageSource } from "../background/content";
 import { presetEntry, type StageOutcome, type StageRequest } from "../background/stage";
 import { canonicalWeight, type FontStyle } from "../fonts/format";
 import { LIBRARY_PATH, type LibraryDeclaration } from "../fonts/model";
@@ -38,6 +39,13 @@ export interface AssetInput {
   supplier: { pluginId: string; version: string; rootDir: string };
   /** Whether the asset with this reference id (`clip`, `fonts/<i>/<j>`) is read again instead of answered from the memo. */
   refetch: (id: string) => boolean;
+  /**
+   * An earlier staging failure to keep as it is, without reading the asset:
+   * a retry scoped to other assets (`theme retry PATH`). Its entry, digest
+   * identity and recorded outcome come out the same as the head's. Null
+   * reads the asset as usual.
+   */
+  held?: (id: string, source: StageSource) => FailureCode | null;
   signal: AbortSignal;
 }
 
@@ -75,9 +83,15 @@ type Handler = (value: unknown, input: AssetInput, deps: AssetDeps) => Promise<H
 
 const SUPERSEDED = { ok: false, code: "superseded" } as const;
 
+/** A held failure as a stage outcome: the same code and source, so presetEntry gives the head's entry. */
+const heldOutcome = (code: FailureCode, source: StageSource) =>
+  ({ ok: false, code, source, message: "Kept from the last run; not read again." }) as const;
+
 async function handleClip(value: unknown, input: AssetInput, deps: AssetDeps): Promise<Handled | "superseded"> {
   const clip = value as PresetClip;
-  const outcome = await deps.stageClip({
+  const source: StageSource = "file" in clip ? { file: clip.file } : { url: clip.url };
+  const kept = input.held?.("clip", source) ?? null;
+  const outcome: StageOutcome = kept !== null ? heldOutcome(kept, source) : await deps.stageClip({
     generation: input.generation,
     supplier: input.supplier,
     clip,
@@ -114,15 +128,12 @@ async function handleFonts(value: unknown, input: AssetInput, deps: AssetDeps): 
   const files = families.flatMap((family, i) =>
     "files" in family ? family.files.map((file, j) => ({ id: `fonts/${i}/${j}`, family: family.family, file })) : [],
   );
-  const outcomes = await inOrder(files, FONT_STAGE_CONCURRENCY, ({ id, file }) =>
-    deps.stageFont({
-      generation: input.generation,
-      supplier: input.supplier,
-      source: "file" in file ? { file: file.file } : { url: file.url },
-      refetch: input.refetch(id),
-      signal: input.signal,
-    }),
-  );
+  const outcomes = await inOrder(files, FONT_STAGE_CONCURRENCY, async ({ id, file }): Promise<FontStageOutcome> => {
+    const source: StageSource = "file" in file ? { file: file.file } : { url: file.url };
+    const kept = input.held?.(id, source) ?? null;
+    if (kept !== null) return heldOutcome(kept, source);
+    return deps.stageFont({ generation: input.generation, supplier: input.supplier, source, refetch: input.refetch(id), signal: input.signal });
+  });
   if (outcomes.some((outcome) => !outcome.ok && outcome.code === "superseded")) return "superseded";
 
   const identities: Record<string, string> = {};
