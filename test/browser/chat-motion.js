@@ -24,6 +24,17 @@
 //   elements it marks data-gnx-*, CSSOM rules nested in @media, @layer or
 //   @supports, adopted sheets) holds ":has("; BB's own count is reported only.
 //   Switch times are info: they count only under the runner's load limit.
+//   Then, outside the profile, `rounds` more switches to b each start its
+//   running step's loader afresh, in a different frame each time: after each,
+//   every gnx-chat-* animation on the icon holder (the loader's ::before and
+//   the verb's band) gives its start misalignment, -(startTime + the phase
+//   property for its period) modulo the period. Each must carry its phase
+//   property, its delay must be that property plus a fixed offset (delay minus
+//   phase the same every round, over rounds that wrote different phases, so
+//   a stylesheet that ignored the property fails), and across the rounds the
+//   misalignment of each animation (by name and pseudo-element) must spread
+//   by at most maxPhaseSpreadMs (17, a frame): loaders started in different
+//   frames move together.
 // running {path}: on R, the running step's icon holder (the header's first
 //   span's first span, found by position as markers.ts does) carries
 //   data-gnx-chat-icon, holds BB's icon as [data-icon], which computes to
@@ -165,14 +176,21 @@ function analyze(profile, bundles) {
   let longest = 0;
   let runs = 0;
   const self = new Map();
+  /** The longest run's samples: its start index and length, to break it down after the walk. */
+  let runStart = 0;
+  let longestAt = [0, 0];
   for (let index = 0; index < profile.samples.length; index += 1) {
     const id = profile.samples[index];
     const dt = profile.timeDeltas[index + 1] ?? profile.timeDeltas[index] ?? 0;
     if (!idle(id)) busy += dt;
     if (hasPlugin(id)) {
       plugin += dt;
-      if (run === 0) runs += 1;
+      if (run === 0) {
+        runs += 1;
+        runStart = index;
+      }
       run += dt;
+      if (run > longest) longestAt = [runStart, index + 1];
       longest = Math.max(longest, run);
       const frame = nodes.get(id).callFrame;
       const key = `${frame.functionName || "(anonymous)"}@${frame.url.split("/").pop().replace(/\?.*/, "")}:${frame.lineNumber}`;
@@ -180,6 +198,24 @@ function analyze(profile, bundles) {
     } else run = 0;
   }
   const ms = (us) => Math.round(us / 100) / 10;
+  // The longest run, broken down: self time by function, and the plugin frames on the stack (outermost
+  // first) by time, so a miss names its code.
+  const label = (id) => {
+    const frame = nodes.get(id).callFrame;
+    return `${frame.functionName || "(anonymous)"}@${frame.url.split("/").pop().replace(/\?.*/, "")}:${frame.lineNumber}:${frame.columnNumber}`;
+  };
+  const runSelf = new Map();
+  const runStacks = new Map();
+  for (let index = longestAt[0]; index < longestAt[1]; index += 1) {
+    const id = profile.samples[index];
+    const dt = profile.timeDeltas[index + 1] ?? profile.timeDeltas[index] ?? 0;
+    runSelf.set(label(id), (runSelf.get(label(id)) ?? 0) + dt);
+    const chain = [];
+    for (let at = id; at !== undefined; at = parent.get(at)) if (isPlugin(nodes.get(at))) chain.unshift(label(at));
+    const key = chain.join(" > ");
+    runStacks.set(key, (runStacks.get(key) ?? 0) + dt);
+  }
+  const top = (map, n) => [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, n).map(([name, us]) => `${name} ${ms(us)} ms`);
   return {
     durationMs: ms(profile.endTime - profile.startTime),
     samples: profile.samples.length,
@@ -188,6 +224,7 @@ function analyze(profile, bundles) {
     pluginRuns: runs,
     longestPluginRunMs: ms(longest),
     pluginTopSelf: [...self.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name, us]) => `${name} ${ms(us)} ms`),
+    longestRun: { samples: longestAt[1] - longestAt[0], self: top(runSelf, 10), pluginStacks: top(runStacks, 8) },
   };
 }
 
@@ -334,6 +371,101 @@ if (PHASE === "switches") {
     }
   });
   const controlProfile = analyze(control.profile, bundles);
+  // Phase spread: each switch to b remounts its running step, so its loader starts in a new frame.
+  const MAX_SPREAD = PARAMS.maxPhaseSpreadMs ?? 17;
+  const phaseRead = () =>
+    page.evaluate(async () => {
+      const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+      for (let tries = 0; tries < 60; tries += 1) {
+        const holder = document.querySelector("[data-gnx-chat-icon]");
+        const animations = holder?.getAnimations({ subtree: true }).filter((animation) => /^gnx-chat-/.test(animation.animationName ?? "")) ?? [];
+        if (holder && animations.length > 0 && animations.every((animation) => animation.startTime !== null)) {
+          const style = getComputedStyle(holder);
+          return animations.map((animation) => {
+            const period = Number(animation.effect.getTiming().duration);
+            const raw = style.getPropertyValue(`--gnx-chat-phase-${period}`).trim();
+            const phase = raw === "" ? null : Number.parseFloat(raw);
+            const delay = Number(animation.effect.getTiming().delay);
+            const off = (((-(animation.startTime + (phase ?? 0))) % period) + period) % period;
+            return {
+              name: animation.animationName,
+              pseudo: animation.effect.pseudoElement ?? null,
+              period,
+              startTime: Math.round(animation.startTime * 10) / 10,
+              phase,
+              delay,
+              // The stagger the stylesheet adds to the phase: fixed per animation when the delay holds the property.
+              offsetMs: phase === null ? null : Math.round((delay - phase) * 10) / 10,
+              misalignmentMs: Math.round((off > period / 2 ? off - period : off) * 10) / 10,
+            };
+          });
+        }
+        await frame();
+      }
+      return null;
+    });
+  const phaseRounds = [];
+  for (let round = 0; round < ROUNDS; round += 1) {
+    await switchTo(A, lastA);
+    await sleep(600);
+    await switchTo(B, lastB);
+    await sleep(300);
+    phaseRounds.push(await phaseRead());
+  }
+  // The plugin's attribute writes over one switch each way (outside every profile): how many per mark,
+  // and how many found the same value already there (a scope scanned twice).
+  const countWrites = async (thread, lastRow) => {
+    await page.evaluate(() => {
+      const counts = {};
+      const native = Element.prototype.setAttribute;
+      window.__gnxWrites = { counts, native };
+      Element.prototype.setAttribute = function (name, value) {
+        if (name.startsWith("data-gnx-chat")) {
+          const entry = (counts[name] ??= { sets: 0, same: 0 });
+          entry.sets += 1;
+          if (this.getAttribute(name) === String(value)) entry.same += 1;
+        }
+        return native.call(this, name, value);
+      };
+    });
+    let counts;
+    try {
+      await switchTo(thread, lastRow);
+      await sleep(300);
+    } finally {
+      counts = await page.evaluate(() => {
+        Element.prototype.setAttribute = window.__gnxWrites.native;
+        const { counts } = window.__gnxWrites;
+        delete window.__gnxWrites;
+        return counts;
+      });
+    }
+    return { counts, ...(await page.evaluate(() => ({ rows: document.querySelectorAll("[data-timeline-row-id]").length, elements: document.querySelectorAll("[data-timeline-row-id] *").length }))) };
+  };
+  out.writes = { toA: await countWrites(A, lastA) };
+  await sleep(600);
+  out.writes.toB = await countWrites(B, lastB);
+  // Keyed by animation and pseudo-element: the loader's ::before and the verb's band apart.
+  const keyOf = (animation) => `${animation.name}${animation.pseudo ?? ""}`;
+  const spreadOf = (values) => Math.round((Math.max(...values) - Math.min(...values)) * 10) / 10;
+  const byKey = {};
+  const offsetsByKey = {};
+  for (const reading of phaseRounds) {
+    for (const animation of reading ?? []) {
+      (byKey[keyOf(animation)] ??= []).push(animation.misalignmentMs);
+      if (animation.offsetMs !== null) (offsetsByKey[keyOf(animation)] ??= []).push(animation.offsetMs);
+    }
+  }
+  const spreads = Object.fromEntries(Object.entries(byKey).map(([key, values]) => [key, spreadOf(values)]));
+  const maxSpread = Math.max(0, ...Object.values(spreads));
+  // The phase reaches the animation only if its delay moves with the property: delay minus phase is the same every round.
+  const offsetSpreads = Object.fromEntries(Object.entries(offsetsByKey).map(([key, values]) => [key, spreadOf(values)]));
+  // Distinct phases per animation: two periods differ even within one round, so only a key's own rounds tell.
+  const phasesByKey = {};
+  for (const reading of phaseRounds) for (const animation of reading ?? []) if (animation.phase !== null) (phasesByKey[keyOf(animation)] ??= new Set()).add(animation.phase);
+  const distinctPhases = Object.fromEntries(Object.entries(phasesByKey).map(([key, values]) => [key, values.size]));
+  const unphased = phaseRounds.flatMap((reading) => (reading ?? []).filter((animation) => animation.phase === null).map((animation) => animation.name));
+  out.phase = { rounds: phaseRounds, spreadMsByAnimation: spreads, maxSpreadMs: maxSpread, offsetSpreadMsByAnimation: offsetSpreads, distinctPhasesByAnimation: distinctPhases };
   const after = (await rpc("chat.get", null))?.settings?.loader ?? null;
   const scan = await hasScan();
   const median = (values) => {
@@ -348,6 +480,11 @@ if (PHASE === "switches") {
   expect("the control put chat.loader back", after === original, original, after);
   expect(`no plugin run over ${MAX_RUN} ms across the switches`, measured.longestPluginRunMs <= MAX_RUN, `<= ${MAX_RUN}`, measured.longestPluginRunMs);
   expect("the plugin adds a chat stylesheet", scan.plugin.sheets > 0, "> 0", scan.plugin.sheets);
+  expect("a running loader after every switch to b", phaseRounds.every((reading) => reading !== null), ROUNDS, phaseRounds.filter((reading) => reading !== null).length);
+  expect("every loader animation carries its phase property", unphased.length === 0, [], [...new Set(unphased)]);
+  expect("the rounds wrote different phases for each animation (the check below can tell)", Object.keys(distinctPhases).length > 0 && Object.values(distinctPhases).every((count) => count > 1), "> 1 each", distinctPhases);
+  expect("each animation's delay is its phase property plus a fixed offset", Object.values(offsetSpreads).every((spread) => spread <= 0.5) && Object.keys(offsetSpreads).length > 0, "<= 0.5 ms", offsetSpreads);
+  expect(`loaders started in different frames share a phase within ${MAX_SPREAD} ms`, maxSpread <= MAX_SPREAD, `<= ${MAX_SPREAD}`, spreads);
   expect("no plugin rule holds :has(", scan.plugin.has.length === 0 && scan.plugin.styleText === 0 && scan.adopted.has === 0, 0, { rules: scan.plugin.has, styleText: scan.plugin.styleText, adopted: scan.adopted.has });
   Object.assign(out, {
     threads: { a: A, b: B, lastA, lastB },
