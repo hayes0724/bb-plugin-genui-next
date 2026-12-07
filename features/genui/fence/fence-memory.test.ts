@@ -587,3 +587,73 @@ describe("clearAll", () => {
     expect(memory.heightFor(key(2), CODE, 640)).toBeNull();
   });
 });
+
+describe("watch", () => {
+  it("tells every listener on the same entry a stored or session value, synchronously, until it unsubscribes", () => {
+    const memory = createFenceMemory(h.deps);
+    const a: unknown[] = [];
+    const b: unknown[] = [];
+    const stopA = memory.watch(key(1), CODE, "s", "c@1", (v) => a.push(v));
+    memory.watch(key(1), CODE, "s", "c@1", (v) => b.push(v));
+    expect(memory.setState(key(1), CODE, "s", "c@1", 3, true)).toBe("kept");
+    expect(memory.setState(key(1), CODE, "s", "c@1", "typed", false)).toBe("memory");
+    expect(a).toEqual([3, "typed"]);
+    expect(b).toEqual([3, "typed"]);
+    stopA();
+    memory.setState(key(1), CODE, "s", "c@1", 4, true);
+    expect(a).toEqual([3, "typed"]);
+    expect(b).toEqual([3, "typed", 4]);
+  });
+
+  it("sees the new value from inside the listener", () => {
+    const memory = createFenceMemory(h.deps);
+    let seen: unknown;
+    memory.watch(key(1), CODE, "s", "c@1", () => (seen = memory.getState(key(1), CODE, "s", "c@1")));
+    memory.setState(key(1), CODE, "s", "c@1", "typed", false);
+    expect(seen).toBe("typed");
+  });
+
+  it("tells no one of a refused value, or of another key, code, component or contract", () => {
+    const memory = createFenceMemory(h.deps);
+    const heard: unknown[] = [];
+    memory.watch(key(1), CODE, "s", "c@1", (v) => heard.push(v));
+    expect(memory.setState(key(1), CODE, "s", "c@1", () => 1, true)).toBe("refused");
+    memory.setState(key(2), CODE, "s", "c@1", 1, true);
+    memory.setState(key(1), OTHER, "s", "c@1", 1, true);
+    memory.setState(key(1), CODE, "t", "c@1", 1, true);
+    memory.setState(key(1), CODE, "s", "c@2", 1, true);
+    expect(heard).toEqual([]);
+  });
+
+  it("fires nothing on load, flush, clearAll or attach", () => {
+    const memory = createFenceMemory(h.deps);
+    memory.setState(key(1), CODE, "s", "c@1", 1, true);
+    memory.flush();
+    const next = createFenceMemory(harness(h.storage, h.clock).deps);
+    const heard: unknown[] = [];
+    next.watch(key(1), CODE, "s", "c@1", (v) => heard.push(v));
+    next.attach();
+    expect(next.getState(key(1), CODE, "s", "c@1")).toBe(1);
+    next.flush();
+    next.clearAll();
+    expect(heard).toEqual([]);
+  });
+});
+
+describe("dispose", () => {
+  it("drops the pending flush and the hide listener, and nothing it is told later reaches storage", () => {
+    const memory = createFenceMemory(h.deps);
+    memory.attach();
+    memory.setState(key(1), CODE, "s", "c@1", 1, true);
+    memory.dispose();
+    expect(h.hide).toHaveLength(0);
+    memory.setState(key(1), CODE, "s", "c@1", 2, true);
+    memory.settle(key(2), CODE, 640, 74);
+    memory.flush();
+    h.runTimers();
+    h.runIdle();
+    expect(h.timers.filter((t) => t.live)).toHaveLength(0);
+    expect(h.storage.sets).toBe(0);
+    expect(memory.getState(key(1), CODE, "s", "c@1")).toBe(2);
+  });
+});

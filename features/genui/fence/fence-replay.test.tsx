@@ -126,6 +126,8 @@ const CARD = 'root = CoreCardV1("Status", [CoreTextV1("All good."), CoreTextV1("
 async function reload(rpc: Record<string, () => unknown> = {}): Promise<Loaded> {
   act(() => void window.dispatchEvent(new Event("pagehide")));
   for (const slot of slots.splice(0)) slot.lifecycle.unmount();
+  // The old page is gone: its memory writes nothing more.
+  (await import("./fence-memory")).fenceMemory.dispose();
   vi.resetModules();
   return load(rpc);
 }
@@ -169,8 +171,10 @@ beforeEach(() => {
   requests.length = 0;
   spyOnRequests();
 });
-afterEach(() => {
+afterEach(async () => {
   for (const slot of slots.splice(0)) slot.lifecycle.unmount();
+  // This test's module graph has its own window memory: drop its pending flush so it cannot write into the next test's storage.
+  (await import("./fence-memory")).fenceMemory.dispose();
   expect(requests).toEqual([]);
   vi.useRealTimers();
   vi.restoreAllMocks();

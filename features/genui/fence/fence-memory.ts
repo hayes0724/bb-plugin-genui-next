@@ -77,8 +77,17 @@ export interface FenceMemory {
   getState(key: string, code: string, componentId: string, contract: string): unknown;
   /** "kept" (persisted), "memory" (this session only) or "refused" (not JSON). */
   setState(key: string, code: string, componentId: string, contract: string, value: unknown, persist: boolean): "kept" | "memory" | "refused";
+  /**
+   * Calls `listener` with each value setState keeps for this same entry
+   * ("kept" or "memory", never "refused"), synchronously, after the value is
+   * readable. In memory only: loading, flushing, clearAll and attach fire
+   * nothing. Returns the unsubscribe.
+   */
+  watch(key: string, code: string, componentId: string, contract: string, listener: (value: unknown) => void): () => void;
   flush(): void;
   clearAll(): void;
+  /** Test teardown: drops the pending flush and the hide listener; nothing this memory is told afterwards reaches storage. */
+  dispose(): void;
   /** Listens for page hide while at least one fence is attached; returns the detach. */
   attach(): () => void;
   readonly mode: "storage" | "memory";
@@ -173,6 +182,9 @@ export function createFenceMemory(deps: FenceMemoryDeps): FenceMemory {
   /** Session-only state: refused over the cap, or not allowed to persist. */
   const volatile = new Map<string, Map<string, { code: string; contract: string; value: Json }>>();
   const warned = new Set<string>();
+  const listeners = new Map<string, Set<(value: unknown) => void>>();
+  const entryOf = (key: string, code: string, componentId: string, contract: string) => JSON.stringify([key, code, componentId, contract]);
+  let disposed = false;
 
   const toMemory = () => {
     mode = "memory";
@@ -229,6 +241,7 @@ export function createFenceMemory(deps: FenceMemoryDeps): FenceMemory {
   };
 
   const markDirty = (key: string) => {
+    if (disposed) return;
     dirty.add(key);
     if (timer === null) timer = deps.setTimer(flush, FENCE_MEMORY.flushMs);
   };
@@ -395,6 +408,37 @@ export function createFenceMemory(deps: FenceMemoryDeps): FenceMemory {
     }, undefined);
   }
 
+  /** setState's work for a JSON value, before listeners hear of it. */
+  function keep(key: string, code: string, componentId: string, contract: string, json: Json, persist: boolean): "kept" | "memory" {
+    const record = recordFor(key, code);
+    const keepInSession = () => {
+      let entries = volatile.get(key);
+      if (entries === undefined) volatile.set(key, (entries = new Map()));
+      entries.set(componentId, { code, contract, value: json });
+      return "memory" as const;
+    };
+    if (!persist) {
+      if (componentId in record.state) {
+        delete record.state[componentId];
+        markDirty(key);
+      }
+      return keepInSession();
+    }
+    const next = { ...record.state, [componentId]: { contract, value: json, at: deps.now() } };
+    if (JSON.stringify(next).length > FENCE_MEMORY.stateMaxUnits) {
+      if (!warned.has(key)) {
+        warned.add(key);
+        deps.warn(`A card's remembered state is over 4 KiB; the new value is kept for this session only (${key}).`);
+      }
+      return keepInSession();
+    }
+    record.state = next;
+    record.at = deps.now();
+    volatile.get(key)?.delete(componentId);
+    markDirty(key);
+    return "kept";
+  }
+
   /** Page hide: every record used since it was stored is written with its last use, then the flush. */
   function flushOnHide() {
     for (const [key, entry] of cache) if (entry.record !== null && entry.record.at !== entry.storedAt) dirty.add(key);
@@ -458,33 +502,20 @@ export function createFenceMemory(deps: FenceMemoryDeps): FenceMemory {
     setState(key, code, componentId, contract, value, persist) {
       const json = asJson(value);
       if (json === undefined) return "refused";
-      const record = recordFor(key, code);
-      const keepInSession = () => {
-        let entries = volatile.get(key);
-        if (entries === undefined) volatile.set(key, (entries = new Map()));
-        entries.set(componentId, { code, contract, value: json });
-        return "memory" as const;
+      const result = keep(key, code, componentId, contract, json, persist);
+      for (const listener of [...(listeners.get(entryOf(key, code, componentId, contract)) ?? [])]) listener(json);
+      return result;
+    },
+    watch(key, code, componentId, contract, listener) {
+      const id = entryOf(key, code, componentId, contract);
+      let set = listeners.get(id);
+      if (set === undefined) listeners.set(id, (set = new Set()));
+      const own = (value: unknown) => listener(value);
+      set.add(own);
+      return () => {
+        set.delete(own);
+        if (set.size === 0 && listeners.get(id) === set) listeners.delete(id);
       };
-      if (!persist) {
-        if (componentId in record.state) {
-          delete record.state[componentId];
-          markDirty(key);
-        }
-        return keepInSession();
-      }
-      const next = { ...record.state, [componentId]: { contract, value: json, at: deps.now() } };
-      if (JSON.stringify(next).length > FENCE_MEMORY.stateMaxUnits) {
-        if (!warned.has(key)) {
-          warned.add(key);
-          deps.warn(`A card's remembered state is over 4 KiB; the new value is kept for this session only (${key}).`);
-        }
-        return keepInSession();
-      }
-      record.state = next;
-      record.at = deps.now();
-      volatile.get(key)?.delete(componentId);
-      markDirty(key);
-      return "kept";
     },
     flush,
     clearAll() {
@@ -503,7 +534,20 @@ export function createFenceMemory(deps: FenceMemoryDeps): FenceMemory {
         // storage refused: nothing of ours can be read back either
       }
     },
+    dispose() {
+      disposed = true;
+      if (timer !== null) {
+        deps.clearTimer(timer);
+        timer = null;
+      }
+      toMemory();
+      if (unlisten !== null) {
+        unlisten();
+        unlisten = null;
+      }
+    },
     attach() {
+      if (disposed) return () => {};
       attached++;
       if (attached === 1) unlisten = deps.onHide(flushOnHide);
       let done = false;
