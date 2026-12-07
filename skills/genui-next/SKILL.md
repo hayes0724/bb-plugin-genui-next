@@ -255,7 +255,10 @@ Binding one or the other changes only how tables look: replies, their
 | `bb genui-next genui library import <file…> [--preview] [--json]` | Import pack JSON files (one pack each, inside the current directory; run it from the packs' folder) as one change: print the preview (each pack's revision before and after, contracts added, updated and removed), then commit exactly that. |
 | `bb genui-next genui library import --provider <pluginId> [--preview] [--json]` | Import the packs an installed plugin offers through its `packs.get`. |
 | `bb genui-next genui library list [--json]` | Each installed library: on or off, usable here or why not, its revision, and how many of its components are callable. |
-| `bb genui-next genui component list [--pack <id>] [--callable] [--json]` | Each installed component: callable or why not, and the implementation that serves it (and the one chosen, if that cannot serve it). Filters change the rows, never the totals. JSON adds `callable` (IDs) and `bindings`. |
+| `bb genui-next genui library show <id> [--json]` | One library as Settings shows it: version, revision and origin (built-in, installed or custom), on or off and why it cannot be used, its components and each one's state, and the components in other libraries that depend on it (what removing it would break). |
+| `bb genui-next genui component list [--search <text>] [--library <id>] [--type native\|recipe] [--origin builtin\|installed\|custom] [--status active\|inactive\|unavailable] [--overridden] [--callable] [--json]` | Each installed component: callable or why not, and the implementation that serves it (and the one chosen, if that cannot serve it). The filters are the manager's: `--search` matches the name, ID, library or purpose in any case; `--overridden` keeps components with your own choice, binding or style; `--pack` still works for `--library`. Filters change the rows, never the totals. JSON adds `callable` (IDs) and `bindings`, and each row carries the manager's `library`, `kind`, `origin`, `purpose` and `overridden`. |
+| `bb genui-next genui component show <id> [--json]` | One component as Settings shows it, active or not: its state and why, type and origin, purpose, signature, the implementation serving it and every implementation with its version, your binding, what it depends on and what depends on it, its style settings, its examples' titles, and its source (and, for a Custom definition, the definition `component save` takes). |
+| `bb genui-next genui component preview <id> [--json]` | The component's examples written as `openui-lang` fences, as Settings previews them: with it, its library and what it needs turned on in memory only, so an inactive component shows how it would draw. Writes nothing. |
 | `bb genui-next genui library enable <id…>` | Turn libraries on, in one change. |
 | `bb genui-next genui library disable <id…> [--disable-dependants]` | Turn libraries off; their components keep their own choices. |
 | `bb genui-next genui library swap <old> <new> [--disable-dependants]` | Turn one library off and another on in one change, listing the components gained and lost. |
@@ -265,6 +268,8 @@ Binding one or the other changes only how tables look: replies, their
 | `bb genui-next genui component disable <id…> [--disable-dependants]` | Turn components off, in one change; their libraries stay on. Refused (`broken_dependants`, naming them) while other components need them, unless `--disable-dependants` turns those off in the same change. |
 | `bb genui-next genui component save <file>` | Save a custom definition (JSON, inside the current directory) into the Custom library. A changed definition raises its definition revision. |
 | `bb genui-next genui component remove <id>` | Remove a custom definition; replies that used it still read. Only Custom definitions (`not_custom` otherwise). |
+| `bb genui-next genui style set <setting> <value> [--component <id>]` | Set one style setting, as Settings → Generative UI → Style does: `density` (compact, comfortable, roomy), `radius` (inherit = follow BB's radius, small, medium), `surface` (flat, raised), `border` (none, subtle, strong) or `accent` (neutral, primary). With `--component`, only for that component, which must use the setting (`unsupported` otherwise; the hint lists the ones it uses). |
+| `bb genui-next genui style inherit <setting> [--component <id>]` | Remove your own value: a shared setting goes back to the theme's or the default, a component's to the shared setting. Nothing changes when the value is not your own. |
 | `bb genui-next genui status [--json]` | Where agents may use generative UI: the master switch, the projects, the policy revision, the standing cost of the instructions in characters and estimated tokens, and a notice while the older genui plugin is also enabled. With `--json`, `sections` also gives the length and SHA-256 of the primer, the check instructions and the examples instructions. |
 | `bb genui-next genui status --thread <id> [--json]` | What agent setup last decided for one thread since the plugin loaded: allowed or why not, the project, the policy revision, and the length and SHA-256 of each section given. |
 | `bb genui-next genui enable [--project <id> \| --all] [--json]` | Turn agent use on: the master switch, or one project, or every project. |
@@ -282,7 +287,7 @@ review it. With `--json`, a refusal is the CLI's error envelope, code
 `import_invalid` or `import_conflict`. Wrong arguments (no files and no
 provider, or both) exit 2.
 
-Every other library and component write above previews, prints the effect and commits exactly that,
+Every other library, component and style write above previews, prints the effect and commits exactly that,
 ending in `Revision <before> → <after> (catalog <n>).`; `--json` adds the
 `stamp` (`revision`, `epoch`, `catalog`), the `preview` and any `notes`. Each
 also takes `--preview` or `--expect <token>`:

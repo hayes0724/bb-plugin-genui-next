@@ -12,6 +12,8 @@ import { MIGRATIONS } from "../migrations";
 import { projectActiveSet } from "./active-answer";
 import type { CatalogEnvironment } from "./catalog";
 import { decodeToken, effectDigest, genuiCommands, MAX_TOKEN_LENGTH } from "./commands";
+import { BUILTIN_PACKS } from "./engine";
+import { managerHandlers } from "./manager-rpc";
 import type { CustomDefinition } from "./custom";
 import { bindingPath, componentPath, LIBRARIES_PATH } from "./paths";
 import { createCatalogTable } from "./persist";
@@ -132,13 +134,28 @@ describe("library list and component list", () => {
     expect(listedLibraries.stamp).toEqual({ revision: view.appearance.revision, epoch: view.appearance.epoch, catalog: view.catalog.revision });
 
     const all = ok(await run(genui, "genui component list", {}));
-    const onlyAlt = ok(await run(genui, "genui component list", {}, { pack: "alt" }));
+    const onlyAlt = ok(await run(genui, "genui component list", {}, { library: "alt" }));
     const onlyCallable = ok(await run(genui, "genui component list", {}, { callable: true }));
     expect(all.callable).toEqual([...view.active.callable]);
     expect(onlyAlt.components.map((r: { id: string }) => r.id)).toEqual(idsOf(alt));
     expect(onlyCallable.components.every((r: { callable: boolean }) => r.callable)).toBe(true);
     expect(onlyAlt.totals).toEqual(all.totals);
     expect(onlyCallable.totals).toEqual(all.totals);
+  });
+});
+
+describe("an unavailable library and component, shown as the manager shows them", () => {
+  it("library show, component show and --status unavailable, with the server's built-ins", async () => {
+    const { genui } = ready();
+    const manager = managerHandlers(genui, new Set(BUILTIN_PACKS.map((p) => p.id)))["genui.manager"]();
+    const library = ok(await run(genui, "genui library show", { pack: "future" }));
+    expect(library.library).toEqual(manager.libraries.find((row) => row.id === "future"));
+    expect(library.library).toMatchObject({ available: false, reason: expect.any(String) });
+    const shown = ok(await run(genui, "genui component show", { id: "future/x@1" }));
+    expect(shown.component).toEqual(manager.components.find((row) => row.id === "future/x@1"));
+    expect(shown.component.status).toBe("unavailable");
+    const listed = ok(await run(genui, "genui component list", {}, { status: "unavailable" }));
+    expect(listed.components.map((row: { id: string }) => row.id)).toEqual(["future/x@1"]);
   });
 });
 

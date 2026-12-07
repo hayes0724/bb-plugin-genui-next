@@ -217,9 +217,27 @@ through the production entry points:
 
 ## Library and component commands
 
-`commands.ts` holds `bb genui-next genui library list|enable|disable|swap|remove`
-and `genui component list|enable|disable|bind|save|remove`, over the same
-service as the manager (`library import`, alias `add`, is `cli.ts`).
+`commands.ts` holds `bb genui-next genui library list|show|enable|disable|swap|remove`,
+`genui component list|show|preview|enable|disable|bind|save|remove` and
+`genui style set|inherit`, over the same service as the manager (`library
+import`, alias `add`, is `cli.ts`).
+
+- **Reads as the manager reads.** `library show` and `component show` print
+  the manager's own rows (`projectManager`), its details (`projectDetails`)
+  and its style cells; `component preview` is the manager's preview
+  (`projectPreview`), with the examples written as fences. `component list`
+  filters with the manager's `matches` (search, library, type, origin, status,
+  overridden; `--pack` is the old spelling of `--library`), and its rows carry
+  the manager's fields. Tests in `manager-rpc.test.ts` compare the two answers
+  field by field for every library and component.
+- **Style writes** plan with `planStyle`, which the manager's `genui.style.set`
+  also calls: the same refusals (`invalid`, `unsupported`; an unknown
+  component is `unknown_component` here and `unsupported` in Settings) and
+  the same path, `genui.style.<leaf>` or `genui.componentStyle.<id>.<leaf>`.
+  `style inherit` removes the person's own value (`styleCell`'s `own`), so it
+  is separate from `radius`'s own value `inherit`. Each is a selection write
+  with the tokens below; its effect is described in words, not as components
+  gained or lost.
 
 - **Selection writes** (enable, disable, swap, bind, component enable and
   disable) plan one change from the head: the complete `genui.libraries`

@@ -1,7 +1,10 @@
-// `bb genui-next genui library …` and `genui component …`: reading the active
-// set, turning libraries on and off, swapping one for another, binding a
-// component to an implementation, and saving or removing a local definition.
-// Every write goes through the same service as the manager. Server only.
+// `bb genui-next genui library …`, `genui component …` and `genui style …`:
+// reading the active set, showing one library or component as the manager
+// does, turning libraries on and off, swapping one for another, binding a
+// component to an implementation, saving or removing a local definition, and
+// setting the style. Reads project the manager's own answers (manager.ts,
+// manager-model.ts, manager-preview.ts), and every write goes through the same
+// service and planners as the manager. Server only.
 //
 // A write reads the head, plans the change from it, previews it through the
 // service and commits exactly what it previewed, in one call. A race inside
@@ -23,7 +26,12 @@ import type { Basis } from "../appearance/store";
 import type { CatalogSnapshot } from "./catalog";
 import { readPackFiles } from "./cli";
 import { CUSTOM_PACK_ID } from "./custom";
-import { BINDINGS_PREFIX, bindingPath, componentPath, DEFAULT_LIBRARIES, LIBRARIES_PATH } from "./paths";
+import { BUILTIN_PACKS } from "./engine";
+import { projectDetails, projectManager, styleCell, type DetailsAnswer } from "./manager";
+import { matches, ORIGIN_LABELS, statusText, TYPE_LABELS, type Filters } from "./manager-model";
+import { projectPreview } from "./manager-preview";
+import { BINDINGS_PREFIX, bindingPath, componentPath, componentStylePath, DEFAULT_LIBRARIES, LIBRARIES_PATH, stylePath } from "./paths";
+import { STYLE_DEFAULTS, STYLE_LEAF_NAMES, STYLE_LEAVES, type StyleLeaf } from "./schema";
 import type {
   CatalogOutcome,
   CatalogPreview,
@@ -186,7 +194,13 @@ export function dependantsOf(catalog: CatalogSnapshot, packId: string): string[]
  * and the callable count before and after.
  */
 type SelectionPlan =
-  | { change: { set: Record<string, unknown>; inherit: string[] }; notes: string[]; component?: { id: string; alias: string } }
+  | {
+      change: { set: Record<string, unknown>; inherit: string[] };
+      notes: string[];
+      component?: { id: string; alias: string };
+      /** The effect in words, in place of the components gained, lost and rebound (a style change has none). */
+      describe?: string[];
+    }
   | { nothing: string };
 
 interface WriteFlags {
@@ -257,6 +271,7 @@ export function selectionResult(genui: GenuiService, flags: Omit<WriteFlags, "js
     );
   }
   const effect = shown.preview;
+  const described = planned.describe ?? describeSelection(effect);
   const digest = effectDigest(change, effect);
   const result = { change, preview: effect, turnedOff, notes };
   const callableBefore = view.active.counts.callable;
@@ -274,7 +289,7 @@ export function selectionResult(genui: GenuiService, flags: Omit<WriteFlags, "js
     const count = counted(callableBefore + effect.gained.length - effect.lost.length);
     return replied({ ok: true, changed: false, stamp: before, ...result, ...count.fields, token: issued }, [
       `Preview at revision ${before.revision}:`,
-      ...describeSelection(effect),
+      ...described,
       ...count.lines,
       ...notes,
       stampLine(before),
@@ -286,7 +301,7 @@ export function selectionResult(genui: GenuiService, flags: Omit<WriteFlags, "js
     const issued = encodeToken({ v: 1, kind: "selection", basis: basisOf(view), digest });
     return refuse(
       "conflict_effect",
-      `The change's effect moved since the preview (now at revision ${before.revision}):\n${describeSelection(effect).join("\n")}`,
+      `The change's effect moved since the preview (now at revision ${before.revision}):\n${described.join("\n")}`,
       `To commit this effect instead: --expect ${issued}`,
     );
   }
@@ -296,7 +311,7 @@ export function selectionResult(genui: GenuiService, flags: Omit<WriteFlags, "js
   const after = stampOf(head);
   const count = counted(head.active.counts.callable);
   return replied({ ok: true, changed: outcome.changed, stamp: after, revision: { before: before.revision, after: after.revision }, ...result, ...count.fields }, [
-    ...describeSelection(effect),
+    ...described,
     ...count.lines,
     ...notes,
     outcome.changed ? stampLine(before, after) : `Nothing changed. ${stampLine(before)}`,
@@ -370,6 +385,45 @@ export function planBind(view: GenuiView, id: string, implementation: string): S
   if (!chosen.available) return refuse("unavailable_implementation", `${implementation} cannot render ${id} here.`, `Its usable implementations: ${listed(entry.implementations.filter((i) => i.available).map((i) => i.implementationId))}.`);
   if (stored && view.appearance.layers.base[path] === implementation) return { nothing: `${id} is already bound to ${implementation}.` };
   return { change: { set: { [path]: implementation }, inherit: [] }, notes: [], component };
+}
+
+// ---------------------------------------------------------------- style
+
+const isLeaf = (leaf: string): leaf is StyleLeaf => (STYLE_LEAF_NAMES as readonly string[]).includes(leaf);
+
+/**
+ * One style setting, shared or for one component: set to `value`, or given
+ * back with `null` (a shared setting to the theme or the default, a
+ * component's to what it inherits). `genui style set` and `style inherit`
+ * and the manager's `genui.style.set` all plan with this, so they refuse the
+ * same values with the same codes and write the same path. "Your own" is
+ * what the store's inherit removes (manager.ts, `styleCell`).
+ */
+export function planStyle(view: GenuiView, leaf: string, value: string | null, component?: string): SelectionPlan {
+  if (!isLeaf(leaf)) return refuse("invalid", `There is no style setting ${leaf}.`, `The settings: ${STYLE_LEAF_NAMES.join(", ")}.`);
+  const choices = STYLE_LEAVES[leaf] as readonly string[];
+  if (value !== null && !choices.includes(value)) return refuse("invalid", `${leaf} has no value ${value}; its values are ${choices.join(", ")}.`);
+  if (component !== undefined) {
+    const contract = view.catalog.contracts.get(component);
+    if (contract === undefined) return refuse("unknown_component", `No component ${component} is installed.`, "`bb genui-next genui component list` shows them.");
+    if (!contract.descriptor.style.includes(leaf)) {
+      const uses = STYLE_LEAF_NAMES.filter((other) => contract.descriptor.style.includes(other));
+      return refuse("unsupported", `${component} does not use the ${leaf} setting.`, uses.length === 0 ? `${component} uses no style settings.` : `It uses: ${uses.join(", ")}.`);
+    }
+  }
+  const path = component === undefined ? stylePath(leaf) : componentStylePath(component, leaf);
+  const where = component === undefined ? `Shared ${leaf}` : `${leaf} for ${component}`;
+  const cell = styleCell(view, path, STYLE_DEFAULTS[leaf]);
+  const now =
+    cell === null
+      ? "inherited from the shared setting"
+      : `${cell.value}, ${cell.source === "own" ? "your own" : cell.source === "theme" ? "from the theme" : "the default"}`;
+  if (value === null) {
+    if (cell?.own !== true) return { nothing: `${where} is not your own setting, so there is nothing to give back.` };
+    return { change: { set: {}, inherit: [path] }, notes: [], describe: [`${where}: ${now} → given back.`] };
+  }
+  if (cell?.own === true && cell.value === value) return { nothing: `${where} is already ${value}.` };
+  return { change: { set: { [path]: value }, inherit: [] }, notes: [], describe: [`${where}: ${now} → ${value}, your own.`] };
 }
 
 // ---------------------------------------------------------------- catalog writes
@@ -592,7 +646,31 @@ const dependantsOption = {
   },
 };
 
-export function genuiCommands(genui: GenuiService): Record<string, PluginCliCommand> {
+type DetailsBrief = DetailsAnswer["dependencies"][number];
+
+const BUILTIN_IDS: ReadonlySet<string> = new Set(BUILTIN_PACKS.map((pack) => pack.id));
+
+/** The manager's filters as `component list` takes them (manager-model.ts, `matches`). */
+const filterOptions = {
+  search: { type: "string" as const, description: "Only components whose name, ID, library or purpose contains this text (any case)", placeholder: "TEXT" },
+  library: { type: "string" as const, aliases: ["pack"], description: "Only this library's components", placeholder: "ID" },
+  type: { type: "enum" as const, values: ["native", "recipe"], description: "Only native components or only recipes" },
+  origin: { type: "enum" as const, values: ["builtin", "installed", "custom"], description: "Only components from built-in, installed or Custom libraries" },
+  status: { type: "enum" as const, values: ["active", "inactive", "unavailable"], description: "Only active, inactive (off, or held back by a library or a dependency) or unavailable components" },
+  overridden: { type: "boolean" as const, description: "Only components with your own choice, binding or style" },
+  callable: { type: "boolean" as const, description: "Only callable components (the same as --status active)" },
+};
+
+const styleValues = STYLE_LEAF_NAMES.map((leaf) => `${leaf}: ${STYLE_LEAVES[leaf].join(", ")}`).join("; ");
+const componentOption = {
+  component: { type: "string" as const, description: "Only for this component (its contract ID); it must use the setting", placeholder: "ID" },
+};
+
+/** An example as a fence a reply could hold, or why it cannot be written. */
+const exampleLines = (example: { title: string; code: string | null; reason: string | null }) =>
+  example.code === null ? [`${example.title}: cannot be written (${example.reason})`] : [`${example.title}:`, "```openui-lang", example.code, "```"];
+
+export function genuiCommands(genui: GenuiService, builtins: ReadonlySet<string> = BUILTIN_IDS): Record<string, PluginCliCommand> {
   return {
     "genui library list": cliCommand({
       summary: "List the installed component libraries: on or off, usable here or not, and how many components each makes callable",
@@ -614,16 +692,27 @@ export function genuiCommands(genui: GenuiService): Record<string, PluginCliComm
     }),
 
     "genui component list": cliCommand({
-      summary: "List the installed components: whether each is callable, why not, and which implementation serves it",
-      options: {
-        ...jsonOption,
-        pack: { type: "string" as const, description: "Only this library's components (the totals stay whole)" },
-        callable: { type: "boolean" as const, description: "Only callable components (the totals stay whole)" },
-      },
+      summary: "List the installed components: whether each is callable, why not, and which implementation serves it; the manager's filters narrow the rows, never the totals",
+      options: { ...jsonOption, ...filterOptions },
       run: (input) => {
         const view = genui.read();
         const all = componentRows(view);
-        const rows = all.filter((row) => (input.options.pack === undefined || row.packId === input.options.pack) && (input.options.callable !== true || row.callable));
+        const { options } = input;
+        const filters: Filters = {
+          query: options.search ?? "",
+          library: options.library ?? "all",
+          type: (options.type as Filters["type"] | undefined) ?? "all",
+          origin: (options.origin as Filters["origin"] | undefined) ?? "all",
+          status: (options.status as Filters["status"] | undefined) ?? "all",
+          overridden: options.overridden === true,
+        };
+        const managed = new Map(projectManager(view, builtins).components.map((row) => [row.id, row]));
+        const rows = all
+          .filter((row) => matches(managed.get(row.id)!, filters) && (options.callable !== true || row.callable))
+          .map((row) => {
+            const { library, kind, origin, purpose, overridden } = managed.get(row.id)!;
+            return { ...row, library, kind, origin, purpose, overridden };
+          });
         const stamp = stampOf(view);
         const totals = { installed: all.length, callable: view.active.callable.length };
         return reply(
@@ -640,6 +729,82 @@ export function genuiCommands(genui: GenuiService): Record<string, PluginCliComm
             stampLine(stamp),
           ],
         );
+      },
+    }),
+
+    "genui library show": cliCommand({
+      summary: "One library as the manager shows it: its version and origin, on or off and why it cannot be used, its components, and those in other libraries that depend on it",
+      positionals: [{ name: "pack", description: "The library ID", required: true }],
+      options: { ...jsonOption },
+      run: (input) => {
+        const view = genui.read();
+        const id = input.positionals.pack as string;
+        knownPack(view, id);
+        const manager = projectManager(view, builtins);
+        const library = manager.libraries.find((row) => row.id === id)!;
+        const components = manager.components.filter((row) => row.packId === id);
+        const dependants = dependantsOf(view.catalog, id);
+        return reply(input.options.json === true, { stamp: manager.stamp, library, components, dependants }, [
+          `${library.name} (${library.id}) ${library.version}, revision ${library.revision}, ${ORIGIN_LABELS[library.origin]}.`,
+          `${library.on ? "On" : "Off"}${library.available ? "" : `; cannot be used here: ${library.reason}`}. ${library.active} of ${library.installed} components active.`,
+          ...(library.removable ? [] : [`Built in: it cannot be removed; \`bb genui-next genui library disable ${id}\` turns it off.`]),
+          `Components (${components.length}):`,
+          ...components.map((row) => `  ${row.alias} (${row.id})  ${TYPE_LABELS[row.kind]}  ${statusText(row)}`),
+          `Depended on by components in other libraries: ${listed(dependants)}.`,
+          stampLine(manager.stamp),
+        ]);
+      },
+    }),
+
+    "genui component show": cliCommand({
+      summary: "One component as the manager shows it, active or not: its state and why, signature, implementations and versions, dependencies and dependants, style, examples and source",
+      positionals: [{ name: "id", description: "The component's contract ID, e.g. core/table@1", required: true }],
+      options: { ...jsonOption },
+      run: (input) => {
+        const view = genui.read();
+        const id = input.positionals.id as string;
+        const details = projectDetails(view, id);
+        if (details === null) return refuse("unknown_component", `No component ${id} is installed.`, "`bb genui-next genui component list` shows them.");
+        const manager = projectManager(view, builtins);
+        const component = manager.components.find((row) => row.id === id)!;
+        const style = manager.style.perComponent[id] ?? {};
+        const brief = (rows: DetailsBrief[]) => listed(rows.map((row) => `${row.alias} (${row.id}, ${row.status})`));
+        return reply(input.options.json === true, { stamp: manager.stamp, component, details, style }, [
+          `${component.alias} (${id}), ${component.library} library: ${statusText(component)}.`,
+          `${TYPE_LABELS[component.kind]}, ${ORIGIN_LABELS[component.origin]}${component.overridden ? ", with your own choice, binding or style" : ""}.`,
+          `Purpose: ${component.purpose}`,
+          `Signature: ${details.signature}`,
+          `Serving: ${details.implementation}${details.binding === null ? "" : ` (you chose ${details.binding})`}.`,
+          `Implementations: ${listed(details.implementations.map((i) => `${i.id} ${i.version}${i.canonical ? " (canonical)" : ""}${i.available ? "" : " (cannot render here)"}`))}.`,
+          `Depends on: ${brief(details.dependencies)}.`,
+          `Depended on by: ${brief(details.dependants)}.`,
+          `Style settings: ${component.style.length === 0 ? "none" : component.style.map((leaf) => (style[leaf] === undefined ? leaf : `${leaf} ${style[leaf]!.value} (${style[leaf]!.source})`)).join(", ")}.`,
+          `Examples: ${listed(details.examples.map((example) => example.title))}; \`bb genui-next genui component preview ${id}\` writes them as fences.`,
+          "Source:",
+          details.source,
+          ...(details.definition === null ? [] : ["Definition (the form `genui component save` takes):", details.definition]),
+          stampLine(manager.stamp),
+        ]);
+      },
+    }),
+
+    "genui component preview": cliCommand({
+      summary: "A component's examples as the manager previews them, written as fences, with it and what it needs turned on in memory only; nothing is written",
+      positionals: [{ name: "id", description: "The component's contract ID, e.g. core/table@1", required: true }],
+      options: { ...jsonOption },
+      run: (input) => {
+        const view = genui.read();
+        const id = input.positionals.id as string;
+        const entry = view.active.entries.get(id);
+        if (entry === undefined) return refuse("unknown_component", `No component ${id} is installed.`, "`bb genui-next genui component list` shows them.");
+        const shown = projectPreview(view, view.catalog, id);
+        if (!shown.ok) return refuse("invalid", shown.issues.map((issue) => issue.message).join("; "));
+        const stamp = stampOf(view);
+        return reply(input.options.json === true, { stamp, id, active: shown.active, examples: shown.examples }, [
+          `${entry.alias} (${id})${shown.active ? "" : ": not active now; this is how it draws if it were on"}.`,
+          ...(shown.examples.length === 0 ? ["It has no examples."] : shown.examples.flatMap(exampleLines)),
+          stampLine(stamp),
+        ]);
       },
     }),
 
@@ -732,6 +897,28 @@ export function genuiCommands(genui: GenuiService): Record<string, PluginCliComm
       options: writeOptions,
       constraints: writeConstraints,
       run: (input) => catalogWrite(genui, flagsOf(input.options), (view) => planRemoveDefinition(genui, view, input.positionals.id as string)),
+    }),
+
+    "genui style set": cliCommand({
+      summary: "Set one style setting for every component, or with --component for one; the manager's Style section makes the same change",
+      positionals: [
+        { name: "setting", description: `The setting: ${STYLE_LEAF_NAMES.join(", ")}`, required: true },
+        { name: "value", description: `One of its values (${styleValues})`, required: true },
+      ],
+      options: { ...writeOptions, ...componentOption },
+      constraints: writeConstraints,
+      run: (input) =>
+        selectionWrite(genui, flagsOf(input.options), (view) =>
+          planStyle(view, input.positionals.setting as string, input.positionals.value as string, input.options.component),
+        ),
+    }),
+
+    "genui style inherit": cliCommand({
+      summary: "Remove your own value for one style setting: a shared one goes back to the theme or the default, a component's to the shared setting",
+      positionals: [{ name: "setting", description: `The setting: ${STYLE_LEAF_NAMES.join(", ")}`, required: true }],
+      options: { ...writeOptions, ...componentOption },
+      constraints: writeConstraints,
+      run: (input) => selectionWrite(genui, flagsOf(input.options), (view) => planStyle(view, input.positionals.setting as string, null, input.options.component)),
     }),
   };
 }

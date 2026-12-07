@@ -101,8 +101,8 @@ const originOf = (packId: string, builtins: ReadonlySet<string>): Origin =>
 
 const has = (layer: Readonly<Record<string, unknown>> | null, path: string) => layer !== null && Object.prototype.hasOwnProperty.call(layer, path);
 
-/** One themed style path: its value, where it comes from, and whether the person set it. */
-function styleCell(view: GenuiView, path: string, fallback: string): StyleCell | null {
+/** One themed style path: its value, where it comes from, and whether the person set it; null when nothing sets it. */
+export function styleCell(view: GenuiView, path: string, fallback: string): StyleCell | null {
   const { layers, values, activation } = view.appearance;
   // What the store's inherit removes: the edit while a theme is active, the base entry otherwise.
   const own = has(layers.edits, path) || (activation === null && has(layers.base, path));
