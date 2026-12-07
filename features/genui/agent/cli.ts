@@ -48,7 +48,9 @@ async function readSource(cwd: string | undefined, path: string): Promise<string
     if (error.code === "too_large") return refuse("source_too_large", `${path} is longer than a check takes (${SOURCE_MAX} characters).`);
     return refuse("file_unreadable", error.message, "Name a file inside the current directory.");
   }
-  const source = bytes.toString("utf8");
+  // An editor's byte-order mark is not part of the fence body.
+  const text = bytes.toString("utf8");
+  const source = text.startsWith("\uFEFF") ? text.slice(1) : text;
   if (source.length > SOURCE_MAX) return refuse("source_too_large", `${path} is longer than a check takes (${SOURCE_MAX} characters).`);
   return source;
 }

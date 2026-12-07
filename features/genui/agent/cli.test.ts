@@ -26,7 +26,8 @@ function setup(issues: ReadonlyArray<{ code: string; message: string }>, files: 
   cwd = mkdtempSync(join(tmpdir(), "gnx-agent-cli-"));
   for (const [name, text] of Object.entries(files)) writeFileSync(join(cwd, name), text);
   const run = (...argv: string[]) => host.harness.behavior.runCli(["genui", ...argv], { cwd });
-  return { deps, run };
+  const runWithoutCwd = (...argv: string[]) => host.harness.behavior.runCli(["genui", ...argv]);
+  return { deps, run, runWithoutCwd };
 }
 
 it("refuses a check while the list has an issue, as genui_check does, with the issue's code in the hint", async () => {
@@ -55,4 +56,24 @@ it("lists every diagnostic in JSON where genui_check's text stops at its size an
   expect(shown.diagnostics).toHaveLength(300);
   const written = shown.diagnostics.map((d) => `line ${d.line}, column ${d.column}: ${d.message}`);
   expect(lines.slice(1, -1)).toEqual(written.slice(0, lines.length - 2));
+});
+
+it("refuses a check with no working directory to read FILE in", async () => {
+  const { runWithoutCwd } = setup([], {});
+  const result = await runWithoutCwd("check", "a.genui", "--json");
+  expect(result.exitCode).toBe(1);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    ok: false,
+    error: { code: "file_unreadable", message: "This command has no working directory, so it cannot read a file." },
+  });
+});
+
+it("checks a FILE saved with a byte-order mark as the source without it", async () => {
+  const source = 't = CoreTextV1("Hi")\nroot = CoreCardV1("Status", [t])\n';
+  const { deps, run } = setup([], { "bom.genui": `\uFEFF${source}` });
+  const { context, pool } = readAgentView(deps);
+  const tool = checkAnswer(context, pool, source, context.rev);
+  expect(tool.text.split("\n")[0]).toBe(`ok ${context.rev}`);
+  const result = await run("check", "bom.genui");
+  expect(result).toMatchObject({ exitCode: 0, stdout: tool.text });
 });
