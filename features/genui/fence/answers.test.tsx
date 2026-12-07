@@ -64,8 +64,8 @@ async function load() {
       teardown.push(() => slot.lifecycle.unmount());
       return Object.assign(slot, { handle: () => handles[0]! });
     },
-    fence(code: string, status: Status = "closed") {
-      const slot = renderSlot(fenceReg, props(code, status), { rpc: { "genui.activeSet": rpc } as never });
+    fence(code: string, status: Status = "closed", options: { experimental_copyToClipboard?: (content: unknown) => Promise<boolean> } = {}) {
+      const slot = renderSlot(fenceReg, props(code, status), { rpc: { "genui.activeSet": rpc } as never, ...options });
       const Fence = fenceReg.component;
       teardown.push(() => slot.unmount());
       return Object.assign(slot, {
@@ -79,6 +79,7 @@ const flush = () => act(async () => void (await new Promise<void>((resolve) => s
 const button = (slot: RenderedSlot, label: string) =>
   [...slot.container.querySelectorAll<HTMLButtonElement>('[data-gnx-fence-view="interactive.button"]')].find((b) => b.textContent?.startsWith(label))!;
 const status = (slot: RenderedSlot) => slot.container.querySelector("[data-gnx-answer-status]")?.textContent ?? "";
+const summary = (slot: RenderedSlot) => slot.container.querySelector("[data-gnx-answer-summary]");
 const click = (el: Element) => act(() => void fireEvent.click(el));
 
 let requests: string[] = [];
@@ -166,15 +167,48 @@ describe("a Button pick on the fake host", () => {
     expect(overlay.inspection.composer.submits).toHaveLength(1); // the person's own send only
     expect(button(card, "Deploy").disabled).toBe(true);
     expect(button(card, "Wait").disabled).toBe(true);
-    expect(button(card, "Deploy").textContent).toContain("Sent");
     expect(button(card, "Deploy").getAttribute("data-gnx-answer-state")).toBe("sent");
-    expect(status(card)).toBe("Sent");
+    // One summary at normal contrast, outside the disabled buttons; BB may only have queued it, so "Submitted".
+    expect(button(card, "Deploy").textContent).toBe("Deploy");
+    expect(status(card)).toBe("Submitted answer · Yes, deploy it");
+    expect(summary(card)).toBeNull();
+    expect(card.container.querySelector("[data-gnx-answer-status]")!.className).toContain("text-foreground");
 
+    // Mounted again in the same window: still folded, still one summary.
     card.lifecycle.unmount();
     const again = host.fence(QUESTION);
     await flush();
     expect(button(again, "Deploy").disabled).toBe(true);
-    expect(button(again, "Deploy").textContent).toContain("Sent");
+    expect(button(again, "Deploy").textContent).toBe("Deploy");
+    expect(`${status(again)}${summary(again)?.textContent ?? ""}`).toBe("Submitted answer · Yes, deploy it");
+    expect(requests).toEqual([]);
+  });
+
+  it("restores the summary silently after a reload, outside any live region", async () => {
+    const host = await load();
+    const overlay = host.overlay("Hi");
+    host.admit(withButtons());
+    const card = host.fence(QUESTION);
+    await flush();
+    await click(button(card, "Deploy"));
+    await act(() => overlay.handle().submit());
+    host.fenceMemory.flush();
+    card.lifecycle.unmount();
+    overlay.lifecycle.unmount();
+
+    // A new page: a fresh module graph over the same localStorage.
+    vi.resetModules();
+    const reloaded = await load();
+    reloaded.overlay("");
+    reloaded.admit(withButtons());
+    const restored = reloaded.fence(QUESTION);
+    await flush();
+    expect(button(restored, "Deploy").disabled).toBe(true);
+    expect(status(restored)).toBe("");
+    expect(summary(restored)?.textContent).toBe("Submitted answer · Yes, deploy it");
+    expect(summary(restored)?.closest("button, [role=status], [aria-live]")).toBeNull();
+    expect(summary(restored)?.className).toContain("text-foreground");
+    expect(restored.container.querySelectorAll("[data-gnx-answer-summary]")).toHaveLength(1);
     expect(requests).toEqual([]);
   });
 
@@ -189,7 +223,8 @@ describe("a Button pick on the fake host", () => {
     card.update(QUESTION.replace("Deploy now?", "Deploy later?"));
     await flush();
     expect(button(card, "Deploy").disabled).toBe(false);
-    expect(button(card, "Deploy").textContent).not.toContain("Sent");
+    expect(summary(card)).toBeNull();
+    expect(status(card)).not.toContain("Submitted");
   });
 
   it("shows nothing staged after the sheet empties while the card is away (B2)", async () => {
@@ -262,8 +297,26 @@ describe("a Button pick on the fake host", () => {
     await click(copy!);
     await click(open!);
     expect(card.inspection.experimental_clipboardWrites).toEqual([{ text: "Yes, deploy it" }]);
+    expect(offer.querySelector("[role=status]")?.textContent).toBe("Copied");
     expect(card.inspection.navigateCalls).toEqual([expect.objectContaining({ method: "toThread", threadId: "t1" })]);
     expect(requests).toEqual([]);
+  });
+
+  it.each([
+    ["refuses", () => Promise.resolve(false)],
+    ["throws", () => Promise.reject(new Error("denied"))],
+  ])("says so in the offer when the copy %s", async (_, clipboard) => {
+    const host = await load();
+    host.admit(withButtons());
+    const card = host.fence(QUESTION, "closed", { experimental_copyToClipboard: clipboard });
+    await flush();
+    await click(button(card, "Deploy"));
+    const offer = card.container.querySelector("[data-gnx-answer-offer]")!;
+    const line = offer.querySelector("[role=status]")!;
+    expect(line.textContent).toBe("");
+    await click(offer.querySelector("button")!);
+    await flush();
+    expect(line.textContent).toBe("Couldn't copy. Select the answer and copy it yourself.");
   });
 
   it("offers the same with no overlay composer at all", async () => {

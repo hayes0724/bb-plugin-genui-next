@@ -3,8 +3,9 @@
 //
 // A native toggle button with BB's outline look. It is pressed while its
 // answer is the fence's staged pick (the answers store, for this fence's key
-// and code), disabled while the fence streams and after the fold, and the
-// sent one then reads "Sent". The fence's buttons are not a radio group:
+// and code), and disabled while the fence streams and after the fold; the
+// card, not the button, then says what was submitted, so the summary keeps
+// normal contrast. The fence's buttons are not a radio group:
 // each toggles, and picking another moves the press. Its outcome is said in
 // the card's polite status line, which `aria-describedby` points at.
 import { useContext, useSyncExternalStore } from "react";
@@ -53,12 +54,7 @@ export function ButtonView({ props }: ViewProps) {
       }}
       className={ANSWER_BUTTON_CLASS}
     >
-      <span>{label}</span>
-      {folded && sent === answer ? (
-        <span data-gnx-answer-sent="" className="text-xs text-muted-foreground">
-          Sent
-        </span>
-      ) : null}
+      {label}
     </button>
   );
 }

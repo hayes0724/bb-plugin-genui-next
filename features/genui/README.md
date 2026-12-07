@@ -727,13 +727,21 @@ its thread's message box. It never sends anything: the person sends.
 - **The click** (`fence/actions.tsx`). Before it stages anything, the fence
   must have settled, the current active set must still make the contract
   callable with `answer` declared, and the payload must parse. With no
-  message box for the thread, the card offers Copy answer and Open thread.
+  message box for the thread, the card offers Copy answer and Open thread,
+  and says whether the copy worked.
+- **The card** (`fence/fence.tsx`). Under the fence, one polite status line
+  says what a click did. After the fold, the buttons are disabled and the
+  card shows one summary at normal contrast, "Submitted answer · <answer>".
+  It says submitted, not sent, because BB may have only queued the message.
+  A fold made in this window is announced through the status line. A fold
+  restored on a later load is shown outside any live region, so nothing is
+  announced.
 
 ### Known limits
 
 - **L1: a second send during a hold.** Suppose the person picks while a send
   is still waiting for BB to accept it, and sends that pick before the first
   send is accepted. The store keeps one held set, so the second pick is
-  withdrawn when the first send folds. It never shows as "Sent". It is never
+  withdrawn when the first send folds. It never shows as submitted. It is never
   marked sent early either. `store.test.ts` pins this, for one and two
   composers.
