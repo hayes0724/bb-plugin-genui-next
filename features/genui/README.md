@@ -527,11 +527,12 @@ never calls RPC, `fetch` or `import()`.
   A fence-level boundary catches anything outside the nodes, so nothing
   reaches the host's.
 - **The DOM:** views use only `div`, `section`, `header`, `h3`, `p`, `span`,
-  `ul` and `li`, and the Slider's `label` and inputs, with `class`, `role`,
-  `aria-*`, `data-*` and the inputs' own attributes. A prop only ever
-  becomes text. The tree is evaluated by the fence (`evaluateElementProps`)
-  and rendered through `useRenderNode` rather than react-lang's default
-  content, which writes inline styles.
+  `ul`, `li` and `button`, and the Slider's `label` and inputs, with `class`,
+  `role`, `aria-*`, `data-*` and the inputs' own attributes, a button's
+  `type` and `disabled`, and one `id` on a card's status line. A prop only
+  ever becomes text. The tree is evaluated by the fence
+  (`evaluateElementProps`) and rendered through `useRenderNode` rather than
+  react-lang's default content, which writes inline styles.
 - **Replay** (`fence/fence-memory.ts`, `fence/fence-state.tsx`): each fence
   is keyed by message id, language and ordinal, and remembers in
   `localStorage` (bounded, least recently used first) the normalized
@@ -698,3 +699,40 @@ them, and deciding which threads may use them, is the caller's.
   `stale`, `not-eligible`, `unavailable`, `bad-cursor`, `stale-cursor`,
   `unknown`). Every answer is at most 8,192 UTF-8 bytes; each part that
   could pass it says what it left out.
+
+## Button answers
+
+A Button (`InteractiveButtonV1`, `interactive/button@1`) stages an answer in
+its thread's message box. It never sends anything: the person sends.
+
+- **The composers** (`answers/composers.ts`). The `genui-sync` overlay calls
+  `useComposers()` once and publishes the thread-scope handles by thread,
+  oldest first. Listeners are notified only when the set of handles changes,
+  never on a keystroke.
+- **The sheet** (`answers/sheet.ts`). Each thread has one sheet, with one
+  slot per fence, in pick order. It writes one block at the end of the
+  draft through a functional `replace`, and keeps the person's text and
+  mentions. If the person edits or deletes the block, their text stays, and
+  every earlier pick is withdrawn. Sheets persist in `localStorage` under
+  `genui-next:answers` (`answers/storage.ts`): at most 64 threads, least
+  recently used first, with 8 slots of 500 characters.
+- **The store** (`answers/store.ts`). It checks every listed draft after the
+  overlay renders. The block is present, or the draft is cleared after a
+  check that found it, which is held as a possible submission, or it is
+  withdrawn. A reported submission folds the held picks into each fence's
+  sent entry (`@answer`, read only for that fence's program). The fold runs
+  once, however many handles report it. Each handle has one `onSubmitted`
+  listener, and only while its thread has something staged or held.
+- **The click** (`fence/actions.tsx`). Before it stages anything, the fence
+  must have settled, the current active set must still make the contract
+  callable with `answer` declared, and the payload must parse. With no
+  message box for the thread, the card offers Copy answer and Open thread.
+
+### Known limits
+
+- **L1: a second send during a hold.** Suppose the person picks while a send
+  is still waiting for BB to accept it, and sends that pick before the first
+  send is accepted. The store keeps one held set, so the second pick is
+  withdrawn when the first send folds. It never shows as "Sent". It is never
+  marked sent early either. `store.test.ts` pins this, for one and two
+  composers.
