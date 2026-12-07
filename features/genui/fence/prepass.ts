@@ -15,7 +15,8 @@
 //    While it streams, errors more text could fix are not shown.
 import { createStreamingParser, type ElementNode, type ParseResult } from "@openuidev/lang-core";
 import { FENCE_LIMITS, scanFence, type FenceDiagnostic } from "../fence-scan";
-import type { FenceLibrary, FenceStatus } from "./library";
+import type { FenceStatus } from "./library";
+import type { FenceVocabulary } from "./vocabulary";
 
 export type Prepass =
   /** Show the diagnostics above the source; do not render. */
@@ -64,7 +65,7 @@ function walk(root: unknown, known: (name: string) => boolean): { elements: numb
   return visit(root, 1);
 }
 
-export function prepass(code: string, status: FenceStatus, fence: FenceLibrary): Prepass {
+export function prepass(code: string, status: FenceStatus, fence: FenceVocabulary): Prepass {
   const complete = status !== "streaming";
   const scan = scanFence(code, { complete });
   if (!scan.ok) return { kind: "refused", diagnostics: scan.diagnostics };
