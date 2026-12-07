@@ -1,7 +1,13 @@
 // What `genui_prepare` answers. Server only.
 //
 // A run becomes a Card holding a summary Text and a Table with the rows
-// inline (failures first) and the Source in its footer; a report that is not
+// inline (failures first) and the Source in its footer. The rows are their
+// own statement, last, which the Table takes by name:
+//
+//   n2 = CoreTableV1(["Status", "Test", "Where", "Message"], rows, "Showing …", n3)
+//   rows = [["failed", …], …]
+//
+// so a reply that composes other components lifts that one line unchanged; a report that is not
 // shown becomes a Card holding the reason and the Source. Both are written by
 // the example writer with Core's callable aliases, so strings are escaped as
 // every other written block is, and the fence they make has nothing to
@@ -46,6 +52,22 @@ function write(pool: readonly PoolEntry[], props: Record<string, unknown>): stri
   return written.ok ? written.source : null;
 }
 
+/** Stands for the rows while the block is written; the Table's call names `rows` in its place. */
+const ROWS_MARK = "\u0000rows\u0000";
+
+/** The written block with the Table taking `rows` by name, and `rows = [...]` as its last statement. */
+function withRows(block: string | null, rows: readonly (readonly string[])[]): string | null {
+  if (block === null) return null;
+  const mark = JSON.stringify(ROWS_MARK);
+  const lines = block.split("\n");
+  // The mark is the Table's rows argument: in the one line that calls the Table, before any cell is written.
+  const at = lines.findIndex((line) => line.includes(mark));
+  if (at < 0) return null;
+  lines[at] = lines[at]!.replace(mark, "rows");
+  lines.push(`rows = [${rows.map((row) => `[${row.map((cell) => JSON.stringify(cell)).join(", ")}]`).join(", ")}]`);
+  return lines.join("\n");
+}
+
 const VOCABULARY_NOTE = "A prepared block is written with these components; turn them on to prepare one.";
 
 /** The check `genui_check` makes, on a block this tool wrote: anything but ok is a refusal. */
@@ -74,8 +96,8 @@ export function prepareAnswer(context: AgentContext, pool: readonly PoolEntry[],
       sourceLine,
       "Paste this as an openui-lang block, editing only the text:",
     ];
-    const table = { use: "core/table@1", props: { columns: [...COLUMNS], rows: rows.slice(0, shown), caption: captionText(shown, run), footer: text(sourceLine) } };
-    const block = write(pool, { title: TITLE, children: [text(summaryText(run)), table] });
+    const table = { use: "core/table@1", props: { columns: [...COLUMNS], rows: ROWS_MARK, caption: captionText(shown, run), footer: text(sourceLine) } };
+    const block = withRows(write(pool, { title: TITLE, children: [text(summaryText(run)), table] }), rows.slice(0, shown));
     return { head, block, bytes: block === null ? 0 : bytesOf([...head, block].join("\n")) };
   };
 

@@ -36,11 +36,13 @@ const runOf = (tests: TestCase[]): TestRun => {
 
 /** The block an answer carries: every line after the paste instruction. */
 const blockOf = (text: string) => text.slice(text.indexOf("\nroot = ") + 1);
-const rowCount = (block: string) => {
-  const table = block.split("\n").find((line) => line.includes("CoreTableV1("))!;
-  const match = /^n\d+ = CoreTableV1\((\[.*?\]), (\[.*\]), (".*?"), n\d+\)$/.exec(table);
-  return (JSON.parse(match![2]!) as unknown[]).length;
+/** The rows statement: the block's last line, `rows = [...]`, which is JSON after its prefix. */
+const rowsOf = (block: string) => {
+  const last = block.split("\n").at(-1)!;
+  expect(last.startsWith("rows = ")).toBe(true);
+  return JSON.parse(last.slice("rows = ".length)) as string[][];
 };
+const rowCount = (block: string) => rowsOf(block).length;
 
 describe("the prepared answer", () => {
   it("carries the run as a Card with a summary and a Table, the rows inline and the Source in its footer", () => {
@@ -58,11 +60,21 @@ describe("the prepared answer", () => {
     expect(block.split("\n")).toEqual([
       "root = CoreCardV1(\"Tests\", [n1, n2])",
       "n1 = CoreTextV1(\"4 failed, 32 passed, 2 skipped of 38, in 325 ms.\")",
-      expect.stringMatching(/^n2 = CoreTableV1\(\["Status", "Test", "Where", "Message"\], \[\["failed", "invoice › applies a credit note to the right lines", "src\/invoice.test.ts:33", .*\], "Showing 38 of 38, failures first\.", n3\)$/),
+      'n2 = CoreTableV1(["Status", "Test", "Where", "Message"], rows, "Showing 38 of 38, failures first.", n3)',
       "n3 = CoreTextV1(\"Source: workspace out/report.json\")",
+      expect.stringMatching(/^rows = \[\["failed", "invoice › applies a credit note to the right lines", "src\/invoice.test.ts:33", .*\]\]$/),
     ]);
+    expect(rowsOf(block)[0]).toEqual(["failed", "invoice › applies a credit note to the right lines", "src/invoice.test.ts:33", "AssertionError: expected 120.5 to equal 118"]);
     expect(rowCount(block)).toBe(38);
     expect(checkAnswer(context, pool, block, context.rev).text).toBe(`ok ${context.rev}\nroot: CoreCardV1\nuses: CoreCardV1, CoreTableV1, CoreTextV1`);
+  });
+
+  it("states the counts in a fixed head line: tests <counts> (<total>)[, at least]; <shown> rows inline", () => {
+    const { context, pool } = contextOf();
+    const line = (run: TestRun) => prepareAnswer(context, pool, { kind: "run", run, source, paths }).text.split("\n")[1];
+    expect(line(runOf([test({ status: "failed" }), test({}), test({ status: "skipped" })]))).toBe("tests 1 failed, 1 passed, 1 skipped (3); 3 rows inline");
+    expect(line(runOf([test({})]))).toBe("tests 1 passed (1); 1 rows inline");
+    expect(line({ ...runOf([test({ status: "failed" })]), partial: true })).toBe("tests 1 failed (1), at least; 1 rows inline");
   });
 
   it("shows at most 50 rows", () => {
