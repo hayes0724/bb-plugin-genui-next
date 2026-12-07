@@ -174,3 +174,38 @@ export function createGate(deps: GateDeps) {
 
   return { configure, contribute, lastDecision: (threadId: string): LastDecision | undefined => last.get(threadId) };
 }
+
+/** What the recheck reads about a thread, from BB at call time. */
+export interface ThreadRecord {
+  projectId: string;
+  parentThreadId: string | null;
+  originKind: string | null;
+  originPluginId: string | null;
+}
+
+export interface EligibilityDeps {
+  policy(): AgentPolicy;
+  thread(threadId: string, signal: AbortSignal): Promise<ThreadRecord>;
+  /** This plugin's metadata on the thread. */
+  metadata(threadId: string, signal: AbortSignal): Promise<Readonly<Record<string, unknown>>>;
+}
+
+/**
+ * The gate every tool call checks before it reads anything: the policy now,
+ * then the thread as BB has it now, through the same `decide` as configure.
+ * It trusts no cached decision, so sessions opened before a reload or a
+ * policy change are judged as they stand. Any failure refuses.
+ */
+export function createEligibility(deps: EligibilityDeps) {
+  return async (ctx: { threadId: string; projectId: string; signal: AbortSignal }): Promise<boolean> => {
+    try {
+      const policy = deps.policy();
+      if (!projectAllowed(policy, ctx.projectId) || ctx.signal.aborted) return false;
+      const [thread, metadata] = await Promise.all([deps.thread(ctx.threadId, ctx.signal), deps.metadata(ctx.threadId, ctx.signal)]);
+      if (thread.projectId !== ctx.projectId) return false;
+      return decide(policy, ctx.projectId, { ...thread, audience: metadata.audience }).allowed;
+    } catch {
+      return false;
+    }
+  };
+}

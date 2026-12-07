@@ -1,7 +1,7 @@
 // @vitest-environment node
 import type { PluginAgentConfigurationContext } from "@get-bb/plugin-sdk";
 import { describe, expect, it } from "vitest";
-import { createGate, decide, GATE_LIMITS, personFacing, TOOL_NAMES, type ThreadFacts } from "./gate";
+import { createEligibility, createGate, decide, GATE_LIMITS, personFacing, TOOL_NAMES, type ThreadFacts } from "./gate";
 import type { AgentPolicy } from "./policy";
 
 const top: ThreadFacts = { parentThreadId: null, originKind: null, originPluginId: null, audience: undefined };
@@ -234,5 +234,66 @@ describe("configure and contributeInstructions", () => {
     h.configure("t2", { parentThreadId: "t0" });
     h.contribute("t2");
     expect(h.gate.lastDecision("t2")).toMatchObject({ allowed: false, reason: "audience", primer: null, contributed: null });
+  });
+});
+
+describe("the recheck on every tool call", () => {
+  const thread = { projectId: "p", parentThreadId: null as string | null, originKind: null as string | null, originPluginId: null as string | null };
+  function setUp(options: { policy?: AgentPolicy; thread?: Partial<typeof thread>; metadata?: Record<string, unknown>; threadFails?: boolean; metadataFails?: boolean } = {}) {
+    const reads: string[] = [];
+    const eligible = createEligibility({
+      policy: () => options.policy ?? { enabled: true, projects: ["p"], revision: 1 },
+      thread: async (threadId) => {
+        reads.push(`thread ${threadId}`);
+        if (options.threadFails) throw new Error("gone");
+        return { ...thread, ...options.thread };
+      },
+      metadata: async (threadId) => {
+        reads.push(`metadata ${threadId}`);
+        if (options.metadataFails) throw new Error("gone");
+        return options.metadata ?? {};
+      },
+    });
+    const call = (ctx: Partial<{ threadId: string; projectId: string; signal: AbortSignal }> = {}) =>
+      eligible({ threadId: "t1", projectId: "p", signal: new AbortController().signal, ...ctx });
+    return { call, reads };
+  }
+
+  it("allows a person-facing thread in a listed project, with no configure on this load", async () => {
+    const { call, reads } = setUp();
+    expect(await call()).toBe(true);
+    expect(reads).toEqual(["thread t1", "metadata t1"]);
+  });
+
+  it("refuses from the policy alone, before reading the thread", async () => {
+    for (const policy of [{ enabled: false, projects: "all" as const, revision: 2 }, { enabled: true, projects: ["q"], revision: 2 }]) {
+      const { call, reads } = setUp({ policy });
+      expect(await call()).toBe(false);
+      expect(reads).toEqual([]);
+    }
+  });
+
+  it("refuses a nested child, and allows one marked for a person", async () => {
+    expect(await setUp({ thread: { parentThreadId: "t0" } }).call()).toBe(false);
+    expect(await setUp({ thread: { parentThreadId: "t0" }, metadata: { audience: "person" } }).call()).toBe(true);
+  });
+
+  it("refuses when the thread or its metadata cannot be read, or the thread is in another project", async () => {
+    expect(await setUp({ threadFails: true }).call()).toBe(false);
+    expect(await setUp({ metadataFails: true }).call()).toBe(false);
+    expect(await setUp({ thread: { projectId: "q" } }).call()).toBe(false);
+  });
+
+  it("refuses a call already aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const { call, reads } = setUp();
+    expect(await call({ signal: controller.signal })).toBe(false);
+    expect(reads).toEqual([]);
+  });
+
+  it("refuses when the policy cannot be read", async () => {
+    const eligible = createEligibility({ policy: () => { throw new Error("disk"); }, thread: async () => thread, metadata: async () => ({}) });
+    expect(await eligible({ threadId: "t1", projectId: "p", signal: new AbortController().signal })).toBe(false);
   });
 });
