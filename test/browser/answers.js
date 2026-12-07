@@ -8,6 +8,7 @@
 //     path: "/projects/<p>/threads/<t>",  // a thread whose reply holds the question below
 //     step: "stage" | "edit" | "focus" | "send" | "reload",
 //     timeoutMs: 25000,                    // how long to wait for the card or a state, optional
+//     mode: "light" | "dark",              // the colour scheme, emulated; optional, light
 //   };
 //
 // The reply holds one fence:
@@ -27,8 +28,10 @@
 // - focus: puts keyboard focus on Wait, for the focus ring screenshot.
 // - send: schedules the draft with BB's own Send later (a day ahead, so no
 //   provider turn starts). The draft clears; only then does the card fold:
-//   both buttons disabled, Deploy marked Sent, the status "Sent".
-// - reload: the card is still folded after a reload.
+//   both buttons disabled, and the status line gives one summary,
+//   "Submitted answer · Yes, deploy it", at full opacity.
+// - reload: the card is still folded after a reload, and the summary is
+//   back outside any live region, so nothing is announced.
 //
 // The probe never presses Enter: in a message box, Enter sends.
 //
@@ -39,6 +42,8 @@ if (typeof PARAMS !== "object" || PARAMS === null || typeof PARAMS.path !== "str
 }
 const PATH = PARAMS.path;
 const STEP = PARAMS.step;
+const MODE = PARAMS.mode ?? "light";
+if (MODE !== "light" && MODE !== "dark") throw new Error(`mode must be light or dark, not ${MODE}`);
 const TIMEOUT_MS = PARAMS.timeoutMs ?? 25000;
 const QUIET_MS = 1500;
 const TYPED = "Before I decide:";
@@ -74,7 +79,7 @@ const EDITOR = '[data-app-composer] [contenteditable="true"]';
 const report = () => {
   const editor = document.querySelector('[data-app-composer] [contenteditable="true"]');
   const buttons = [...document.querySelectorAll('[data-gnx-fence-view="interactive.button"]')].map((b) => ({
-    label: b.querySelector("span")?.textContent ?? "",
+    label: b.textContent?.trim() ?? "",
     text: b.textContent,
     pressed: b.getAttribute("aria-pressed"),
     disabled: b.disabled,
@@ -84,11 +89,22 @@ const report = () => {
     focusVisible: b.matches(":focus-visible"),
   }));
   const statusEl = document.querySelector("[data-gnx-answer-status]");
+  const summaryEl = document.querySelector("[data-gnx-answer-summary]");
+  // The opacity a line is drawn with: its own times every ancestor's.
+  const opacityOf = (el) => {
+    let o = 1;
+    for (let n = el; n !== null; n = n.parentElement) o *= Number(getComputedStyle(n).opacity);
+    return o;
+  };
+  const look = (el) => (el === null ? null : { text: el.textContent, color: getComputedStyle(el).color, opacity: opacityOf(el), live: el.closest("[role=status], [aria-live]") !== null });
   return {
     buttons,
     status: statusEl?.textContent ?? null,
     statusId: statusEl?.id ?? null,
     statusLive: statusEl?.getAttribute("aria-live") ?? null,
+    statusLook: look(statusEl),
+    summary: look(summaryEl),
+    dark: document.documentElement.classList.contains("dark"),
     offer: document.querySelector("[data-gnx-answer-offer]") !== null,
     draft: editor === null ? null : editor.innerText.replace(/ /g, " ").replace(/\n+$/, ""),
     pills: editor === null ? 0 : editor.querySelectorAll('[contenteditable="false"]').length,
@@ -145,9 +161,18 @@ const requestsSince = (since) =>
 const extra = {};
 let quiet = [];
 page.on("request", onRequest);
+// The scheme is emulated before the step, and again after a navigation, which does not reset it.
+const inMode = async () => {
+  await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: MODE }]);
+  const switched = await page
+    .waitForFunction((dark) => document.documentElement.classList.contains("dark") === dark, { timeout: 5000 }, MODE === "dark")
+    .then(() => true, () => false);
+  expect(`the page is in ${MODE} mode`, switched, MODE, switched ? MODE : "not switched");
+};
 try {
   if (STEP === "stage") {
     await page.goto(`${origin}${PATH}`, { waitUntil: "networkidle2" });
+    await inMode();
     await until("the card's buttons", (s) => s.buttons.length === 2 && s.buttons.every((b) => !b.disabled));
     await caretAtEnd();
     await page.keyboard.type(TYPED, { delay: 20 });
@@ -179,6 +204,7 @@ try {
     expect("the buttons point at the status line", after.buttons.every((b) => b.describedBy === after.statusId) && after.statusLive === "polite", after.statusId, after.buttons.map((b) => b.describedBy));
     expect("no request after the click other than the daemon's status poll", quiet.length === 0, [], quiet);
   } else if (STEP === "edit") {
+    await inMode();
     await caretAtEnd();
     await page.keyboard.down("Shift");
     await page.keyboard.press("Enter");
@@ -207,6 +233,7 @@ try {
     expect("the answer is staged again at the end", (again.draft ?? "").endsWith(ANSWER) && (again.draft ?? "").includes("thanks"), `… thanks … ${ANSWER}`, again.draft);
     expect("no request from the picks other than the daemon's status poll", quiet.length === 0, [], quiet);
   } else if (STEP === "focus") {
+    await inMode();
     const handles = await page.$$('[data-gnx-fence-view="interactive.button"]');
     await handles[0].focus();
     await page.keyboard.press("Tab");
@@ -214,6 +241,7 @@ try {
     extra.focus = now.buttons.map((b) => ({ label: b.label, focused: b.focused, focusVisible: b.focusVisible }));
     expect("Wait has keyboard focus, shown", now.buttons[1]?.focused === true && now.buttons[1]?.focusVisible === true, true, extra.focus);
   } else if (STEP === "send") {
+    await inMode();
     const before = await seen();
     extra.before = before;
     expect("the card is not folded before the send", before.buttons.every((b) => !b.disabled), false, before.buttons.map((b) => b.disabled));
@@ -256,12 +284,15 @@ try {
         extra.folded = folded;
         expect("the draft cleared", (folded.draft ?? "").trim() === "", "", folded.draft);
         const deploy = folded.buttons.find((b) => b.label === "Deploy");
-        expect("Deploy reads Sent", deploy?.state === "sent" && deploy.text.includes("Sent"), "sent", deploy);
-        expect("the status line says Sent", folded.status === "Sent", "Sent", folded.status);
+        expect("Deploy is the submitted one", deploy?.state === "sent" && deploy.label === "Deploy", "sent", deploy);
+        expect("the status line gives the summary", folded.status === `Submitted answer · ${ANSWER}`, `Submitted answer · ${ANSWER}`, folded.status);
+        expect("the summary is drawn at full opacity", folded.statusLook?.opacity === 1, 1, folded.statusLook);
+        expect("there is one summary", folded.summary === null, null, folded.summary);
       }
     }
   } else if (STEP === "reload") {
     await page.reload({ waitUntil: "networkidle2" });
+    await inMode();
     const now = await until("the card's buttons", (s) => s.buttons.length === 2);
     await sleep(1000);
     const settled = await seen();
@@ -269,6 +300,10 @@ try {
     const deploy = settled.buttons.find((b) => b.label === "Deploy");
     expect("the card is still folded after a reload", settled.buttons.every((b) => b.disabled) && deploy?.state === "sent", true, settled.buttons);
     expect("the message box is still empty", (settled.draft ?? "").trim() === "", "", settled.draft);
+    expect("the summary is back", settled.summary?.text === `Submitted answer · ${ANSWER}`, `Submitted answer · ${ANSWER}`, settled.summary);
+    expect("the summary is outside any live region", settled.summary?.live === false, false, settled.summary);
+    expect("the summary is drawn at full opacity", settled.summary?.opacity === 1, 1, settled.summary);
+    expect("the status line is empty after a reload", settled.status === "", "", settled.status);
     void now;
   } else {
     throw new Error(`unknown step ${STEP}`);
@@ -277,4 +312,4 @@ try {
   page.off("request", onRequest);
 }
 
-JSON.stringify({ probe: "answers", step: STEP, path: PATH, pass: failures.length === 0, failures, seen: extra, requests: { quiet } }, null, 1);
+JSON.stringify({ probe: "answers", step: STEP, mode: MODE, path: PATH, pass: failures.length === 0, failures, seen: extra, requests: { quiet } }, null, 1);
