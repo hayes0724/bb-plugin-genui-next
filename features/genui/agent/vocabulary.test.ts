@@ -37,10 +37,16 @@ describe("the server's vocabulary", () => {
     expect(byName.get("a recipe over a missing renderer")!.unavailable.get("BlindMeterV1")).toBe("BlindMeterV1 needs AcmeGaugeV1, which this version of GenUI Next cannot display.");
     expect(byName.get("a removed pack")!.unavailable.get("AcmeGaugeV1")).toBe("AcmeGaugeV1 is no longer installed.");
     expect(byName.get("100 contracts")!.callable.size).toBeGreaterThan(90);
-    expect([...byName.get("a restricted slot")!.slots.keys()]).toEqual(["BoxBoxV1"]);
-    expect([...byName.get("a recipe with a restricted slot")!.slots]).toEqual([
-      ["PanelPanelV1", [{ prop: "body", multiple: true, accepts: ["CoreTextV1"] }]],
-      ["PanelShelfV1", [{ prop: "items", multiple: true, accepts: ["PanelPanelV1"] }]],
+    // Every callable slot has a count rule; restricted ones also list what they take.
+    const core = [
+      ["CoreCardV1", [{ prop: "children", multiple: true, maxItems: 50 }]],
+      ["CoreStackV1", [{ prop: "children", multiple: true, maxItems: 50 }]],
+    ];
+    expect([...byName.get("core")!.slots]).toEqual(core);
+    expect([...byName.get("a restricted slot")!.slots.keys()].sort()).toEqual(["BoxBoxV1", "CoreCardV1", "CoreStackV1"]);
+    expect([...byName.get("a recipe with a restricted slot")!.slots].filter(([alias]) => alias.startsWith("Panel"))).toEqual([
+      ["PanelPanelV1", [{ prop: "body", multiple: true, maxItems: 5, accepts: ["CoreTextV1"] }]],
+      ["PanelShelfV1", [{ prop: "items", multiple: true, maxItems: 5, accepts: ["PanelPanelV1"] }]],
     ]);
   });
 

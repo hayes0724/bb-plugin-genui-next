@@ -18,7 +18,10 @@ const fieldsText = (fields: readonly Field[]) => fields.map((f) => `${f.name}${f
 
 function paramLine(prop: Prop, aliasOf: (id: string) => string, withDescription: boolean): string {
   let line = `- ${prop.name}: ${typeText(prop.type)}, ${prop.optional ? "optional" : "required"}`;
-  if (prop.type.type === "slot") line += prop.type.accepts === undefined ? ", takes any component" : `, takes ${prop.type.accepts.map(aliasOf).join(", ")}`;
+  if (prop.type.type === "slot") {
+    if (prop.type.multiple) line += `, at most ${prop.type.maxItems}`;
+    line += prop.type.accepts === undefined ? ", takes any component" : `, takes ${prop.type.accepts.map(aliasOf).join(", ")}`;
+  }
   if (withDescription && prop.description !== undefined) line += `. ${oneLine(prop.description)}`;
   return line;
 }

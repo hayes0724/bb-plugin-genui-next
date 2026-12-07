@@ -500,14 +500,23 @@ never calls RPC, `fetch` or `import()`.
      in no operator but `+`. A custom recipe takes no variable or expression yet, and
      binds none;
   5. once the fence is complete, a parse error or a missing root refuses it;
-  6. a child placed in a slot that does not take it refuses it, saying
-     what the slot takes ("Item 2 in CoreStackV1.children is CoreCardV1.
-     Use CoreTextV1 here."; a single slot's note has no item number). A slot that lists the contracts it accepts takes
-     only their aliases (`slotProblems` in `fence/vocabulary.ts`, the
-     catalog's own `validateSlot`). A stand-in's children are not checked,
-     since its note shows in their place. Once the child's statement is
-     complete this refuses while streaming too, since more text cannot fix
-     it;
+  6. a slot given what it does not take refuses it, by the catalog's own
+     rules (`slotProblems` in `fence/vocabulary.ts`), saying where and how
+     to repair it:
+     - a list in a single slot, once whatever it holds ("BoxBoxV1.aside is
+       a list. Pass one CoreCardV1 directly."; "Pass one component
+       directly." where any is taken, "Pass one component directly
+       (CoreTextV1 or AcmeGaugeV1)." where several are);
+     - more components than a list slot's maxItems, counted through nested
+       lists ("CoreStackV1.children has 51 components. Use at most 50
+       here.");
+     - then each child a slot that lists the contracts it accepts does not
+       take ("Item 2 in CoreStackV1.children is CoreCardV1. Use CoreTextV1
+       here."; a single slot's note has no item number).
+     A recipe call is held to its own slots' rules. A stand-in's children
+     are not checked, since its note shows in their place. Once the
+     parent's statement is complete this refuses while streaming too,
+     since more text cannot fix it;
   7. an unavailable root refuses it.
 
   A rendered decision carries each variable's declared default and its

@@ -16,7 +16,9 @@
 // restriction exactly when the fence refuses for one; and a check that
 // refuses what the pre-pass renders does so only for stand-in calls. A
 // restricted-slot answer has children swapped for other callable aliases,
-// and must reach a floor of slot refusals.
+// and slot lists regrouped (a single slot's child put in a list, a list
+// padded past its maxItems), and must reach floors of slot refusals and of
+// count refusals among them.
 // Floors keep the generators from drifting into vacuity.
 import { describe, expect, it } from "vitest";
 import { libraryKeyOf } from "../active-answer";
@@ -35,6 +37,9 @@ const VALID = 1_200;
 const ANSWERS = ["core", "a renderer missing", "a recipe", "a restricted slot", "100 contracts"];
 /** Slot refusals the restricted-slot answer must reach, so its verdicts are compared. */
 const SLOT_FLOOR = 50;
+/** Of those, count refusals (a list in a single slot, more than maxItems). */
+const COUNT_FLOOR = 30;
+const COUNT_MESSAGE = /\.\S+ (is a list\. Pass one|has \d+ components\. Use at most) /;
 
 /** Splits `text` at its top-level commas, outside strings and brackets. */
 function splitTop(text: string): string[] {
@@ -92,6 +97,34 @@ function swapChild(r: Rng, lines: Line[], swaps: readonly string[]): Line[] {
   if (children.length === 0) return lines;
   const child = r.pick(children);
   return lines.map((l) => (l === child ? { ...l, alias: r.pick(swaps) } : l));
+}
+
+/** A slot by its argument position: single or a list of at most `maxItems`. */
+interface SlotArg {
+  index: number;
+  multiple: boolean;
+  maxItems?: number;
+}
+
+/**
+ * A slot argument of a slot parent regrouped: a single slot's child put in a
+ * list, or a list padded with copies of its items past its maxItems.
+ */
+function regroup(r: Rng, lines: Line[], slotArgs: ReadonlyMap<string, readonly SlotArg[]>): Line[] {
+  const parents = lines.filter((l) => (slotArgs.get(l.alias) ?? []).some((a) => a.index < l.args.length));
+  if (parents.length === 0) return lines;
+  const parent = r.pick(parents);
+  const slot = r.pick(slotArgs.get(parent.alias)!.filter((a) => a.index < parent.args.length));
+  const arg = parent.args[slot.index]!;
+  let next = arg;
+  if (!slot.multiple) next = `[${arg}]`;
+  else if (slot.maxItems !== undefined && arg.startsWith("[")) {
+    const items = splitTop(arg.slice(1, -1)).filter((item) => item !== "");
+    const fill = items.length > 0 ? items : ['CoreTextV1("pad")'];
+    while (items.length <= slot.maxItems + r.int(2)) items.push(r.pick(fill));
+    next = `[${items.join(", ")}]`;
+  }
+  return lines.map((l) => (l === parent ? { ...l, args: l.args.map((a, i) => (i === slot.index ? next : a)) } : l));
 }
 
 function mutate(r: Rng, lines: Line[], standIns: readonly string[]): Line[] {
@@ -162,6 +195,7 @@ const CHUNK = 250;
 
 interface Stats {
   slot: number;
+  count: number;
   valid: number;
   renders: number;
   ok: number;
@@ -181,23 +215,36 @@ function setUp(scenario: Scenario) {
   const standIns = pool.filter((e) => e.kind === "stand-in").map((e) => e.alias);
   const callable = pool.filter((e) => e.kind === "callable");
   const swaps = callable.filter((e) => !e.descriptor.props.some((p) => !p.optional && p.type.type === "number")).map((e) => e.alias);
-  const parents = [...context.vocabulary.slots.keys()];
+  // Restricted parents only, so the core answers keep their own mix of inputs.
+  const parents = [...context.vocabulary.slots].filter(([, rules]) => rules.some((rule) => rule.accepts !== undefined)).map(([alias]) => alias);
   const slotted = examples.filter((source) => parents.some((alias) => source.includes(`${alias}(`)));
-  return { context, pool, app, examples, standIns, swaps, slotted };
+  const signatures = [...scenario.answer.callable, ...scenario.answer.recipes].map((e) => [e.alias, e.signature] as const);
+  const slotArgs = new Map(
+    signatures.flatMap(([alias, signature]) => {
+      const rules = context.vocabulary.slots.get(alias);
+      if (rules === undefined) return [];
+      const order = [...signature.params].sort((a, b) => a.position - b.position).map((p) => p.name);
+      return [[alias, rules.map((rule): SlotArg => ({ index: order.indexOf(rule.prop), multiple: rule.multiple, ...(rule.maxItems === undefined ? {} : { maxItems: rule.maxItems }) }))] as const];
+    }),
+  );
+  return { context, pool, app, examples, standIns, swaps, slotted, slotArgs };
 }
 
 /**
  * Input `i` of answer `index`: a valid program (varied, a third mutated) or
  * an adversarial one. Where slots are restricted, half the mutated programs
  * are instead an example using a restricted parent with a child swapped for
- * another callable alias.
+ * another callable alias or a slot argument regrouped, evenly.
  */
 function inputOf(index: number, i: number, setup: ReturnType<typeof setUp>): { seed: number; source: string; valid: boolean } {
-  const { examples, standIns, swaps, slotted } = setup;
+  const { examples, standIns, swaps, slotted, slotArgs } = setup;
   const seed = (index + 1) * 1_000_000 + i;
   const r = rng(seed);
   if (i >= VALID) return { seed, source: program(r), valid: false };
-  if (i % 3 === 0 && slotted.length > 0 && r.chance(0.5)) return { seed, source: unparse(swapChild(r, parse(varyLiterals(r, r.pick(slotted))), swaps)), valid: true };
+  if (i % 3 === 0 && slotted.length > 0 && r.chance(0.5)) {
+    const lines = parse(varyLiterals(r, r.pick(slotted)));
+    return { seed, source: unparse(r.chance(0.5) ? swapChild(r, lines, swaps) : regroup(r, lines, slotArgs)), valid: true };
+  }
   let lines = parse(varyLiterals(r, r.pick(examples)));
   if (i % 3 === 0) for (let m = 1 + r.int(2); m > 0; m--) lines = mutate(r, lines, standIns);
   return { seed, source: unparse(lines), valid: true };
@@ -211,7 +258,7 @@ describe("the checker agrees with the fence", () => {
   scenarios.forEach((scenario, index) => {
     describe(scenario.name, () => {
       const setup = setUp(scenario);
-      const stats: Stats = { slot: 0, valid: 0, renders: 0, ok: 0, beyond: 0 };
+      const stats: Stats = { slot: 0, count: 0, valid: 0, renders: 0, ok: 0, beyond: 0 };
 
       it("has examples to start from", () => expect(setup.examples.length).toBeGreaterThan(0));
 
@@ -235,6 +282,7 @@ describe("the checker agrees with the fence", () => {
             const checkSlot = result.kind === "diagnostics" && result.diagnostics.some((d) => d.rule === "slot");
             expect(checkSlot, label).toBe(fenceSlot);
             if (fenceSlot) stats.slot++;
+            if (fence.kind === "refused" && fence.diagnostics.some((d) => d.code === "slot" && COUNT_MESSAGE.test(d.message))) stats.count++;
             if (result.kind === "ok") {
               stats.ok++;
               expect(server.kind, label).toBe("render");
@@ -252,6 +300,7 @@ describe("the checker agrees with the fence", () => {
         expect(stats.renders, JSON.stringify(stats)).toBeGreaterThanOrEqual(500);
         expect(stats.ok, JSON.stringify(stats)).toBeGreaterThanOrEqual(100);
         if (setup.slotted.length > 0) expect(stats.slot, JSON.stringify(stats)).toBeGreaterThanOrEqual(SLOT_FLOOR);
+        if (setup.slotted.length > 0) expect(stats.count, JSON.stringify(stats)).toBeGreaterThanOrEqual(COUNT_FLOOR);
       });
     });
   });

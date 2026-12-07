@@ -14,9 +14,10 @@
 // - A callable alias whose view is missing, and every unavailable alias, is a
 //   stand-in with the same signature and a note saying why it is not shown.
 // - Anything else is unknown; the pre-pass refuses it.
-// - A callable alias's slot that lists the contracts it accepts takes only
-//   their aliases, a recipe's own slots included; `slotProblems` is the one rule the fence and the agent
-//   checker both apply (the catalog's own `validateSlot`).
+// - A callable alias's slot takes one component or, when multiple, at most
+//   maxItems; one that lists the contracts it accepts takes only their
+//   aliases, a recipe's own slots included. `slotProblems` is the one rule
+//   the fence and the agent checker both apply (the catalog's own rules).
 // - `shapes` gives the pre-pass, per alias, its contract, prop types and the
 //   props a $variable binds two-way (stateBindings; none for a stand-in or,
 //   for now, a recipe).
@@ -48,7 +49,7 @@ export interface FenceVocabulary {
   unavailable: ReadonlyMap<string, string>;
   /** Every alias the library knows, callable or a stand-in. */
   shapes: ReadonlyMap<string, AliasShape>;
-  /** Callable aliases' restricted slots: each one's prop and the aliases it accepts. */
+  /** Callable aliases' slots: each one's prop, how many children it takes and, when restricted, the aliases it accepts. */
   slots: ReadonlyMap<string, readonly SlotRule[]>;
   /** Callable recipe aliases and their expansions, which the pre-pass counts. */
   recipes: ReadonlyMap<string, AnswerRecipe["expansion"]>;
@@ -56,9 +57,12 @@ export interface FenceVocabulary {
 
 export interface SlotRule {
   prop: string;
+  /** A list of children; a single slot takes one component, never a list. */
   multiple: boolean;
-  /** Aliases (or, for a contract no longer known, IDs) the slot accepts. */
-  accepts: readonly string[];
+  /** The most children a multiple slot takes. */
+  maxItems?: number;
+  /** Aliases (or, for a contract no longer known, IDs) the slot accepts; any when absent. */
+  accepts?: readonly string[];
 }
 
 type ParamType = Record<string, unknown> & { type?: unknown };
@@ -149,13 +153,20 @@ export function vocabularyOf(answer: ActiveSetAnswer, hasView: (rendererKey: str
   const callable = new Set<string>();
   const unavailable = new Map<string, string>();
   const slots = new Map<string, SlotRule[]>();
-  /** A callable alias's restricted slots, as rules. */
+  /** A callable alias's slots, as rules: counts, and which aliases each takes where restricted. */
   const restrict = (alias: string, signature: AnswerSignature) => {
-    const rules = signature.params.flatMap((param): SlotRule[] =>
-      param.type.type === "slot" && Array.isArray(param.type.accepts)
-        ? [{ prop: param.name, multiple: param.type.multiple === true, accepts: (param.type.accepts as string[]).map((id) => aliasOf.get(id) ?? id) }]
-        : [],
-    );
+    const rules = signature.params.flatMap((param): SlotRule[] => {
+      if (param.type.type !== "slot") return [];
+      const multiple = param.type.multiple === true;
+      return [
+        {
+          prop: param.name,
+          multiple,
+          ...(multiple && typeof param.type.maxItems === "number" ? { maxItems: param.type.maxItems } : {}),
+          ...(Array.isArray(param.type.accepts) ? { accepts: (param.type.accepts as string[]).map((id) => aliasOf.get(id) ?? id) } : {}),
+        },
+      ];
+    });
     if (rules.length > 0) slots.set(alias, rules);
   };
   const aliasOf = new Map([...answer.callable, ...answer.recipes, ...answer.unavailable].map((entry) => [entry.id, entry.alias]));
@@ -243,7 +254,7 @@ function recipeBlockers(answer: ActiveSetAnswer, natives: ReadonlySet<string>): 
   return new Map(answer.recipes.map((r) => [r.id, blockerOf(r.id)]));
 }
 
-/** A child in a slot that does not take it. */
+/** A slot given too many children, a list where it takes one, or a child it does not take. */
 export interface SlotProblem {
   /** The parent's alias, the statement it is written in and lang-core's id for the call. */
   parent: string;
@@ -284,27 +295,38 @@ export function eachElement(root: ElementNode, visit: (element: ElementNode, sta
 const orList = (items: readonly string[]) => (items.length <= 1 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} or ${items[items.length - 1]}`);
 
 /**
- * Every child of a callable alias placed in a slot that does not take it,
- * each decided by the catalog's own `validateSlot` and said in prose:
- * "Item 2 in CoreStackV1.children is CoreCardV1. Use CoreTextV1 here." A
- * single slot's message has no item number.
+ * Every slot of a callable alias given what it does not take, by the
+ * catalog's own rules (`validateSlot`), said in prose that names the place
+ * and the repair:
+ * - a list in a single slot, once, whatever it holds: "BoxBoxV1.aside is a
+ *   list. Pass one CoreCardV1 directly." ("one component" where any is
+ *   taken, "one component directly (A or B)" where several are);
+ * - more children than maxItems, counting the components the slot draws
+ *   through nested lists: "CoreStackV1.children has 51 components. Use at
+ *   most 50 here.", then
+ * - each child it does not take: "Item 2 in CoreStackV1.children is
+ *   CoreCardV1. Use CoreTextV1 here." A single slot's has no item number.
  */
 export function slotProblems(root: ElementNode, slots: FenceVocabulary["slots"]): SlotProblem[] {
   const problems: SlotProblem[] = [];
   eachElement(root, (element, statement) => {
+    const problem = (message: string) =>
+      problems.push({ parent: element.typeName, statement, ...(element.componentId === undefined ? {} : { componentId: element.componentId }), message });
     for (const rule of slots.get(element.typeName) ?? []) {
-      const children = elementsIn(element.props[rule.prop]);
+      const value = element.props[rule.prop];
       const where = `${element.typeName}.${rule.prop}`;
+      if (!rule.multiple && Array.isArray(value)) {
+        const accepts = rule.accepts ?? [];
+        problem(`${where} is a list. Pass one ${accepts.length === 1 ? accepts[0] : "component"} directly${accepts.length > 1 ? ` (${orList(accepts)})` : ""}.`);
+        continue;
+      }
+      const children = elementsIn(value);
+      if (rule.maxItems !== undefined && children.length > rule.maxItems) problem(`${where} has ${children.length} components. Use at most ${rule.maxItems} here.`);
+      const accepts = rule.accepts;
+      if (accepts === undefined) continue;
       children.forEach((child, i) => {
-        const { messages } = validateSlot({ type: "slot", multiple: false, accepts: [...rule.accepts] }, { use: child.typeName, props: {} }, where);
-        if (messages.length === 0) return;
-        const place = rule.multiple || children.length > 1 ? `Item ${i + 1} in ${where}` : where;
-        problems.push({
-          parent: element.typeName,
-          statement,
-          ...(element.componentId === undefined ? {} : { componentId: element.componentId }),
-          message: `${place} is ${child.typeName}. Use ${orList(rule.accepts)} here.`,
-        });
+        const { messages } = validateSlot({ type: "slot", multiple: false, accepts: [...accepts] }, { use: child.typeName, props: {} }, where);
+        if (messages.length > 0) problem(`${rule.multiple ? `Item ${i + 1} in ${where}` : where} is ${child.typeName}. Use ${orList(accepts)} here.`);
       });
     }
   });

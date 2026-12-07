@@ -122,10 +122,10 @@ describe("the pre-pass on real parses", () => {
       expect(decision.kind === "refused" && decision.diagnostics[0]).toMatchObject({ name: "BoxBoxV1", statement: "x", componentId: "x.1", code: "slot" });
     });
 
-    it("lists every alias a slot takes, and numbers each item a single slot was given as a list", () => {
-      const several = { ...core, slots: new Map([["CoreStackV1", [{ prop: "children", multiple: true, accepts: ["CoreTextV1", "AcmeGaugeV1", "AcmeDialV1"] }]], ["CoreCardV1", [{ prop: "children", multiple: false, accepts: ["CoreTextV1", "AcmeGaugeV1"] }]]]) };
+    it("lists every alias a slot takes, and refuses a list in a single slot once, naming what it takes", () => {
+      const several = { ...core, slots: new Map([["CoreStackV1", [{ prop: "children", multiple: true, maxItems: 50, accepts: ["CoreTextV1", "AcmeGaugeV1", "AcmeDialV1"] }]], ["CoreCardV1", [{ prop: "children", multiple: false, accepts: ["CoreTextV1", "AcmeGaugeV1"] }]]]) };
       expect(messages(run('root = CoreStackV1([CoreTextV1("a"), CoreCardV1("b")])', "closed", several))).toEqual(["Item 2 in CoreStackV1.children is CoreCardV1. Use CoreTextV1, AcmeGaugeV1 or AcmeDialV1 here."]);
-      expect(messages(run('root = CoreCardV1("t", [CoreStackV1([CoreTextV1("a")]), CoreTextV1("b")])', "closed", several))).toEqual(["Item 1 in CoreCardV1.children is CoreStackV1. Use CoreTextV1 or AcmeGaugeV1 here."]);
+      expect(messages(run('root = CoreCardV1("t", [CoreStackV1([CoreTextV1("a")]), CoreTextV1("b")])', "closed", several))).toEqual(["CoreCardV1.children is a list. Pass one component directly (CoreTextV1 or AcmeGaugeV1)."]);
     });
 
     it("refuses every slot problem in a fence, in order, not only the first", () => {
@@ -135,7 +135,7 @@ describe("the pre-pass on real parses", () => {
 
     it("has no slot rules for a parent whose renderer is missing: it is a stand-in, and its children are not checked", () => {
       const missing = buildFenceLibrary(coreAnswer({}, [BOX_PACK]), "kc");
-      expect(missing.slots.size).toBe(0);
+      expect(missing.slots.has("BoxBoxV1")).toBe(false);
       expect(run('root = CoreStackV1([BoxBoxV1([CoreCardV1("no")])])', "closed", missing).kind).toBe("render");
     });
 
@@ -155,9 +155,65 @@ describe("the pre-pass on real parses", () => {
       ]);
     });
 
-    it("has no slot rules for the core pack", () => {
-      expect(core.slots.size).toBe(0);
-      expect([...boxed().slots]).toEqual([["BoxBoxV1", [{ prop: "body", multiple: true, accepts: ["CoreTextV1"] }, { prop: "aside", multiple: false, accepts: ["CoreCardV1"] }]]]);
+    it("has count rules only for the core pack's slots, and both kinds for the box's", () => {
+      expect([...core.slots]).toEqual([
+        ["CoreCardV1", [{ prop: "children", multiple: true, maxItems: 50 }]],
+        ["CoreStackV1", [{ prop: "children", multiple: true, maxItems: 50 }]],
+      ]);
+      expect(boxed().slots.get("BoxBoxV1")).toEqual([
+        { prop: "body", multiple: true, maxItems: 5, accepts: ["CoreTextV1"] },
+        { prop: "aside", multiple: false, accepts: ["CoreCardV1"] },
+      ]);
+    });
+  });
+
+  describe("slot counts", () => {
+    const BoxView = () => null;
+    const boxed = (values: Record<string, unknown> = {}) => buildFenceLibrary(coreAnswer(values, [BOX_PACK]), "kb", { ...FENCE_VIEWS, "box.box": BoxView });
+    const texts = (n: number) => `[${Array.from({ length: n }, (_, i) => `CoreTextV1("t${i}")`).join(", ")}]`;
+
+    it("refuses more children than a slot's maxItems, saying how many it takes, and renders exactly that many", () => {
+      const decision = run(`root = CoreStackV1(${texts(51)})`);
+      expect(decision.kind === "refused" && decision.diagnostics).toEqual([
+        { line: 1, column: 1, message: "CoreStackV1.children has 51 components. Use at most 50 here.", name: "CoreStackV1", statement: "root", componentId: "root", code: "slot" },
+      ]);
+      expect(run(`root = CoreStackV1(${texts(50)})`).kind).toBe("render");
+    });
+
+    it("counts the components a slot draws, through nested lists", () => {
+      expect(messages(run(`root = CoreStackV1([${texts(30)}, ${texts(21)}])`))).toEqual(["CoreStackV1.children has 51 components. Use at most 50 here."]);
+    });
+
+    it("refuses a list in a single slot once, whatever it holds, and a list in a slot that takes any component", () => {
+      expect(messages(run('root = BoxBoxV1([CoreTextV1("a")], [CoreCardV1("ok")])', "closed", boxed()))).toEqual(["BoxBoxV1.aside is a list. Pass one CoreCardV1 directly."]);
+      expect(messages(run('root = BoxBoxV1([CoreTextV1("a")], [CoreTextV1("no"), CoreTextV1("no")])', "closed", boxed()))).toEqual(["BoxBoxV1.aside is a list. Pass one CoreCardV1 directly."]);
+      expect(messages(run('root = BoxBoxV1([CoreTextV1("a")], [])', "closed", boxed()))).toEqual(["BoxBoxV1.aside is a list. Pass one CoreCardV1 directly."]);
+      const single = { ...core, slots: new Map([["CoreCardV1", [{ prop: "children", multiple: false }]]]) };
+      expect(messages(run('root = CoreCardV1("t", [CoreTextV1("a")])', "closed", single))).toEqual(["CoreCardV1.children is a list. Pass one component directly."]);
+    });
+
+    it("reports the count first, then each item the slot does not take", () => {
+      const body = '[CoreTextV1("a"), CoreTextV1("b"), CoreTextV1("c"), CoreTextV1("d"), CoreTextV1("e"), CoreCardV1("no")]';
+      expect(messages(run(`root = BoxBoxV1(${body})`, "closed", boxed()))).toEqual([
+        "BoxBoxV1.body has 6 components. Use at most 5 here.",
+        "Item 6 in BoxBoxV1.body is CoreCardV1. Use CoreTextV1 here.",
+      ]);
+    });
+
+    it("holds a recipe call to its own slot's maxItems", () => {
+      const recipes = buildFenceLibrary(recipesAnswer(), "k2");
+      expect(messages(run(`root = TwiceV1(${texts(51)})`, "closed", recipes))).toEqual(["TwiceV1.body has 51 components. Use at most 50 here."]);
+      expect(run(`root = TwiceV1(${texts(50)})`, "closed", recipes).kind).toBe("render");
+    });
+
+    it("leaves a stand-in's children uncounted", () => {
+      const off = boxed({ [componentPath("box/box@1")]: false });
+      expect(run('root = CoreStackV1([BoxBoxV1([CoreTextV1("a")], [CoreCardV1("x"), CoreCardV1("y")])])', "closed", off).kind).toBe("render");
+    });
+
+    it("refuses while streaming once the parent's statement is complete, since more text only adds children", () => {
+      expect(run(`root = CoreStackV1(${texts(51).slice(0, -1)}, `, "streaming").kind).toBe("waiting");
+      expect(messages(run(`root = CoreStackV1(${texts(51)})\nn1 = CoreTextV1("pa`, "streaming"))).toEqual(["CoreStackV1.children has 51 components. Use at most 50 here."]);
     });
   });
 
@@ -193,7 +249,8 @@ describe("the pre-pass on $variables", () => {
 
   it("stores no variable that only components without a binding read", () => {
     const decision = run('$k = 3\nroot = CoreCardV1("t", [InteractiveMetricV1("Twice", $k * 2), InteractiveSliderV1("Fixed", 4, 0, 10)])');
-    expect(decision).toMatchObject({ kind: "render", state: { $k: 3 }, writers: {} });
+    expect(decision).toMatchObject({ kind: "render", state: { $k: 3 } });
+    expect(decision.kind === "render" && decision.writers).toEqual({});
   });
 
   it("lists a writer once for two Sliders on one variable, and each writer of a variable sorted", () => {
@@ -201,10 +258,19 @@ describe("the pre-pass on $variables", () => {
     expect(decision(two).writers).toEqual({ $a: "interactive/slider@1#value" });
   });
 
+  it("does not count a computed value in a bound prop as writing back: only a whole $variable is a writer", () => {
+    expect(decision(run('$a = 2\nroot = CoreCardV1("t", [InteractiveSliderV1("Double", $a * 2, 0, 10), InteractiveMetricV1("A", $a)])')).writers).toEqual({});
+    expect(decision(run('$a = 2\nroot = InteractiveSliderV1("Negated", -$a, -10, 10)')).writers).toEqual({});
+    expect(decision(run('$a = 2\nroot = CoreCardV1("t", [InteractiveSliderV1("Double", $a * 2, 0, 10), InteractiveSliderV1("A", $a, 0, 10)])')).writers).toEqual({
+      $a: "interactive/slider@1#value",
+    });
+  });
+
   it("does not count a binding to a stand-in as a writer", () => {
     const off = buildFenceLibrary(coreAnswer({ [componentPath("interactive/slider@1")]: false }), "k2");
     const decision = run(STATE_PROGRAM, "closed", off);
-    expect(decision).toMatchObject({ kind: "render", state: { $level: 40 }, writers: {} });
+    expect(decision).toMatchObject({ kind: "render", state: { $level: 40 } });
+    expect(decision.kind === "render" && decision.writers).toEqual({});
   });
 
   it("accepts every number operator and a negation, nested", () => {
@@ -267,6 +333,9 @@ function decision(d: Prepass) {
 
 const element = (typeName: string, props: Record<string, unknown> = {}): ElementNode =>
   ({ type: "element", typeName, props, partial: false, hasDynamicProps: false }) as unknown as ElementNode;
+/** `n` texts in stacks of at most 50 (a stack's maxItems): `n + ceil(n / 50)` elements. */
+const stacked = (n: number): ElementNode[] =>
+  Array.from({ length: Math.ceil(n / 50) }, (_, k) => element("CoreStackV1", { children: Array.from({ length: Math.min(50, n - k * 50) }, () => element("CoreTextV1", { value: "a" })) }));
 const VALID = 'root = CoreTextV1("a")';
 const QUERIES = "Queries, mutations and top-level expressions are not allowed in a fence.";
 const STATE_DISAGREE = "The scanner and the parser disagree about the $variables.";
@@ -351,7 +420,8 @@ describe("the pre-pass's second lines, on edited parses", () => {
   });
 
   it("renders at the element limits exactly", () => {
-    edit.result = (r) => ({ ...r, root: element("CoreStackV1", { children: Array.from({ length: FENCE_LIMITS.elements - 1 }, () => element("CoreTextV1", { value: "a" })) }) });
+    // 1 stack + 391 texts in 8 stacks = 400.
+    edit.result = (r) => ({ ...r, root: element("CoreStackV1", { children: stacked(391) }) });
     expect(run(VALID).kind).toBe("render");
     edit.result = (r) => {
       let root = element("CoreTextV1", { value: "a" });
@@ -413,9 +483,9 @@ describe("the pre-pass on recipe calls: a call counts its full expansion", () =>
   it("renders a recipe call as its expansion plus its slot content once per placement", () => {
     // TwiceV1: 3 nodes, its body placed twice. 1 + 3 + 2 × 1 = 6.
     expect(run('root = CoreStackV1([TwiceV1([CoreTextV1("x")])])', "closed", recipes).kind).toBe("render");
-    // 1 stack + 3 + 2 × 198 = 400, then one more.
-    expect(decide(element("CoreStackV1", { children: [element("TwiceV1", { body: texts(198) })] })).kind).toBe("render");
-    expect(messages(decide(element("CoreStackV1", { children: [element("TwiceV1", { body: texts(198) }), element("CoreTextV1", { value: "b" })] })))).toEqual([OVER]);
+    // 1 stack + 3 + 2 × 198 (194 texts in 4 stacks) = 400, then one more.
+    expect(decide(element("CoreStackV1", { children: [element("TwiceV1", { body: stacked(194) })] })).kind).toBe("render");
+    expect(messages(decide(element("CoreStackV1", { children: [element("TwiceV1", { body: stacked(194) }), element("CoreTextV1", { value: "b" })] })))).toEqual([OVER]);
   });
 
   it("reaches 400 and 401 only through a 2 × 2 forward, counting the slot content only through its placements", () => {
@@ -430,7 +500,8 @@ describe("the pre-pass on recipe calls: a call counts its full expansion", () =>
   });
 
   it("adds nothing for an unplaced slot, but still walks it: a disallowed value there refuses", () => {
-    expect(decide(element("CoreStackV1", { children: [element("UnusedV1", { line: "x", extra: texts(FENCE_LIMITS.elements) })] })).kind).toBe("render");
+    // 392 texts in 8 stacks: 400 elements, the most an unplaced slot's content may hold on its own.
+    expect(decide(element("CoreStackV1", { children: [element("UnusedV1", { line: "x", extra: stacked(392) })] })).kind).toBe("render");
     expect(messages(decide(element("UnusedV1", { line: "x", extra: [element("Sneaky")] })))).toEqual(["Sneaky is not a known component"]);
     const sum = { k: "BinOp", op: "+", left: { k: "Num", v: 1 }, right: { k: "Num", v: 2 } };
     expect(messages(decide(element("UnusedV1", { line: "x", extra: [element("CoreTextV1", { value: sum })] })))).toEqual([
