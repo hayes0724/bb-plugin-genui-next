@@ -52,6 +52,14 @@ interface Page {
   /** A request, then its response with `body`; null makes reading the body throw. */
   request(url: string, body?: string | null): void;
   error(message: string): void;
+  /**
+   * Shows each page in turn, the next only once the probe's sampler has recorded the one before
+   * (and, for an [atMs, html] entry, no sooner than atMs after the navigation): every state is
+   * sampled however late the animation frames come, so no row races real time.
+   */
+  showEach(pages: Array<string | [number, string]>): void;
+  /** Runs `fn` in a task of its own once the probe has read frames whose first is the rendered card. */
+  afterProbeSeesCard(fn: () => void): void;
 }
 interface Script {
   /** What a navigation shows, over time. */
@@ -65,9 +73,27 @@ function stubBrowser(script: Script) {
   const beforeLoad = new Map<string, string>();
   let next = 0;
   const timers: ReturnType<typeof setTimeout>[] = [];
+  const onCard: Array<() => void> = [];
   const control: Page = {
     show: (html) => void (document.body.innerHTML = html),
     after: (ms, fn) => void timers.push(setTimeout(fn, ms)),
+    showEach: (pages) => {
+      const start = Date.now();
+      const sampled = () => ((window as { __gnxSamples?: unknown[] }).__gnxSamples ?? []).length;
+      const entry = (i: number) => (typeof pages[i] === "string" ? [0, pages[i]] : pages[i]) as [number, string];
+      const step = (i: number) => {
+        document.body.innerHTML = entry(i)[1];
+        if (i + 1 === pages.length) return;
+        const before = sampled();
+        const wait = () => {
+          if (sampled() > before && Date.now() - start >= entry(i + 1)[0]) step(i + 1);
+          else timers.push(setTimeout(wait, 5));
+        };
+        timers.push(setTimeout(wait, 5));
+      };
+      step(0);
+    },
+    afterProbeSeesCard: (fn) => void onCard.push(fn),
     request: (url, body = "") => {
       listeners.request.forEach((listener) => listener({ url: () => url, resourceType: () => "fetch" }));
       const buffer = async () => {
@@ -88,7 +114,13 @@ function stubBrowser(script: Script) {
       script.goto(control);
       await new Promise((resolve) => setTimeout(resolve, 5));
     },
-    evaluate: async (fn: string | ((...args: unknown[]) => unknown), ...args: unknown[]) => (typeof fn === "string" ? (0, eval)(fn) : fn(...args)),
+    evaluate: async (fn: string | ((...args: unknown[]) => unknown), ...args: unknown[]) => {
+      const value = typeof fn === "string" ? (0, eval)(fn) : fn(...args);
+      if (Array.isArray(value) && (value[0] as { state?: string } | undefined)?.state === "rendered") {
+        for (const run of onCard.splice(0)) timers.push(setTimeout(run, 0));
+      }
+      return value;
+    },
     evaluateOnNewDocument: async (source: string) => {
       const identifier = String(++next);
       beforeLoad.set(identifier, source);
@@ -108,10 +140,10 @@ const OTHER = "fedcba9876543210";
 const OWN = `${BASE}/api/v1/plugin-app-assets/${HASH}`;
 const PARAMS = { path: "/projects/p/threads/t", bundleHash: HASH, timeoutMs: 400, quietMs: 10_000, holdMs: 400, reserveMs: 300 };
 let stops: Array<() => void> = [];
-async function run(step: string, script: Script) {
+async function run(step: string, script: Script, params: Partial<typeof PARAMS> = {}) {
   const stub = stubBrowser(script);
   stops.push(stub.stop);
-  const result = JSON.parse(await loadProbe()(stub.browser, BASE, { ...PARAMS, step })) as Result;
+  const result = JSON.parse(await loadProbe()(stub.browser, BASE, { ...PARAMS, ...params, step })) as Result;
   return { result, stub };
 }
 const checks = (result: Result) => result.failures.map((f) => f.check);
@@ -182,12 +214,13 @@ describe("fence-replay probe: reload", () => {
     settledPage();
     const { result, stub } = await run("reload", {
       goto: (page) => {
-        page.show(thread(reserved({ h: 120 })));
-        page.after(150, () => page.show(thread(rendered({ h: 120 }))));
-        page.after(250, () => page.request(`${DAEMON}/status`));
-        page.after(260, () => page.request(`${BASE}/assets/Lazy-abc.js`));
-        page.after(265, () => page.request(`${BASE}/api/v1/plugin-app-assets/${OTHER}/chunks/lazy-ABC.js`, "export{}"));
-        page.after(270, () => page.request(`${OWN}/chunks/ci-info-V6PAPRVH.js`));
+        page.showEach([thread(reserved({ h: 120 })), thread(rendered({ h: 120 }))]);
+        page.afterProbeSeesCard(() => {
+          page.request(`${DAEMON}/status`);
+          page.request(`${BASE}/assets/Lazy-abc.js`);
+          page.request(`${BASE}/api/v1/plugin-app-assets/${OTHER}/chunks/lazy-ABC.js`, "export{}");
+          page.request(`${OWN}/chunks/ci-info-V6PAPRVH.js`);
+        });
       },
     });
     expect(checks(result)).toEqual([]);
@@ -206,9 +239,7 @@ describe("fence-replay probe: reload", () => {
     settledPage();
     const { result } = await run("reload", {
       goto: (page) => {
-        page.show(thread(reserved({ h: 120 })));
-        page.after(100, () => page.show(thread(source({ h: 89 }, ["Components are loading."]))));
-        page.after(200, () => page.show(thread(rendered({ h: 120 }))));
+        page.showEach([thread(reserved({ h: 120 })), thread(source({ h: 89 }, ["Components are loading."])), thread(rendered({ h: 120 }))]);
       },
     });
     expect(checks(result)).toEqual(["the frame's height never differs from the settled height until the card shows"]);
@@ -334,9 +365,7 @@ describe("fence-replay probe: delayed", () => {
     const { result } = await run("delayed", {
       goto: (page) => {
         read();
-        page.show(thread(reserved({ h: 120 })));
-        page.after(300, () => page.show(thread(source({ h: 89 }, ["Components are loading."], true))));
-        page.after(450, () => page.show(thread(rendered({ h: 120 }))));
+        page.showEach([thread(reserved({ h: 120 })), [300, thread(source({ h: 89 }, ["Components are loading."], true))], thread(rendered({ h: 120 }))]);
       },
     });
     expect(checks(result)).toEqual(["only the reserved frame is busy or carries the hidden note", "the source shows with the visible loading note"]);
@@ -344,14 +373,14 @@ describe("fence-replay probe: delayed", () => {
 
   it("fails when the read was not held, or the source came at the wrong time", async () => {
     settledPage();
-    const { result } = await run("delayed", {
-      goto: (page) => {
-        page.show(thread(reserved({ h: 120 })));
-        page.after(100, () => page.show(thread(source({ h: 89 }, ["Components are loading."]))));
-        page.after(450, () => page.show(thread(rendered({ h: 120 }))));
-      },
-    });
-    expect(checks(result)).toEqual(["the active-set read was held back", "the source shows 300 ms after the frame mounts"]);
+    // The window is 50 ms before to 750 ms after reserveMs; the source comes 850 ms after the
+    // mount, so a late sample only puts it further out.
+    const { result } = await run(
+      "delayed",
+      { goto: (page) => page.showEach([thread(reserved({ h: 120 })), [850, thread(source({ h: 89 }, ["Components are loading."]))], thread(rendered({ h: 120 }))]) },
+      { reserveMs: 50, timeoutMs: 3_000 },
+    );
+    expect(checks(result)).toEqual(["the active-set read was held back", "the source shows 50 ms after the frame mounts"]);
   });
 });
 
