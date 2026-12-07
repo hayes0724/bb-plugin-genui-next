@@ -18,7 +18,8 @@ import { answersStore } from "./answers/live";
 import { ComponentsSection } from "./components-section";
 import { fenceMemory } from "./fence/fence-memory";
 import { BUILTIN_PACKS } from "./engine";
-import { createImporter } from "./import";
+import { createImporter, listProviders, type PublishedMethod } from "./import";
+import { packsOkSample } from "../contract/packs";
 import { managerHandlers } from "./manager-rpc";
 import { bindingPath, componentPath, LIBRARIES_PATH } from "./paths";
 import { createCatalogTable } from "./persist";
@@ -89,9 +90,16 @@ interface View {
   flush(): Promise<void>;
 }
 
-async function open(genui = service()): Promise<View> {
+interface Providers {
+  /** What BB's discovery lists; a throw is a failed discovery. */
+  published?: () => Promise<readonly PublishedMethod[]>;
+  /** A provider's packs.get answer. */
+  packs?: (pluginId: string) => Promise<unknown>;
+}
+
+async function open(genui = service(), providers: Providers = {}): Promise<View> {
   await loadPluginApp(() => import("../../app"));
-  const importer = createImporter(genui, () => Promise.reject(new Error("no providers")));
+  const importer = createImporter(genui, providers.packs ?? (() => Promise.reject(new Error("no providers"))));
   const calls: string[] = [];
   const json = (value: unknown) => JSON.parse(JSON.stringify(value));
   const handlers = managerHandlers(genui, new Set(["core", "interactive"])) as Record<string, (input: never) => unknown>;
@@ -99,6 +107,7 @@ async function open(genui = service()): Promise<View> {
     ...Object.fromEntries(Object.entries(handlers).map(([method, run]) => [method, async (input: never) => json(run(input))])),
     "genui.import.preview": async ({ sources }) => json(await importer.preview(sources)),
     "genui.import.commit": async (input) => json(await importer.commit(input)),
+    "genui.import.providers": async () => json(await listProviders(() => (providers.published ?? (async () => []))(), "genui-next")),
     "genui.custom.preview": async ({ definition, expected }) => json(genui.previewDefinition(definition, expected)),
     "genui.custom.save": async ({ definition, expected, preview }) => json(genui.saveDefinition(definition, expected, preview)),
   };
@@ -329,6 +338,147 @@ describe("add library", () => {
   });
 });
 
+describe("add library from an installed plugin", () => {
+  const published = (pluginId: string, displayName: string): PublishedMethod => ({ pluginId, displayName, method: "packs.get" });
+  const PROVIDERS = async () => [published("zeta", "Zeta Packs"), published("acme-reports", "Acme Reports"), published("genui-next", "GenUI Next")];
+  const radio = (name: string) => screen.getByRole("radio", { name });
+  const plugin = () => screen.getByLabelText("Plugin") as HTMLSelectElement;
+  const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
+  const fromPlugin = async () => {
+    await click(screen.getByRole("button", { name: "Add library…" }));
+    await click(radio("An installed plugin"));
+    await waitFor(() => expect(plugin().options.length).toBeGreaterThan(0));
+  };
+  const choosePlugin = (pluginId: string) => act(() => void fireEvent.change(plugin(), { target: { value: pluginId } }));
+  const installedPacks = (genui: GenuiService) => [...genui.read().catalog.packs.keys()];
+
+  it("opens on Files as before; the plugin choice lists what offers libraries as “Name (ID)”, and nothing is checked until Check", async () => {
+    const view = await open(service(), { published: PROVIDERS, packs: async () => packsOkSample() });
+    await click(screen.getByRole("button", { name: "Add library…" }));
+    expect(screen.getByRole("radiogroup", { name: "Add from" })).toBeTruthy();
+    expect(radio("Files").getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByLabelText("Library files (JSON)")).toBeTruthy();
+    await click(radio("An installed plugin"));
+    await waitFor(() => expect(plugin().options.length).toBe(2));
+    expect([...plugin().options].map((o) => [o.value, o.textContent])).toEqual([
+      ["acme-reports", "Acme Reports (acme-reports)"],
+      ["zeta", "Zeta Packs (zeta)"],
+    ]);
+    expect(screen.queryByLabelText("Library files (JSON)")).toBeNull();
+    choosePlugin("zeta");
+    expect(view.calls).toContain("genui.import.providers");
+    expect(view.calls).not.toContain("genui.import.preview");
+    expect(button("Add library").disabled).toBe(true);
+  });
+
+  it("checks the chosen plugin's libraries, shows the review, and adds exactly that", async () => {
+    const asked: string[] = [];
+    const view = await open(service(), { published: PROVIDERS, packs: async (pluginId) => (asked.push(pluginId), packsOkSample()) });
+    await fromPlugin();
+    await click(button("Check"));
+    await screen.findByText(/new, revision 1/);
+    expect(screen.getByText(/^Added \(1\)/)).toBeTruthy();
+    expect(asked).toEqual(["acme-reports"]);
+    const before = view.genui.read().catalog.revision;
+    await click(button("Add library"));
+    await waitFor(() => expect(installedPacks(view.genui)).toContain("acme.reports"));
+    expect(view.genui.read().catalog.revision).toBe(before + 1);
+    expect(asked).toEqual(["acme-reports", "acme-reports"]);
+    expect(screen.queryByRole("radiogroup", { name: "Add from" })).toBeNull();
+  });
+
+  it("lists a refusal's issues under the plugin's name, and adds nothing", async () => {
+    const view = await open(service(), { published: PROVIDERS, packs: async () => ({ envelopeVersion: 1, status: "none" }) });
+    const before = view.genui.read().catalog.revision;
+    await fromPlugin();
+    await click(button("Check"));
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByText("This library can’t be added")).toBeTruthy();
+    expect(within(alert).getAllByRole("listitem")[0]!.textContent).toMatch(/^provider-none at provider acme-reports: acme-reports serves no packs/);
+    expect(screen.getByText("From Acme Reports (acme-reports). Nothing was added.")).toBeTruthy();
+    expect(button("Add library").disabled).toBe(true);
+    expect(view.genui.read().catalog.revision).toBe(before);
+  });
+
+  it("adds nothing when the plugin's libraries changed after the check: says so, keeps the plugin, clears the review and asks for a new check", async () => {
+    let answers = 0;
+    const extra = { ...(packsOkSample().packs as object[])[0]!, id: "acme.extra", name: "Acme extra", components: [] as object[] };
+    const view = await open(service(), {
+      published: PROVIDERS,
+      packs: async () => (answers++ === 0 ? packsOkSample() : { ...packsOkSample(), packs: [...(packsOkSample().packs as object[]), extra] }),
+    });
+    await fromPlugin();
+    choosePlugin("zeta");
+    await click(button("Check"));
+    await screen.findByText(/new, revision 1/);
+    const before = view.genui.read().catalog.revision;
+    await click(button("Add library"));
+    await screen.findByText("This plugin’s libraries changed since you checked them. Check again before adding.");
+    expect(view.genui.read().catalog.revision).toBe(before);
+    expect(plugin().value).toBe("zeta");
+    expect(screen.queryByText(/new, revision 1/)).toBeNull();
+    expect(button("Add library").disabled).toBe(true);
+    expect(button("Check").disabled).toBe(false);
+  });
+
+  it("drops a checked review once another plugin is chosen", async () => {
+    await open(service(), { published: PROVIDERS, packs: async () => packsOkSample() });
+    await fromPlugin();
+    await click(button("Check"));
+    await screen.findByText(/new, revision 1/);
+    choosePlugin("zeta");
+    expect(screen.queryByText(/new, revision 1/)).toBeNull();
+    expect(button("Add library").disabled).toBe(true);
+  });
+
+  it("drops a check that answers after the source changed, or after the panel was closed and opened again", async () => {
+    await open(service(), { published: PROVIDERS, packs: async () => packsOkSample() });
+    await fromPlugin();
+    let release = hold("genui.import.preview");
+    await click(button("Check"));
+    await click(radio("Files"));
+    await release();
+    await click(radio("An installed plugin"));
+    await waitFor(() => expect(plugin().options.length).toBe(2));
+    expect(screen.queryByText(/new, revision 1/)).toBeNull();
+    expect(button("Add library").disabled).toBe(true);
+
+    release = hold("genui.import.preview");
+    await click(button("Check"));
+    await click(button("Cancel"));
+    await fromPlugin();
+    await release();
+    expect(screen.queryByText(/new, revision 1/)).toBeNull();
+    expect(button("Add library").disabled).toBe(true);
+  });
+
+  it("says when no plugin offers libraries, pointing to Files", async () => {
+    await open(service(), { published: async () => [published("genui-next", "GenUI Next")] });
+    await click(screen.getByRole("button", { name: "Add library…" }));
+    await click(radio("An installed plugin"));
+    await screen.findByText("No plugins are offering component libraries here. You can add a library from Files.");
+    expect(screen.queryByLabelText("Plugin")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Check" })).toBeNull();
+  });
+
+  it("says when the plugins can't be listed, and lists them on Try again", async () => {
+    let failing = true;
+    const view = await open(service(), {
+      published: async () => {
+        if (failing) throw new Error("discovery is off");
+        return PROVIDERS();
+      },
+    });
+    await click(screen.getByRole("button", { name: "Add library…" }));
+    await click(radio("An installed plugin"));
+    expect((await screen.findByRole("alert")).textContent).toContain("Couldn’t list plugins.");
+    failing = false;
+    await click(button("Try again"));
+    await waitFor(() => expect(plugin().options.length).toBe(2));
+    expect(view.calls.filter((c) => c === "genui.import.providers")).toHaveLength(2);
+  });
+});
+
 describe("details and previews", () => {
   it("opens as a disclosure, and labels an inactive component's sample “Preview if enabled”, with its definition", async () => {
     await open();
@@ -463,6 +613,26 @@ describe("custom definitions", () => {
     expect(saved(genui)).toEqual([["custom/status-card@1", "A titled status card.", "1.0.0"]]);
     await click(button("Save"));
     expect(saved(genui)).toEqual([["custom/status-card@1", "A titled status card, edited.", "1.1.0"]]);
+  });
+  it("refuses a breaking edit of a saved definition inline, with its path, and saves nothing", async () => {
+    const genui = service();
+    const first = genui.previewDefinition(JSON.parse(definition("status-card")), null);
+    if (!first.ok) throw new Error(JSON.stringify(first));
+    expect(genui.saveDefinition(JSON.parse(definition("status-card")), null, first.preview)).toMatchObject({ ok: true });
+    const view = await open(genui);
+    search("custom/");
+    await click(within(rowOf("custom/status-card@1")).getByRole("button", { name: "Details" }));
+    await click(await within(rowOf("custom/status-card@1")).findByRole("button", { name: "Edit…" }));
+    const breaking = JSON.parse(editor().value) as { props: Array<{ type: unknown }> };
+    breaking.props[0]!.type = { type: "number" };
+    type(JSON.stringify(breaking, null, 2));
+    const before = view.genui.read().catalog.revision;
+    await click(button("Check and preview"));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/incompatible-change at custom\.components\[0\]\.props\[0\]: custom\/status-card@1: prop heading changed shape: string → number; publish a new major with a new alias/);
+    expect(button("Save").disabled).toBe(true);
+    expect(view.genui.read().catalog.revision).toBe(before);
+    expect(saved(genui)).toEqual([["custom/status-card@1", "A titled status card.", "1.0.0"]]);
   });
 });
 

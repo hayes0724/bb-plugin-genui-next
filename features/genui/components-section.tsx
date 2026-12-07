@@ -17,6 +17,7 @@ import { useRpc } from "@get-bb/plugin-sdk/app";
 import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
 import { Input } from "../../components/ui/input";
+import { RadioGroup } from "../../components/ui/radio-group";
 import { APPEARANCE_CHANGED_CHANNEL } from "../appearance/model";
 import { createSyncedSource, useSyncedRead } from "../shared/synced-read";
 import { ComponentPreview, IssueList } from "./component-preview";
@@ -774,50 +775,181 @@ type ImportShown =
   | { ok: true; preview: { added: string[]; updated: string[]; removed: string[]; packs: Array<{ id: string; from: number | null; to: number | null }> }; expected: Record<string, number | null>; digests: string[] }
   | { ok: false; code: string; issues?: Array<{ code: string; path?: string; message: string }>; reason?: string };
 
+type Source = { kind: "file"; name: string; text: string } | { kind: "provider"; pluginId: string };
+type Providers = { ok: true; plugins: Array<{ pluginId: string; name: string }> } | { ok: false; message: string };
+const providerLabel = (plugin: { pluginId: string; name: string }) => `${plugin.name} (${plugin.pluginId})`;
+
+/**
+ * Adds a library from files or from an installed plugin's packs.get. Both
+ * check first (genui.import.preview) and add exactly what was checked
+ * (genui.import.commit). A check belongs to the source on screen: changing
+ * the source, the plugin or the files, or closing the panel, drops a check
+ * still running and the review it gave.
+ */
 function AddLibrary({ rpc, onClose }: { rpc: Rpc; onClose(): void }) {
-  const [files, setFiles] = useState<Array<{ kind: "file"; name: string; text: string }> | null>(null);
+  const [from, setFrom] = useState<"files" | "plugin">("files");
+  const [sources, setSources] = useState<Source[] | null>(null);
   const [shown, setShown] = useState<ImportShown | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const choose = async (list: FileList | null) => {
+  const [providers, setProviders] = useState<Providers | null>(null);
+  const [pluginId, setPluginId] = useState("");
+  const [changed, setChanged] = useState(false);
+  /** Bumped whenever what a check answers for changes; an answer for an older value is dropped. */
+  const generation = useRef(0);
+  useEffect(
+    () => () => {
+      generation.current++;
+    },
+    [],
+  );
+  const restart = () => {
+    generation.current++;
     setShown(null);
     setError(null);
-    if (list === null || list.length === 0) return;
-    const sources = await Promise.all([...list].map(async (file) => ({ kind: "file" as const, name: file.name, text: await file.text() })));
-    setFiles(sources);
+    setChanged(false);
+    setBusy(false);
+  };
+  const check = async (next: Source[]) => {
+    restart();
+    const mine = generation.current;
+    setSources(next);
     setBusy(true);
     try {
-      setShown((await rpc.call("genui.import.preview", { sources })) as ImportShown);
+      const answer = (await rpc.call("genui.import.preview", { sources: next })) as ImportShown;
+      if (mine === generation.current) setShown(answer);
     } catch {
-      setError("Couldn’t read the library.");
+      if (mine === generation.current) setError("Couldn’t read the library.");
     } finally {
-      setBusy(false);
+      if (mine === generation.current) setBusy(false);
     }
   };
+  const listProviders = async () => {
+    setProviders(null);
+    let answer: Providers;
+    try {
+      answer = (await rpc.call("genui.import.providers", null)) as Providers;
+    } catch (caught) {
+      answer = { ok: false, message: caught instanceof Error ? caught.message : String(caught) };
+    }
+    setProviders(answer);
+    if (!answer.ok || answer.plugins.length === 0) return;
+    const first = answer.plugins[0]!.pluginId;
+    setPluginId((now) => (answer.plugins.some((p) => p.pluginId === now) ? now : first));
+  };
+  const switchTo = (next: "files" | "plugin") => {
+    restart();
+    setSources(null);
+    setFrom(next);
+    if (next === "plugin" && providers === null) void listProviders();
+  };
+  const choose = async (list: FileList | null) => {
+    restart();
+    setSources(null);
+    if (list === null || list.length === 0) return;
+    await check(await Promise.all([...list].map(async (file) => ({ kind: "file" as const, name: file.name, text: await file.text() }))));
+  };
   const add = async () => {
-    if (files === null || shown === null || !shown.ok) return;
+    if (sources === null || shown === null || !shown.ok) return;
+    const mine = generation.current;
     setBusy(true);
     try {
-      const done = (await rpc.call("genui.import.commit", { sources: files, expected: shown.expected, preview: shown.preview, digests: shown.digests })) as ImportShown;
+      const done = (await rpc.call("genui.import.commit", { sources, expected: shown.expected, preview: shown.preview, digests: shown.digests })) as ImportShown;
+      if (mine !== generation.current) return;
       if (done.ok) return onClose();
+      // A plugin whose answer moved: keep the plugin, drop the old review, ask for a new check.
+      if (from === "plugin" && done.reason === "source-changed") {
+        setShown(null);
+        setChanged(true);
+        return;
+      }
       setShown(done);
     } finally {
-      setBusy(false);
+      if (mine === generation.current) setBusy(false);
     }
   };
   const id = useId();
+  const plugins = providers?.ok ? providers.plugins : [];
+  const origin =
+    from === "plugin"
+      ? (() => {
+          const plugin = plugins.find((p) => p.pluginId === (sources?.[0] as { pluginId?: string } | undefined)?.pluginId);
+          return plugin === undefined ? pluginId : providerLabel(plugin);
+        })()
+      : listed((sources ?? []).map((s) => (s.kind === "file" ? s.name : s.pluginId)));
   return (
     <Panel title="Add a library" onClose={onClose}>
-      <label htmlFor={id} className="text-sm">
-        Library files (JSON)
-      </label>
-      <input id={id} type="file" accept=".json,application/json" multiple onChange={(event) => void choose(event.target.files)} className="text-sm" />
+      <div className="flex flex-col gap-1">
+        <span className="text-xs text-muted-foreground" aria-hidden="true">
+          Add from
+        </span>
+        <RadioGroup
+          label="Add from"
+          value={from}
+          options={[
+            { value: "files", label: "Files" },
+            { value: "plugin", label: "An installed plugin" },
+          ]}
+          onChange={switchTo}
+        />
+      </div>
+      {from === "files" ? (
+        <>
+          <label htmlFor={id} className="text-sm">
+            Library files (JSON)
+          </label>
+          <input id={id} type="file" accept=".json,application/json" multiple onChange={(event) => void choose(event.target.files)} className="text-sm" />
+        </>
+      ) : providers === null ? (
+        <p className="text-sm text-muted-foreground">Listing plugins…</p>
+      ) : !providers.ok ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <p role="alert" className="text-sm text-destructive">
+            Couldn’t list plugins.
+          </p>
+          <Button variant="outline" size="sm" onClick={() => void listProviders()}>
+            Try again
+          </Button>
+        </div>
+      ) : plugins.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No plugins are offering component libraries here. You can add a library from Files.</p>
+      ) : (
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+          <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-muted-foreground">
+            Plugin
+            <select
+              className={SELECT}
+              value={pluginId}
+              disabled={busy}
+              onChange={(event) => {
+                restart();
+                setSources(null);
+                setPluginId(event.target.value);
+              }}
+            >
+              {plugins.map((plugin) => (
+                <option key={plugin.pluginId} value={plugin.pluginId}>
+                  {providerLabel(plugin)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <Button variant="outline" size="sm" className="w-fit" disabled={busy || pluginId === ""} onClick={() => void check([{ kind: "provider", pluginId }])}>
+            Check
+          </Button>
+        </div>
+      )}
       {busy ? <p className="text-sm text-muted-foreground">Checking…</p> : null}
       {error === null ? null : (
         <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}
+      {changed ? (
+        <p role="alert" className="text-sm text-destructive">
+          This plugin’s libraries changed since you checked them. Check again before adding.
+        </p>
+      ) : null}
       {shown === null ? null : shown.ok ? (
         <div className="flex flex-col gap-2">
           {shown.preview.packs.map((step) => (
@@ -831,7 +963,7 @@ function AddLibrary({ rpc, onClose }: { rpc: Rpc; onClose(): void }) {
         </div>
       ) : (
         <>
-          <p className="text-sm text-muted-foreground">From {listed((files ?? []).map((f) => f.name))}. Nothing was added.</p>
+          <p className="text-sm text-muted-foreground">From {origin}. Nothing was added.</p>
           <IssueList
             label="This library can’t be added"
             issues={(shown.issues ?? [{ code: shown.code, message: shown.reason === "source-changed" ? "A file changed since it was checked; choose it again." : "The library changed since it was checked; check it again." }]).map((issue) => ({
