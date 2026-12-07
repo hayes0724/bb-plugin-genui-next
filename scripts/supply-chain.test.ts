@@ -186,4 +186,10 @@ describe("the CI's bb CLI", () => {
     expect(ci).not.toMatch(/npm (install|i|add)\b[^\n]*bb-app/);
     expect(ci).not.toContain("bb-app@");
   });
+
+  it("is checked against the pin before the build scan runs", () => {
+    const step = /- name: Build scan\n((?: {8}.*\n)+)/.exec(read(".gitea/workflows/ci.yml"))?.[1] ?? "";
+    expect(step).toContain(`require("./tools/bb-app/package.json").dependencies["bb-app"]`);
+    expect(step).toMatch(/if \[ "\$\{found\}" != "\$\{pinned\}" \]; then .*exit 1; fi\n[^\n]*npm run build:scan/);
+  });
 });

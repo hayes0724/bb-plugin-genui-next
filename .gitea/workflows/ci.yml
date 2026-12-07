@@ -66,5 +66,8 @@ jobs:
         env:
           npm_config_ignore_scripts: "true"
         run: |
-          bb --version
+          pinned="$(node -p 'require("./tools/bb-app/package.json").dependencies["bb-app"]')"
+          found="$(bb --version)"
+          echo "bb ${found} (pinned ${pinned})"
+          if [ "${found}" != "${pinned}" ]; then echo "bb on the path is ${found}, not the pinned ${pinned}" >&2; exit 1; fi
           npm run build:scan
