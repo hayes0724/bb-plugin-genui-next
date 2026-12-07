@@ -462,6 +462,7 @@ export function createGenuiService(
       if ("issues" in planned) return { ok: false, issues: planned.issues };
       const result = applyCatalogChanges(head, planned.changes, { expectedRevision: head.revision, env: catalog.env, builtins: catalog.builtins });
       if (!result.ok) return { ok: false, issues: result.issues };
+      // Defence only, for parity with save: materialize always raises the minor, so a draft never trips it.
       const definitionIssues = definitionRevisionIssues(head, result.snapshot);
       if (definitionIssues.length) return { ok: false, issues: definitionIssues };
       return { ok: true, snapshot: result.snapshot, contractId: planned.extra!.contractId };

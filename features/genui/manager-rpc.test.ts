@@ -177,7 +177,8 @@ describe("style", () => {
     const genui = service();
     const set = handlers(genui)["genui.style.set"];
     const before = revision(genui);
-    expect(set({ expected: at(genui), leaf: "density", value: "huge" })).toMatchObject({ ok: false, code: "invalid" });
+    // The allowlist's own message: the store would refuse these too, with code invalid.
+    expect(set({ expected: at(genui), leaf: "density", value: "huge" })).toMatchObject({ ok: false, code: "invalid", message: "density has no value huge; its values are compact, comfortable, roomy." });
     expect(set({ expected: at(genui), leaf: "density", value: "raised" })).toMatchObject({ ok: false, code: "invalid", message: "density has no value raised; its values are compact, comfortable, roomy." });
     expect(set({ expected: at(genui), leaf: "accent", value: "neutral", component: "styled/tile@1" })).toMatchObject({ ok: false, code: "unsupported" });
     expect(set({ expected: at(genui), leaf: "density", value: "compact", component: "styled/nope@1" })).toMatchObject({ ok: false, code: "unsupported", message: "styled/nope@1 does not use the density setting." });
