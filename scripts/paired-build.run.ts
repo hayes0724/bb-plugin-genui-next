@@ -12,7 +12,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { omitGenui } from "./paired-build.ts";
+import { omitGenui, shellGitignore } from "./paired-build.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const OUT = resolve(process.env.GNX_PAIRED_OUT ?? join(tmpdir(), "gnx-paired-build"));
@@ -38,6 +38,8 @@ run("cp", ["-al", join(genui, "node_modules"), join(shell, "node_modules")]);
 
 const registry = join(shell, "features/app.ts");
 writeFileSync(registry, omitGenui(readFileSync(registry, "utf8")));
+const ignore = join(shell, ".gitignore");
+writeFileSync(ignore, shellGitignore(readFileSync(ignore, "utf8")));
 
 for (const tree of [shell, genui]) run("bb", ["plugin", "build", "."], tree);
 

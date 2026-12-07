@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { BUILTIN_PACKS } from "../features/genui/engine";
-import { BUDGET_BYTES, budget, buildMismatches, measureDist, omitGenui, packSizes, summarize, type BuildMeta } from "./paired-build";
+import { BUDGET_BYTES, budget, buildMismatches, measureDist, omitGenui, packSizes, shellGitignore, summarize, type BuildMeta } from "./paired-build";
 
 const REGISTRY = readFileSync(join(__dirname, "../features/app.ts"), "utf8");
 
@@ -28,6 +28,18 @@ describe("the shell variant", () => {
     expect(() => omitGenui(REGISTRY.replace('import { registerGenuiApp } from "./genui/app";\n', ""))).toThrow(/import/);
     expect(() => omitGenui(REGISTRY.replace("registerGenuiApp, ", ""))).toThrow(/appFeatures/);
     expect(() => omitGenui(`${REGISTRY}\nexport const again = [registerGenuiApp, registerGenuiApp];\n`)).toThrow();
+  });
+});
+
+describe("the shell's stylesheet", () => {
+  // BB's builder scans the whole plugin directory for Tailwind classes, skipping
+  // what .gitignore names. Without this the shell's app.css carries GenUI's classes.
+  it("leaves GenUI's sources out of the Tailwind scan and keeps every existing ignore", () => {
+    const committed = readFileSync(join(__dirname, "../.gitignore"), "utf8");
+    const shell = shellGitignore(committed);
+    expect(shell.startsWith(committed)).toBe(true);
+    expect(shell.split("\n")).toContain("features/genui/");
+    expect(shellGitignore("dist/")).toBe("dist/\nfeatures/genui/\n");
   });
 });
 
@@ -110,5 +122,6 @@ describe("the summary", () => {
     expect(text).toContain("headroom −10,000");
     expect(text).toContain("FAIL");
     expect(text).toContain("0123456789ab");
+    expect(text).toContain("Raw app.css delta 3,000 (recorded, not budgeted)");
   });
 });

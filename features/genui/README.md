@@ -222,8 +222,10 @@ The script runs in two steps:
 1. `scripts/paired-build.run.ts` takes the committed `HEAD` and refuses a
    checkout with tracked changes. It makes two copies with `git archive` and
    installs dependencies once from the lockfile. In one copy it removes the
-   GenUI app feature from `features/app.ts` (`omitGenui`); the other stays as
-   committed. Then it runs the host's `bb plugin build .` in each.
+   GenUI app feature from `features/app.ts` (`omitGenui`). It also adds
+   `features/genui/` to that copy's `.gitignore` (`shellGitignore`), because
+   BB builds `app.css` by scanning the whole plugin directory for Tailwind
+   classes, skipping ignored files. The other copy stays as committed. Then it runs the host's `bb plugin build .` in each.
 2. `scripts/paired-build.gate.test.ts` checks the results:
    - the shell build lacks GenUI's fence frame and the GenUI build has it;
    - both builds report the same BB and SDK. The artifact format is recorded

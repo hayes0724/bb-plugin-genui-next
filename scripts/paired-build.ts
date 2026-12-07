@@ -5,7 +5,8 @@
 // 1. Take one committed revision (the checkout must be clean) as two trees,
 //    `git archive` of the same commit, with dependencies from one `npm ci`.
 // 2. The shell tree omits GenUI: omitGenui() drops its app feature from
-//    features/app.ts. Everything else, configuration included, is the same.
+//    features/app.ts, and shellGitignore() keeps GenUI's sources out of the
+//    Tailwind scan that makes app.css. Everything else is the same.
 // 3. Build both with the host's `bb plugin build .`; both builds must report
 //    the same BB and SDK (buildMismatches()).
 // 4. Measure each dist/ (measureDist()): raw and gzip bytes of app.js and
@@ -35,6 +36,15 @@ export function omitGenui(registry: string): string {
     throw new Error("features/app.ts: expected registerGenuiApp exactly once in appFeatures");
   }
   return registry.replace(GENUI_IMPORT, "").replace(GENUI_FEATURE, "");
+}
+
+/**
+ * The shell tree's .gitignore. BB's builder scans the whole plugin directory
+ * for Tailwind classes and skips what .gitignore names, so without this line
+ * the shell's app.css would carry GenUI's classes. The JS build ignores it.
+ */
+export function shellGitignore(committed: string): string {
+  return `${committed}${committed === "" || committed.endsWith("\n") ? "" : "\n"}features/genui/\n`;
 }
 
 export interface Budget {
@@ -146,6 +156,7 @@ export function summarize(result: PairedResult): string {
     row("shell + GenUI", genui),
     "",
     `Raw app.js delta ${n(b.deltaBytes)} of ${n(BUDGET_BYTES)}: headroom ${n(b.headroomBytes)}. ${b.pass ? "PASS" : "FAIL"}.`,
+    `Raw app.css delta ${shell.appCss === null || genui.appCss === null ? "unknown" : n(genui.appCss.bytes - shell.appCss.bytes)} (recorded, not budgeted).`,
     "",
     "Built-in packs (in app.js): " + (result.packs.map((p) => `${p.id} ${p.version}, ${p.contracts} contracts, ${n(p.descriptorBytes)} descriptor bytes`).join("; ") || "none") + ".",
     `Separately delivered packs: ${result.separatePacks.map((p) => `${p.id} ${n(p.descriptorBytes)} bytes`).join("; ") || "none"}.`,
