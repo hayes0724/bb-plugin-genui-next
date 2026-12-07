@@ -143,7 +143,7 @@ export function registerFontsServer(bb: BbPluginApi, _shared?: unknown, deps: Fo
       }),
     );
     const sources = Object.fromEntries(KEYS.map((key) => [key, view.sources[path(key)] ?? "default"]));
-    return { settings, sources, roles, library, revision: view.revision, seq: view.seq, epoch: view.epoch };
+    return { settings, sources, roles, library, revision: view.revision, seq: view.seq, epoch: view.epoch, activationRev: view.activationRev };
   }
 
   /** One transaction; only a commit that changed something is signalled, after it commits. */

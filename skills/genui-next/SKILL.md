@@ -162,7 +162,10 @@ Three fonts, each set on its own: the interface (`sans`, BB's `--font-sans`),
 code (`mono`, `--font-mono`) and the terminal (`terminal`,
 `--font-terminal`). A role names a family. A family in the font library is
 loaded from this BB server; any other name is looked up on the device, and if
-the device lacks it, BB's own font shows. An unset role is BB's own font, and
+the device lacks it, BB's own font shows. A CSS generic keyword (`serif`,
+`sans-serif`, `monospace`, `cursive`, `fantasy`, `system-ui`, `ui-serif`,
+`ui-sans-serif`, `ui-monospace`, `ui-rounded`, `math`, `emoji`, `fangsong`)
+picks the browser's own font of that kind. An unset role is BB's own font, and
 it follows the palette as BB's does. One switch turns all three off at once.
 
 ### Commands

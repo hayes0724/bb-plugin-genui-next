@@ -8,6 +8,7 @@
 // `.dark`, so an unlayered important declaration wins over both whatever the
 // order of the sheets. A role that is BB's own is left out, so BB's value
 // (a hover preview's included) shows unchanged.
+import { genericFamily } from "./format";
 import { FONT_ROLES, ROLE_TOKENS, type FontRole, type RoleFace, type RoleResolution } from "./model";
 
 /** BB's value of each token, as read with this overlay's sheet off. */
@@ -64,7 +65,8 @@ export function composeFontCss(input: {
         faces.push(...resolution.faces.map((face) => fontFace(resolution.alias, face)));
       }
     } else {
-      first = `"${resolution.family}"`;
+      // A generic keyword is unquoted, or it would name a family called "monospace".
+      first = genericFamily(resolution.family) ?? `"${resolution.family}"`;
     }
     const stack = stripAliases(input.stacks[role]);
     tokens.push(`${ROLE_TOKENS[role]}: ${first}, ${stack === "" ? GENERIC[role] : stack} !important;`);

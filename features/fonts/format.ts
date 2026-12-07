@@ -103,6 +103,33 @@ export const familySchema = z.string().refine((value) => familyError(value) === 
 /** A family name as JSON Schema checks it: the same rule as `familySchema`. */
 export const FAMILY_JSON = { type: "string", minLength: 1, maxLength: MAX_FAMILY_LENGTH, pattern: FAMILY_PATTERN.source } as const;
 
+/**
+ * The CSS generic family keywords. A role naming one is written unquoted, so
+ * the browser picks its own font of that kind; every other name is quoted as
+ * a family. Keywords match without ASCII case, as CSS matches them.
+ */
+export const CSS_GENERIC_FAMILIES = [
+  "serif",
+  "sans-serif",
+  "monospace",
+  "cursive",
+  "fantasy",
+  "system-ui",
+  "ui-serif",
+  "ui-sans-serif",
+  "ui-monospace",
+  "ui-rounded",
+  "math",
+  "emoji",
+  "fangsong",
+] as const;
+
+/** The generic keyword `family` names, or null for a family name. */
+export function genericFamily(family: string): (typeof CSS_GENERIC_FAMILIES)[number] | null {
+  const lower = family.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  return CSS_GENERIC_FAMILIES.find((keyword) => keyword === lower) ?? null;
+}
+
 export const FONT_STYLES = ["normal", "italic"] as const;
 export type FontStyle = (typeof FONT_STYLES)[number];
 

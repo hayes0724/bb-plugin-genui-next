@@ -10,7 +10,9 @@ import type Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import plugin from "../../server";
 import { detailSection } from "../app";
+import { openAppearanceStore } from "../appearance/server";
 import { SETTINGS_SECTION_ID } from "../shell/app";
+import { commitStep } from "../theme-sync/commit";
 import { addFontBytes } from "./library";
 import { FONTS_CHANGED_CHANNEL, fontsSettings, type FontsSnapshot } from "./model";
 import { woff2 } from "./test-helpers";
@@ -39,13 +41,16 @@ const call = <T = FontsSnapshot>(host: Host, method: string, input: unknown = nu
 const stored = async (host: Host) => (await call(host, "fonts.get")).settings;
 
 /** Every RPC straight to the host; `calls` records what the view sent. */
+/** Every RPC straight to the host; `calls` records what the view sent. While `hold.gate` is set, a call waits on it before it reaches the host. */
 async function renderEditor(host: Host) {
   const calls: Array<{ method: string; input: unknown }> = [];
+  const hold: { gate: Promise<void> | null } = { gate: null };
   const rpc = Object.fromEntries(
     host.harness.registrations.rpcMethods.map((method) => [
       method,
-      (input: unknown) => {
+      async (input: unknown) => {
         calls.push({ method, input });
+        if (hold.gate !== null) await hold.gate;
         return host.harness.behavior.callRpc(method, input);
       },
     ]),
@@ -53,7 +58,7 @@ async function renderEditor(host: Host) {
   await loadPluginApp(() => import("../../app"));
   const slot = renderSlot(detailSection("fonts")!, {}, { rpc: rpc as never });
   await screen.findByRole("combobox", { name: fontsSettings.leaves.mono.label });
-  return { slot, calls };
+  return { slot, calls, hold };
 }
 
 const LABEL = { sans: fontsSettings.leaves.sans.label, mono: fontsSettings.leaves.mono.label, terminal: fontsSettings.leaves.terminal.label };
@@ -87,6 +92,13 @@ describe("the Fonts view", () => {
     expect(within(field("sans")).getByText("Library file")).toBeTruthy();
     expect(within(field("terminal")).getByText("Not on this device, using BB default")).toBeTruthy();
 
+    // A CSS generic keyword is the browser's own font of that kind, not a device family.
+    await call(host, "fonts.updateSettings", { terminal: "monospace" });
+    cleanup();
+    await renderEditor(host);
+    await waitFor(() => expect(within(field("terminal")).getByText("Browser's generic family")).toBeTruthy());
+    await call(host, "fonts.updateSettings", { terminal: "Nowhere Mono" });
+
     // Where presence cannot be measured, the view does not claim the font is there.
     presence.present = null;
     cleanup();
@@ -114,6 +126,35 @@ describe("the Fonts view", () => {
 
     await type("mono", "");
     await waitFor(async () => expect((await stored(host)).mono).toBeNull());
+  });
+
+  it("sends one write for Enter followed by leaving the field", async () => {
+    const host = await load();
+    const { calls } = await renderEditor(host);
+    await type("mono", "Menlo", "Enter");
+    await act(async () => fireEvent.blur(combo("mono")));
+    await waitFor(async () => expect((await stored(host)).mono).toBe("Menlo"));
+    expect(calls.filter((entry) => entry.method === "fonts.updateSettings")).toHaveLength(1);
+  });
+
+  it("after a refusal, typing again replaces the proposal: the notice closes, and the new text is checked against the revision it named", async () => {
+    const host = await load();
+    const opened = await call(host, "fonts.get");
+    const { calls } = await renderEditor(host);
+    await act(async () => fireEvent.change(combo("mono"), { target: { value: "Local Draft" } }));
+    const remote = await call(host, "fonts.updateSettings", { mono: "Remote Family" });
+    await act(async () => fireEvent.blur(combo("mono")));
+    await screen.findByRole("alert");
+    await act(async () => fireEvent.change(combo("mono"), { target: { value: "Second Thought" } }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    // Escape now is Keep current: the family in use, nothing written.
+    await act(async () => fireEvent.keyDown(combo("mono"), { key: "Escape" }));
+    expect(combo("mono").value).toBe("Remote Family");
+    // Typing again and leaving writes it, checked against the revision the notice named.
+    await type("mono", "Second Thought");
+    await waitFor(async () => expect((await stored(host)).mono).toBe("Second Thought"));
+    const writes = calls.filter((entry) => entry.method === "fonts.updateSettings").map((entry) => entry.input as { expected: { revision: number } });
+    expect(writes.map((entry) => entry.expected.revision)).toEqual([opened.revision, remote.revision]);
   });
 
   it("refuses a family the overlay could not write, before sending it", async () => {
@@ -170,6 +211,145 @@ describe("the Fonts view", () => {
       expect(writes()).toHaveLength(2);
       expect(writes()[1]!.expected.revision).toBe(remote.revision);
     }
+  });
+
+  // Apply mine after the conflict is open (design review, second finding):
+  // the notice names a family and its revision as one unit, a newer snapshot
+  // replaces both, and Apply mine is checked against exactly that revision, so
+  // it never overwrites a family or crosses a theme switch the notice did not
+  // name. Each row: Local Draft typed, First Remote written elsewhere unseen,
+  // the field left, so the notice names First Remote.
+  type Race = Awaited<ReturnType<typeof openRace>>;
+  async function openRace() {
+    const host = await load();
+    const view = await renderEditor(host);
+    await act(async () => fireEvent.change(combo("mono"), { target: { value: "Local Draft" } }));
+    const first = await call(host, "fonts.updateSettings", { mono: "First Remote" });
+    await act(async () => fireEvent.blur(combo("mono")));
+    await waitFor(() => expect(alertText()).toContain("now “First Remote”. Yours: “Local Draft”."));
+    const deliver = async (snapshot: FontsSnapshot) => {
+      await act(async () => view.slot.behavior.emitRealtime(FONTS_CHANGED_CHANNEL, { seq: snapshot.seq, epoch: snapshot.epoch }));
+    };
+    const writes = () => view.calls.filter((entry) => entry.method === "fonts.updateSettings").map((entry) => entry.input as { expected: { revision: number } });
+    return { host, ...view, first, deliver, writes };
+  }
+  const alertText = () => screen.queryByRole("alert")?.textContent ?? null;
+  const button = (name: string) => within(screen.getByRole("alert")).queryByRole<HTMLButtonElement>("button", { name });
+  const click = (name: string) => act(async () => fireEvent.click(button(name)!));
+  const switchTheme = (host: Host) => {
+    const store = openAppearanceStore(host.bb);
+    const identity = "acme-themes:plugin:acme-themes:rain";
+    commitStep(
+      { store, signal: () => {} },
+      {
+        kind: "publish",
+        input: {
+          ...store.claim(identity),
+          activation: { identity, themeId: "plugin:acme-themes:rain", supplier: { pluginId: "acme-themes", version: "1.2.0", fingerprint: "f" }, digest: "sha256:" + "a".repeat(64) },
+          preset: { "background.glass": 0.5 },
+        },
+      },
+    );
+    return call(host, "fonts.get");
+  };
+
+  const INTERLEAVINGS: Array<{ name: string; play: (race: Race) => Promise<void> }> = [
+    {
+      name: "a second change whose signal renders before Apply: the notice names it, and Apply mine is checked against it",
+      async play({ host, deliver, writes }) {
+        const second = await call(host, "fonts.updateSettings", { mono: "Second Remote" });
+        await deliver(second);
+        await waitFor(() => expect(alertText()).toContain("now “Second Remote”. Yours: “Local Draft”."));
+        expect(combo("mono").value).toBe("Local Draft");
+        await click("Apply mine");
+        await waitFor(async () => expect((await stored(host)).mono).toBe("Local Draft"));
+        expect(writes()[1]!.expected.revision).toBe(second.revision);
+        await waitFor(() => expect(alertText()).toBeNull());
+      },
+    },
+    {
+      name: "a second change not yet signalled at Apply: refused, and the notice reopens naming it",
+      async play({ host, first, writes }) {
+        await call(host, "fonts.updateSettings", { mono: "Second Remote" });
+        await click("Apply mine");
+        await waitFor(() => expect(alertText()).toContain("now “Second Remote”. Yours: “Local Draft”."));
+        expect(writes()[1]!.expected.revision).toBe(first.revision);
+        expect((await stored(host)).mono).toBe("Second Remote");
+        expect(combo("mono").value).toBe("Local Draft");
+        await click("Apply mine");
+        await waitFor(async () => expect((await stored(host)).mono).toBe("Local Draft"));
+      },
+    },
+    {
+      name: "a second change, signalled, while Apply is out: the field keeps the proposal and the refusal names it",
+      async play({ host, hold, deliver }) {
+        let release = () => {};
+        hold.gate = new Promise<void>((resolve) => (release = resolve));
+        await click("Apply mine");
+        expect(button("Apply mine")!.disabled).toBe(true);
+        hold.gate = null;
+        const second = await call(host, "fonts.updateSettings", { mono: "Second Remote" });
+        await deliver(second);
+        await waitFor(() => expect(screen.getByRole("button", { name: `Reset ${LABEL.mono}` })).toBeTruthy());
+        expect(combo("mono").value).toBe("Local Draft");
+        await act(async () => release());
+        await waitFor(() => expect(alertText()).toContain("now “Second Remote”. Yours: “Local Draft”."));
+        expect((await stored(host)).mono).toBe("Second Remote");
+        expect(combo("mono").value).toBe("Local Draft");
+      },
+    },
+    {
+      name: "a second change, signalled, then Keep current: the field shows the newest family, and nothing is written",
+      async play({ host, deliver, writes }) {
+        const second = await call(host, "fonts.updateSettings", { mono: "Second Remote" });
+        await deliver(second);
+        await waitFor(() => expect(alertText()).toContain("now “Second Remote”."));
+        await click("Keep current");
+        expect(alertText()).toBeNull();
+        expect(combo("mono").value).toBe("Second Remote");
+        expect(writes()).toHaveLength(1);
+        expect((await stored(host)).mono).toBe("Second Remote");
+      },
+    },
+    {
+      name: "another role changing: the notice still names this role's family, and Apply mine writes this role alone",
+      async play({ host, deliver, writes }) {
+        const other = await call(host, "fonts.updateSettings", { sans: "Other Sans" });
+        await deliver(other);
+        await waitFor(() => expect(combo("sans").value).toBe("Other Sans"));
+        expect(alertText()).toContain(`${LABEL.mono} changed elsewhere: now “First Remote”. Yours: “Local Draft”.`);
+        await click("Apply mine");
+        await waitFor(async () => expect(await stored(host)).toMatchObject({ mono: "Local Draft", sans: "Other Sans" }));
+        expect(writes()[1]!.expected.revision).toBe(other.revision);
+      },
+    },
+    {
+      name: "the theme changing, signalled: the notice says so and offers only Keep current",
+      async play({ host, deliver, writes }) {
+        await deliver(await switchTheme(host));
+        await waitFor(() => expect(alertText()).toContain("The theme changed since you began"));
+        expect(button("Apply mine")).toBeNull();
+        expect(combo("mono").value).toBe("Local Draft");
+        await click("Keep current");
+        expect(combo("mono").value).toBe("First Remote");
+        expect(writes()).toHaveLength(1);
+        expect((await stored(host)).mono).toBe("First Remote");
+      },
+    },
+    {
+      name: "the theme changing unseen: Apply mine is refused and the notice reopens saying so",
+      async play({ host, writes }) {
+        await switchTheme(host);
+        await click("Apply mine");
+        await waitFor(() => expect(alertText()).toContain("The theme changed since you began"));
+        expect(button("Apply mine")).toBeNull();
+        expect(writes()).toHaveLength(2);
+        expect((await stored(host)).mono).toBe("First Remote");
+      },
+    },
+  ];
+  it.each(INTERLEAVINGS)("after a conflict: $name", async ({ play }) => {
+    await play(await openRace());
   });
 
   it("resets one role through theme.inherit, leaving the others, and offers Reset only for a role the person set", async () => {

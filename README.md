@@ -840,9 +840,16 @@ the view's Reset calls as well. The view's writes are checked: a role
 against the revision on screen when the person began typing, so a change
 made elsewhere meanwhile is refused rather than overwritten. The refusal
 names the family in use now and the one proposed, and offers Keep current or
-Apply mine, which sends it against the revision then on screen.
+Apply mine. The notice holds those families and the revision they come from
+as one unit: a newer snapshot replaces both, a theme switch after it leaves
+only Keep current, and Apply mine is checked against exactly that revision,
+so anything newer is refused and named again. Typing again in the field
+replaces the proposal and closes the notice.
 
-**Resolution.** Families match without ASCII case, as CSS matches them. For
+**Resolution.** Families match without ASCII case, as CSS matches them. A
+CSS generic keyword (`monospace`, `ui-sans-serif` and the rest of
+`CSS_GENERIC_FAMILIES`) is written unquoted, so it names the browser's font of
+that kind; every other name is quoted, `Monospace Pro` included. For
 each weight and style, the face kept is the active theme's declared file,
 then the person's own, then the oldest. A role's faces are declared under
 `gnx-font-<hash>`, an alias derived from the face set's contents, so a theme's

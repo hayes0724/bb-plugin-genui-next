@@ -150,6 +150,8 @@ export const fontsSnapshotSchema = z.object({
   revision: z.number().int(),
   seq: z.number().int(),
   epoch: z.string(),
+  /** The revision where the active theme last changed: a write checked against an older one is refused. */
+  activationRev: z.number().int(),
 });
 export type FontsSnapshot = z.infer<typeof fontsSnapshotSchema>;
 

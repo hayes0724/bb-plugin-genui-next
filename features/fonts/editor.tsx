@@ -9,7 +9,8 @@
 // that arrives while they type is refused rather than overwritten. The refusal
 // names the family in use now and the one proposed, and the field keeps the
 // proposal until the person chooses Keep current (the field shows the family
-// in use) or Apply mine (the same change against the revision now on screen). Reset is a checked
+// in use) or Apply mine (the same change against the revision the refusal
+// disclosed, so anything newer is refused and named again). Reset is a checked
 // `theme.inherit` of the role's path, the same as the CLI's `theme inherit`.
 // Answers and re-reads are shown in commit order (background/order.ts).
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
@@ -21,7 +22,7 @@ import type { Conflict } from "../appearance/model";
 import { createSnapshotOrder } from "../background/order";
 import type { FamilyLeafSpec, Leaf } from "../contract/descriptor";
 import type { rpcContract as themeRpcContract } from "../theme-sync/server";
-import { FONT_STYLES, familyError } from "./format";
+import { FONT_STYLES, familyError, genericFamily } from "./format";
 import {
   FONTS_CHANGED_CHANNEL,
   FONT_ROLES,
@@ -67,6 +68,7 @@ function roleStatus(resolution: RoleResolution, enabled: boolean): string {
   if (resolution.kind === "bb") return "BB default";
   if (!enabled) return "Off: BB default shows";
   if (resolution.kind === "system") {
+    if (genericFamily(resolution.family) !== null) return "Browser's generic family";
     const present = familyPresent(resolution.family);
     if (present === null) return "Device font availability unknown";
     return present ? "System font" : "Not on this device, using BB default";
@@ -112,6 +114,7 @@ function RoleField({
   status,
   families,
   onCommit,
+  onRetype,
   onReset,
 }: {
   leaf: Leaf & FamilyLeafSpec;
@@ -128,6 +131,8 @@ function RoleField({
   families: readonly string[];
   /** `basis` is the revision that was on screen when editing began. */
   onCommit: (value: string | null, basis: Basis) => void;
+  /** Typing again while a conflict holds the field: the new text replaces the refused proposal. */
+  onRetype: () => void;
   onReset: () => void;
 }) {
   const id = `gnx-fonts-${leaf.key}`;
@@ -190,6 +195,7 @@ function RoleField({
           aria-describedby={[leaf.hint === undefined ? null : hintId, statusId].filter((part) => part !== null).join(" ")}
           aria-invalid={problem === null ? undefined : true}
           onChange={(event) => {
+            if (held) onRetype();
             if (!editing.current) pinned.current = basis;
             editing.current = true;
             setDraft(event.target.value);
@@ -345,35 +351,72 @@ function AddFont({ onAdd }: { onAdd: (input: { url: string; family: string; weig
   );
 }
 
-type Notice =
-  | {
-      kind: "conflict";
-      text: string;
-      /** The role whose field holds the refused family until the person chooses. */
-      role: FontRole | null;
-      /** Sends the change again against the revision now on screen; null when the theme itself changed. */
-      retry: (() => void) | null;
-    }
-  | { kind: "error"; text: string };
-
-const quoted = (family: unknown) => (family === null || family === undefined ? "BB default" : `“${String(family)}”`);
+/** What a refused write asked for: a settings patch, or a reset of one role. */
+type Change = { kind: "set"; patch: Patch } | { kind: "reset"; role: FontRole };
 
 /**
- * The refusal of a checked write, as the Theme view words it: each setting
- * changed elsewhere with what it is now, then what the person proposed.
+ * A refused write, as one unit: the settings it found changed elsewhere, the
+ * value of each as of `basis`, and `basis` itself. A newer snapshot replaces
+ * the values and the basis together, so the notice always names what Apply
+ * mine would overwrite, and Apply mine is checked against exactly that
+ * revision: anything newer is refused by the server and reopens the notice.
  */
-function conflictNotice(conflict: Conflict, change: { role: FontRole | null; proposed?: string | null; retry: () => void }): Notice {
-  const mine = change.proposed === undefined ? "" : ` Yours: ${quoted(change.proposed)}.`;
-  if (conflict.reason !== "leaf") {
-    return { kind: "conflict", text: `The theme changed since you began; showing what is in use now.${mine}`, role: change.role, retry: null };
-  }
-  const parts = conflict.conflicts.map((entry) => {
-    const role = FONT_ROLES.find((candidate) => fontsSettings.leaves[candidate].path === entry.path);
-    const label = role === undefined ? (entry.path === fontsSettings.leaves.enabled.path ? fontsSettings.leaves.enabled.label : entry.path) : fontsSettings.leaves[role].label;
-    const now = role === undefined ? String(entry.current) : quoted(entry.current);
-    return `${label} changed elsewhere: now ${now}`;
+interface ConflictState {
+  kind: "conflict";
+  id: number;
+  change: Change;
+  /** The role whose field holds the proposal until the person chooses. */
+  role: FontRole | null;
+  shown: ReadonlyArray<{ key: keyof FontsSettings; current: unknown }>;
+  basis: Basis;
+  /** The theme changed after `basis`: nothing is applied across it, only Keep current. */
+  themeChanged: boolean;
+  /** Apply mine is out; the notice waits for its answer. */
+  applying: boolean;
+}
+
+type Notice = ConflictState | { kind: "error"; text: string };
+
+const quoted = (family: unknown) => (family === null || family === undefined ? "BB default" : `“${String(family)}”`);
+const SETTING_KEYS = ["enabled", ...FONT_ROLES] as const;
+const keyOfPath = (path: string) => SETTING_KEYS.find((key) => fontsSettings.leaves[key].path === path);
+
+let conflictIds = 0;
+
+/** A refusal from the server, as the conflict state it opens. */
+function openConflict(conflict: Conflict, change: Change, role: FontRole | null, basis: Basis): ConflictState {
+  const shown = conflict.conflicts.flatMap((entry) => {
+    const key = keyOfPath(entry.path);
+    return key === undefined ? [] : [{ key, current: entry.current }];
   });
-  return { kind: "conflict", text: `${parts.join("; ")}.${mine}`, role: change.role, retry: change.retry };
+  return { kind: "conflict", id: (conflictIds += 1), change, role, shown, basis, themeChanged: conflict.reason !== "leaf", applying: false };
+}
+
+/**
+ * The conflict as of a newer snapshot: its values and basis replaced
+ * together, or, when the theme changed after its basis (as the store would
+ * refuse the write), marked so that only Keep current is offered.
+ */
+function follow(state: ConflictState, next: FontsSnapshot): ConflictState {
+  if (state.applying || state.themeChanged) return state;
+  if (next.epoch !== state.basis.epoch || next.activationRev > state.basis.revision) return { ...state, themeChanged: true };
+  if (next.revision <= state.basis.revision) return state;
+  return {
+    ...state,
+    shown: state.shown.map((entry) => ({ key: entry.key, current: next.settings[entry.key] })),
+    basis: { epoch: next.epoch, revision: next.revision },
+  };
+}
+
+/** The notice's words, as the Theme view puts them: each setting changed elsewhere with what it is now, then the proposal. */
+function conflictText(state: ConflictState): string {
+  const mine = state.change.kind === "set" && state.role !== null ? ` Yours: ${quoted(state.change.patch[state.role] ?? null)}.` : "";
+  if (state.themeChanged) return `The theme changed since you began; showing what is in use now.${mine}`;
+  const parts = state.shown.map(({ key, current }) => {
+    const now = key === "enabled" ? (current === true ? "on" : "off") : quoted(current);
+    return `${fontsSettings.leaves[key].label} changed elsewhere: now ${now}`;
+  });
+  return `${parts.length === 0 ? "Changed elsewhere since you began" : parts.join("; ")}.${mine}`;
 }
 
 export function FontsEditor() {
@@ -395,6 +438,7 @@ export function FontsEditor() {
     shownRef.current = next;
     setSnapshot(next);
     setLoadError(null);
+    setNotice((current) => (current?.kind === "conflict" ? follow(current, next) : current));
   }, []);
 
   const read = useCallback(() => {
@@ -434,45 +478,59 @@ export function FontsEditor() {
     return shown === null ? undefined : { epoch: shown.epoch, revision: shown.revision };
   };
 
+  /** The answer to a send: a refusal opens (or reopens) the notice; success settles the one Apply mine was for. */
+  const settle = (sent: { change: Change; role: FontRole | null; owner: number | null }, conflict: Conflict | undefined, disclosed: Basis) => {
+    if (conflict === undefined) {
+      setNotice((current) => (current?.kind === "conflict" && current.id === sent.owner ? null : current));
+      return;
+    }
+    const opened = openConflict(conflict, sent.change, sent.role, disclosed);
+    const shown = shownRef.current;
+    setNotice(shown === null ? opened : follow(opened, shown));
+  };
+
+  const failed = (fallback: string) => (cause: unknown) => {
+    if (live.current) setNotice({ kind: "error", text: messageOf(cause, fallback) });
+  };
+
   /**
-   * A checked settings write against `expected`: for a role, the revision on
-   * screen when the person began typing, so a change made elsewhere meanwhile
-   * is refused instead of overwritten. A refusal shows the current value and
-   * what the person proposed, and Apply mine sends it against the revision
-   * then on screen.
+   * A checked write against `expected`: for a role, the revision on screen
+   * when the person began typing; for Apply mine, the conflict's basis. A
+   * change made elsewhere since is refused, never overwritten unseen.
    */
-  const write = (patch: Patch, expected: Basis | undefined = basis(), role: FontRole | null = null) => {
-    const ticket = orderRef.current.send();
-    setNotice(null);
-    rpc.call("fonts.updateSettings", { ...patch, ...(expected === undefined ? {} : { expected }) }).then(
-      (reply) => {
+  const send = (change: Change, expected: Basis | undefined, role: FontRole | null, owner: number | null = null) => {
+    const sent = { change, role, owner };
+    if (change.kind === "set") {
+      const ticket = orderRef.current.send();
+      rpc.call("fonts.updateSettings", { ...change.patch, ...(expected === undefined ? {} : { expected }) }).then((reply) => {
         if (!live.current) return;
         const { conflict, ...answer } = reply;
         if (ticket.admit(answer)) show(answer);
-        if (conflict !== undefined) {
-          setNotice(conflictNotice(conflict, { role, ...(role === null ? {} : { proposed: patch[role] ?? null }), retry: () => write(patch, basis(), role) }));
-        }
-      },
-      (cause: unknown) => {
-        if (live.current) setNotice({ kind: "error", text: messageOf(cause, "Could not save the font settings.") });
-      },
-    );
-  };
-
-  /** A checked inherit of one role's path: the layer below shows again. */
-  const reset = (role: FontRole) => {
-    setNotice(null);
-    const expected = basis();
-    themeRpc.call("theme.inherit", { paths: [`fonts.${role}`], ...(expected === undefined ? {} : { expected }) }).then(
-      (reply) => {
+        settle(sent, conflict, { epoch: answer.epoch, revision: answer.revision });
+      }, failed("Could not save the font settings."));
+    } else {
+      themeRpc.call("theme.inherit", { paths: [`fonts.${change.role}`], ...(expected === undefined ? {} : { expected }) }).then((reply) => {
         if (!live.current) return;
         read();
-        if (reply.conflict !== undefined) setNotice(conflictNotice(reply.conflict, { role: null, retry: () => reset(role) }));
-      },
-      (cause: unknown) => {
-        if (live.current) setNotice({ kind: "error", text: messageOf(cause, "Could not reset the font.") });
-      },
-    );
+        settle(sent, reply.conflict, { epoch: reply.status.epoch, revision: reply.status.revision });
+      }, failed("Could not reset the font."));
+    }
+  };
+
+  /** A new change from the view: any open notice is dropped. */
+  const write = (patch: Patch, expected: Basis | undefined = basis(), role: FontRole | null = null) => {
+    setNotice(null);
+    send({ kind: "set", patch }, expected, role);
+  };
+  const reset = (role: FontRole) => {
+    setNotice(null);
+    send({ kind: "reset", role }, basis(), null);
+  };
+
+  /** Apply mine: the same change, checked against the revision the notice names. */
+  const applyMine = (state: ConflictState) => {
+    setNotice({ ...state, applying: true });
+    send(state.change, state.basis, state.role, state.id);
   };
 
   /** Keep current: drop the refused change; the field shows the family in use now. */
@@ -556,6 +614,7 @@ export function FontsEditor() {
               status={roleStatus(snapshot.roles[role], snapshot.settings.enabled)}
               families={families}
               onCommit={(value, against) => write({ [role]: value }, against, role)}
+              onRetype={() => setNotice((current) => (current?.kind === "conflict" && current.role === role ? null : current))}
               onReset={() => reset(role)}
             />
           );
@@ -563,13 +622,13 @@ export function FontsEditor() {
       </div>
 
       {notice === null ? null : notice.kind === "conflict" ? (
-        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-md border border-border p-2 text-sm text-foreground">
-          <span>{notice.text}</span>
-          <Button variant="outline" size="sm" onClick={() => keepCurrent(notice.role)}>
+        <div role="alert" aria-busy={notice.applying || undefined} className="flex flex-wrap items-center gap-2 rounded-md border border-border p-2 text-sm text-foreground">
+          <span>{conflictText(notice)}</span>
+          <Button variant="outline" size="sm" disabled={notice.applying} onClick={() => keepCurrent(notice.role)}>
             Keep current
           </Button>
-          {notice.retry === null ? null : (
-            <Button variant="outline" size="sm" onClick={notice.retry}>
+          {notice.themeChanged ? null : (
+            <Button variant="outline" size="sm" disabled={notice.applying} onClick={() => applyMine(notice)}>
               Apply mine
             </Button>
           )}

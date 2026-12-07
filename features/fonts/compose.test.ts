@@ -1,6 +1,7 @@
 // The overlay's CSS as a pure function of the snapshot and BB's own stacks.
 import { describe, expect, it } from "vitest";
 import { composeFontCss, stripAliases, type BbStacks } from "./compose";
+import { CSS_GENERIC_FAMILIES, genericFamily } from "./format";
 import type { RoleFace, RoleResolution } from "./model";
 
 const STACKS: BbStacks = {
@@ -43,6 +44,29 @@ describe("composeFontCss", () => {
   it("names a system family before BB's stack, with no face", () => {
     const css = composeFontCss({ enabled: true, roles: { sans: { kind: "system", family: "Georgia", declared: true }, mono: BB, terminal: BB }, stacks: STACKS });
     expect(css).toEqual({ faces: "", tokens: `:root { --font-sans: "Georgia", Inter, system-ui, sans-serif !important; }` });
+  });
+
+  it("writes a CSS generic keyword unquoted, whatever its ASCII case, and quotes every other name", () => {
+    const rows: Array<[string, string]> = [
+      ["monospace", "monospace"],
+      ["Monospace", "monospace"],
+      ["UI-MONOSPACE", "ui-monospace"],
+      ["sans-serif", "sans-serif"],
+      ["system-ui", "system-ui"],
+      ["fangsong", "fangsong"],
+      ["Monospace Pro", '"Monospace Pro"'],
+      ["sans serif", '"sans serif"'],
+      ["monospace2", '"monospace2"'],
+      ["ui-condensed", '"ui-condensed"'],
+      ["inherit", '"inherit"'],
+      ["ſerif", '"ſerif"'],
+    ];
+    for (const [family, written] of rows) {
+      const css = composeFontCss({ enabled: true, roles: { sans: BB, mono: { kind: "system", family, declared: false }, terminal: BB }, stacks: STACKS });
+      expect(css?.tokens, family).toBe(`:root { --font-mono: ${written}, ui-monospace, Menlo, monospace !important; }`);
+    }
+    expect(CSS_GENERIC_FAMILIES.map((keyword) => genericFamily(keyword))).toEqual([...CSS_GENERIC_FAMILIES]);
+    expect(CSS_GENERIC_FAMILIES).toHaveLength(13);
   });
 
   it("declares a set two roles share once, and maps each format to its CSS name", () => {
