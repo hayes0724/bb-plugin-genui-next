@@ -115,6 +115,16 @@ describe("exact describe", () => {
     expect(text).toContain("\nstyle: none");
   });
 
+  it("gives up the signature line alone, without a cut line, when the rest then fits", () => {
+    // 15 enums whose type text fits once (in the params) but not twice (with the signature).
+    const { context, pool } = setOf([sixteen(enumOf(10, 30), undefined, "a")], ["wide"]);
+    const text = describeAnswer(context, pool, "WideFormV1").text;
+    expect(bytesOf(text)).toBeLessThanOrEqual(TOOL_TEXT_MAX);
+    expect(text).toContain("\nsignature: not shown (size); the params give it in call order.");
+    expect(text).not.toContain("… not shown (size)");
+    expect(text.endsWith("\nstyle: none\nexample: not shown (size); use genui_examples.")).toBe(true);
+  });
+
   it("then gives up the signature line, keeps whole lines while they fit, and says the rest was cut", () => {
     const { context, pool } = setOf([sixteen(enumOf(64, 64), undefined, "a")], ["wide"]);
     const text = describeAnswer(context, pool, "WideFormV1").text;

@@ -72,6 +72,6 @@ export function describeAnswer(context: AgentContext, pool: readonly PoolEntry[]
     if (bytesOf(text) <= TOOL_TEXT_MAX) return answer(text);
   }
   const lines = linesOf(context, pool, entry, { example: false, descriptions: false, signature: false });
-  const { taken } = fitLines(lines, TOOL_TEXT_MAX - bytesOf(CUT));
-  return answer([...taken, CUT].join("\n"));
+  const { taken, left } = fitLines(lines, TOOL_TEXT_MAX - bytesOf(CUT));
+  return answer((left > 0 ? [...taken, CUT] : taken).join("\n"));
 }

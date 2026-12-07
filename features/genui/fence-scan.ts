@@ -87,6 +87,8 @@ export interface ScannedStatement {
   column: number;
   /** Its component calls, in source order. */
   calls: ScannedCall[];
+  /** Whether its value is itself a call (then `calls[0]` is that call). */
+  called: boolean;
   /** Its expanded counts. */
   counts: FenceCounts;
 }
@@ -595,7 +597,7 @@ export function scanFence(code: string, { complete }: { complete: boolean }): Fe
     return {
       ok: true,
       text: statements.map((s) => `${s.name} = ${write(s.value)}`).join("\n"),
-      statements: statements.map((s) => ({ name: s.name, line: s.line, column: s.column, calls: callsOf(s.value), counts: counts.get(s.name)! })),
+      statements: statements.map((s) => ({ name: s.name, line: s.line, column: s.column, calls: callsOf(s.value), called: s.value.kind === "call", counts: counts.get(s.name)! })),
       undefinedNames: [...undefinedNames].sort(),
       types: [...types].sort(),
       pending,

@@ -48,15 +48,18 @@ interface Position {
 /** Places names and statements in the scanned source. */
 function placer(statements: readonly ScannedStatement[]) {
   const byName = new Map(statements.map((s) => [s.name, s]));
-  return (name: string | undefined, statement: string | undefined, componentId?: string): Position => {
+  return (name: string | undefined, given: string | undefined, componentId?: string): Position => {
+    // lang-core names a call `statement` when it is the statement's value,
+    // and `statement.k` for the k-th call inside it otherwise, in source
+    // order. Statement names have no dot, so the prefix is the statement.
+    const statement = componentId === undefined ? given : componentId.split(".")[0];
     if (statement !== undefined) {
       const scanned = byName.get(statement);
       if (scanned === undefined) return { line: 1, column: 1 };
       if (componentId !== undefined) {
-        // lang-core names a statement's own call by the statement, and the
-        // k-th call inside it `statement.k`, in source order.
-        const index = componentId === statement ? 0 : componentId.startsWith(`${statement}.`) ? Number(componentId.slice(statement.length + 1)) + 1 : NaN;
-        const call = Number.isInteger(index) ? scanned.calls[index] : undefined;
+        const k = componentId === statement ? -1 : Number(componentId.slice(statement.length + 1));
+        const index = scanned.called ? k + 1 : k;
+        const call = Number.isInteger(index) && index >= 0 ? scanned.calls[index] : undefined;
         if (call !== undefined && call.type === name) return call;
       }
       const call = name === undefined ? undefined : scanned.calls.find((c) => c.type === name);

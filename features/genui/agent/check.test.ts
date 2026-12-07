@@ -118,6 +118,34 @@ describe("genui_check", () => {
     }
   });
 
+  it("places calls in a statement that is not itself a call, each at its own position", () => {
+    const set = setOf([], [], { [componentPath("core/card@1")]: false });
+    const text = run(lines('x = [CoreTextV1("a"), CoreCardV1("b"), CoreCardV1("c")]', "root = CoreStackV1(x)"), set).text;
+    expect(text.split("\n")).toEqual([
+      `diagnostics ${set.context.rev} 2`,
+      "line 1, column 23: CoreCardV1 is turned off. The reply would show a note there instead.",
+      "line 1, column 40: CoreCardV1 is turned off. The reply would show a note there instead.",
+    ]);
+  });
+
+  it("places every call of a non-call statement by its index, with no fallback merging two", () => {
+    const set = setOf([], [], { [componentPath("core/card@1")]: false, [componentPath("core/text@1")]: false });
+    const text = run(lines('x = [CoreCardV1("b"), CoreTextV1("a"), CoreCardV1("c")]', "root = CoreStackV1(x)"), set).text;
+    expect(text.split("\n").map((line) => line.split(":")[0])).toEqual([`diagnostics ${set.context.rev} 3`, "line 1, column 6", "line 1, column 23", "line 1, column 40"]);
+  });
+
+  it("places calls in an object statement by their index too", () => {
+    const set = setOf([], [], { [componentPath("core/card@1")]: false });
+    const text = run(lines('x = {"a": CoreCardV1("b"), "z": CoreTextV1("t"), "c": CoreCardV1("c")}', "root = CoreStackV1([x])"), set).text;
+    expect(text.split("\n").map((line) => line.split(":")[0])).toEqual([`diagnostics ${set.context.rev} 2`, "line 1, column 11", "line 1, column 55"]);
+  });
+
+  it("places calls inside a referenced call statement after the statement's own call", () => {
+    const set = setOf([], [], { [componentPath("core/text@1")]: false });
+    const text = run(lines('root = CoreStackV1([n1])', 'n1 = CoreCardV1("b", [CoreCardV1("c"), CoreTextV1("d")])'), set).text;
+    expect(text.split("\n").slice(1)).toEqual(["line 2, column 40: CoreTextV1 is turned off. The reply would show a note there instead."]);
+  });
+
   it("refuses while fences cannot render", () => {
     const tiny = agentContextOf(viewOf(withBuiltins(), DEFAULT_LIBRARIES).source, [], { maxBytes: 100 });
     expect(checkAnswer(tiny, poolOf(tiny), 'root = CoreTextV1("x")', tiny.rev)).toEqual({

@@ -196,6 +196,14 @@ describe("the fence scanner accepts and normalizes", () => {
     ]);
   });
 
+  it("says whether a statement's value is itself a call", () => {
+    const result = accepted(lines('x = [CoreTextV1("a")]', 'root = CoreStackV1(x)'));
+    expect(result.statements.map(({ name, called, calls }) => [name, called, calls.length])).toEqual([
+      ["x", false, 1],
+      ["root", true, 1],
+    ]);
+  });
+
   it("counts every occurrence of a reference, and an undefined one as a single leaf", () => {
     const result = accepted(lines('t = CoreTextV1("x")', "root = CoreStackV1([t, t, t, gone])"));
     expect(result.statements.find((s) => s.name === "root")!.counts).toEqual({ elements: 4, elementDepth: 2, values: 9, valueDepth: 4 });
