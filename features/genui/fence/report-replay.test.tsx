@@ -279,8 +279,10 @@ describe("a restart and a cold reload", () => {
     });
     const { server, card, overlay, reply, draft, prepared } = await shown();
     await click(ask(card)!);
-    // Settled: the frame's height is recorded (after the settle and the store's flush).
-    await act(async () => void (await new Promise<void>((resolve) => setTimeout(resolve, 900))));
+    // Settled: the frame's height is recorded (after the settle and the store's flush, about 500 ms; 5 s at most).
+    for (const deadline = Date.now() + 5_000; keptHeights() === null && Date.now() < deadline; ) {
+      await act(async () => void (await new Promise<void>((resolve) => setTimeout(resolve, 50))));
+    }
     expect(keptHeights()).toEqual([[FRAME.width, FRAME.height]]);
     const kept = draft();
     const before = (await server.answer()).catalogRev;
