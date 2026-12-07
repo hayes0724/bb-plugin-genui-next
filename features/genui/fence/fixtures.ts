@@ -98,6 +98,24 @@ const SLOT = { type: "slot", multiple: true, maxItems: 50 } as const;
 
 /** Custom definitions for the recipe rows, saved in this order. */
 export const RECIPES = {
+  /** A card holding a Button whose answer is the recipe's input: a Button drawn by a template. */
+  ask: {
+    name: "ask-card",
+    alias: "AskCardV1",
+    purpose: "A titled card with one answer button.",
+    props: [
+      { name: "heading", type: { type: "string", maxLength: 200 }, optional: false },
+      { name: "reply", type: { type: "string", maxLength: 500 }, optional: false },
+    ],
+    template: {
+      use: "CoreCardV1",
+      props: {
+        title: { input: "heading" },
+        children: { nodes: [{ use: "InteractiveButtonV1", props: { label: { value: "Ask" }, answer: { input: "reply" } } }] },
+      },
+    },
+    examples: [{ title: "Basic", props: { heading: "Deploy?", reply: "Yes, deploy it" } }],
+  },
   /** A card titled by its input, holding the literal text "Details". */
   status: {
     name: "status-card",

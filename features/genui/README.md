@@ -835,7 +835,14 @@ its thread's message box. It never sends anything: the person sends.
   listener, and only while its thread has something staged or held.
 - **The click** (`fence/actions.tsx`). Before it stages anything, the fence
   must have settled, the current active set must still make the contract
-  callable with `answer` declared, and the payload must parse. With no
+  callable with `answer` declared, and the payload must parse.
+  - **A Button a Custom recipe draws** has the chain from the recipe down
+    as its contract (`custom/x@1>interactive/button@1`) and its place in
+    the template as its source (`<call>~p.children.n.0`). Its place also
+    names the library key it was drawn under. The click is refused unless
+    that is still the current set's key, so every recipe above it and its
+    place in their templates are what the set draws now. Then the Button
+    contract itself is checked as above. With no
   message box for the thread, the card offers Copy answer and Open thread,
   and says whether the copy worked.
 - **The card** (`fence/fence.tsx`). Under the fence, one polite status line

@@ -7,7 +7,11 @@
 // 1. the fence has settled (it has a place), since while it streams the
 //    program may still change under a pick;
 // 2. the window's current active set still makes the contract callable, and
-//    the contract still declares the action;
+//    the contract still declares the action. A node a recipe draws has the
+//    chain from the recipe down as its contract; it must have been drawn
+//    under the current set's library key (so every recipe above it, and its
+//    place in their templates, are what the set draws now), and then the
+//    last contract in the chain is the one checked;
 // 3. the payload parses against the action's declared fields.
 //
 // Only then does it hand the action to its handler. The one handler is
@@ -17,7 +21,7 @@
 // in the card.
 import { createContext } from "react";
 import { z } from "zod";
-import type { ActiveSetAnswer } from "../active-answer";
+import { libraryKeyOf, type ActiveSetAnswer } from "../active-answer";
 import type { AnswersStore, PickOutcome } from "../answers/store";
 import type { FencePlace, NodePlace } from "./fence-state";
 import { zodOf } from "./vocabulary";
@@ -47,7 +51,11 @@ export function raiseAction(deps: RaiseDeps, node: NodePlace, action: string, pa
     return kind;
   };
   try {
-    const entry = deps.answer()?.callable.find((c) => c.id === contract);
+    const current = deps.answer();
+    const chain = contract.split(">");
+    if (chain.length > 1 && (current === null || node.libraryKey === undefined || node.libraryKey !== libraryKeyOf(current))) return refuse();
+    const own = chain[chain.length - 1];
+    const entry = current?.callable.find((c) => c.id === own);
     const declared = entry?.actions.find((a) => a.name === action);
     if (declared === undefined) return refuse();
     const parsed = payloadSchema(declared.payload).safeParse(payload);
