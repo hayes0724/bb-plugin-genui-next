@@ -74,6 +74,8 @@ interface ThreadState {
 }
 
 const isCleared = (d: Snapshot) => d.text === "" && d.mentions.length === 0 && d.attachments.length === 0;
+/** BB's `isEmpty`: no text but whitespace, no mentions, no attachments. */
+const isEmptyLikeBb = (text: string, d: Snapshot) => text.trim() === "" && d.mentions.length === 0 && d.attachments.length === 0;
 const asDraft = (d: Snapshot): Draft => ({ text: d.text, mentions: d.mentions as readonly Mention[] });
 const sameMentions = (a: readonly unknown[], b: readonly unknown[]) => a.length === b.length && a.every((m, i) => m === b[i]);
 
@@ -200,9 +202,15 @@ export function createAnswersStore(deps: AnswersStoreDeps): AnswersStore {
         t.present = true;
         return true;
       }
+      // D1: the draft with our live block (and the separator before it) spliced out, judged by BB's isEmpty.
       const liveAt = t.live.block === null ? null : findBlock(draft, t.live.block);
-      const rest = liveAt === null ? snapshot : { ...snapshot, text: draft.text.slice(0, liveAt.from) + draft.text.slice(liveAt.to) };
-      if (!t.orphaned && isCleared(rest)) {
+      let rest = draft.text;
+      if (liveAt !== null) {
+        const sepFrom = liveAt.from - t.live.separator.length;
+        const from = sepFrom >= 0 && draft.text.slice(sepFrom, liveAt.from) === t.live.separator ? sepFrom : liveAt.from;
+        rest = draft.text.slice(0, from) + draft.text.slice(liveAt.to);
+      }
+      if (!t.orphaned && isEmptyLikeBb(rest, snapshot)) {
         t.present = liveAt !== null;
         return changed;
       }

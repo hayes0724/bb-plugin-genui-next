@@ -425,6 +425,16 @@ describe("a pick while a send is held (R1)", () => {
     expect(handles.map((h) => h.listeners.size)).toEqual(handles.map(() => 0));
   });
 
+  it("keeps the hold when only whitespace is left beside the new pick (BB's isEmpty)", () => {
+    const { store, render, sent, box, h } = held();
+    store.pick("t1", slot("f2", "Blue"));
+    box.type(`\n${box.draft.text}\n  `);
+    render(h);
+    h.notify();
+    expect(sent).toEqual([slot("f1", "Yes")]);
+    expect(staged(store, "f2")).toBe("Blue");
+  });
+
   it("typing during the hold withdraws the held set", () => {
     const { store, render, sent, box, h } = held();
     box.type("never mind");
