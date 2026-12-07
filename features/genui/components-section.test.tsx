@@ -454,6 +454,25 @@ describe("add library from an installed plugin", () => {
     expect(button("Add library").disabled).toBe(true);
   });
 
+  it("drops an Add that answers after the source changed: its refusal never shows on Files", async () => {
+    let answers = 0;
+    const extra = { ...(packsOkSample().packs as object[])[0]!, id: "acme.extra", name: "Acme extra", components: [] as object[] };
+    await open(service(), {
+      published: PROVIDERS,
+      packs: async () => (answers++ === 0 ? packsOkSample() : { ...packsOkSample(), packs: [...(packsOkSample().packs as object[]), extra] }),
+    });
+    await fromPlugin();
+    await click(button("Check"));
+    await screen.findByText(/new, revision 1/);
+    const release = hold("genui.import.commit");
+    await click(button("Add library"));
+    await click(radio("Files"));
+    await release();
+    expect(screen.queryByText("This plugin’s libraries changed since you checked them. Check again before adding.")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByLabelText("Library files (JSON)")).toBeTruthy();
+  });
+
   it("says when no plugin offers libraries, pointing to Files", async () => {
     await open(service(), { published: async () => [published("genui-next", "GenUI Next")] });
     await click(screen.getByRole("button", { name: "Add library…" }));
