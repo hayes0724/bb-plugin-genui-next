@@ -82,15 +82,16 @@ describe("the library list's runtime cap", () => {
     expect(text.split("\n").at(-1)).toBe(`and ${42 - shown.length} more libraries; use genui_catalog to list them.`);
   });
 
-  it("reserves the tail for the widest count, at the 9-to-10 boundary", () => {
-    for (let count = 30; count <= 60; count++) {
-      const text = librariesSection(libs(count, 96), []);
-      expect(text.length, `${count} libraries`).toBeLessThanOrEqual(SECTION_MAX);
+  it("reserves the tail for the widest count: no name length or library count passes the bound, and some land on it", () => {
+    let exact = 0;
+    for (let nameLength = 20; nameLength <= 120; nameLength++) {
+      for (const count of [9, 10, 11, 40, 99, 100, 101, 300]) {
+        const text = librariesSection(libs(count, nameLength), []);
+        expect(text.length, `${count} libraries, names of ${nameLength}`).toBeLessThanOrEqual(SECTION_MAX);
+        if (text.length >= SECTION_MAX - 1) exact++;
+      }
     }
-    const lines = (count: number) => librariesSection(libs(count, 96), []).split("\n");
-    const tails = [...Array(60).keys()].map((n) => lines(n + 1).at(-1)!).filter((line) => line.startsWith("and "));
-    expect(tails.some((line) => line.startsWith("and 9 "))).toBe(true);
-    expect(tails.some((line) => line.startsWith("and 10 "))).toBe(true);
+    expect(exact).toBeGreaterThan(0);
   });
 
   it("adds no tail when every library fits", () => {
