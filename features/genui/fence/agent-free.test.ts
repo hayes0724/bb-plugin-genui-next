@@ -1,11 +1,12 @@
 // @vitest-environment node
 //
 // A handwritten fence renders whether or not agents may use generative UI
-// in its project: nothing the app loads for fences reaches the agent policy,
-// the gate or their registration. Followed through relative runtime imports
-// from the app's genui entry; type-only imports are erased from the bundle
-// (the app types its RPC calls with the server's contract). The server entry
-// is the positive control: it must reach all three.
+// in its project: nothing the app loads reaches the agent policy, the gate or
+// their registration. Followed through relative runtime imports from the
+// app's feature registry, the Settings views included; type-only imports are
+// erased from the bundle (the app types its RPC calls with the server's
+// contract). The server entry is the positive control: it must reach all
+// three.
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -50,8 +51,8 @@ function reachable(entry: string): Set<string> {
 }
 
 describe("the fence without the agent policy", () => {
-  it("reaches neither the policy, the gate nor their registration from the app's genui entry", () => {
-    const app = reachable("features/genui/app.tsx");
+  it("reaches neither the policy, the gate nor their registration from the app's entry", () => {
+    const app = reachable("features/app.ts");
     expect(app.has("features/genui/fence/fence.tsx")).toBe(true);
     expect(AGENT_ONLY.filter((file) => app.has(file))).toEqual([]);
   });

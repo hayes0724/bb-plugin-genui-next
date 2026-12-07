@@ -15,16 +15,12 @@ import type { AnswerSource } from "../active-answer";
 import { agentContextOf } from "./context";
 import { createEligibility, createGate, type LastDecision } from "./gate";
 import { contributedSection, PRIMER, standingCost } from "./instructions";
+import { AGENT_CHANGED_CHANNEL, APPLY_NOTE, COEXISTENCE_NOTICE, COEXISTING_PLUGIN } from "./model";
 import { readPolicy, updatePolicy, type AgentPolicy, type PolicyChange, type PolicyOutcome } from "./policy";
 import { poolOf } from "./pool";
 import { genuiAgentTools } from "./tools";
 
-export const AGENT_CHANGED_CHANNEL = "genui:agent-changed";
-/** The plugin whose instructions agents also get while it is enabled. */
-export const COEXISTING_PLUGIN = "genui";
-export const COEXISTENCE_NOTICE =
-  "The genui plugin is enabled. Agents in the projects enabled here get both plugins' instructions; run bb plugin disable genui to avoid it.";
-export const APPLY_NOTE = "Changes apply when an agent's session next starts. Open sessions lose the tools at once when turned off.";
+export { AGENT_CHANGED_CHANNEL, APPLY_NOTE, COEXISTENCE_NOTICE, COEXISTING_PLUGIN } from "./model";
 
 const policySchema = z.strictObject({ enabled: z.boolean(), projects: z.union([z.literal("all"), z.array(z.string())]), revision: z.number().int() });
 const changeSchema = z.union([
