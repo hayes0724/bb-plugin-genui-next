@@ -631,7 +631,10 @@ never calls RPC, `fetch` or `import()`.
     `data-gnx-fence-status` (`streaming`, `closed` or `unclosed`), which the
     live stream check reads.
   - A rendered, complete fence's height is kept once it has been still for
-    250 ms and two frames.
+    250 ms and two frames. A height the record already holds as its newest
+    at that width is not written again, so a finished fence that mounts
+    again after a reload, or is measured again at the same size, leaves its
+    record alone (a stream elsewhere on the page sees no write from it).
   - On a later load at the same width with the same program, the frame holds
     that height, empty and `aria-busy`, with a visually hidden "Components
     are loading.", until the card or the source shows. A known fallback ends

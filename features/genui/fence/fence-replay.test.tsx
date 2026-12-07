@@ -355,6 +355,25 @@ describe("settling a rendered fence's height", () => {
 });
 
 describe("a reload at the same width", () => {
+  it("writes nothing when the finished fence measures the height it already holds, however often", async () => {
+    await settledSession(120);
+    const host = await reload();
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    host.admit(coreAnswer());
+    host.fence(CARD);
+    // Mount, then later re-measures at the same size (a scroll, a stream elsewhere on the page).
+    for (let i = 0; i < 3; i += 1) {
+      resize(120);
+      quiet();
+    }
+    expect(setItem.mock.calls.filter(([name]) => name === KEY)).toEqual([]);
+    // A real change is still kept.
+    resize(130);
+    quiet();
+    expect(setItem.mock.calls.filter(([name]) => name === KEY)).toHaveLength(1);
+    expect(stored()?.heights).toEqual([[layout.width, 130]]);
+  });
+
   it("reserves the recorded height from the first render, busy and quiet, then shows the tree", async () => {
     await settledSession(120);
     const host = await reload();

@@ -185,6 +185,39 @@ describe("records", () => {
     expect(next.heightFor(key(1), OTHER, 640)).toBeNull();
   });
 
+  it("writes nothing when a settle repeats the newest height at that width, in this session or a new one", () => {
+    const memory = createFenceMemory(h.deps);
+    memory.settle(key(1), CODE, 640, 74);
+    h.runTimers();
+    const sets = h.storage.sets;
+    // The same width and height again, rounded the same: no write, and no flush queued.
+    memory.settle(key(1), CODE, 640, 74);
+    memory.settle(key(1), CODE, 640.4, 73.6);
+    expect(h.timers.filter((t) => t.live)).toHaveLength(0);
+    // A new page, an hour short of the lazy last-use write: a remount that measures the same size writes nothing.
+    h.clock.t += 10 * 60 * 1000;
+    const hN = harness(h.storage, h.clock);
+    const next = createFenceMemory(hN.deps);
+    expect(next.heightFor(key(1), CODE, 640)).toBe(74);
+    next.settle(key(1), CODE, 640, 74);
+    hN.runTimers();
+    next.flush();
+    expect(h.storage.sets).toBe(sets);
+    // A change still writes: another height, another program, another width, and an older width made newest again.
+    const rows: Array<[string, () => void, Array<[number, number]>]> = [
+      ["another height", () => next.settle(key(1), CODE, 640, 80), [[640, 80]]],
+      ["another width", () => next.settle(key(1), CODE, 480, 90), [[640, 80], [480, 90]]],
+      ["an older width, same height, made newest", () => next.settle(key(1), CODE, 640, 80), [[480, 90], [640, 80]]],
+      ["another program", () => next.settle(key(1), OTHER, 640, 80), [[640, 80]]],
+    ];
+    for (const [name, change, heights] of rows) {
+      const before = h.storage.sets;
+      change();
+      next.flush();
+      expect([h.storage.sets - before, JSON.parse(h.storage.map.get(`${P}${key(1)}`)!).heights], name).toEqual([1, heights]);
+    }
+  });
+
   it("keeps at most 4 widths, newest kept, and rounds and clamps widths and heights", () => {
     const memory = createFenceMemory(h.deps);
     for (const width of [300, 400, 500, 600, 700]) memory.settle(key(1), CODE, width, 10);
