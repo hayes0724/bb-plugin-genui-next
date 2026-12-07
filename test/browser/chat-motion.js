@@ -44,6 +44,17 @@
 //   for the runner's screenshot; restore clears it): the loader's ::before and
 //   the verb compute animation-name none, the still frame is painted (a
 //   background image), BB's icon stays hidden and the verb still reads Running.
+// running and reduced also take {loader, scheme}, both optional: `scheme` sets
+//   the emulated colour scheme ("" or absent clears it), and `loader` (drive,
+//   dots, orbit or bb) is set as chat.loader over RPC first, then checked for
+//   itself. drive, dots and orbit: the root names the choice, the ::before
+//   paints square cells (drive, orbit) or round ones (dots), and, in motion,
+//   runs its period's animations (px-a..d at 650 ms; orb-0..7 at 950 ms) with
+//   the holder carrying that period's phase property. bb: the root has no
+//   loader token or choice, BB's icon shows and nothing is painted before it;
+//   the verb still shines. The result carries `clip`, a rectangle round the
+//   step's icon and verb, for the runner's close-up. The loader is left set:
+//   restore puts it back.
 // look {scheme, reducedMotion}: sets the emulated colour scheme and reduced
 //   motion ("" clears either), for a screenshot.
 // unread-open {path, from}: from `from` (by URL), a frame recorder and a
@@ -67,7 +78,8 @@
 //   clears both emulations.
 //
 // Returns { probe, phase, pass, failures, ... }. Nothing is written but
-// chat.loader (control, restore), which is put back.
+// chat.loader (control, a running or reduced loader, restore), which restore
+// puts back.
 if (typeof BASE !== "string" || !/^https?:\/\//.test(BASE)) throw new Error("Prefix the script with const BASE = <BB server URL>;");
 const PHASES = ["switches", "running", "reduced", "look", "unread-open", "unread-clear", "restore"];
 if (typeof PARAMS !== "object" || PARAMS === null || !PHASES.includes(PARAMS.phase)) throw new Error(`Prefix the script with const PARAMS = { phase: ${PHASES.join(" | ")} };`);
@@ -77,6 +89,14 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const threadOf = (path) => /\/threads\/(thr_[a-z0-9]+)/.exec(path ?? "")?.[1] ?? null;
 const PANEL = '[id="thread-detail-timeline-panel"]';
 const DIVIDER = '[data-timeline-window-key^="divider:"]';
+/** Each chat.loader choice as styles.ts draws it: round or square cells, its animations in order, their period. bb draws nothing. */
+const PIXELS = ["a", "b", "c", "d"].map((step) => `gnx-chat-px-${step}`);
+const LOADER_LOOKS = {
+  drive: { round: false, names: PIXELS, period: 650 },
+  dots: { round: true, names: PIXELS, period: 650 },
+  orbit: { round: false, names: [0, 1, 2, 3, 4, 5, 6, 7].map((step) => `gnx-chat-orb-${step}`), period: 950 },
+  bb: null,
+};
 
 const page = await browser.getPage("main");
 const failures = [];
@@ -119,6 +139,14 @@ const runningParts = () =>
     const icon = holder === null ? null : [...holder.children].find((child) => child.hasAttribute("data-icon")) ?? null;
     const before = holder === null ? null : getComputedStyle(holder, "::before");
     const verbStyle = getComputedStyle(verb);
+    // The close-up: the holder (icon or loader) through the verb, padded; the whole header when the holder is missing.
+    const from = (holder ?? step ?? row).getBoundingClientRect();
+    const to = verb.getBoundingClientRect();
+    const clipLeft = Math.min(from.left, to.left) - 8;
+    const clipTop = Math.min(from.top, to.top) - 6;
+    const clip = { x: Math.max(0, Math.floor(clipLeft)), y: Math.max(0, Math.floor(clipTop)), width: Math.ceil(Math.max(from.right, to.right) + 8 - clipLeft), height: Math.ceil(Math.max(from.bottom, to.bottom) + 6 - clipTop) };
+    const holderStyle = holder === null ? null : getComputedStyle(holder);
+    const phases = holderStyle === null ? {} : Object.fromEntries([650, 950, 1400].map((period) => [period, holderStyle.getPropertyValue(`--gnx-chat-phase-${period}`).trim() || null]));
     return {
       rowId: row.getAttribute("data-timeline-row-id"),
       rowWork: row.getAttribute("data-gnx-chat-work"),
@@ -126,7 +154,9 @@ const runningParts = () =>
       holderMarked: holder?.hasAttribute("data-gnx-chat-icon") ?? false,
       holderText: holder?.textContent.trim().slice(0, 80) ?? null,
       icon: icon === null ? null : { tag: icon.tagName.toLowerCase(), name: icon.getAttribute("data-icon"), display: getComputedStyle(icon).display },
-      loader: before === null ? null : { content: before.content, width: before.width, height: before.height, animationName: before.animationName, backgroundImage: before.backgroundImage.slice(0, 60) },
+      loader: before === null ? null : { content: before.content, width: before.width, height: before.height, animationName: before.animationName, animationDuration: before.animationDuration, backgroundImage: before.backgroundImage.slice(0, 60), round: before.backgroundImage.includes("radial-gradient"), square: before.backgroundImage.includes("linear-gradient") },
+      phases,
+      clip,
       verb: { text: verb.textContent.trim(), marked: verb.hasAttribute("data-gnx-chat-shine"), animationName: verbStyle.animationName, maskImage: verbStyle.maskImage || verbStyle.webkitMaskImage || "" },
       root: { chat: document.documentElement.getAttribute("data-gnx-chat"), loader: document.documentElement.getAttribute("data-gnx-chat-loader") },
       reducedMotion: matchMedia("(prefers-reduced-motion: reduce)").matches,
@@ -497,29 +527,67 @@ if (PHASE === "switches") {
     hasScan: scan,
   });
 } else if (PHASE === "running" || PHASE === "reduced") {
-  if (PHASE === "reduced") await media(null, "reduce");
-  else await media(null, "");
+  const choice = PARAMS.loader ?? null;
+  if (choice !== null && !Object.hasOwn(LOADER_LOOKS, choice)) throw new Error(`PARAMS.loader must be one of ${Object.keys(LOADER_LOOKS).join(", ")}`);
+  await media(PARAMS.scheme ?? "", PHASE === "reduced" ? "reduce" : "");
   if (threadOf(PARAMS.path) !== threadOf(await page.evaluate(() => location.pathname))) await open(PARAMS.path);
+  if (choice !== null) {
+    await rpc("chat.updateSettings", { loader: choice });
+    // The overlay re-reads on chat:changed; the root names the choice once applied (bb: no loader at all).
+    const applied = await page
+      .waitForFunction(
+        (choice) => {
+          const root = document.documentElement;
+          const token = (root.getAttribute("data-gnx-chat") ?? "").split(" ").includes("loader");
+          return choice === "bb" ? !token && !root.hasAttribute("data-gnx-chat-loader") : token && root.getAttribute("data-gnx-chat-loader") === choice;
+        },
+        { timeout: TIMEOUT_MS },
+        choice,
+      )
+      .then(() => true, () => false);
+    expect(`the root takes chat.loader ${choice}`, applied, choice, await page.evaluate(() => ({ chat: document.documentElement.getAttribute("data-gnx-chat"), loader: document.documentElement.getAttribute("data-gnx-chat-loader") })));
+  }
   const parts = await waitRunning();
   out.parts = parts;
+  out.loader = choice;
+  out.clip = parts?.clip ?? null;
   expect("BB shows a running step (a shining verb)", parts !== null, "a running step", null);
   if (parts !== null) {
+    const look = choice === null ? null : LOADER_LOOKS[choice];
     expect("the step header is found by position (button)", parts.stepTag === "BUTTON", "BUTTON", parts.stepTag);
-    expect("the icon holder carries data-gnx-chat-icon", parts.holderMarked, true, false);
     expect("BB's step icon carries data-icon inside the holder", parts.icon !== null && parts.icon.name !== null && parts.icon.name !== "", "an element with data-icon", parts.icon);
-    expect("BB's icon is hidden behind the loader", parts.icon?.display === "none", "none", parts.icon?.display ?? null);
-    expect("the loader is 14 px square", parts.loader?.width === "14px" && parts.loader?.height === "14px", "14px × 14px", parts.loader && `${parts.loader.width} × ${parts.loader.height}`);
-    expect("the loader is painted", (parts.loader?.backgroundImage ?? "none") !== "none", "a background image", parts.loader?.backgroundImage ?? null);
     expect("the verb carries data-gnx-chat-shine", parts.verb.marked, true, false);
     expect("the verb reads Running", /^Running\b/.test(parts.verb.text), "Running…", parts.verb.text);
+    if (choice === "bb") {
+      expect("the root has no loader token", !(parts.root.chat ?? "").split(" ").includes("loader"), "no loader", parts.root.chat);
+      expect("the root names no loader choice", parts.root.loader === null, null, parts.root.loader);
+      expect("BB's icon shows", parts.icon !== null && parts.icon.display !== "none", "not none", parts.icon?.display ?? null);
+      expect("nothing is painted before the icon", (parts.loader?.backgroundImage ?? "none") === "none", "none", parts.loader?.backgroundImage ?? null);
+    } else {
+      expect("the icon holder carries data-gnx-chat-icon", parts.holderMarked, true, false);
+      expect("BB's icon is hidden behind the loader", parts.icon?.display === "none", "none", parts.icon?.display ?? null);
+      expect("the loader is 14 px square", parts.loader?.width === "14px" && parts.loader?.height === "14px", "14px × 14px", parts.loader && `${parts.loader.width} × ${parts.loader.height}`);
+      expect("the loader is painted", (parts.loader?.backgroundImage ?? "none") !== "none", "a background image", parts.loader?.backgroundImage ?? null);
+      if (look !== null) {
+        expect(`the root names ${choice}`, parts.root.loader === choice, choice, parts.root.loader);
+        expect(`${choice} paints ${look.round ? "round" : "square"} cells`, parts.loader?.round === look.round && parts.loader?.square === !look.round, look.round ? "radial gradients" : "linear gradients only", parts.loader && { round: parts.loader.round, square: parts.loader.square });
+      }
+    }
     if (PHASE === "running") {
       expect("motion is not reduced", parts.reducedMotion === false, false, parts.reducedMotion);
-      expect("the loader animates", parts.loader?.animationName !== "none", "an animation", parts.loader?.animationName ?? null);
       expect("the verb's band animates", parts.verb.animationName !== "none", "an animation", parts.verb.animationName);
+      if (choice !== "bb") expect("the loader animates", parts.loader?.animationName !== "none", "an animation", parts.loader?.animationName ?? null);
+      if (look !== null && choice !== "bb") {
+        const names = (parts.loader?.animationName ?? "").split(",").map((name) => name.trim());
+        const durations = (parts.loader?.animationDuration ?? "").split(",").map((duration) => duration.trim());
+        expect(`${choice} runs its own animations`, names.length === look.names.length && names.every((name, index) => name === look.names[index]), look.names, names);
+        expect(`${choice}'s animations run ${look.period} ms`, durations.length === names.length && durations.every((duration) => duration === `${look.period / 1000}s`), `${look.period / 1000}s each`, durations);
+        expect(`the holder carries the ${look.period} ms phase`, parts.phases[look.period] !== null, "a phase", parts.phases);
+      }
     } else {
       expect("reduced motion is emulated", parts.reducedMotion === true, true, parts.reducedMotion);
-      expect("the loader holds still", parts.loader?.animationName === "none", "none", parts.loader?.animationName ?? null);
       expect("the verb holds still", parts.verb.animationName === "none", "none", parts.verb.animationName);
+      if (choice !== "bb") expect("the loader holds still", parts.loader?.animationName === "none", "none", parts.loader?.animationName ?? null);
     }
   }
 } else if (PHASE === "look") {
