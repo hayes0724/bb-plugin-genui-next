@@ -100,7 +100,7 @@ export function registerAppearanceServer(bb: BbPluginApi, shared: SharedServices
           resetCommand(resetter, { json: input.options.json === true, yes: input.options.yes === true, expect: input.options.expect as string | undefined }),
       }),
       status: cliCommand({
-        summary: "One status across GenUI Next: each feature's own status, read at one appearance revision",
+        summary: "One status across GenUI Next: each feature's own status, read at one appearance revision; exits 0 even when a part cannot answer, which it shows as not available (with --json, as { error })",
         options: { json: { type: "boolean" as const, description: "Emit machine-readable JSON" } },
         run: async (input, ctx) => {
           const { status, text } = await rootStatus(store, shared.commands ?? {}, input.options.json === true, ctx);

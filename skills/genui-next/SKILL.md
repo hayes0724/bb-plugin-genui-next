@@ -237,7 +237,11 @@ itself; see the server log). `holding` in `status` means BB
 briefly reports a plain palette while the theme's plugin reloads; the theme is
 kept for up to 60 s. `retry <path>` is refused with `invalid_path` (exit 1)
 when the path names none of the theme's assets, or when the whole theme
-failed: then run `retry` without a path.
+failed: then run `retry` without a path. `preview <id>` is refused with
+`unknown_theme` (exit 1, hint `bb theme list`) for an id BB does not have, and
+with `unavailable` when BB's theme catalog or plugin list cannot be read. A
+palette of a plugin that is installed but not running previews as
+`waiting_supplier`.
 
 ## Status and reset
 

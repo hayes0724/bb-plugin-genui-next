@@ -36,7 +36,7 @@ import {
 } from "./model";
 import { supplierState } from "./observe";
 import { createThemeSync, type SyncDeps, type SyncEvent, type SyncHost } from "./service";
-import { describePreview, previewTheme } from "./preview";
+import { describePreview, previewTheme, ThemeReadError, UnknownThemeError, type ResolveTheme } from "./preview";
 import { describeSchema, themeSchema } from "./schema-text";
 import { filterStatus, themeStatus } from "./status";
 
@@ -106,7 +106,13 @@ export function registerThemeServer(
   }
 
   /** `theme retry PATH` named nothing the current theme has to retry. */
-  class RetryPathError extends Error {}
+  /** A retry path naming none of the theme's failed assets. One code for the CLI and the RPC (as its issue). */
+  class RetryPathError extends Error {
+    readonly code = "invalid_path";
+    readonly hint = "Run `bb genui-next theme status --filter problems` for the assets that failed.";
+  }
+  const resolveTheme: ResolveTheme = (themeId, signal) => bb.sdk.theme.resolve({ themeId, signal });
+  const preview = (themeId: string) => previewTheme({ host, resolveTheme, store }, themeId);
 
   async function runRequest(kind: "retry" | "reapply", reviewed?: ReviewedTheme, path?: string): Promise<ThemeRunReply> {
     // Checked before the request, with nothing awaited in between: a change
@@ -179,12 +185,24 @@ export function registerThemeServer(
       try {
         return await runRequest("retry", undefined, input?.path);
       } catch (error) {
-        if (error instanceof RetryPathError) throw new experimental_PluginRpcRefusal({ code: "invalid", message: error.message, issues: [] });
+        if (error instanceof RetryPathError) {
+          throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${error.message} ${error.hint}`, issues: [{ message: error.code, path: ["path"] }] });
+        }
         throw error;
       }
     },
     "theme.reapply": (input) => runRequest("reapply", input?.expected),
-    "theme.preview": ({ themeId }) => previewTheme({ host, store }, themeId),
+    "theme.preview": async ({ themeId }) => {
+      try {
+        return await preview(themeId);
+      } catch (error) {
+        // The refusal codes are BB's fixed set, so the stable code rides in the issue, as the CLI's error.code.
+        if (error instanceof UnknownThemeError) {
+          throw new experimental_PluginRpcRefusal({ code: "not_found", message: `${error.message} ${error.hint}`, issues: [{ message: error.code, path: ["themeId"] }] });
+        }
+        throw error;
+      }
+    },
   });
 
   // ---- CLI ------------------------------------------------------------------
@@ -229,9 +247,7 @@ export function registerThemeServer(
         try {
           answer = await runRequest(kind, undefined, path === undefined || path === "" ? undefined : path);
         } catch (error) {
-          if (error instanceof RetryPathError) {
-            throw new PluginCliError(error.message, { code: "invalid_path", hint: "Run `bb genui-next theme status --filter problems` for the assets that failed." });
-          }
+          if (error instanceof RetryPathError) throw new PluginCliError(error.message, { code: error.code, hint: error.hint });
           throw error;
         }
         return {
@@ -298,16 +314,15 @@ export function registerThemeServer(
       positionals: [{ name: "id", description: "The BB theme id, as `bb theme list` shows it (for example plugin:acme:dawn)", required: true }],
       options: { ...jsonOption },
       run: async (input) => {
-        let preview;
+        let answer;
         try {
-          preview = await previewTheme({ host, store }, input.positionals.id);
+          answer = await preview(input.positionals.id);
         } catch (error) {
-          throw new PluginCliError(`BB's theme catalog or plugin list could not be read: ${error instanceof Error ? error.message : String(error)}`, {
-            code: "unavailable",
-            hint: "Try again in a moment.",
-          });
+          // Only a palette BB does not have and BB's own reads are refusals; anything else is a fault and stays one.
+          if (error instanceof UnknownThemeError || error instanceof ThemeReadError) throw new PluginCliError(error.message, { code: error.code, hint: error.hint });
+          throw error;
         }
-        return { exitCode: 0, stdout: input.options.json ? JSON.stringify(preview) : describePreview(preview) };
+        return { exitCode: 0, stdout: input.options.json ? JSON.stringify(answer) : describePreview(answer) };
       },
     }),
     "theme retry": runCommand("retry", "Retry what failed for the current theme: its failed assets, or the whole theme; with a path, only that asset or setting"),

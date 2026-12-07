@@ -4,7 +4,9 @@
 // resolver its RPC reads). The parts are read one after another, so the
 // appearance head is read before and after: if a commit landed in between, the
 // whole status is read again, up to three times, and `coherent` says whether
-// the last attempt saw one head throughout. Server only.
+// the last attempt saw one head throughout. A part that cannot answer is shown
+// as not available and the command still exits 0: the status reports what it
+// could read, and each part's own command gives its error. Server only.
 import type { PluginCliCommand, PluginCliContext } from "@get-bb/plugin-sdk";
 import type { AppearanceStore } from "./store";
 

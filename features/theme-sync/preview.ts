@@ -5,16 +5,43 @@
 // own resolver (resolveWith), so the values are the ones a publish would show.
 // It writes nothing: no palette selection, no staging, no revision. Assets a
 // preset names are reported as requested; they are imported only when the
-// palette is chosen. Server only by use.
+// palette is chosen. An id BB does not have is refused (UnknownThemeError):
+// a plugin palette must be in BB's catalog, unless its plugin is installed
+// but not running (BB lists a plugin's palettes only while it runs); a custom
+// one must be in the catalog's custom list; any other id is asked of BB's own
+// lookup (`theme.resolve`), which refuses an id it does not know. Server only
+// by use.
+import { experimental_BbHttpError } from "@get-bb/plugin-sdk";
 import type { AppearanceStore, AppearanceView, Layer, Source } from "../appearance/store";
 import { readPresetCall } from "../contract/envelope";
 import { LIBRARY_PATH } from "../fonts/model";
 import { presetContract } from "../settings";
-import { classify, isRunning, targetOf, type ObservationHost } from "./observe";
+import { classify, isRunning, targetOf, type ObservationHost, type PluginRow, type ThemeCatalog } from "./observe";
 import type { RunHost } from "./run";
 
 /** The path each preset asset declaration fills when it is cleared (an explicit null). */
 const ASSET_PATHS: Readonly<Record<string, string>> = { clip: "background.media", fonts: LIBRARY_PATH };
+
+/** The hint every unknown-palette refusal carries. */
+export const UNKNOWN_THEME_HINT = "Run `bb theme list` for the ids.";
+
+/** A palette id BB does not have. */
+export class UnknownThemeError extends Error {
+  readonly code = "unknown_theme";
+  readonly hint = UNKNOWN_THEME_HINT;
+  constructor(readonly themeId: string) {
+    super(`BB has no palette ${JSON.stringify(themeId)}.`);
+  }
+}
+
+/** One of BB's reads the preview needs failed: the catalog, the plugin list or the palette lookup. */
+export class ThemeReadError extends Error {
+  readonly code = "unavailable";
+  readonly hint = "Try again in a moment.";
+}
+
+/** Asks BB about one palette id; rejects (HTTP 400 or 404) for one it does not have. */
+export type ResolveTheme = (themeId: string, signal: AbortSignal) => Promise<unknown>;
 
 export type PreviewOutcome = "preset" | "plain" | "unavailable" | "waiting_supplier";
 
@@ -54,13 +81,41 @@ function changesOf(view: AppearanceView, after: Pick<AppearanceView, "values" | 
     }));
 }
 
+/** One of BB's reads, a failure of which is a ThemeReadError. */
+async function read<T>(what: string, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    throw new ThemeReadError(`BB's ${what} could not be read: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/** Refuses a palette id BB does not have (see the header). */
+async function checkKnown(themeId: string, catalog: ThemeCatalog, list: { plugins: readonly PluginRow[] }, resolve: () => Promise<unknown>): Promise<void> {
+  if (catalog.plugins.some((entry) => entry.id === themeId) || catalog.custom.includes(themeId)) return;
+  if (themeId.startsWith("plugin:")) {
+    const pluginId = themeId.slice("plugin:".length).split(":")[0];
+    const row = list.plugins.find((plugin) => plugin.id === pluginId);
+    // Installed but not running: its palettes are not listed yet, so the id may be one; the preview says it waits.
+    if (row !== undefined && !(row.enabled && row.status === "running") && themeId.length > `plugin:${pluginId}:`.length) return;
+    throw new UnknownThemeError(themeId);
+  }
+  try {
+    await resolve();
+  } catch (error) {
+    if (error instanceof experimental_BbHttpError && (error.status === 400 || error.status === 404)) throw new UnknownThemeError(themeId);
+    throw new ThemeReadError(`BB's palette lookup failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 export async function previewTheme(
-  deps: { host: ObservationHost & Pick<RunHost, "callPreset">; store: AppearanceStore; readTimeoutMs?: number },
+  deps: { host: ObservationHost & Pick<RunHost, "callPreset">; resolveTheme: ResolveTheme; store: AppearanceStore; readTimeoutMs?: number },
   themeId: string,
 ): Promise<ThemePreview> {
   const timeout = () => AbortSignal.timeout(deps.readTimeoutMs ?? 10_000);
-  const catalog = await deps.host.themeCatalog(timeout());
-  const list = await deps.host.pluginsList(timeout());
+  const catalog = await read("theme catalog", () => deps.host.themeCatalog(timeout()));
+  const list = await read("plugin list", () => deps.host.pluginsList(timeout()));
+  await checkKnown(themeId, catalog, list, () => deps.resolveTheme(themeId, timeout()));
   const observation = classify({ themeId }, catalog, list, 0);
   const target = targetOf(observation);
   const view = deps.store.read();

@@ -143,8 +143,9 @@ describe("a theme's fonts", () => {
     expect(listFaces(w.db).map((face) => face.style).sort()).toEqual(["italic", "normal"]);
   });
 
-  it("retry PATH reads again only the failed files that asset or setting names: one file, then a role's family; an asset in use has nothing to retry", async () => {
-    const MONO = woff2(1300, 13);
+  const MONO = woff2(1300, 13);
+  /** Dawn with two families whose italic and mono files are missing, applied: fonts/0/1 and fonts/1/0 failed. */
+  async function dawnMissingTwo(): Promise<{ w: World; dawn: FixtureSupplier }> {
     const w = world({ stage: true });
     const dawn = await loadFixture(w, "dawn");
     mkdirSync(join(dawn.dir, "fonts"), { recursive: true });
@@ -169,6 +170,11 @@ describe("a theme's fonts", () => {
     await w.start();
     await steady(w);
     expect(w.head().activation?.assets).toMatchObject({ "fonts/0/1": { outcome: "not_found" }, "fonts/1/0": { outcome: "not_found" } });
+    return { w, dawn };
+  }
+
+  it("retry PATH reads again only the failed files that asset or setting names: one file, then a role's family; an asset in use has nothing to retry", async () => {
+    const { w, dawn } = await dawnMissingTwo();
     writeFileSync(join(dawn.dir, "fonts", "dawn-sans-italic.woff2"), ITALIC);
     writeFileSync(join(dawn.dir, "fonts", "dawn-mono.woff2"), MONO);
 
@@ -185,6 +191,33 @@ describe("a theme's fonts", () => {
     // The clip is in use; a setting no asset feeds is refused.
     expect(await w.sync.request("retry", 10_000, { path: "background.media" })).toEqual({ kind: "nothing" });
     expect(await w.sync.request("retry", 10_000, { path: "chat.loader" })).toMatchObject({ kind: "refused", message: expect.stringContaining("clip, fonts/0/0, fonts/0/1, fonts/1/0") });
+  });
+
+  it("a scoped retry and a plain retry that merge into one run read every failed file again, not only the scoped one", async () => {
+    const { w, dawn } = await dawnMissingTwo();
+    // A run in flight, held at its preset read, so the two retries arrive during it and merge into the run after it.
+    const first = w.bb.hold();
+    const calls = w.bb.counts.preset;
+    const reapply = w.sync.request("reapply", 10_000);
+    await vi.waitFor(() => expect(w.bb.counts.preset).toBe(calls + 1));
+    const scoped = w.sync.request("retry", 10_000, { path: "fonts/0/1" });
+    const plain = w.sync.request("retry", 10_000);
+    // The run after it is held too; the files become readable only then, so the held run cannot have read them.
+    const second = w.bb.hold();
+    first.release();
+    await vi.waitFor(() => expect(w.bb.counts.preset).toBe(calls + 2));
+    expect(w.head().activation?.assets).toMatchObject({ "fonts/0/1": { outcome: "not_found" }, "fonts/1/0": { outcome: "not_found" } });
+    writeFileSync(join(dawn.dir, "fonts", "dawn-sans-italic.woff2"), ITALIC);
+    writeFileSync(join(dawn.dir, "fonts", "dawn-mono.woff2"), MONO);
+    second.release();
+    w.bb.gate = null;
+    await Promise.all([reapply, scoped, plain]);
+    await steady(w);
+    expect(w.bb.counts.preset).toBe(calls + 2);
+    expect(w.head().activation?.assets).toMatchObject({
+      "fonts/0/1": { outcome: "promoted", identity: assetIdentity(ITALIC) },
+      "fonts/1/0": { outcome: "promoted", identity: assetIdentity(MONO) },
+    });
   });
 
   it("resolve a role naming the theme's family to its declared file before the person's own, in the published revision", async () => {

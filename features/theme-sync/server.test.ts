@@ -43,6 +43,7 @@ async function load(bb: FakeBb, hooks: { beforeThemeGet?: () => Promise<void> } 
           return sync.themeGet(signal);
         },
         catalog: ({ signal }: { signal: AbortSignal }) => sync.themeCatalog(signal),
+        resolve: ({ themeId }: { themeId: string }) => bb.resolveTheme(themeId),
         set: () => {
           bb.counts.set += 1;
           throw new Error("the engine must never write the palette selection");
@@ -462,9 +463,13 @@ describe("theme status --filter, theme schema and theme preview", () => {
     expect((await host.harness.behavior.runCli(["background", "use", MISSING_MEDIA])).exitCode).toBe(0);
     expect((await host.harness.behavior.runCli(["background", "remove", MISSING_MEDIA])).exitCode).toBe(0);
 
+    // A personal choice: a base leaf that resolves as itself.
+    expect((await host.harness.behavior.runCli(["genui", "component", "disable", "core/card@1"])).exitCode).toBe(0);
+
     const overrides = await rpc<ThemeStatus>(host, "status", { filter: "overrides" });
-    expect(Object.keys(overrides.leaves)).toEqual(["background.glass"]);
+    expect(Object.keys(overrides.leaves).sort()).toEqual(["background.glass", "genui.components.core/card@1"]);
     expect(overrides.leaves["background.glass"]).toMatchObject({ value: 0.2, source: "edit", preset: 0.4 });
+    expect(overrides.leaves["genui.components.core/card@1"]).toMatchObject({ value: false, source: "base", base: false });
     expect(overrides).toMatchObject({ phase: "applied", identity: "acme:plugin:acme:a" });
     expect((await cli<ThemeStatus>(host, "status", "--filter", "overrides")).json).toEqual({ ...overrides, memory: expect.any(Object) });
 
@@ -548,6 +553,57 @@ describe("theme status --filter, theme schema and theme preview", () => {
   });
 });
 
+describe("theme preview of a palette BB does not have", () => {
+  const unknown = async (host: Host, themeId: string) => {
+    await expect(rpc(host, "preview", { themeId })).rejects.toThrow(`BB has no palette "${themeId}". Run \`bb theme list\` for the ids.`);
+    const refused = await host.harness.behavior.runCli(["theme", "preview", themeId, "--json"]);
+    expect(refused.exitCode).toBe(1);
+    expect(JSON.parse(refused.stdout)).toEqual({ ok: false, error: { code: "unknown_theme", message: `BB has no palette "${themeId}".`, hint: "Run `bb theme list` for the ids." } });
+  };
+
+  it("refuses a plugin palette not in BB's catalog, a custom one not in its list and an id BB's lookup refuses, over RPC and the CLI", async () => {
+    const bb = world();
+    const host = await load(bb);
+    await until(async () => (await status(host)).identity === "plain:default", "the startup run");
+    await unknown(host, "plugin:nosuch:a"); // no such plugin
+    await unknown(host, "plugin:acme:zzz"); // acme runs, and lists no such palette
+    await unknown(host, "file:nosuch");
+    await unknown(host, "nonsense");
+    // The issue names the stable code, as the CLI's error.code does.
+    await expect(rpc(host, "preview", { themeId: "nonsense" })).rejects.toMatchObject({ code: "not_found", issues: [{ message: "unknown_theme", path: ["themeId"] }] });
+    const text = await host.harness.behavior.runCli(["theme", "preview", "nonsense"]);
+    expect(text.exitCode).toBe(1);
+    expect(text.stderr).toContain("BB has no palette");
+    expect(bb.counts.preset).toBe(0);
+  });
+
+  it("answers for a built-in palette BB's lookup knows, and for a palette of a plugin that is installed but not running", async () => {
+    const bb = world();
+    const host = await load(bb);
+    await until(async () => (await status(host)).identity === "plain:default", "the startup run");
+    expect(await rpc<ThemePreview>(host, "preview", { themeId: "nord" })).toMatchObject({ outcome: "plain", kind: "builtin" });
+    // BB lists a plugin's palettes only while it runs.
+    bb.setPlugin("other", { status: "stopped" });
+    bb.catalog = { ...bb.catalog, plugins: bb.catalog.plugins.filter((entry) => entry.pluginId !== "other") };
+    expect(await rpc<ThemePreview>(host, "preview", { themeId: "plugin:other:c" })).toMatchObject({ outcome: "waiting_supplier", reason: "supplier_not_running" });
+  });
+
+  it("a failed read of BB's catalog is refused as unavailable, with the read's own message", async () => {
+    const bb = world();
+    const host = await load(bb);
+    await until(async () => (await status(host)).identity === "plain:default", "the startup run");
+    const catalog = bb.host.themeCatalog;
+    bb.host.themeCatalog = async () => {
+      throw new Error("catalog down");
+    };
+    const down = await host.harness.behavior.runCli(["theme", "preview", "nord", "--json"]);
+    expect(down.exitCode).toBe(1);
+    expect(JSON.parse(down.stdout)).toMatchObject({ ok: false, error: { code: "unavailable", message: expect.stringContaining("catalog down") } });
+    bb.host.themeCatalog = catalog;
+    expect((await host.harness.behavior.runCli(["theme", "preview", "nord", "--json"])).exitCode).toBe(0);
+  });
+});
+
 describe("theme retry PATH, over RPC and the CLI", () => {
   it("a path naming none of the theme's assets is refused with a hint; under a failed theme, a path is refused and plain retry runs it", async () => {
     const bb = world();
@@ -555,6 +611,12 @@ describe("theme retry PATH, over RPC and the CLI", () => {
     const host = await load(bb);
     await until(async () => (await status(host)).phase === "applied", "A applied");
     await expect(rpc(host, "retry", { path: "background.media" })).rejects.toThrow(/names none of the current theme's assets \(it has none\)/);
+    // One code for both entry points: the CLI's error.code is the RPC refusal's issue, and both carry the hint.
+    await expect(rpc(host, "retry", { path: "background.media" })).rejects.toMatchObject({
+      code: "invalid",
+      message: expect.stringContaining("--filter problems"),
+      issues: [{ message: "invalid_path", path: ["path"] }],
+    });
     const refused = await host.harness.behavior.runCli(["theme", "retry", "chat.loader", "--json"]);
     expect(refused.exitCode).toBe(1);
     expect(JSON.parse(refused.stdout)).toMatchObject({ ok: false, error: { code: "invalid_path", hint: expect.stringContaining("--filter problems") } });
