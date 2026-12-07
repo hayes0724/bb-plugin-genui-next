@@ -242,6 +242,12 @@ Interactive packs (Interactive has a Slider and a Metric that share a `$variable
 imported from JSON files or from another installed plugin, and the local
 Custom pack of components a person composes from installed ones.
 
+Core has Card, Stack, Text and Table. Table (`core/table@1`) has two
+implementations: `core.table`, a grid (the default), and
+`core.table-stacked`, one block per row for narrow panes and long text.
+Binding one or the other changes only how tables look: replies, their
+`CoreTableV1` calls and anything typed into a card stay as they are.
+
 ### Commands
 
 | Command | Effect |
@@ -254,7 +260,7 @@ Custom pack of components a person composes from installed ones.
 | `bb genui-next genui library disable <id…> [--disable-dependants]` | Turn libraries off; their components keep their own choices. |
 | `bb genui-next genui library swap <old> <new> [--disable-dependants]` | Turn one library off and another on in one change, listing the components gained and lost. |
 | `bb genui-next genui library remove <id>` | Uninstall a library. Refused (`has_dependants`, naming them) while another library's components depend on it, and for the built-in Core and Interactive (`builtin`: disable them instead). |
-| `bb genui-next genui component bind <id> <implementation>` | Choose the implementation that renders a component, e.g. `core/table@1 reports.table`; `canonical` gives back its default. The component keeps its alias and place, so nothing is gained or lost; the result shows its alias and the callable count before and after. |
+| `bb genui-next genui component bind <id> <implementation>` | Choose the implementation that renders a component, e.g. `core/table@1 core.table-stacked`; `canonical` gives back its default. The component keeps its alias and place, so nothing is gained or lost; the result shows its alias and the callable count before and after. |
 | `bb genui-next genui component save <file>` | Save a custom definition (JSON, inside the current directory) into the Custom library. A changed definition raises its definition revision. |
 | `bb genui-next genui component remove <id>` | Remove a custom definition; replies that used it still read. Only Custom definitions (`not_custom` otherwise). |
 | `bb genui-next genui status [--json]` | Where agents may use generative UI: the master switch, the projects, the policy revision, the standing cost of the instructions in characters and estimated tokens, and a notice while the older genui plugin is also enabled. |

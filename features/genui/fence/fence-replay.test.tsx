@@ -5,12 +5,13 @@
 // ResizeObserver are stubbed; a reload is page hide, then a fresh module
 // graph on the same localStorage. Every row runs under the zero-request
 // spies of fence.test.tsx.
-import { act } from "@testing-library/react";
+import { act, within } from "@testing-library/react";
 import { loadPluginApp, renderSlot, type RenderedSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { ComponentType } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActiveSetAnswer } from "../active-answer";
-import { componentPath } from "../paths";
+import { APPEARANCE_CHANGED_CHANNEL } from "../../appearance/model";
+import { bindingPath, componentPath } from "../paths";
 import { coreAnswer } from "./fixtures";
 
 type Status = "streaming" | "closed" | "unclosed";
@@ -622,6 +623,123 @@ describe("a card's local state", () => {
     expect(counts(slot)).toEqual(["a=4", "b=0"]);
     quiet();
     expect(stored()).toBeNull();
+  });
+});
+
+describe("a Table binding swap during a replay", () => {
+  // A Card holding a Table with a footer, and a note after it.
+  const FENCE = [
+    'root = CoreCardV1("Status", [table, note])',
+    'table = CoreTableV1(["Check", "Result"], [["Lint", "Passed"], ["Build", "Failed"]], "Checks", CoreTextV1("total"))',
+    'note = CoreTextV1("note")',
+  ].join("\n");
+  const unbound = (seq = 1) => coreAnswer({}, [], seq);
+  const bound = (seq: number) => coreAnswer({ [bindingPath("core/table@1")]: "core.table-stacked" }, [], seq);
+  const setters = new Map<string, (value: number) => void>();
+  /** Until the Slider and Button land, a test-only Text that keeps a count in fence state stands for an input. */
+  function install(host: Loaded) {
+    setters.clear();
+    host.views["core.text"] = ({ props }) => {
+      const [count, setCount] = host.useFenceState(0, { persist: true });
+      setters.set(String(props.value), setCount as (value: number) => void);
+      return <p data-gnx-test-count="">{`${String(props.value)}=${count}`}</p>;
+    };
+  }
+  const counts = (slot: RenderedSlot) => [...slot.container.querySelectorAll("[data-gnx-test-count]")].map((p) => p.textContent);
+  const viewOf = (slot: RenderedSlot, key: string) => slot.container.querySelector(`[data-gnx-fence-view="${key}"]`);
+  /** The table as assistive technology reads it: its name, column headers and each row's cells. */
+  function readTable(slot: RenderedSlot) {
+    const named = (scope: HTMLElement, role: string) => {
+      const names: string[] = [];
+      within(scope).getAllByRole(role, { name: (name) => (names.push(name), true) });
+      return names;
+    };
+    const [name] = named(slot.container, "table");
+    const table = within(slot.container).getByRole("table");
+    const [header, ...rows] = within(table).getAllByRole("row");
+    return { name, columns: named(header!, "columnheader"), rows: rows.map((row) => named(row, "cell")) };
+  }
+  /** The person's half-written reply, outside the fence. */
+  function composer(): HTMLTextAreaElement {
+    const box = document.createElement("textarea");
+    box.setAttribute("aria-label", "Reply");
+    document.body.append(box);
+    act(() => box.focus());
+    box.value = "Half-written reply";
+    return box;
+  }
+
+  it("re-renders the Table through the other view in the same frame, keeping state, the draft and the alias, then swaps back", async () => {
+    const host = await load();
+    install(host);
+    host.admit(unbound());
+    const slot = host.fence(FENCE);
+    const frame = frameOf(slot)!;
+    const card = viewOf(slot, "core.card")!;
+    resize(200);
+    quiet();
+    expect(stored()?.heights).toEqual([[640, 200]]);
+    act(() => setters.get("note")!(4));
+    const reply = composer();
+    const grid = readTable(slot);
+    expect(grid).toEqual({ name: "Checks", columns: ["Check", "Result"], rows: [["Lint", "Passed"], ["Build", "Failed"]] });
+    expect(viewOf(slot, "core.table")).not.toBeNull();
+
+    for (const [answer, shown, gone] of [
+      [bound(2), "core.table-stacked", "core.table"],
+      [unbound(3), "core.table", "core.table-stacked"],
+    ] as const) {
+      host.admit(answer);
+      expect(frameOf(slot)).toBe(frame);
+      expect(viewOf(slot, "core.card")).toBe(card);
+      expect(viewOf(slot, shown)).not.toBeNull();
+      expect(viewOf(slot, gone)).toBeNull();
+      expect(readTable(slot)).toEqual(grid);
+      expect(counts(slot)).toEqual(["total=0", "note=4"]);
+      expect(reply.value).toBe("Half-written reply");
+      expect(document.activeElement).toBe(reply);
+    }
+    quiet();
+    expect(Object.values(stored()!.state)).toEqual([expect.objectContaining({ contract: "core/text@1", value: 4 })]);
+  });
+
+  it("settles the new view's height, which a reload then reserves", async () => {
+    let host = await load();
+    host.admit(unbound());
+    host.fence(FENCE);
+    resize(200);
+    quiet();
+    host.admit(bound(2));
+    resize(320);
+    quiet();
+    expect(stored()?.heights).toEqual([[640, 320]]);
+    host = await reload();
+    const slot = host.fence(FENCE);
+    expect(reservedOf(slot)!.style.height).toBe("320px");
+    host.admit(bound(2));
+    expect(viewOf(slot, "core.table-stacked")).not.toBeNull();
+  });
+
+  it("follows the change signal with one read of the active set and nothing else: no bundle, script, style or image", async () => {
+    const answers = [unbound(1), bound(2)];
+    let reads = 0;
+    const host = await load();
+    const overlay = host.overlay(() => answers[Math.min(reads++, answers.length - 1)]);
+    await flushAsync();
+    expect(reads).toBe(1);
+    const slot = host.fence(FENCE);
+    expect(viewOf(slot, "core.table")).not.toBeNull();
+    const card = viewOf(slot, "core.card")!;
+    const loaded = () => document.querySelectorAll("script, link, img, iframe, style, object, embed").length;
+    const before = loaded();
+
+    await act(async () => void (await overlay.behavior.emitRealtime(APPEARANCE_CHANGED_CHANNEL, { seq: 2, epoch: "e" })));
+    await flushAsync();
+    expect(reads).toBe(2);
+    expect(viewOf(slot, "core.table-stacked")).not.toBeNull();
+    expect(viewOf(slot, "core.card")).toBe(card);
+    expect(loaded()).toBe(before);
+    // The zero-request spies (fetch, XHR, WebSocket, EventSource, Worker, beacons) are checked after every row.
   });
 });
 

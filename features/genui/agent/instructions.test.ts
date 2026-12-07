@@ -42,7 +42,7 @@ describe("the four instruction sections", () => {
   it("lists the libraries on now with their callable counts, and no signature or rev", () => {
     const context = coreContext();
     const text = contributedSection(context, poolOf(context));
-    expect(text).toContain('- "Core" (core): 3 callable');
+    expect(text).toContain('- "Core" (core): 4 callable');
     expect(text).not.toContain(context.rev);
     expect(text).not.toContain("(title");
     expect(text).not.toContain("Fences cannot render");

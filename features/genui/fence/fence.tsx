@@ -25,7 +25,7 @@ import { FenceActionContext, raiseAction, type FenceActions } from "./actions";
 import { cutToBounds } from "./bounds";
 import { fenceCode, fenceMemory } from "./fence-memory";
 import { CommitContext, FencePlaceContext, StateFallbackContext, type FencePlace } from "./fence-state";
-import { FenceStatusContext, type FenceStatus } from "./library";
+import { FenceStatusContext, FenceViewsContext, type FenceStatus } from "./library";
 import { ANSWER_BUTTON_CLASS } from "./views/button";
 import { prepass, type Prepass } from "./prepass";
 import type { FenceVocabulary } from "./vocabulary";
@@ -323,9 +323,11 @@ function FenceBody({ code, status, threadId, Original }: { code: string; status:
   return (
     <div data-gnx-fence="" data-gnx-fence-state="rendered" className="my-2">
       <FenceStatusContext.Provider value={status}>
-        <Answers threadId={threadId}>
-          <FenceProgram key={program.current.n} decision={decision} status={status} library={library.library} shapes={library.shapes} />
-        </Answers>
+        <FenceViewsContext.Provider value={library.views}>
+          <Answers threadId={threadId}>
+            <FenceProgram key={program.current.n} decision={decision} status={status} library={library.library} shapes={library.shapes} />
+          </Answers>
+        </FenceViewsContext.Provider>
       </FenceStatusContext.Provider>
       {status === "unclosed" ? <Notes notes={["The reply ended before this block closed."]} /> : null}
     </div>

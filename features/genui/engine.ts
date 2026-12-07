@@ -11,10 +11,13 @@
 // aliases are reserved (catalog.ts, `builtins`). Turning one off is the
 // person's choice in `genui.libraries`.
 import type { CatalogEnvironment } from "./catalog";
-import type { PackInput } from "./schema";
+import type { DescriptorInput, PackInput } from "./schema";
 
-/** The core pack's native renderer keys, one per component. */
-export const CORE_RENDERERS = Object.freeze(["core.card", "core.stack", "core.text"] as const);
+/**
+ * The core pack's native renderer keys: one per component, plus Table's
+ * alternate, which Core declares as a binding.
+ */
+export const CORE_RENDERERS = Object.freeze(["core.card", "core.stack", "core.text", "core.table", "core.table-stacked"] as const);
 
 /** The interactive pack's native renderer keys, one per component. */
 export const INTERACTIVE_RENDERERS = Object.freeze(["interactive.slider", "interactive.metric", "interactive.button"] as const);
@@ -33,14 +36,18 @@ export const GENUI_ENGINE: CatalogEnvironment = Object.freeze({
 const native = (key: (typeof CORE_RENDERERS)[number] | (typeof INTERACTIVE_RENDERERS)[number]) =>
   ({ kind: "native", implementationId: key, rendererKey: key, version: "1.0.0" }) as const;
 
-/** A card, a stack and text: enough for a first generated view. */
+/**
+ * A card, a stack, text and a table: enough for a first generated view.
+ * Table has two implementations, a grid and one block per row, and a
+ * person's binding picks between them without changing its contract.
+ */
 export const CORE_PACK: PackInput = Object.freeze({
   format: 1,
   id: "core",
   name: "Core",
   owner: "GenUI Next",
-  version: "1.0.0",
-  revision: 1,
+  version: "1.1.0",
+  revision: 2,
   minEngineVersion: "1.0.0",
   components: [
     {
@@ -73,7 +80,46 @@ export const CORE_PACK: PackInput = Object.freeze({
       implementation: native("core.text"),
       examples: [{ title: "Plain text", props: { value: "Hello." } }],
     },
+    {
+      id: "core/table@1",
+      alias: "CoreTableV1",
+      purpose: "Rows and columns, with headings, for comparing values.",
+      props: [
+        { name: "columns", type: { type: "array", items: { type: "string", maxLength: 60 }, maxItems: 12 }, optional: false },
+        { name: "rows", type: { type: "array", items: { type: "array", items: { type: "string", maxLength: 200 }, maxItems: 12 }, maxItems: 200 }, optional: false },
+        { name: "caption", type: { type: "string", maxLength: 120 }, optional: true },
+        { name: "footer", type: { type: "slot", multiple: false }, optional: true },
+      ],
+      implementation: native("core.table"),
+      examples: <DescriptorInput["examples"]>[
+        {
+          title: "Three checks",
+          props: {
+            columns: ["Check", "Result", "Time"],
+            rows: [
+              ["Lint", "Passed", "12 s"],
+              ["Unit tests", "Passed", "48 s"],
+              ["Build", "Failed", "3 s"],
+            ],
+            caption: "Checks",
+          },
+        },
+        {
+          title: "With a footer",
+          props: {
+            columns: ["Check", "Result"],
+            rows: [
+              ["Lint", "Passed"],
+              ["Build", "Failed"],
+            ],
+            caption: "Checks",
+            footer: { use: "core/text@1", props: { value: "1 of 2 passed." } },
+          },
+        },
+      ],
+    },
   ],
+  bindings: [{ contractId: "core/table@1", implementationId: "core.table-stacked", rendererKey: "core.table-stacked", version: "1.0.0" }],
 });
 
 /**

@@ -159,6 +159,7 @@ describe("the pre-pass on real parses", () => {
       expect([...core.slots]).toEqual([
         ["CoreCardV1", [{ prop: "children", multiple: true, maxItems: 50 }]],
         ["CoreStackV1", [{ prop: "children", multiple: true, maxItems: 50 }]],
+        ["CoreTableV1", [{ prop: "footer", multiple: false }]],
       ]);
       expect(boxed().slots.get("BoxBoxV1")).toEqual([
         { prop: "body", multiple: true, maxItems: 5, accepts: ["CoreTextV1"] },
@@ -190,6 +191,11 @@ describe("the pre-pass on real parses", () => {
       expect(messages(run('root = BoxBoxV1([CoreTextV1("a")], [])', "closed", boxed()))).toEqual(["BoxBoxV1.aside is a list. Pass one CoreCardV1 directly."]);
       const single = { ...core, slots: new Map([["CoreCardV1", [{ prop: "children", multiple: false }]]]) };
       expect(messages(run('root = CoreCardV1("t", [CoreTextV1("a")])', "closed", single))).toEqual(["CoreCardV1.children is a list. Pass one component directly."]);
+    });
+
+    it("refuses a list in Table's footer, which takes one component", () => {
+      expect(messages(run('root = CoreTableV1(["A"], [["1"]], "c", [CoreTextV1("a"), CoreTextV1("b")])'))).toEqual(["CoreTableV1.footer is a list. Pass one component directly."]);
+      expect(run('root = CoreTableV1(["A"], [["1"]], "c", CoreTextV1("a"))').kind).toBe("render");
     });
 
     it("reports the count first, then each item the slot does not take", () => {

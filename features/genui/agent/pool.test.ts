@@ -17,6 +17,7 @@ describe("the lookup pool", () => {
       { alias: "AcmeGaugeV1", kind: "stand-in", reason: "renderer-missing", note: "AcmeGaugeV1 cannot be shown by this version." },
       { alias: "CoreCardV1", kind: "callable", reason: undefined, note: undefined },
       { alias: "CoreStackV1", kind: "callable", reason: undefined, note: undefined },
+      { alias: "CoreTableV1", kind: "callable", reason: undefined, note: undefined },
       { alias: "CoreTextV1", kind: "callable", reason: undefined, note: undefined },
       { alias: "InteractiveButtonV1", kind: "callable", reason: undefined, note: undefined },
       { alias: "InteractiveMetricV1", kind: "callable", reason: undefined, note: undefined },

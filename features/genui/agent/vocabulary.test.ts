@@ -29,7 +29,7 @@ describe("the server's vocabulary", () => {
 
   it("has the states it claims: callable names, stand-ins of every kind", () => {
     const byName = new Map(parityScenarios().map((s) => [s.name, serverVocabulary(s.answer, (key) => s.views.has(key))]));
-    expect([...byName.get("core")!.callable].sort()).toEqual(["CoreCardV1", "CoreStackV1", "CoreTextV1", "InteractiveButtonV1", "InteractiveMetricV1", "InteractiveSliderV1"]);
+    expect([...byName.get("core")!.callable].sort()).toEqual(["CoreCardV1", "CoreStackV1", "CoreTableV1", "CoreTextV1", "InteractiveButtonV1", "InteractiveMetricV1", "InteractiveSliderV1"]);
     expect(byName.get("core, Text off")!.unavailable.get("CoreTextV1")).toBe("CoreTextV1 is turned off.");
     expect(byName.get("a renderer missing")!.unavailable.get("AcmeGaugeV1")).toBe("AcmeGaugeV1 cannot be shown by this version.");
     expect(byName.get("a recipe")!.callable.has("MineStatusV1")).toBe(true);
@@ -41,9 +41,10 @@ describe("the server's vocabulary", () => {
     const core = [
       ["CoreCardV1", [{ prop: "children", multiple: true, maxItems: 50 }]],
       ["CoreStackV1", [{ prop: "children", multiple: true, maxItems: 50 }]],
+      ["CoreTableV1", [{ prop: "footer", multiple: false }]],
     ];
     expect([...byName.get("core")!.slots]).toEqual(core);
-    expect([...byName.get("a restricted slot")!.slots.keys()].sort()).toEqual(["BoxBoxV1", "CoreCardV1", "CoreStackV1"]);
+    expect([...byName.get("a restricted slot")!.slots.keys()].sort()).toEqual(["BoxBoxV1", "CoreCardV1", "CoreStackV1", "CoreTableV1"]);
     expect([...byName.get("a recipe with a restricted slot")!.slots].filter(([alias]) => alias.startsWith("Panel"))).toEqual([
       ["PanelPanelV1", [{ prop: "body", multiple: true, maxItems: 5, accepts: ["CoreTextV1"] }]],
       ["PanelShelfV1", [{ prop: "items", multiple: true, maxItems: 5, accepts: ["PanelPanelV1"] }]],

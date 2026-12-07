@@ -5,15 +5,18 @@
 // missing, empty or of the wrong type, and a view renders what it has
 // (the Slider throws on a range that is not one, and its node says so). They
 // use only div, section, header, h3, p, span, ul, li, the Slider's label and
-// inputs, and the Button's button, with class, role, aria-*, data-*, the
-// inputs' own attributes, and a button's type and disabled. The fence adds
-// one id, on the card's status line. A prop value only ever becomes text, so a
+// inputs, the Button's button, and Table's grid's table, caption, thead,
+// tbody, tr, th and td (views/table.tsx), with class, role, aria-*, data-*,
+// the inputs' own attributes, a button's type and disabled, th's scope, and
+// the grid scroller's tabindex. The fence adds one id, on the card's status
+// line. A prop value only ever becomes text, so a
 // URL or markup in a prop is harmless text; no view writes a URL-bearing
 // attribute or a style.
 import type { ComponentType, ReactNode } from "react";
 import { ButtonView } from "./views/button";
 import { MetricView } from "./views/metric";
 import { SliderView } from "./views/slider";
+import { StackedTableView, TableView } from "./views/table";
 
 export interface ViewProps {
   props: Record<string, unknown>;
@@ -65,6 +68,8 @@ export const FENCE_VIEWS: Record<string, ComponentType<ViewProps>> = {
   "interactive.slider": SliderView,
   "interactive.metric": MetricView,
   "interactive.button": ButtonView,
+  "core.table": TableView,
+  "core.table-stacked": StackedTableView,
 };
 
 /** Where a component that is not callable would be: why it is not shown. */

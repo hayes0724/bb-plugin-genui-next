@@ -73,7 +73,7 @@ describe("agent availability", () => {
     const resolved = await configure("t1");
     expect(resolved.tools.map((t) => t.name)).toEqual(["genui_catalog", "genui_examples", "genui_check"]);
     expect(resolved.instructions).toBe(PRIMER);
-    expect(contribute("t1")).toContain('- "Core" (core): 3 callable');
+    expect(contribute("t1")).toContain('- "Core" (core): 4 callable');
   });
 
   it("gives a nested thread and an unlisted project nothing", async () => {

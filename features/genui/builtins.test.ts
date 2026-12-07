@@ -37,14 +37,15 @@ const installed = () => {
 const other = (alias: string) => pack("other", [component("other/thing@1", { alias, implementation: { kind: "native", implementationId: "other.thing", rendererKey: "other.thing", version: "1.0.0" } })]);
 
 describe("the core pack", () => {
-  it("ships card, stack and text with native renderers the engine compiles in", () => {
+  it("ships card, stack, text and table with native renderers the engine compiles in, Table's alternate included", () => {
     const snapshot = installed();
     expect([...snapshot.contracts.values()].map((c) => [c.id, c.alias, c.available])).toEqual([
       ["core/card@1", "CoreCardV1", true],
       ["core/stack@1", "CoreStackV1", true],
       ["core/text@1", "CoreTextV1", true],
+      ["core/table@1", "CoreTableV1", true],
     ]);
-    expect([...CORE_RENDERERS]).toEqual(["core.card", "core.stack", "core.text"]);
+    expect([...CORE_RENDERERS]).toEqual(["core.card", "core.stack", "core.text", "core.table", "core.table-stacked"]);
   });
 
   it("is on by default", () => {
@@ -56,7 +57,7 @@ describe("the core pack", () => {
 
   it("stays installed but off under an explicit libraries list that leaves it out", () => {
     const active = resolveActiveSet(installed(), selectionFromValues({ [LIBRARIES_PATH]: [] }));
-    expect([...active.entries.values()].map((e) => e.status)).toEqual(["pack-off", "pack-off", "pack-off"]);
+    expect([...active.entries.values()].map((e) => e.status)).toEqual(["pack-off", "pack-off", "pack-off", "pack-off"]);
   });
 });
 

@@ -521,7 +521,14 @@ describe("the fence's evaluation", () => {
   it.each(PROGRAMS.map((p, i) => [i, p]))("agrees with react-lang's own on program %s, at mount and after a step", async (_, text) => {
     const { slot } = await shown(text);
     const { activeStore } = await import("../active-store");
-    const plain = render(<Renderer response={text} library={activeStore.getState().library!.library} toolProvider={null} publishObservability={false} />);
+    const { FenceViewsContext } = await import("./library");
+    // The same library, with the views its nodes draw from, as the fence provides them.
+    const { library, views } = activeStore.getState().library!;
+    const plain = render(
+      <FenceViewsContext.Provider value={views}>
+        <Renderer response={text} library={library} toolProvider={null} publishObservability={false} />
+      </FenceViewsContext.Provider>,
+    );
     try {
       const before = reading(slot.container);
       expect(before.text.length).toBeGreaterThan(0);

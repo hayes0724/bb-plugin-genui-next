@@ -5,13 +5,13 @@
 // same diagnostics, stand-ins and per-node boundaries as a native call, and
 // each node it draws keeps its own local state, named by the call, the path
 // down the template and the chain of contracts.
-import { act } from "@testing-library/react";
+import { act, fireEvent } from "@testing-library/react";
 import { loadPluginApp, renderSlot, type RenderedSlot } from "@get-bb/plugin-sdk/testing/app";
-import { useContext, useEffect, useRef, type ComponentType } from "react";
+import { useContext, useEffect, useRef, useState, type ComponentType } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActiveSetAnswer } from "../active-answer";
 import type { CustomDefinition } from "../custom";
-import { componentPath } from "../paths";
+import { bindingPath, componentPath } from "../paths";
 import { component, pack } from "../test-fixtures";
 import { customAnswer, RECIPES } from "./fixtures";
 
@@ -419,6 +419,28 @@ describe("a recipe's drafts", () => {
     expect(statefuls(slot)).toEqual([{ text: "s=0", id: "root~p.children.n.0/p.children.n.0", contract: "custom/outer@1>custom/inner-b@1>test/stateful@1" }]);
   });
 
+  it("remounts what a nested recipe swapped at the same path draws: no node or view-local draft carries over", async () => {
+    const host = await load();
+    installStateful(host);
+    host.views["core.text"] = ({ props }) => {
+      const [draft, setDraft] = useState(String(props.value));
+      return <input aria-label={String(props.value)} value={draft} onChange={(event) => setDraft(event.target.value)} />;
+    };
+    const innerA = card("inner-a", "InnerAV1", [stateful("s"), note("draft")]);
+    const innerB = card("inner-b", "InnerBV1", [stateful("s"), note("draft")]);
+    const outer = (use: string) => card("outer", "OuterV1", [{ use, props: { title: { value: "in" } } }]);
+    host.admit(testAnswer([innerA, innerB, outer("InnerAV1")]));
+    const slot = host.fence('root = OuterV1("t")');
+    const node = slot.container.querySelector("[data-gnx-test-stateful]");
+    const input = slot.container.querySelector("input")!;
+    fireEvent.change(input, { target: { value: "47" } });
+    expect(input.value).toBe("47");
+    host.admit(testAnswer([innerA, innerB, outer("InnerBV1")], {}, 2));
+    expect(slot.container.querySelector("[data-gnx-test-stateful]")).not.toBe(node);
+    expect(slot.container.querySelector("input")).not.toBe(input);
+    expect(slot.container.querySelector("input")!.value).toBe("draft");
+  });
+
   describe("a reply's child placed twice, kept in sync", () => {
     const CODE = 'root = TwiceV1([TestStatefulV1("r")])';
     const start = async () => {
@@ -474,6 +496,54 @@ describe("a recipe's drafts", () => {
       slot.update(CODE, "closed");
       expect(statefuls(slot).map((s) => s.text)).toEqual(["r=4", "r=4"]);
     });
+  });
+
+  it("keeps a recipe call's DOM, its nodes' state and an inner draft, when a Table its template draws is bound to its other implementation", async () => {
+    const host = await load();
+    installStateful(host);
+    // A Text that keeps a draft in view-local state, as the Slider's exact value does.
+    host.views["core.text"] = ({ props }) => {
+      const [draft, setDraft] = useState(String(props.value));
+      return <input aria-label={String(props.value)} value={draft} onChange={(event) => setDraft(event.target.value)} />;
+    };
+    const table: CustomDefinition["template"] = { use: "CoreTableV1", props: { columns: { value: ["Check"] }, rows: { value: [["Lint"]] } } };
+    const report = card("report", "ReportV1", [stateful("s"), note("draft"), table]);
+    host.admit(testAnswer([report]));
+    const slot = host.fence('root = ReportV1("t")');
+    set("s", 3);
+    const kept = slot.container.querySelector("[data-gnx-test-stateful]");
+    const call = slot.container.querySelector('[data-gnx-fence-view="core.card"]');
+    const input = slot.container.querySelector("input")!;
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: "47" } });
+    expect(slot.container.querySelector('[data-gnx-fence-view="core.table"]')).not.toBeNull();
+    host.admit(testAnswer([report], { [bindingPath("core/table@1")]: "core.table-stacked" }, 2));
+    expect(slot.container.querySelector('[data-gnx-fence-view="core.table-stacked"]')).not.toBeNull();
+    expect(slot.container.querySelector('[data-gnx-fence-view="core.table"]')).toBeNull();
+    expect(slot.container.querySelector("[data-gnx-test-stateful]")).toBe(kept);
+    expect(slot.container.querySelector('[data-gnx-fence-view="core.card"]')).toBe(call);
+    expect(statefuls(slot).map((s) => s.text)).toEqual(["s=3"]);
+    expect(slot.container.querySelector("input")).toBe(input);
+    expect(input.value).toBe("47");
+    expect(document.activeElement).toBe(input);
+  });
+
+  it("retries a Table its template draws that failed under one implementation, once the other serves it", async () => {
+    const host = await load();
+    host.views["core.table"] = () => {
+      throw new Error("grid failed");
+    };
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const table: CustomDefinition["template"] = { use: "CoreTableV1", props: { columns: { value: ["Check"] }, rows: { value: [["Lint"]] } } };
+    const report = card("report", "ReportV1", [note("kept"), table]);
+    host.admit(testAnswer([report]));
+    const slot = host.fence('root = ReportV1("t")');
+    expect(text(slot)).toContain("CoreTableV1 could not be shown.");
+    expect(text(slot)).toContain("kept");
+    host.admit(testAnswer([report], { [bindingPath("core/table@1")]: "core.table-stacked" }, 2));
+    expect(text(slot)).not.toContain("could not be shown");
+    expect(slot.container.querySelector('[data-gnx-fence-view="core.table-stacked"]')).not.toBeNull();
+    expect(text(slot)).toContain("Lint");
   });
 
   it("gives a reply's child placed twice one entry, which both copies read", async () => {
