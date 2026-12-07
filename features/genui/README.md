@@ -192,12 +192,13 @@ Recipe contracts render in fences: see "Recipes in a fence" below.
 ## Library and component commands
 
 `commands.ts` holds `bb genui-next genui library list|enable|disable|swap|remove`
-and `genui component list|bind|save|remove`, over the same service as the
-manager (`library import`, alias `add`, is `cli.ts`).
+and `genui component list|enable|disable|bind|save|remove`, over the same
+service as the manager (`library import`, alias `add`, is `cli.ts`).
 
-- **Selection writes** (enable, disable, swap, bind) plan one change from the
-  head: the complete `genui.libraries` list, or `genui.bindings.<id>`
-  (`canonical` inherits it). The service previews it against the basis
+- **Selection writes** (enable, disable, swap, bind, component enable and
+  disable) plan one change from the head: the complete `genui.libraries`
+  list, `genui.components.<id>` for each component whose choice changes, or
+  `genui.bindings.<id>` (`canonical` inherits it). The service previews it against the basis
   `{epoch, revision}` and commits it only with that preview. A break is
   refused unless `--disable-dependants` adds `genui.components.<id> = false`
   for each broken ID to the same write.
@@ -213,6 +214,42 @@ manager (`library import`, alias `add`, is `cli.ts`).
   way, so a token grants nothing.
 - Refusals are `PluginCliError`s with stable codes, exit 1; usage errors exit
   2 plugin-wide (`usageErrorExitCode` in the root `server.ts`).
+- **The manager** (`manager-rpc.ts`) runs the same write cores
+  (`selectionResult`, `catalogResult`) behind `genui.selection` and
+  `genui.library.remove`: an intent (`enable`, `disable`, `swap`, `bind`,
+  `components`) with `preview` or `expect`, answered with the command's JSON
+  value or its refusal's code, message and hint. So Settings and the CLI make
+  the same change and refuse alike. `genui.manager` reads the rows
+  (`manager.ts`): totals over the whole catalog, libraries, components with
+  why each is inactive, and style with each value's source;
+  `genui.manager.details` reads one component's signature, dependencies,
+  dependants, implementations, examples and definition, and for a custom
+  recipe the definition to edit (`custom.ts`, `definitionOf`: its template
+  in contract IDs, so saving it unchanged changes nothing). `genui.style.set`
+  writes one shared or per-component style leaf, or inherits it with `null`.
+  `genui.manager.preview` (`manager-preview.ts`) answers the active set a
+  fence would render against with one component, an unsaved definition
+  (`service.draftCatalog`, in memory) or the Style section's sample (a card
+  holding text, a slider and a button), turned on with what it and its
+  examples need, plus each example as fence source. It writes nothing.
+- **Settings → Generative UI** shows the manager as two sections after
+  Availability: Components (`components-section.tsx`) and Style
+  (`style-section.tsx`), with the words and filters in `manager-model.ts`.
+  A preview draws through the fence's own body (`FencePreview`) against the
+  preview's active set, with no fence place and no thread, so moving a
+  Slider or pressing a Button in it keeps nothing and stages no answer.
+  The custom editor (Add custom component…, or Edit… on a custom row, which
+  keeps the name and major) saves only the text its last check answered:
+  an edit drops a check still running, and the text is read-only while a
+  check or save runs.
+- **Style draws.** The answer's `style.perComponent` reaches the native views
+  through `FenceLookContext` (`fence/look.ts`), apart from the library, so a
+  style edit re-renders without a rebuild. Each view maps the leaves its
+  contract supports to classes (density: padding and gaps; radius: corners,
+  `inherit` following BB's; surface: a card's fill and elevation; border:
+  card, input and button outlines; accent: the slider's highlight) and names
+  what it applied in `data-gnx-look`. The defaults draw what the views drew
+  before style existed.
 
 ## When the engine cannot serve a pack
 
@@ -297,12 +334,14 @@ installed but off.
 
 - `core`: `CoreCardV1` (`core/card@1`), `CoreStackV1` (`core/stack@1`) and
   `CoreTextV1` (`core/text@1`), with the native renderers `core.card`,
-  `core.stack` and `core.text`.
+  `core.stack` and `core.text`. The card honours density, radius, surface
+  and border, and the stack density.
 - `interactive` (engine 1.1.0 or later): `InteractiveSliderV1`
   (`interactive/slider@1`: label, value, min, max, optional step; `value`
   binds state) and `InteractiveMetricV1` (`interactive/metric@1`: label,
   value, optional unit), with the native renderers `interactive.slider` and
-  `interactive.metric`. See "Reactive state" below.
+  `interactive.metric`. See "Reactive state" below. The slider honours
+  density, border and accent, and the button radius and border.
 
 - **Every start** (`persist.ts`, `prepare`) installs each built-in that is
   missing or older than shipped, leaves an identical or newer one alone, and

@@ -7,11 +7,12 @@
 // catalog revision (persist.ts).
 //
 // Built-in packs are installed and brought up to their shipped revision on
-// every start. They cannot be removed or replaced, and their IDs and
+// every start. A component's `style` lists the style leaves its view draws
+// (fence/look.ts); changing a pack here means raising its revision. They cannot be removed or replaced, and their IDs and
 // aliases are reserved (catalog.ts, `builtins`). Turning one off is the
 // person's choice in `genui.libraries`.
 import type { CatalogEnvironment } from "./catalog";
-import type { DescriptorInput, PackInput } from "./schema";
+import type { DescriptorInput, PackInput, StyleLeaf } from "./schema";
 
 /**
  * The core pack's native renderer keys: one per component, plus Table's
@@ -46,8 +47,8 @@ export const CORE_PACK: PackInput = Object.freeze({
   id: "core",
   name: "Core",
   owner: "GenUI Next",
-  version: "1.1.0",
-  revision: 2,
+  version: "1.2.0",
+  revision: 3,
   minEngineVersion: "1.0.0",
   components: [
     {
@@ -58,6 +59,7 @@ export const CORE_PACK: PackInput = Object.freeze({
         { name: "title", type: { type: "string", maxLength: 200 }, optional: false },
         { name: "children", type: { type: "slot", multiple: true, maxItems: 50 }, optional: true },
       ],
+      style: ["density", "radius", "surface", "border"] as StyleLeaf[],
       implementation: native("core.card"),
       examples: [{ title: "A card with text", props: { title: "Status", children: [{ use: "core/text@1", props: { value: "All good." } }] } }],
     },
@@ -69,6 +71,7 @@ export const CORE_PACK: PackInput = Object.freeze({
         { name: "children", type: { type: "slot", multiple: true, maxItems: 50 }, optional: false },
         { name: "direction", type: { type: "enum", values: ["vertical", "horizontal"] }, optional: true },
       ],
+      style: ["density"] as StyleLeaf[],
       implementation: native("core.stack"),
       examples: [{ title: "Two lines", props: { children: [{ use: "core/text@1", props: { value: "One" } }, { use: "core/text@1", props: { value: "Two" } }] } }],
     },
@@ -133,8 +136,8 @@ export const INTERACTIVE_PACK: PackInput = Object.freeze({
   id: "interactive",
   name: "Interactive",
   owner: "GenUI Next",
-  version: "1.1.0",
-  revision: 2,
+  version: "1.2.0",
+  revision: 3,
   minEngineVersion: "1.2.0",
   components: [
     {
@@ -149,6 +152,7 @@ export const INTERACTIVE_PACK: PackInput = Object.freeze({
         { name: "step", type: { type: "number" }, optional: true },
       ],
       stateBindings: ["value"],
+      style: ["density", "border", "accent"] as StyleLeaf[],
       implementation: native("interactive.slider"),
       examples: [{ title: "A level from 0 to 100", props: { label: "Level", value: 40, min: 0, max: 100, step: 5 } }],
     },
@@ -174,6 +178,7 @@ export const INTERACTIVE_PACK: PackInput = Object.freeze({
         { name: "answer", type: { type: "string", maxLength: 500 }, optional: true },
       ],
       actions: [{ name: "answer", payload: [{ name: "text", type: { type: "string", maxLength: 500 }, optional: false }] }],
+      style: ["radius", "border"] as StyleLeaf[],
       implementation: native("interactive.button"),
       examples: [
         { title: "An answer", props: { label: "Deploy", answer: "Yes, deploy it" } },

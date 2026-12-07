@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import plugin from "../../server";
 import type { AppearanceSnapshot } from "../appearance/model";
 import { activeSetAnswerSchema, type ActiveSetAnswer } from "./active-answer";
+import { BUILTIN_PACKS } from "./engine";
+import { managerAnswerSchema } from "./manager";
 
 type Host = ReturnType<typeof createFakePluginHost>;
 const hosts: Host[] = [];
@@ -52,5 +54,28 @@ describe("genui.activeSet", () => {
     const after = await activeSet(host);
     expect(after.seq).toBeGreaterThan(before.seq);
     expect(after.seq).toBe((await appearance(host)).seq);
+  });
+});
+
+describe("the manager's methods", () => {
+  it("read the whole catalog with the built-in libraries, and a component turned off through them leaves the active set", async () => {
+    const host = await load();
+    const call = (method: string, input: unknown) => host.harness.behavior.callRpc(method, input) as Promise<any>;
+    const manager = managerAnswerSchema.parse(await call("genui.manager", null));
+    const builtIn = BUILTIN_PACKS.reduce((n, pack) => n + (pack.components ?? []).length, 0);
+    expect(manager.totals).toEqual({ installed: builtIn, active: builtIn });
+    expect(manager.libraries).toEqual([
+      expect.objectContaining({ id: "core", origin: "builtin", removable: false, on: true }),
+      expect.objectContaining({ id: "interactive", origin: "builtin", removable: false, on: true }),
+    ]);
+    expect(await call("genui.manager.details", { id: "core/text@1" })).toMatchObject({ id: "core/text@1", dependants: [] });
+
+    const intent = { kind: "components", ids: ["core/text@1"], on: false };
+    const shown = await call("genui.selection", { intent, preview: true });
+    expect(shown).toMatchObject({ ok: true, value: { preview: { lost: ["core/text@1"] } } });
+    expect((await activeSet(host)).callable.map((c) => c.id)).toContain("core/text@1");
+    expect(await call("genui.selection", { intent, preview: false, expect: shown.value.token })).toMatchObject({ ok: true, value: { changed: true } });
+    expect((await activeSet(host)).callable.map((c) => c.id)).not.toContain("core/text@1");
+    expect(await call("genui.library.remove", { packId: "core", preview: true })).toMatchObject({ ok: false, code: "builtin" });
   });
 });

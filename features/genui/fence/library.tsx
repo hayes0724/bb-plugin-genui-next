@@ -31,10 +31,14 @@
 // being rendered, through FenceViewsContext, read at render time. So a
 // binding swap changes only the swapped node's view, and a node that failed
 // under one view retries under the next.
+//
+// A native view draws with its contract's look, read from FenceLookContext
+// when it renders (look.ts), so a style edit never rebuilds the library.
 import { createLibrary, defineComponent, reactive, type BindSource, type Library } from "@openuidev/react-lang";
 import { Component, createContext, useContext, type ComponentType, type ReactNode } from "react";
 import type { ActiveSetAnswer } from "../active-answer";
 import { NodePlaceContext, type NodePlace } from "./fence-state";
+import { FenceLookContext } from "./look";
 import { expandTemplate, type Expansion, type RecipeTarget } from "./recipe";
 import { vocabularyOf, type FenceVocabulary } from "./vocabulary";
 import type { AnswerRecipe } from "../active-answer";
@@ -153,6 +157,7 @@ function nodeFor(alias: string, contract: string): FenceNodeComponent {
   if (known !== undefined) return known;
   function FenceNode({ props, renderNode, bindSource }: NodeProps) {
     const views = useContext(FenceViewsContext);
+    const looks = useContext(FenceLookContext);
     // A library draws only where its views are provided: the fence does, around its Renderer.
     if (views === null) throw new Error(`${alias} rendered without FenceViewsContext`);
     const rendering = views.byAlias.get(alias);
@@ -160,12 +165,12 @@ function nodeFor(alias: string, contract: string): FenceNodeComponent {
     if (rendering.kind === "stand-in") return <StandIn note={rendering.note} />;
     const callId = componentIdOf(bindSource);
     const place = callId === null ? null : { componentId: callId, contract };
-    if (rendering.kind === "view") return drawn(alias, views.libraryKey, place, props, <rendering.View props={props} renderNode={renderNode} />);
+    if (rendering.kind === "view") return drawn(alias, views.libraryKey, place, props, <rendering.View props={props} renderNode={renderNode} look={looks[contract]} />);
     const expansion: Expansion = {
       targets: views.targets,
       renderNode,
-      drawNative: (target, _contractId, nodeProps, nodePlace, render) =>
-        drawn(target.alias, views.libraryKey, nodePlace, nodeProps, <target.View props={nodeProps} renderNode={render} />),
+      drawNative: (target, contractId, nodeProps, nodePlace, render) =>
+        drawn(target.alias, views.libraryKey, nodePlace, nodeProps, <target.View props={nodeProps} renderNode={render} look={looks[contractId]} />),
     };
     return drawn(alias, views.libraryKey, place, props, <RecipeBody recipe={rendering.recipe} props={props} callId={callId} expansion={expansion} />);
   }

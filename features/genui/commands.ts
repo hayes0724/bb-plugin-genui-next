@@ -128,6 +128,14 @@ const reply = (json: boolean, value: unknown, lines: readonly string[]): PluginC
   stdout: json ? JSON.stringify(value) : lines.join("\n"),
 });
 
+/** A write's reply before it is printed: the JSON value and the human lines. */
+export interface Reply {
+  value: Record<string, unknown>;
+  lines: string[];
+}
+const replied = (value: Record<string, unknown>, lines: readonly string[]): Reply => ({ value, lines: [...lines] });
+const print = (json: boolean, { value, lines }: Reply): PluginCliResult => reply(json, value, lines);
+
 const describeSelection = (preview: SelectionPreview) => [
   `Gained (${preview.gained.length}): ${listed(preview.gained)}`,
   `Lost (${preview.lost.length}): ${listed(preview.lost)}`,
@@ -213,12 +221,17 @@ function selectionRefusal(outcome: Exclude<SelectionOutcome, { ok: true }>, hint
   return refuse("conflict_path", `Changed since the preview (now at revision ${outcome.revision}): ${listed(paths)}.`, hint);
 }
 
-function selectionWrite(genui: GenuiService, flags: WriteFlags, plan: (view: GenuiView) => SelectionPlan, disableDependants = false): PluginCliResult {
+/**
+ * A selection change, previewed or committed: the CLI's commands and the
+ * manager's `genui.selection` both run this, so they make the same change and
+ * refuse with the same codes. Refusals throw PluginCliErrors.
+ */
+export function selectionResult(genui: GenuiService, flags: Omit<WriteFlags, "json">, plan: (view: GenuiView) => SelectionPlan, disableDependants = false): Reply {
   const token = flags.expect === undefined ? null : decodeToken(flags.expect, "selection");
   const view = genui.read();
   const before = stampOf(view);
   const planned = plan(view);
-  if ("nothing" in planned) return reply(flags.json, { ok: true, changed: false, stamp: before, reason: planned.nothing }, [`Nothing to change: ${planned.nothing}`, stampLine(before)]);
+  if ("nothing" in planned) return replied({ ok: true, changed: false, stamp: before, reason: planned.nothing }, [`Nothing to change: ${planned.nothing}`, stampLine(before)]);
 
   let { change } = planned;
   const notes = [...planned.notes];
@@ -259,7 +272,7 @@ function selectionWrite(genui: GenuiService, flags: WriteFlags, plan: (view: Gen
   if (flags.preview) {
     const issued = encodeToken({ v: 1, kind: "selection", basis: basisOf(view), digest });
     const count = counted(callableBefore + effect.gained.length - effect.lost.length);
-    return reply(flags.json, { ok: true, changed: false, stamp: before, ...result, ...count.fields, token: issued }, [
+    return replied({ ok: true, changed: false, stamp: before, ...result, ...count.fields, token: issued }, [
       `Preview at revision ${before.revision}:`,
       ...describeSelection(effect),
       ...count.lines,
@@ -282,12 +295,16 @@ function selectionWrite(genui: GenuiService, flags: WriteFlags, plan: (view: Gen
   const head = genui.read();
   const after = stampOf(head);
   const count = counted(head.active.counts.callable);
-  return reply(flags.json, { ok: true, changed: outcome.changed, stamp: after, revision: { before: before.revision, after: after.revision }, ...result, ...count.fields }, [
+  return replied({ ok: true, changed: outcome.changed, stamp: after, revision: { before: before.revision, after: after.revision }, ...result, ...count.fields }, [
     ...describeSelection(effect),
     ...count.lines,
     ...notes,
     outcome.changed ? stampLine(before, after) : `Nothing changed. ${stampLine(before)}`,
   ]);
+}
+
+function selectionWrite(genui: GenuiService, flags: WriteFlags, plan: (view: GenuiView) => SelectionPlan, disableDependants = false): PluginCliResult {
+  return print(flags.json, selectionResult(genui, flags, plan, disableDependants));
 }
 
 const firstOwnList = (view: GenuiView): string[] =>
@@ -322,6 +339,18 @@ export function planSwap(view: GenuiView, from: string, to: string): SelectionPl
   const why = view.catalog.unavailablePacks.get(to);
   if (why !== undefined) notes.unshift(`Warning: ${to} is installed but cannot be used here (${why}); it adds nothing.`);
   return { change: libraryChange(list.map((id) => (id === from ? to : id))), notes };
+}
+
+/** Turns components on or off by their own choice, in one change; their libraries stay as they are. */
+export function planComponents(view: GenuiView, ids: readonly string[], on: boolean): SelectionPlan {
+  for (const id of ids) {
+    if (!view.catalog.contracts.has(id)) refuse("unknown_component", `No component ${id} is installed.`, "`bb genui-next genui component list` shows them.");
+  }
+  const choiceOf = (id: string) => (view.appearance.values[componentPath(id)] as boolean | undefined) ?? view.catalog.contracts.get(id)!.descriptor.enabledByDefault;
+  const changing = [...new Set(ids)].filter((id) => choiceOf(id) !== on);
+  const state = on ? "on" : "off";
+  if (changing.length === 0) return { nothing: `${listed([...ids])} ${ids.length === 1 ? "is" : "are"} already ${state}.` };
+  return { change: { set: Object.fromEntries(changing.map((id) => [componentPath(id), on])), inherit: [] }, notes: [] };
 }
 
 export function planBind(view: GenuiView, id: string, implementation: string): SelectionPlan {
@@ -378,7 +407,8 @@ interface CatalogPlanned<X extends object> {
   extra?: Record<string, unknown>;
 }
 
-function catalogWrite<X extends object>(genui: GenuiService, flags: WriteFlags, plan: (view: GenuiView) => CatalogPlanned<X>): PluginCliResult {
+/** A catalog change, previewed or committed, for the CLI and the manager alike; see selectionResult. */
+export function catalogResult<X extends object>(genui: GenuiService, flags: Omit<WriteFlags, "json">, plan: (view: GenuiView) => CatalogPlanned<X>): Reply {
   const token = flags.expect === undefined ? null : decodeToken(flags.expect, "catalog");
   const view = genui.read();
   const before = stampOf(view);
@@ -394,7 +424,7 @@ function catalogWrite<X extends object>(genui: GenuiService, flags: WriteFlags, 
 
   if (flags.preview) {
     const issued = encodeToken({ v: 1, kind: "catalog", basis: { packs: planned.packs }, digest });
-    return reply(flags.json, { ok: true, changed: false, stamp: before, ...result, token: issued }, [
+    return replied({ ok: true, changed: false, stamp: before, ...result, token: issued }, [
       `Preview at catalog revision ${before.catalog}:`,
       ...planned.describe(shown),
       ...planned.notes,
@@ -413,14 +443,18 @@ function catalogWrite<X extends object>(genui: GenuiService, flags: WriteFlags, 
   const done = planned.commit(packs, shown.preview);
   if (!done.ok) return catalogRefusal(done, again, planned.dependants);
   const after = stampOf(genui.read());
-  return reply(flags.json, { ok: true, changed: done.changed, stamp: after, revision: { before: before.revision, after: after.revision }, ...result }, [
+  return replied({ ok: true, changed: done.changed, stamp: after, revision: { before: before.revision, after: after.revision }, ...result }, [
     ...planned.describe(done),
     ...planned.notes,
     done.changed ? stampLine(before, after) : `Nothing changed. ${stampLine(before)}`,
   ]);
 }
 
-function planRemovePack(genui: GenuiService, view: GenuiView, packId: string): CatalogPlanned<object> {
+function catalogWrite<X extends object>(genui: GenuiService, flags: WriteFlags, plan: (view: GenuiView) => CatalogPlanned<X>): PluginCliResult {
+  return print(flags.json, catalogResult(genui, flags, plan));
+}
+
+export function planRemovePack(genui: GenuiService, view: GenuiView, packId: string): CatalogPlanned<object> {
   knownPack(view, packId);
   // The catalog refuses to leave a dependency missing; the refusal names the components that need it.
   const dependants = () => {
@@ -660,6 +694,23 @@ export function genuiCommands(genui: GenuiService): Record<string, PluginCliComm
       options: writeOptions,
       constraints: writeConstraints,
       run: (input) => selectionWrite(genui, flagsOf(input.options), (view) => planBind(view, input.positionals.id as string, input.positionals.implementation as string)),
+    }),
+
+    "genui component enable": cliCommand({
+      summary: "Turn components on, in one change; a component in a library that is off stays unusable until the library is on",
+      positionals: [{ name: "ids", description: "Contract IDs, e.g. core/table@1", required: true, variadic: true }],
+      options: writeOptions,
+      constraints: writeConstraints,
+      run: (input) => selectionWrite(genui, flagsOf(input.options), (view) => planComponents(view, input.positionals.ids as string[], true)),
+    }),
+
+    "genui component disable": cliCommand({
+      summary: "Turn components off, in one change; their libraries stay on",
+      positionals: [{ name: "ids", description: "Contract IDs, e.g. core/table@1", required: true, variadic: true }],
+      options: { ...writeOptions, ...dependantsOption },
+      constraints: writeConstraints,
+      run: (input) =>
+        selectionWrite(genui, flagsOf(input.options), (view) => planComponents(view, input.positionals.ids as string[], false), input.options["disable-dependants"] === true),
     }),
 
     "genui component save": cliCommand({

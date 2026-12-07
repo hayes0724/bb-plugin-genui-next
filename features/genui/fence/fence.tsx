@@ -17,8 +17,8 @@
 import { Renderer, useDataSources, useRenderNode, type Library } from "@openuidev/react-lang";
 import { evaluateElementProps, type ElementNode } from "@openuidev/lang-core";
 import { experimental_copyToClipboard, useBbNavigate, type ExperimentalCodeFenceRendererProps } from "@get-bb/plugin-sdk/app";
-import { Component, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
-import { activeStore } from "../active-store";
+import { Component, createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
+import { activeStore, type ActiveStore } from "../active-store";
 import { answersStore, readSent } from "../answers/live";
 import type { NoteKind } from "../answers/store";
 import { scanFence, type FenceDiagnostic } from "../fence-scan";
@@ -26,7 +26,8 @@ import { FenceActionContext, raiseAction, type FenceActions } from "./actions";
 import { cutToBounds } from "./bounds";
 import { fenceCode, fenceMemory } from "./fence-memory";
 import { CommitContext, FencePlaceContext, StateFallbackContext, type FencePlace } from "./fence-state";
-import { FenceStatusContext, FenceViewsContext, type FenceStatus } from "./library";
+import { FenceStatusContext, FenceViewsContext, type FenceLibrary, type FenceStatus } from "./library";
+import { FenceLookContext } from "./look";
 import { ANSWER_BUTTON_CLASS } from "./views/button";
 import { prepass, type Prepass } from "./prepass";
 import type { FenceVocabulary } from "./vocabulary";
@@ -292,8 +293,12 @@ function Offer({ text, threadId }: { text: string; threadId: string }) {
   );
 }
 
+/** The active set a fence body renders against: the window's, or a preview's own. */
+const FenceStoreContext = createContext<ActiveStore<FenceLibrary>>(activeStore);
+
 function FenceBody({ code, status, threadId, Original }: { code: string; status: FenceStatus; threadId: string; Original: ComponentType }) {
-  const state = useSyncExternalStore(activeStore.subscribe, activeStore.getState);
+  const store = useContext(FenceStoreContext);
+  const state = useSyncExternalStore(store.subscribe, store.getState);
   const { answer, library } = state;
   const decision = useMemo(
     () => (answer !== null && library !== null && answer.enabled && answer.callable.length > 0 && answer.issues.length === 0 ? prepass(code, status, library) : null),
@@ -329,9 +334,11 @@ function FenceBody({ code, status, threadId, Original }: { code: string; status:
     <div data-gnx-fence="" data-gnx-fence-state="rendered" className="my-2">
       <FenceStatusContext.Provider value={status}>
         <FenceViewsContext.Provider value={library.views}>
-          <Answers threadId={threadId}>
-            <FenceProgram key={`${clears}:${program.current.n}`} decision={decision} status={status} library={library.library} shapes={library.shapes} />
-          </Answers>
+          <FenceLookContext.Provider value={answer.style.perComponent}>
+            <Answers threadId={threadId}>
+              <FenceProgram key={`${clears}:${program.current.n}`} decision={decision} status={status} library={library.library} shapes={library.shapes} />
+            </Answers>
+          </FenceLookContext.Provider>
         </FenceViewsContext.Provider>
       </FenceStatusContext.Provider>
       {status === "unclosed" ? <Notes notes={["The reply ended before this block closed."]} /> : null}
@@ -460,5 +467,26 @@ function Reserved({ height }: { height: number }) {
     <div data-gnx-fence-reserved="" className="my-2" style={{ height: `${height}px` }}>
       <span className="sr-only">Components are loading.</span>
     </div>
+  );
+}
+
+/**
+ * A closed fence drawn against `store` instead of the window's active set,
+ * for the settings preview. It has no place and no thread, so nothing shown
+ * in it reads or writes fence memory or a thread's draft: no state,
+ * $variable, height or answer is kept, and a person may move a Slider or
+ * press a Button in it freely.
+ */
+export function FencePreview({ code, store }: { code: string; store: ActiveStore<FenceLibrary> }) {
+  const Original = useMemo(() => () => <pre data-gnx-preview-source="">{code}</pre>, [code]);
+  const libraryKey = useSyncExternalStore(store.subscribe, () => store.getState().libraryKey);
+  return (
+    <FenceStoreContext.Provider value={store}>
+      <FenceBoundary resetKey={`${libraryKey}|${code}`} Original={Original}>
+        <FencePlaceContext.Provider value={null}>
+          <FenceBody code={code} status="closed" threadId="" Original={Original} />
+        </FencePlaceContext.Provider>
+      </FenceBoundary>
+    </FenceStoreContext.Provider>
   );
 }

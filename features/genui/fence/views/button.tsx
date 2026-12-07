@@ -14,6 +14,7 @@ import { buttonVariants } from "../../../../components/ui/button";
 import { answersStore, readSent } from "../../answers/live";
 import { FenceActionContext } from "../actions";
 import { FencePlaceContext, NodePlaceContext } from "../fence-state";
+import { CONTROL_BORDER, CONTROL_RADIUS, lookAttribute, valueOf } from "../look";
 import type { ViewProps } from "../views";
 
 const textOf = (value: unknown): string => (typeof value === "string" ? value : typeof value === "number" ? String(value) : "");
@@ -25,7 +26,7 @@ export const ANSWER_BUTTON_CLASS = cn(
   "aria-pressed:border-foreground/40 aria-pressed:bg-state-active aria-pressed:text-foreground",
 );
 
-export function ButtonView({ props }: ViewProps) {
+export function ButtonView({ props, look }: ViewProps) {
   // The fence has held both to their bounds already (bounds.ts), joined or not.
   const label = textOf(props.label);
   const answer = textOf(props.answer) || label;
@@ -46,6 +47,7 @@ export function ButtonView({ props }: ViewProps) {
     <button
       type="button"
       data-gnx-fence-view="interactive.button"
+      data-gnx-look={lookAttribute(look)}
       data-gnx-answer-state={folded ? (mine(sent) ? "sent" : "folded") : pressed ? "staged" : "idle"}
       aria-pressed={pressed}
       aria-describedby={actions?.statusId}
@@ -53,7 +55,7 @@ export function ButtonView({ props }: ViewProps) {
       onClick={() => {
         if (!disabled) actions.raise(node, "answer", { text: answer });
       }}
-      className={ANSWER_BUTTON_CLASS}
+      className={cn(ANSWER_BUTTON_CLASS, CONTROL_RADIUS[valueOf(look, "radius")], CONTROL_BORDER[valueOf(look, "border")])}
     >
       {label}
     </button>

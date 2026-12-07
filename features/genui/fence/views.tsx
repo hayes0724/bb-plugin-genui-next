@@ -12,7 +12,12 @@
 // line. A prop value only ever becomes text, so a
 // URL or markup in a prop is harmless text; no view writes a URL-bearing
 // attribute or a style.
+//
+// A view's look is its component's resolved style (look.ts): classes only,
+// and `data-gnx-look` naming the values it applied.
 import type { ComponentType, ReactNode } from "react";
+import { cn } from "../../../lib/utils";
+import { CARD_BORDER, CARD_RADIUS, GAP, lookAttribute, PADDING, SURFACE, valueOf, type Look } from "./look";
 import { ButtonView } from "./views/button";
 import { MetricView } from "./views/metric";
 import { SliderView } from "./views/slider";
@@ -21,27 +26,39 @@ import { StackedTableView, TableView } from "./views/table";
 export interface ViewProps {
   props: Record<string, unknown>;
   renderNode: (value: unknown) => ReactNode;
+  /** The component's resolved style; absent draws the defaults. */
+  look?: Look;
 }
 
 const textOf = (value: unknown): string => (typeof value === "string" ? value : typeof value === "number" ? String(value) : "");
 const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 
-function CardView({ props, renderNode }: ViewProps) {
+function CardView({ props, renderNode, look }: ViewProps) {
   const children = listOf(props.children);
+  const density = valueOf(look, "density");
   return (
-    <section data-gnx-fence-view="core.card" className="rounded-lg border border-border bg-card p-3 text-card-foreground">
+    <section
+      data-gnx-fence-view="core.card"
+      data-gnx-look={lookAttribute(look)}
+      className={cn("border text-card-foreground", CARD_RADIUS[valueOf(look, "radius")], CARD_BORDER[valueOf(look, "border")], SURFACE[valueOf(look, "surface")], PADDING[density])}
+    >
       <header>
         <h3 className="text-sm font-semibold">{textOf(props.title)}</h3>
       </header>
-      {children.length > 0 ? <div className="mt-2 flex flex-col gap-2">{children.map((child, i) => <div key={i}>{renderNode(child)}</div>)}</div> : null}
+      {children.length > 0 ? <div className={cn("mt-2 flex flex-col", GAP[density])}>{children.map((child, i) => <div key={i}>{renderNode(child)}</div>)}</div> : null}
     </section>
   );
 }
 
-function StackView({ props, renderNode }: ViewProps) {
+function StackView({ props, renderNode, look }: ViewProps) {
   const horizontal = props.direction === "horizontal";
   return (
-    <div data-gnx-fence-view="core.stack" data-direction={horizontal ? "horizontal" : "vertical"} className={horizontal ? "flex flex-row flex-wrap gap-2" : "flex flex-col gap-2"}>
+    <div
+      data-gnx-fence-view="core.stack"
+      data-gnx-look={lookAttribute(look)}
+      data-direction={horizontal ? "horizontal" : "vertical"}
+      className={cn(horizontal ? "flex flex-row flex-wrap" : "flex flex-col", GAP[valueOf(look, "density")])}
+    >
       {listOf(props.children).map((child, i) => (
         <div key={i}>{renderNode(child)}</div>
       ))}

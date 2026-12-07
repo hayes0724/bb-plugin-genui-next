@@ -7,7 +7,7 @@ import { appearanceFamilies, appearancePaths } from "../appearance/paths";
 import { createAppearanceStore } from "../appearance/store";
 import { backgroundCopy } from "../background/legacy-copy";
 import { MIGRATIONS } from "../migrations";
-import type { CustomDefinition } from "./custom";
+import { definitionOf, type CustomDefinition } from "./custom";
 import { createCatalogTable } from "./persist";
 import type { Pack, PackInput } from "./schema";
 import { createGenuiService, type CatalogOutcome, type CustomOutcome, type GenuiService } from "./service";
@@ -266,5 +266,39 @@ describe("export and import of the Custom pack", () => {
     const untouched = { ...older, components: older.components.filter((d) => d.id === "custom/other@1") };
     expect(importPack(genui, untouched)).toMatchObject({ ok: true, changed: true });
     expect(stored(genui, "custom/other@1")).toMatchObject({ implementation: { version: "1.0.0" } });
+  });
+});
+
+describe("the definition to edit", () => {
+  it("gives back a saved definition with its template's contract IDs, which saves as no change", () => {
+    const genui = start();
+    expect(save(genui, status({ tags: ["status"], style: ["density"], enabledByDefault: false }))).toMatchObject({ ok: true });
+    const before = customPack(genui);
+    const definition = definitionOf(stored(genui)!)!;
+    expect(definition).toMatchObject({
+      name: "status",
+      major: 1,
+      alias: "StatusCard",
+      tags: ["status"],
+      style: ["density"],
+      enabledByDefault: false,
+      template: { use: "core/card@1", props: { title: { input: "heading" }, children: { nodes: [{ use: "core/text@1" }] } } },
+    });
+    expect(definition).not.toHaveProperty("stateBindings");
+    expect(save(genui, definition)).toMatchObject({ ok: true });
+    expect(customPack(genui)).toEqual(before);
+  });
+
+  it("is an edit that raises the definition revision when it changes", () => {
+    const genui = start();
+    save(genui, status());
+    const definition = definitionOf(stored(genui)!)!;
+    expect(save(genui, { ...definition, purpose: "Show a status, edited." })).toMatchObject({ ok: true });
+    expect(stored(genui)).toMatchObject({ purpose: "Show a status, edited.", implementation: { version: "1.1.0" } });
+  });
+
+  it("is null for a component that is not a custom recipe", () => {
+    const genui = start();
+    expect(definitionOf(genui.read().catalog.contracts.get("core/card@1")!.descriptor)).toBeNull();
   });
 });

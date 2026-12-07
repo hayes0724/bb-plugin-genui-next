@@ -33,7 +33,7 @@ const confirmClear = () => {
 };
 
 describe("Generative UI → Remembered card data", () => {
-  it("is the view's last section, after Availability, labelled by its heading, with a rule above it", async () => {
+  it("is the view's last section, after Availability, Components and Style, labelled by its heading, with a rule above it", async () => {
     const host = createFakePluginHost({
       pluginId: "genui-next",
       sdk: { projects: { list: async () => [] }, plugins: { list: async () => ({ plugins: [] }) } } as never,
@@ -45,7 +45,7 @@ describe("Generative UI → Remembered card data", () => {
     await screen.findByRole("checkbox", { name: (name) => name.startsWith("Let agents use generative UI") });
     const sections = [...slot.container.querySelectorAll("section")];
     const headings = sections.map((section) => document.getElementById(section.getAttribute("aria-labelledby") ?? "")?.textContent);
-    expect(headings).toEqual(["Availability", CLEAR_HEADING]);
+    expect(headings).toEqual(["Availability", "Components", "Style", CLEAR_HEADING]);
     expect(sections.at(-1)!.className.split(" ")).toEqual(expect.arrayContaining(["border-t", "pt-6"]));
     expect(screen.getByRole("region", { name: CLEAR_HEADING })).toBe(sections.at(-1));
     slot.lifecycle.unmount();
