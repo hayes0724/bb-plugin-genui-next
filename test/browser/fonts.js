@@ -56,7 +56,10 @@
 //             the preset, and the theme status's fonts.library leaf comes from
 //             the preset. Then what Chrome drew the Fonts view's samples and
 //             the thread's prose with: the packaged face for each role in
-//             PARAMS.expect.roles. PARAMS.expect: { family, roles }.
+//             PARAMS.expect.roles. PARAMS.expect: { family, roles }. Chrome
+//             names a face by its own name, a variable one by its default
+//             instance ("Inter Variable", "Fira Code Light"), so the face is
+//             the family, or the family and more words.
 //
 // Terminal phase, for the fonts-terminal run (a thread with an environment
 // and a terminal the runner created with `bb terminal create`):
@@ -237,6 +240,8 @@ async function openThread() {
 const THREAD_TARGETS = { prose: { text: THREAD_TEXT.prose }, inline: { text: THREAD_TEXT.inline }, block: { text: THREAD_TEXT.block } };
 const brief = (font) => (font === null ? null : { familyName: font.familyName, isCustomFont: font.isCustomFont, glyphCount: font.glyphCount });
 const isPackaged = (font) => font?.familyName === PACKAGED_FAMILY && font?.isCustomFont === true;
+/** A packaged theme face, by Chrome's name for it: the family, or the family and more words. */
+const isThemeFace = (font, family) => typeof font?.familyName === "string" && (font.familyName === family || font.familyName.startsWith(`${family} `)) && font.isCustomFont === true;
 const isDevice = (font, family) => font?.familyName === family && font?.isCustomFont === false;
 
 /** On the thread with the overlay off: BB's own stacks draw it. */
@@ -480,7 +485,7 @@ try {
     const samples = await drawnBy(Object.fromEntries(roles.map((role) => [role, { selector: `[data-gnx-font-sample="${role}"]` }])));
     out.samples = Object.fromEntries(Object.entries(samples).map(([role, fonts]) => [role, brief(mostGlyphs(fonts))]));
     out.samplesAll = samples;
-    for (const role of roles) expect(`the ${role} sample is drawn in the packaged face`, out.samples[role]?.familyName === family && out.samples[role]?.isCustomFont === true, family, out.samples[role]);
+    for (const role of roles) expect(`the ${role} sample is drawn in the packaged face`, isThemeFace(out.samples[role], family), family, out.samples[role]);
     if (roles.includes("sans") && typeof PARAMS.threadPath === "string") {
       await page.goto(`${origin}${PARAMS.threadPath}`, { waitUntil: "networkidle2" });
       await until("the thread's text", () => document.body.innerText.includes("Paragraph 1 of answer 1."));
@@ -488,7 +493,7 @@ try {
       const thread = await drawnBy({ prose: { text: "Paragraph 1 of answer 1." } });
       out.thread = { prose: brief(mostGlyphs(thread.prose)) };
       out.threadAll = thread;
-      expect("the thread's prose is drawn in the packaged face", out.thread.prose?.familyName === family && out.thread.prose?.isCustomFont === true, family, out.thread.prose);
+      expect("the thread's prose is drawn in the packaged face", isThemeFace(out.thread.prose, family), family, out.thread.prose);
     }
   } else if (PHASE === "terminal") {
     const want = PARAMS.expect ?? null;
