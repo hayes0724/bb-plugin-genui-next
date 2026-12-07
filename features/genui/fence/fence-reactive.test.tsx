@@ -7,7 +7,7 @@
 // fence's evaluation against react-lang's own. A reload is page hide, then
 // a fresh module graph on the same localStorage. Every row runs under
 // zero-request spies.
-import { Renderer } from "@openuidev/react-lang";
+import { Renderer, useStateField } from "@openuidev/react-lang";
 import { act, fireEvent, render } from "@testing-library/react";
 import { loadPluginApp, renderSlot, type RenderedSlot } from "@get-bb/plugin-sdk/testing/app";
 import { useLayoutEffect, type ComponentType } from "react";
@@ -204,6 +204,28 @@ describe("kept state", () => {
     expect([range(reloaded).value, entry(reloaded).value, metrics(reloaded)]).toEqual(["45", "45", ["90%"]]);
     quiet();
     expect(writes).not.toHaveBeenCalled();
+  });
+
+  it("keeps a value that is not a number for its mount only: never stored, so a remount or reload starts from the default", async () => {
+    // The pre-pass binds $variables only to number props and the Slider writes only numbers; a view that writes anything else is held, not stored.
+    const host = await load();
+    host.views["interactive.slider"] = function TextWriter({ props }) {
+      const field = useStateField("value", props.value);
+      return <button type="button" data-gnx-test-write="" onClick={() => field.setValue("high")} />;
+    };
+    host.admit(coreAnswer());
+    const slot = host.fence(VOLUME);
+    const writes = vi.spyOn(host.memory, "setState");
+    fireEvent.click(slot.container.querySelector("[data-gnx-test-write]")!);
+    quiet();
+    expect(writes.mock.calls.map((c) => [c[2], c[3], c[4], c[5]])).toEqual([["$level", WRITER, "high", false]]);
+    expect(stored()?.state ?? {}).toEqual({});
+    slot.lifecycle.unmount();
+    expect(metrics(host.fence(VOLUME))).toEqual(["80%"]);
+
+    const next = await reload();
+    next.admit(coreAnswer());
+    expect([range(next.fence(VOLUME)).value, stored()?.state]).toEqual(["40", {}]);
   });
 
   it("keeps a literal-valued Slider's own value as node state", async () => {
