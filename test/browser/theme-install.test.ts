@@ -32,7 +32,18 @@ const virtualSleep = (ms: number) => {
   return new Promise((resolve) => setTimeout(resolve, 0));
 };
 
-/** Compiles the probe like the runner does, with Date.now() and its sleeps on the virtual clock. */
+/** Date on the virtual clock: `Date.now()` and `new Date()` read it; any other use is the real Date's. */
+class VirtualDate extends Date {
+  constructor(...args: [] | [string | number | Date]) {
+    if (args.length === 0) super(clock.now);
+    else super(args[0]);
+  }
+  static override now() {
+    return clock.now;
+  }
+}
+
+/** Compiles the probe like the runner does, with Date and its sleeps on the virtual clock. */
 function loadProbe(): (browser: unknown, base: string, params: unknown) => Promise<string> {
   let source = readFileSync(join(__dirname, "theme-install.js"), "utf8");
   const sleep = "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));";
@@ -42,7 +53,7 @@ function loadProbe(): (browser: unknown, base: string, params: unknown) => Promi
   const body = `${source.slice(0, at)}\nreturn JSON.stringify(${source.slice(at + "\nJSON.stringify(".length)}`;
   // `Date` shadows the global inside the probe only.
   const compiled = new Function("browser", "BASE", "PARAMS", "Date", "VIRTUAL_SLEEP", `return (async () => {${body}\n})();`);
-  return (browser, base, params) => compiled(browser, base, params, { now: () => clock.now }, virtualSleep);
+  return (browser, base, params) => compiled(browser, base, params, VirtualDate, virtualSleep);
 }
 
 /** A page whose goto runs `onGoto` (the app rendering after a delay), never answers when it returns "hang" and rejects when it returns "reject", and whose evaluate runs in jsdom. */
@@ -96,6 +107,14 @@ function threadPage({ canvasAfter, imageAfter, canvas = CANVAS.light, loaded = t
 beforeEach(() => {
   clock.now = START;
   clock.due = [];
+});
+
+it("the probe's Date reads the virtual clock, with or without new", () => {
+  clock.now = START + 1234;
+  expect(VirtualDate.now()).toBe(START + 1234);
+  expect(new VirtualDate().getTime()).toBe(START + 1234);
+  expect(new VirtualDate(5).getTime()).toBe(5);
+  expect(VirtualDate.parse("1970-01-01T00:00:01Z")).toBe(1000);
 });
 
 afterEach(() => {
