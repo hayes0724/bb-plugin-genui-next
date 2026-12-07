@@ -134,6 +134,99 @@ describe("theme sync: observation and steady state", () => {
     expect(w.head().activation).toMatchObject({ identity: B });
   });
 
+  describe("6, an outage as BB 0.51 reports it: every connecting attempt is marked a reconnect", () => {
+    // BbRealtimeClient (bb-app 0.51.0): the unexpected close, then for each attempt connecting with
+    // reconnected true, and disconnected again while it fails; the attempt that opens is connected
+    // with reconnected true. So an outage of n attempts wakes the engine n + 1 times. A new
+    // realtime:connection listener is sent the last event in a microtask (replayLast).
+    async function outage(w: World, attempts: number, during: (attempt: number) => void = () => {}): Promise<void> {
+      const connection = (state: string, reconnected: boolean, reconnectDelayMs: number | null) =>
+        w.bb.emit("realtime:connection", { state, reconnected, reconnectDelayMs });
+      let delay = 1000;
+      connection("disconnected", false, delay);
+      await settle();
+      for (let attempt = 1; attempt <= attempts; attempt += 1) {
+        during(attempt);
+        connection("connecting", true, null);
+        await settle();
+        if (attempt < attempts) {
+          delay = Math.min(delay * 1.5, 30_000);
+          connection("disconnected", false, delay);
+          await settle();
+        }
+      }
+      connection("connected", true, null);
+      await settle();
+    }
+    const replayLast = (w: World, last: { state: string; reconnected: boolean }) => {
+      w.bb.onSubscribe = (event) => {
+        if (event === "realtime:connection") queueMicrotask(() => w.bb.emit("realtime:connection", { ...last, reconnectDelayMs: null }));
+      };
+    };
+    const runs = (w: World) => [w.generation(), fetches(w)];
+
+    it("nothing changed: n + 1 wakes start no run", async () => {
+      const w = await appliedA();
+      const before = runs(w);
+      await outage(w, 5);
+      expect(runs(w)).toEqual(before);
+      expect(w.head().activation).toMatchObject({ identity: A });
+    });
+
+    it("the selection moved while down: one run, on the first wake that sees it", async () => {
+      const w = await appliedA();
+      const [generation, fetched] = runs(w);
+      await outage(w, 5, (attempt) => {
+        if (attempt === 2) w.bb.select("plugin:acme:b", { silent: true });
+      });
+      expect(runs(w)).toEqual([generation + 1, fetched + 1]);
+      expect(w.head().activation).toMatchObject({ identity: B });
+      expect(w.sync.state().lastRun).toMatchObject({ cause: "reconnect", identity: B });
+    });
+
+    it("reads fail until connected: no run while down, one after", async () => {
+      const w = await appliedA();
+      const [generation, fetched] = runs(w);
+      let down = true;
+      w.bb.onThemeGet = () => (down ? "fail" : undefined);
+      await outage(w, 5, (attempt) => {
+        if (attempt === 5) {
+          w.bb.select("plugin:acme:b", { silent: true });
+          down = false;
+        }
+      });
+      expect(runs(w)).toEqual([generation + 1, fetched + 1]);
+      expect(w.head().activation).toMatchObject({ identity: B });
+    });
+
+    it("a run in flight across the attempts: the wakes join it and add no run", async () => {
+      const w = await appliedA();
+      const gate = w.bb.hold();
+      w.bb.select("plugin:acme:b");
+      await settle();
+      const during = runs(w);
+      await outage(w, 5);
+      gate.release();
+      await settle();
+      expect(runs(w)).toEqual(during);
+      expect(w.head().activation).toMatchObject({ identity: B });
+    });
+
+    for (const state of ["connected", "connecting"]) {
+      it(`a service restart replays the last event (${state}): the start's own run, and no other`, async () => {
+        const plain = await appliedA();
+        const before = runs(plain);
+        await plain.restartService();
+        const started = runs(plain).map((value, at) => value - before[at]!);
+        const w = await appliedA();
+        replayLast(w, { state, reconnected: true });
+        const replayedBefore = runs(w);
+        await w.restartService();
+        expect(runs(w).map((value, at) => value - replayedBefore[at]!)).toEqual(started);
+      });
+    }
+  });
+
   it("10: two observations race and the older read returns last: it is dropped", async () => {
     const w = await appliedA();
     let releaseOld!: () => void;
