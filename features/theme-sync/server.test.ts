@@ -597,6 +597,56 @@ describe("the full appearance reset under a theme, and the kept-from label", () 
     expect(answer).toMatchObject({ outcome: "conflict", conflict: { reason: "activation" } });
   });
 
+  // appearance.reset with a basis and no digest: the activation check is its only guard against a theme change since the preview.
+  const resetPreview = (host: Host) => host.harness.behavior.callRpc("appearance.resetPreview", null) as Promise<{ epoch: string; revision: { before: number } }>;
+  const resetAt = (host: Host, preview: { epoch: string; revision: { before: number } }) =>
+    host.harness.behavior.callRpc("appearance.reset", { expected: { epoch: preview.epoch, revision: preview.revision.before } });
+
+  it("appearance.reset without a digest: a Reset to theme or a theme switch after the preview is refused as an activation conflict", async () => {
+    const bb = world();
+    bb.answers.set("c", okAnswer("c", { background: { glass: 0.6 } }));
+    bb.select("plugin:acme:a", { silent: true });
+    const host = await load(bb);
+    await until(async () => (await status(host)).phase === "applied", "A applied");
+    await host.harness.behavior.runCli(["background", "set", "glass", "0.2"]);
+
+    const beforeReapply = await resetPreview(host);
+    await rpc<ThemeRunReply>(host, "reapply");
+    const reapplied = await status(host);
+    await expect(resetAt(host, beforeReapply)).rejects.toThrow(/changed since the preview \(activation\)/);
+    expect((await status(host)).revision).toBe(reapplied.revision);
+
+    await host.harness.behavior.runCli(["background", "set", "glass", "0.2"]);
+    const beforeSwitch = await resetPreview(host);
+    bb.select("plugin:other:c");
+    await until(async () => (await status(host)).identity === "other:plugin:other:c" && (await status(host)).phase === "applied", "C applied");
+    const switched = await status(host);
+    await expect(resetAt(host, beforeSwitch)).rejects.toThrow(/changed since the preview \(activation\)/);
+    expect((await status(host)).revision).toBe(switched.revision);
+  });
+
+  it("appearance.reset without a digest: the same theme's preset refreshed after the preview, its activation unchanged, is refused as an activation conflict", async () => {
+    const bb = world();
+    bb.select("plugin:acme:a", { silent: true });
+    const host = await load(bb);
+    await until(async () => (await status(host)).phase === "applied", "A applied");
+    await host.harness.behavior.runCli(["background", "set", "glass", "0.2"]);
+    const before = await status(host);
+    const preview = await resetPreview(host);
+
+    bb.answers.set("a", okAnswer("a", { background: { glass: 0.45 } }));
+    bb.setPlugin("acme", { version: "1.0.1" });
+    bb.emit("system:changed");
+    await until(async () => (await status(host)).leaves["background.glass"]?.preset === 0.45, "A refreshed");
+    const refreshed = await status(host);
+    // A refresh publishes the preset and keeps the edits: activation_rev stays, so only the theme-since check sees it.
+    expect(refreshed.activationRev).toBe(before.activationRev);
+    expect(refreshed.leaves["background.glass"]).toMatchObject({ value: 0.2, source: "edit" });
+
+    await expect(resetAt(host, preview)).rejects.toThrow(/changed since the preview \(activation\)/);
+    expect((await status(host)).revision).toBe(refreshed.revision);
+  });
+
   it("under a theme that failed, the reset says the settings go to factory defaults and points at theme retry", async () => {
     const bb = world();
     bb.select("plugin:acme:b", { silent: true });
