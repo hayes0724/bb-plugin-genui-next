@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "themeId": "dusk-type",
+  "fonts": [
+    { "family": "GenUI Fixture Block", "files": [{ "file": "./assets/fonts/fixture-block.ttf", "weight": 400, "style": "normal" }] },
+    { "family": "GenUI Fixture Missing", "system": true }
+  ],
+  "settings": {
+    "fonts": { "sans": "GenUI Fixture Block", "mono": "GenUI Fixture Missing", "terminal": "GenUI Fixture Block" }
+  }
+}

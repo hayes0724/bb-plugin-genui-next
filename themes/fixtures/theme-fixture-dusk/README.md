@@ -9,11 +9,13 @@ GenUI Next for Fixture Dusk's background. (`genuiNext.firstInstall` is `null`.)
 | --- | --- |
 | `dusk` | `presets/dusk.json`: the violet still on New thread only, half height, opacity 0.6, glass 0.7, contained |
 | `dusk-malformed` | `presets/dusk-malformed.json`, invalid on purpose (glass written as text): `preset.get` answers `unavailable` |
+| `dusk-type` | `presets/dusk-type.json`, fonts only: interface and terminal in the packaged GenUI Fixture Block, code in GenUI Fixture Missing, a system family no device has, so code falls back to this palette's code stack (Lato first) |
+| `dusk-type-plain` | none: `preset.get` answers `none`. Its code stack starts with DejaVu Serif, so the same missing family falls back differently here |
 
 ## Assets
 
 Every file under `assets/` is listed here with its licence and source. The
-font is for the fonts work: no preset names it yet.
+font is named by the `dusk-type` preset.
 
 | File | What | Licence | Source |
 | --- | --- | --- | --- |
