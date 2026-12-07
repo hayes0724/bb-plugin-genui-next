@@ -438,6 +438,8 @@ describe("add library from an installed plugin", () => {
     await click(button("Check"));
     await click(radio("Files"));
     await release();
+    expect(screen.queryByText(/new, revision 1/)).toBeNull();
+    expect(button("Add library").disabled).toBe(true);
     await click(radio("An installed plugin"));
     await waitFor(() => expect(plugin().options.length).toBe(2));
     expect(screen.queryByText(/new, revision 1/)).toBeNull();

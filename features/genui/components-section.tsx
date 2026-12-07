@@ -833,9 +833,8 @@ function AddLibrary({ rpc, onClose }: { rpc: Rpc; onClose(): void }) {
       answer = { ok: false, message: caught instanceof Error ? caught.message : String(caught) };
     }
     setProviders(answer);
-    if (!answer.ok || answer.plugins.length === 0) return;
-    const first = answer.plugins[0]!.pluginId;
-    setPluginId((now) => (answer.plugins.some((p) => p.pluginId === now) ? now : first));
+    // Listed once, and again only after a failed listing, so nothing was chosen before.
+    if (answer.ok && answer.plugins.length > 0) setPluginId(answer.plugins[0]!.pluginId);
   };
   const switchTo = (next: "files" | "plugin") => {
     restart();
