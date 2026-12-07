@@ -41,7 +41,7 @@ describe("Table in the shipped Core", () => {
       ["core.table", "core.table", true],
       ["core.table-stacked", "core.table-stacked", true],
     ]);
-    expect(CORE_PACK).toMatchObject({ revision: 2, version: "1.1.0" });
+    expect(CORE_PACK).toMatchObject({ revision: 3, version: "1.2.0" });
   });
 
   it("swaps implementation and nothing else when bound to the alternate", () => {
