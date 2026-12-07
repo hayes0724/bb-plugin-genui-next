@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { assetNotices, cssProblems, firstInstallSentence, GITATTRIBUTES, runtimeProblems, importAllowed, importSpecifiers, MAX_THEME_CSS, runtimeImportProblem, treeFiles, treeHash, vendorInto } from "./author-ci";
+import { assetNotices, assetProblems, cssProblems, firstInstallSentence, GITATTRIBUTES, runtimeProblems, importAllowed, importSpecifiers, MAX_THEME_CSS, runtimeImportProblem, presetAssets, treeFiles, treeHash, vendorInto } from "./author-ci";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const temps: string[] = [];
@@ -163,6 +163,82 @@ describe("the README's asset table", () => {
       "| assets/unquoted.png | Not a row | MIT | x |",
     ].join("\n");
     expect([...assetNotices(readme)]).toEqual([["assets/sample.png", "CC0-1.0"]]);
+  });
+
+  it("maps a listed URL to its licence too", () => {
+    const readme = "| `https://cdn.example/fonts/inter.woff2` | Inter, regular | OFL-1.1 | rsms.me/inter |\n| `ftp://x/y.ttf` | Not https | MIT | x |";
+    expect([...assetNotices(readme)]).toEqual([["https://cdn.example/fonts/inter.woff2", "OFL-1.1"]]);
+  });
+});
+
+describe("the assets a preset names", () => {
+  it("lists the clip and every font file, by file or URL, and skips system families", () => {
+    const preset = {
+      clip: { name: "Still", file: "./assets/still.png" },
+      fonts: [
+        { family: "Georgia", system: true },
+        { family: "Block", files: [{ file: "./assets/fonts/block.ttf", weight: 400, style: "normal" }, { file: "./assets/fonts/block-italic.ttf", weight: 400, style: "italic" }] },
+        { family: "Inter", files: [{ url: "https://cdn.example/inter.woff2", weight: "100 900", style: "normal" }] },
+      ],
+    };
+    expect(presetAssets(preset)).toEqual({
+      files: ["./assets/still.png", "./assets/fonts/block.ttf", "./assets/fonts/block-italic.ttf"],
+      urls: ["https://cdn.example/inter.woff2"],
+    });
+  });
+
+  it("lists a clip by URL, and nothing for null, omitted or malformed declarations", () => {
+    expect(presetAssets({ clip: { name: "Remote", url: "https://cdn.example/clip.mp4" }, fonts: null })).toEqual({ files: [], urls: ["https://cdn.example/clip.mp4"] });
+    expect(presetAssets({})).toEqual({ files: [], urls: [] });
+    expect(presetAssets({ clip: "x", fonts: [{ family: "F", files: "nope" }, null, { files: [{ file: 3 }] }] })).toEqual({ files: [], urls: [] });
+  });
+});
+
+describe("a preset's assets against the package and its README", () => {
+  const readme = (rows: string[]) => ["| File | What | Licence | Source |", "| --- | --- | --- | --- |", ...rows].join("\n");
+  const row = (asset: string, licence = "CC0-1.0") => `| \`${asset}\` | something | ${licence} | original |`;
+  const font = (entry: Record<string, string>) => ({ fonts: [{ family: "Block", files: [{ ...entry, weight: 400, style: "normal" }] }] });
+
+  it("passes a font file inside the package with a licence row, and a font URL with one", () => {
+    const pkg = temp();
+    write(pkg, { "assets/fonts/block.ttf": "font" });
+    const listed = readme([row("assets/fonts/block.ttf"), row("https://cdn.example/inter.woff2", "OFL-1.1")]);
+    expect(assetProblems(pkg, listed, { block: font({ file: "./assets/fonts/block.ttf" }), inter: font({ url: "https://cdn.example/inter.woff2" }) })).toEqual([]);
+  });
+
+  it("reports a font file or URL without a licence, a missing font file, and one outside the package", () => {
+    const outer = temp();
+    write(outer, { "stolen.ttf": "font" });
+    const pkg = join(outer, "pkg");
+    write(pkg, { "assets/fonts/block.ttf": "font" });
+    expect(
+      assetProblems(pkg, readme([]), {
+        a: font({ file: "./assets/fonts/block.ttf" }),
+        b: font({ url: "https://cdn.example/inter.woff2" }),
+        c: font({ file: "./assets/fonts/missing.ttf" }),
+        d: font({ file: "../stolen.ttf" }),
+      }),
+    ).toEqual([
+      "presets/a.json: ./assets/fonts/block.ttf has no licence in the README",
+      "presets/b.json: https://cdn.example/inter.woff2 has no licence in the README",
+      "presets/c.json: ./assets/fonts/missing.ttf names no file in the package",
+      "presets/d.json: ../stolen.ttf leaves the package",
+    ]);
+  });
+
+  it("judges a symlinked font file by where it leads", () => {
+    const outer = temp();
+    write(outer, { "elsewhere.ttf": "font" });
+    const pkg = join(outer, "pkg");
+    write(pkg, { "assets/fonts/real.ttf": "font" });
+    symlinkSync(join(pkg, "assets", "fonts", "real.ttf"), join(pkg, "assets", "fonts", "in.ttf"));
+    symlinkSync(join(outer, "elsewhere.ttf"), join(pkg, "assets", "fonts", "out.ttf"));
+    const listed = readme([row("assets/fonts/in.ttf"), row("assets/fonts/out.ttf")]);
+    expect(assetProblems(pkg, listed, { a: font({ file: "./assets/fonts/in.ttf" }), b: font({ file: "./assets/fonts/out.ttf" }) })).toEqual(["presets/b.json: ./assets/fonts/out.ttf leaves the package"]);
+  });
+
+  it("skips a palette whose preset is invalid on purpose", () => {
+    expect(assetProblems(temp(), readme([]), { bad: font({ file: "./assets/fonts/missing.ttf" }) }, ["bad"])).toEqual([]);
   });
 });
 

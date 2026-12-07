@@ -13,8 +13,7 @@ GenUI Next for Fixture Dusk's background. (`genuiNext.firstInstall` is `null`.)
 ## Assets
 
 Every file under `assets/` is listed here with its licence and source. The
-font is for the fonts work: no preset names it yet, because font declarations
-are not in this version of the contract.
+font is for the fonts work: no preset names it yet.
 
 | File | What | Licence | Source |
 | --- | --- | --- | --- |

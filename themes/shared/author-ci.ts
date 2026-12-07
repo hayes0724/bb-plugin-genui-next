@@ -281,13 +281,64 @@ function inside(packageDir: string, location: string): string {
   return path;
 }
 
-/** The README's asset table: `| \`assets/…\` | what | licence | source |`, file → licence. */
+/**
+ * The README's asset table: `| \`assets/…\` | what | licence | source |`, file → licence. A row may
+ * name an http(s) URL instead, for an asset a preset fetches from elsewhere.
+ */
 export function assetNotices(readme: string): Map<string, string> {
   const rows = readme
     .split("\n")
-    .map((line) => /^\| `(assets\/[^`]+)` \| [^|]+ \| ([^|]+?) \| ([^|]+?) \|$/.exec(line))
+    .map((line) => /^\| `(assets\/[^`]+|https?:\/\/[^`\s]+)` \| [^|]+ \| ([^|]+?) \| ([^|]+?) \|$/.exec(line))
     .filter((match): match is RegExpExecArray => match !== null);
   return new Map(rows.map((row) => [row[1]!, row[2]!]));
+}
+
+const record = (value: unknown): Record<string, unknown> | null => (value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null);
+
+/**
+ * The assets a preset names: its clip and every font file of a family that ships files (a system
+ * family names none), each by `file` (inside the package) or `url`. Shapes the schema refuses
+ * contribute nothing; the schema check reports them.
+ */
+export function presetAssets(preset: Record<string, unknown>): { files: string[]; urls: string[] } {
+  const files: string[] = [];
+  const urls: string[] = [];
+  const take = (entry: unknown) => {
+    const source = record(entry);
+    if (typeof source?.file === "string") files.push(source.file);
+    else if (typeof source?.url === "string") urls.push(source.url);
+  };
+  take(preset.clip);
+  for (const family of Array.isArray(preset.fonts) ? preset.fonts : []) {
+    const faces = record(family)?.files;
+    for (const face of Array.isArray(faces) ? faces : []) take(face);
+  }
+  return { files, urls };
+}
+
+/**
+ * Every problem with the assets the presets name (palette id → preset), skipping the palettes in
+ * `knownInvalid`: a file must be inside the package (symlinks resolved) and exist, and every file
+ * and URL must have a licence row in the README (assetNotices).
+ */
+export function assetProblems(packageDir: string, readme: string, presets: Record<string, Record<string, unknown>>, knownInvalid: readonly string[] = []): string[] {
+  const root = realpathSync(packageDir);
+  const notices = assetNotices(readme);
+  const problems: string[] = [];
+  for (const [id, preset] of Object.entries(presets)) {
+    if (knownInvalid.includes(id)) continue;
+    const where = `presets/${id}.json`;
+    const { files, urls } = presetAssets(preset);
+    for (const file of files) {
+      const path = join(root, file);
+      const rel = relative(root, existsSync(path) ? realpathSync(path) : path);
+      if (rel.startsWith("..") || isAbsolute(rel)) problems.push(`${where}: ${file} leaves the package`);
+      else if (!existsSync(path) || !statSync(path).isFile()) problems.push(`${where}: ${file} names no file in the package`);
+      else if (!notices.get(file.replace(/^\.\//, ""))) problems.push(`${where}: ${file} has no licence in the README`);
+    }
+    for (const url of urls) if (!notices.get(url)) problems.push(`${where}: ${url} has no licence in the README`);
+  }
+  return problems;
 }
 
 export function authorChecks(options: AuthorCheckOptions): void {
@@ -395,16 +446,8 @@ export function authorChecks(options: AuthorCheckOptions): void {
       }
     });
 
-    it("every file a preset names is inside the package and listed with a licence", () => {
-      const notices = assetNotices(readme);
-      for (const [id, preset] of Object.entries(presets)) {
-        if (options.knownInvalid?.includes(id)) continue;
-        const files = [(preset.clip as { file?: unknown } | null | undefined)?.file].filter((file): file is string => typeof file === "string");
-        for (const file of files) {
-          expect(existsSync(inside(packageDir, file)), file).toBe(true);
-          expect(notices.get(file.replace(/^\.\//, "")), `${file} has no licence in the README`).toBeTruthy();
-        }
-      }
+    it("every asset a preset names (its clip, its font files) is inside the package and listed with a licence", () => {
+      expect(assetProblems(packageDir, readme, presets, options.knownInvalid)).toEqual([]);
     });
   });
 }
