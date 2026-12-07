@@ -1,0 +1,221 @@
+// @vitest-environment node
+//
+// The checker's claim, "a clean check means the fence renders", rests on the
+// server's vocabulary deciding exactly as the app's library does. So this
+// compares the two pre-passes on generated sources, not the check with itself.
+//
+// For each answer, 2,000 seeded inputs:
+// - valid programs (at least half): every example the writer can write, with
+//   its literals varied, and a third of them broken by one or two seeded
+//   mutations (swapped, dropped or added arguments, extra nesting, a literal
+//   of the wrong type, an alias swapped for a stand-in or an unknown name,
+//   the root renamed or removed);
+// - adversarial programs from the fence scanner's own generator.
+// For each input: the two pre-passes agree in kind, diagnostics, text and
+// root; a clean check implies the pre-pass renders; and a check that refuses
+// what the pre-pass renders does so only by the two rules beyond the fence.
+// Floors keep the generators from drifting into vacuity.
+import { describe, expect, it } from "vitest";
+import { libraryKeyOf } from "../active-answer";
+import { program, rng, type Rng } from "../fence-scan.generator";
+import { buildFenceLibrary } from "../fence/library";
+import { prepass, type Prepass } from "../fence/prepass";
+import { appViews } from "./app-views.fixture";
+import { check } from "./check";
+import { agentContextOf } from "./context";
+import { callableLookup, writeExample } from "./examples";
+import { poolOf } from "./pool";
+import { parityScenarios, type Scenario } from "./scenarios.fixture";
+
+const INPUTS = 2_000;
+const VALID = 1_200;
+const ANSWERS = ["core", "a renderer missing", "a recipe", "100 contracts"];
+
+/** Splits `text` at its top-level commas, outside strings and brackets. */
+function splitTop(text: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (c === '"') {
+      for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === "\\") i++;
+    } else if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") depth--;
+    else if (c === "," && depth === 0) {
+      parts.push(text.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  const last = text.slice(start).trim();
+  if (last !== "" || parts.length > 0) parts.push(last);
+  return parts;
+}
+
+interface Line {
+  name: string;
+  alias: string;
+  args: string[];
+}
+
+const STATEMENT = /^([a-z][A-Za-z0-9]*) = ([A-Z][A-Za-z0-9]*)\((.*)\)$/;
+const parse = (source: string): Line[] =>
+  source.split("\n").map((row) => {
+    const [, name, alias, inner] = STATEMENT.exec(row)!;
+    return { name: name!, alias: alias!, args: splitTop(inner!) };
+  });
+const unparse = (lines: Line[]) => lines.map((l) => `${l.name} = ${l.alias}(${l.args.join(", ")})`).join("\n");
+
+const WORDS = ["Status", "ok", "é", "日本", "a b", 'say "hi"', "line\nbreak", "#tag", "// not a comment", "x".repeat(40), "", "`tick`", "$1"];
+
+/** The same program with each string literal's text replaced: still valid for strings up to 40 characters. */
+function varyLiterals(r: Rng, source: string): string {
+  return source.replace(/"(?:[^"\\]|\\.)*"/g, () => JSON.stringify(r.pick(WORDS)));
+}
+
+const LITERALS = ["null", '"x"', "1", "true", "[]", "{}", "-2.5"];
+
+/** One seeded mutation; most break the program. */
+function mutate(r: Rng, lines: Line[], standIns: readonly string[]): Line[] {
+  const out = lines.map((l) => ({ ...l, args: [...l.args] }));
+  if (out.length === 0) return out;
+  const line = r.pick(out);
+  switch (r.int(8)) {
+    case 0: {
+      // swapped arguments
+      if (line.args.length < 2) break;
+      const a = r.int(line.args.length);
+      const b = (a + 1 + r.int(line.args.length - 1)) % line.args.length;
+      [line.args[a], line.args[b]] = [line.args[b]!, line.args[a]!];
+      break;
+    }
+    case 1:
+      // a dropped argument (optional or not)
+      line.args.pop();
+      break;
+    case 2:
+      // an added argument
+      line.args.push(r.pick(LITERALS));
+      break;
+    case 3: {
+      // extra nesting: a child wrapped once more, or moved into another statement's list
+      const at = line.args.findIndex((arg) => /^n\d+$/.test(arg) || /^\[n\d+/.test(arg));
+      if (at < 0) {
+        line.args.push(`[${line.args.shift() ?? "null"}]`);
+        break;
+      }
+      if (r.chance(0.5)) line.args[at] = `[${line.args[at]}]`;
+      else {
+        const other = r.pick(out);
+        const list = other.args.findIndex((arg) => arg.startsWith("["));
+        const child = /n\d+/.exec(line.args[at]!)![0];
+        if (list >= 0) other.args[list] = other.args[list] === "[]" ? `[${child}]` : `${other.args[list]!.slice(0, -1)}, ${child}]`;
+        else other.args.push(`[${child}]`);
+      }
+      break;
+    }
+    case 4: {
+      // a literal of the wrong type
+      const at = r.int(Math.max(1, line.args.length));
+      const arg = line.args[at] ?? "null";
+      line.args[at] = arg.startsWith('"') ? r.pick(["42", "true", "[1]"]) : /^-?\d/.test(arg) ? '"42"' : arg === "true" || arg === "false" ? '"yes"' : r.pick(LITERALS);
+      break;
+    }
+    case 5:
+      // a callable alias swapped for a stand-in, or for an unknown name
+      line.alias = standIns.length > 0 && r.chance(0.6) ? r.pick(standIns) : r.pick(["UnknownWidget", "CoreTxtV1", "Card"]);
+      break;
+    case 6: {
+      // the root renamed
+      const root = out.find((l) => l.name === "root");
+      if (root !== undefined) root.name = r.pick(["main", "rootx", "n0"]);
+      break;
+    }
+    default:
+      // the root removed
+      return out.filter((l) => l.name !== "root");
+  }
+  return out;
+}
+
+const decisionKey = (d: Prepass) => (d.kind === "render" ? { kind: d.kind, text: d.text, root: JSON.stringify(d.root) } : d);
+
+const CHUNK = 250;
+
+interface Stats {
+  valid: number;
+  renders: number;
+  ok: number;
+  beyond: number;
+}
+
+/** One answer's setup: the server context and pool, the app library, the written examples. */
+function setUp(scenario: Scenario) {
+  const context = agentContextOf(scenario.source, [], { hasView: (key) => scenario.views.has(key) });
+  const pool = poolOf(context);
+  const app = buildFenceLibrary(scenario.answer, libraryKeyOf(scenario.answer), appViews(scenario));
+  const lookup = callableLookup(pool);
+  const examples = pool
+    .filter((e) => e.kind === "callable")
+    .flatMap((e) => e.descriptor.examples.map((example) => writeExample(e.descriptor, example, lookup)))
+    .flatMap((written) => (written.ok ? [written.source] : []));
+  const standIns = pool.filter((e) => e.kind === "stand-in").map((e) => e.alias);
+  return { context, pool, app, examples, standIns };
+}
+
+/** Input `i` of answer `index`: a valid program (varied, a third mutated) or an adversarial one. */
+function inputOf(index: number, i: number, examples: readonly string[], standIns: readonly string[]): { seed: number; source: string; valid: boolean } {
+  const seed = (index + 1) * 1_000_000 + i;
+  const r = rng(seed);
+  if (i >= VALID) return { seed, source: program(r), valid: false };
+  let lines = parse(varyLiterals(r, r.pick(examples)));
+  if (i % 3 === 0) for (let m = 1 + r.int(2); m > 0; m--) lines = mutate(r, lines, standIns);
+  return { seed, source: unparse(lines), valid: true };
+}
+
+const scenarios = parityScenarios().filter((s) => ANSWERS.includes(s.name));
+
+describe("the checker agrees with the fence", () => {
+  it("covers the answers it names", () => expect(scenarios.map((s) => s.name)).toEqual(ANSWERS));
+
+  scenarios.forEach((scenario, index) => {
+    describe(scenario.name, () => {
+      const setup = setUp(scenario);
+      const stats: Stats = { valid: 0, renders: 0, ok: 0, beyond: 0 };
+
+      it("has examples to start from", () => expect(setup.examples.length).toBeGreaterThan(0));
+
+      for (let from = 0; from < INPUTS; from += CHUNK) {
+        it(`inputs ${from}-${from + CHUNK - 1}`, () => {
+          const { context, pool, app, examples, standIns } = setup;
+          for (let i = from; i < from + CHUNK; i++) {
+            const { seed, source, valid } = inputOf(index, i, examples, standIns);
+            if (valid) stats.valid++;
+            const label = `${scenario.name}, seed ${seed}: ${JSON.stringify(source)}`;
+
+            const server = prepass(source, "closed", context.vocabulary);
+            const fence = prepass(source, "closed", app);
+            expect(decisionKey(server), label).toEqual(decisionKey(fence));
+
+            const result = check(context, pool, source, context.rev);
+            expect(["ok", "diagnostics"], label).toContain(result.kind);
+            if (server.kind === "render") stats.renders++;
+            if (result.kind === "ok") {
+              stats.ok++;
+              expect(server.kind, label).toBe("render");
+            } else if (result.kind === "diagnostics" && server.kind === "render") {
+              stats.beyond++;
+              for (const d of result.diagnostics) expect(d.rule, label).toMatch(/^(stand-in|slot)$/);
+            }
+          }
+        });
+      }
+
+      it("reaches its floors over all 2,000 inputs", () => {
+        expect(stats.valid * 2).toBeGreaterThanOrEqual(INPUTS);
+        expect(stats.renders, JSON.stringify(stats)).toBeGreaterThanOrEqual(500);
+        expect(stats.ok, JSON.stringify(stats)).toBeGreaterThanOrEqual(100);
+      });
+    });
+  });
+});

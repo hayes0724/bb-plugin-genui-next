@@ -1,20 +1,14 @@
 // The server's vocabulary reads every fence name as the app's library does:
 // the same JSON schema, the same callable set, the same stand-ins with the
 // same notes, under each catalog state.
-import { createElement } from "react";
 import { describe, expect, it } from "vitest";
 import { libraryKeyOf } from "../active-answer";
 import { GENUI_ENGINE } from "../engine";
 import { buildFenceLibrary } from "../fence/library";
 import { FENCE_VIEWS } from "../fence/views";
-import { parityScenarios, type Scenario } from "./scenarios.fixture";
+import { appViews } from "./app-views.fixture";
+import { parityScenarios } from "./scenarios.fixture";
 import { serverVocabulary } from "./vocabulary";
-
-/** The app's views for a scenario: the shipped ones, and a plain one for each fixture renderer. */
-export function appViews(scenario: Scenario): Record<string, (typeof FENCE_VIEWS)[string]> {
-  const Plain = () => createElement("span");
-  return Object.fromEntries([...scenario.views].map((key) => [key, FENCE_VIEWS[key] ?? Plain]));
-}
 
 describe("the server's vocabulary", () => {
   it("serves exactly the renderers the app has views for", () => {
