@@ -473,6 +473,75 @@ describe("add library from an installed plugin", () => {
     expect(screen.getByLabelText("Library files (JSON)")).toBeTruthy();
   });
 
+  /** A file whose bytes arrive only when released. */
+  const heldFile = (name: string) => {
+    let release!: (text: string) => void;
+    const text = new Promise<string>((resolve) => (release = resolve));
+    return { file: { name, text: () => text }, release: (body: string) => act(async () => release(body)) };
+  };
+  const chooseFiles = (...files: Array<{ name: string; text(): Promise<string> }>) =>
+    act(async () => void fireEvent.change(screen.getByLabelText("Library files (JSON)"), { target: { files } }));
+  const packText = (id = "acme.reports") => JSON.stringify({ ...(packsOkSample().packs as object[])[0]!, ...(id === "acme.reports" ? {} : { id, name: "Acme extra", components: [] }) });
+
+  it("drops a file read that finishes after the plugin was chosen: no review, Add stays off, nothing is added", async () => {
+    const view = await open(service(), { published: PROVIDERS, packs: async () => packsOkSample() });
+    const before = view.genui.read().catalog.revision;
+    const held = heldFile("local.json");
+    await click(button("Add library…"));
+    await chooseFiles(held.file);
+    await click(radio("An installed plugin"));
+    await waitFor(() => expect(plugin().options.length).toBe(2));
+    choosePlugin("zeta");
+    await held.release(packText());
+    expect(view.calls).not.toContain("genui.import.preview");
+    expect(screen.queryByText(/new, revision 1/)).toBeNull();
+    expect(plugin().value).toBe("zeta");
+    expect(button("Add library").disabled).toBe(true);
+    expect(view.genui.read().catalog.revision).toBe(before);
+  });
+
+  it("drops the first file read when other files were chosen before it finished: the review is the second choice's", async () => {
+    await open(service(), { published: PROVIDERS });
+    const first = heldFile("first.json");
+    await click(button("Add library…"));
+    await chooseFiles(first.file);
+    await chooseFiles({ name: "second.json", text: async () => packText("acme.extra") });
+    await screen.findByText(/new, revision 1/);
+    await first.release(packText());
+    expect(screen.getByText("acme.extra")).toBeTruthy();
+    expect(screen.queryByText("acme.reports")).toBeNull();
+  });
+
+  it("drops a plugin list that answers late: the chosen plugin, its review and its Add stay together", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let lists = 0;
+    const asked: string[] = [];
+    const view = await open(service(), {
+      published: async () => {
+        if (++lists > 1) return PROVIDERS();
+        await gate;
+        return [published("acme-reports", "Acme Reports")];
+      },
+      packs: async (pluginId) => (asked.push(pluginId), packsOkSample()),
+    });
+    await click(button("Add library…"));
+    await click(radio("An installed plugin"));
+    await click(radio("Files"));
+    await click(radio("An installed plugin"));
+    await waitFor(() => expect(plugin().options.length).toBe(2));
+    choosePlugin("zeta");
+    await click(button("Check"));
+    await screen.findByText(/new, revision 1/);
+    await act(async () => release());
+    expect(plugin().options.length).toBe(2);
+    expect(plugin().value).toBe("zeta");
+    expect(screen.getByText(/new, revision 1/)).toBeTruthy();
+    await click(button("Add library"));
+    await waitFor(() => expect(installedPacks(view.genui)).toContain("acme.reports"));
+    expect(asked).toEqual(["zeta", "zeta"]);
+  });
+
   it("says when no plugin offers libraries, pointing to Files", async () => {
     await open(service(), { published: async () => [published("genui-next", "GenUI Next")] });
     await click(screen.getByRole("button", { name: "Add library…" }));

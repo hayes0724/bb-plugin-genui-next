@@ -779,52 +779,64 @@ type Source = { kind: "file"; name: string; text: string } | { kind: "provider";
 type Providers = { ok: true; plugins: Array<{ pluginId: string; name: string }> } | { ok: false; message: string };
 const providerLabel = (plugin: { pluginId: string; name: string }) => `${plugin.name} (${plugin.pluginId})`;
 
+/** A check's answer, for the sources it checked, under the selection it was asked for. */
+type Review = { key: number; sources: Source[]; shown: ImportShown };
+
 /**
  * Adds a library from files or from an installed plugin's packs.get. Both
  * check first (genui.import.preview) and add exactly what was checked
- * (genui.import.commit). A check belongs to the source on screen: changing
- * the source, the plugin or the files, or closing the panel, drops a check
- * still running and the review it gave.
+ * (genui.import.commit).
+ *
+ * The selection (Files or a plugin, the chosen files or plugin ID) is keyed by
+ * a generation, bumped by select() on every change and dropped on close.
+ * Every asynchronous answer (a file read, a check, an add) is stamped with
+ * the generation it started under and is dropped when that is no longer the
+ * current one. A review keeps its key, and Add commits only a review whose
+ * key is current. The plugin list is stamped apart: only the latest listing
+ * applies, and it picks a plugin only when none is chosen.
  */
 function AddLibrary({ rpc, onClose }: { rpc: Rpc; onClose(): void }) {
   const [from, setFrom] = useState<"files" | "plugin">("files");
-  const [sources, setSources] = useState<Source[] | null>(null);
-  const [shown, setShown] = useState<ImportShown | null>(null);
+  const [review, setReview] = useState<Review | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [providers, setProviders] = useState<Providers | null>(null);
   const [pluginId, setPluginId] = useState("");
   const [changed, setChanged] = useState(false);
-  /** Bumped whenever what a check answers for changes; an answer for an older value is dropped. */
   const generation = useRef(0);
+  const [key, setKey] = useState(0);
+  const listing = useRef(0);
   useEffect(
     () => () => {
       generation.current++;
+      listing.current++;
     },
     [],
   );
-  const restart = () => {
-    generation.current++;
-    setShown(null);
+  const current = (mine: number) => mine === generation.current;
+  /** The selection changes (or is checked again): what was shown for it goes, and late answers for it are dropped. */
+  const select = () => {
+    const mine = ++generation.current;
+    setKey(mine);
+    setReview(null);
     setError(null);
     setChanged(false);
     setBusy(false);
+    return mine;
   };
-  const check = async (next: Source[]) => {
-    restart();
-    const mine = generation.current;
-    setSources(next);
+  const check = async (sources: Source[], mine: number) => {
     setBusy(true);
     try {
-      const answer = (await rpc.call("genui.import.preview", { sources: next })) as ImportShown;
-      if (mine === generation.current) setShown(answer);
+      const shown = (await rpc.call("genui.import.preview", { sources })) as ImportShown;
+      if (current(mine)) setReview({ key: mine, sources, shown });
     } catch {
-      if (mine === generation.current) setError("Couldn’t read the library.");
+      if (current(mine)) setError("Couldn’t read the library.");
     } finally {
-      if (mine === generation.current) setBusy(false);
+      if (current(mine)) setBusy(false);
     }
   };
   const listProviders = async () => {
+    const mine = ++listing.current;
     setProviders(null);
     let answer: Providers;
     try {
@@ -832,39 +844,59 @@ function AddLibrary({ rpc, onClose }: { rpc: Rpc; onClose(): void }) {
     } catch (caught) {
       answer = { ok: false, message: caught instanceof Error ? caught.message : String(caught) };
     }
+    if (mine !== listing.current) return;
     setProviders(answer);
-    // Listed once, and again only after a failed listing, so nothing was chosen before.
-    if (answer.ok && answer.plugins.length > 0) setPluginId(answer.plugins[0]!.pluginId);
+    // A default only when nothing is chosen, so nothing checked under a choice is replaced.
+    const first = answer.ok ? answer.plugins[0]?.pluginId : undefined;
+    if (first !== undefined) setPluginId((chosen) => (chosen === "" ? first : chosen));
   };
   const switchTo = (next: "files" | "plugin") => {
-    restart();
-    setSources(null);
+    select();
     setFrom(next);
     if (next === "plugin" && providers === null) void listProviders();
   };
   const choose = async (list: FileList | null) => {
-    restart();
-    setSources(null);
+    const mine = select();
     if (list === null || list.length === 0) return;
-    await check(await Promise.all([...list].map(async (file) => ({ kind: "file" as const, name: file.name, text: await file.text() }))));
+    setBusy(true);
+    let sources: Source[];
+    try {
+      sources = await Promise.all([...list].map(async (file) => ({ kind: "file" as const, name: file.name, text: await file.text() })));
+    } catch {
+      if (current(mine)) {
+        setError("Couldn’t read the library.");
+        setBusy(false);
+      }
+      return;
+    }
+    if (current(mine)) await check(sources, mine);
   };
+  const choosePlugin = (next: string) => {
+    select();
+    setPluginId(next);
+  };
+  /** The review for the current selection, or null: nothing older is shown or added. */
+  const shownFor = review !== null && review.key === key ? review : null;
+  const shown = shownFor?.shown ?? null;
   const add = async () => {
-    if (sources === null || shown === null || !shown.ok) return;
     const mine = generation.current;
+    if (shownFor === null || shownFor.key !== mine || !shownFor.shown.ok) return;
+    const { sources } = shownFor;
+    const checked = shownFor.shown;
     setBusy(true);
     try {
-      const done = (await rpc.call("genui.import.commit", { sources, expected: shown.expected, preview: shown.preview, digests: shown.digests })) as ImportShown;
-      if (mine !== generation.current) return;
+      const done = (await rpc.call("genui.import.commit", { sources, expected: checked.expected, preview: checked.preview, digests: checked.digests })) as ImportShown;
+      if (!current(mine)) return;
       if (done.ok) return onClose();
       // A plugin whose answer moved: keep the plugin, drop the old review, ask for a new check.
-      if (from === "plugin" && done.reason === "source-changed") {
-        setShown(null);
+      if (sources[0]?.kind === "provider" && done.reason === "source-changed") {
+        setReview(null);
         setChanged(true);
         return;
       }
-      setShown(done);
+      setReview({ key: mine, sources, shown: done });
     } finally {
-      if (mine === generation.current) setBusy(false);
+      if (current(mine)) setBusy(false);
     }
   };
   const id = useId();
@@ -872,10 +904,10 @@ function AddLibrary({ rpc, onClose }: { rpc: Rpc; onClose(): void }) {
   const origin =
     from === "plugin"
       ? (() => {
-          const plugin = plugins.find((p) => p.pluginId === (sources?.[0] as { pluginId?: string } | undefined)?.pluginId);
+          const plugin = plugins.find((p) => p.pluginId === (shownFor?.sources[0] as { pluginId?: string } | undefined)?.pluginId);
           return plugin === undefined ? pluginId : providerLabel(plugin);
         })()
-      : listed((sources ?? []).map((s) => (s.kind === "file" ? s.name : s.pluginId)));
+      : listed((shownFor?.sources ?? []).map((s) => (s.kind === "file" ? s.name : s.pluginId)));
   return (
     <Panel title="Add a library" onClose={onClose}>
       <div className="flex flex-col gap-1">
@@ -920,11 +952,7 @@ function AddLibrary({ rpc, onClose }: { rpc: Rpc; onClose(): void }) {
               className={SELECT}
               value={pluginId}
               disabled={busy}
-              onChange={(event) => {
-                restart();
-                setSources(null);
-                setPluginId(event.target.value);
-              }}
+              onChange={(event) => choosePlugin(event.target.value)}
             >
               {plugins.map((plugin) => (
                 <option key={plugin.pluginId} value={plugin.pluginId}>
@@ -933,7 +961,7 @@ function AddLibrary({ rpc, onClose }: { rpc: Rpc; onClose(): void }) {
               ))}
             </select>
           </label>
-          <Button variant="outline" size="sm" className="w-fit" disabled={busy || pluginId === ""} onClick={() => void check([{ kind: "provider", pluginId }])}>
+          <Button variant="outline" size="sm" className="w-fit" disabled={busy || pluginId === ""} onClick={() => void check([{ kind: "provider", pluginId }], select())}>
             Check
           </Button>
         </div>
