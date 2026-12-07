@@ -81,7 +81,7 @@ export function StyleSection() {
               </span>
               <RadioGroup label={LEAF_TITLES[leaf]} value={cell.value} options={sharedChoices(leaf, cell)} onChange={(value) => void write(leaf, value)} />
               {cell.own ? (
-                <Button variant="link" size="sm" className="h-auto px-0" aria-label={`${LEAF_TITLES[leaf]}: reset to ${cell.theme === null ? "the default" : "the theme"}`} onClick={() => void write(leaf, null)}>
+                <Button variant="link" size="sm" className="h-auto self-start px-0 sm:self-auto" aria-label={`${LEAF_TITLES[leaf]}: reset to ${cell.theme === null ? "the default" : "the theme"}`} onClick={() => void write(leaf, null)}>
                   {cell.theme === null ? "Reset to default" : "Reset to theme"}
                 </Button>
               ) : null}
