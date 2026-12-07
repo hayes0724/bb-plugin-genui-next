@@ -1,0 +1,426 @@
+{
+  "version": 2,
+  "leaves": [
+    {
+      "path": "background.enabled",
+      "owner": "background",
+      "key": "enabled",
+      "kind": "boolean",
+      "label": "Show the background",
+      "scope": "app",
+      "surface": "backdrop layer",
+      "editor": "background",
+      "default": true,
+      "cli": "bb genui-next background set enabled <value>"
+    },
+    {
+      "path": "background.scope",
+      "owner": "background",
+      "key": "scope",
+      "kind": "choice",
+      "label": "Where it shows",
+      "scope": "app",
+      "surface": "eligible thread panels",
+      "editor": "background",
+      "default": "all",
+      "choices": [
+        {
+          "value": "all",
+          "label": "All screens"
+        },
+        {
+          "value": "new-thread",
+          "label": "New thread only"
+        }
+      ],
+      "cli": "bb genui-next background set scope <value>"
+    },
+    {
+      "path": "background.halfOnNewThread",
+      "owner": "background",
+      "key": "halfOnNewThread",
+      "kind": "boolean",
+      "label": "Half wallpaper on New thread",
+      "hint": "Fade the background out at the middle of the New thread screen.",
+      "scope": "app",
+      "surface": "half-height fade on New thread",
+      "editor": "background",
+      "default": false,
+      "cli": "bb genui-next background set halfOnNewThread <value>"
+    },
+    {
+      "path": "background.opacity",
+      "owner": "background",
+      "key": "opacity",
+      "kind": "number",
+      "label": "Opacity",
+      "scope": "app",
+      "surface": "media layer",
+      "editor": "background",
+      "default": 1,
+      "min": 0.1,
+      "max": 1,
+      "step": 0.05,
+      "cli": "bb genui-next background set opacity <value>"
+    },
+    {
+      "path": "background.glass",
+      "owner": "background",
+      "key": "glass",
+      "kind": "number",
+      "label": "Glass",
+      "hint": "0 keeps the reading column opaque. Higher lets the background show through, blurred.",
+      "scope": "app",
+      "surface": "reading column and footer surface",
+      "editor": "background",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "step": 0.05,
+      "cli": "bb genui-next background set glass <value>"
+    },
+    {
+      "path": "background.fit",
+      "owner": "background",
+      "key": "fit",
+      "kind": "choice",
+      "label": "Fit",
+      "scope": "app",
+      "surface": "media object fit",
+      "editor": "background",
+      "default": "cover",
+      "choices": [
+        {
+          "value": "cover",
+          "label": "Cover"
+        },
+        {
+          "value": "contain",
+          "label": "Contain"
+        }
+      ],
+      "cli": "bb genui-next background set fit <value>"
+    },
+    {
+      "path": "background.pauseOnBlur",
+      "owner": "background",
+      "key": "pauseOnBlur",
+      "kind": "boolean",
+      "label": "Pause when BB is not focused",
+      "hint": "Videos always pause while BB is hidden.",
+      "scope": "app",
+      "surface": "visible, unfocused video playback",
+      "editor": "background",
+      "default": true,
+      "cli": "bb genui-next background set pauseOnBlur <value>"
+    },
+    {
+      "path": "chat.enabled",
+      "owner": "chat",
+      "key": "enabled",
+      "kind": "boolean",
+      "label": "Restyle chat",
+      "hint": "Turns every chat part below on or off at once.",
+      "scope": "app",
+      "surface": "chat parts in threads",
+      "editor": "chat",
+      "default": true,
+      "cli": "bb genui-next chat set enabled <value>"
+    },
+    {
+      "path": "chat.promptBar",
+      "owner": "chat",
+      "key": "promptBar",
+      "kind": "boolean",
+      "label": "Prompt bar",
+      "hint": "The message box has a soft shadow. Its edge becomes more distinct on focus.",
+      "scope": "app",
+      "surface": "prompt box",
+      "editor": "chat",
+      "default": true,
+      "cli": "bb genui-next chat set promptBar <value>"
+    },
+    {
+      "path": "chat.mergedBanners",
+      "owner": "chat",
+      "key": "mergedBanners",
+      "kind": "boolean",
+      "label": "Merged banners",
+      "hint": "The banners above the message box join into one card.",
+      "scope": "app",
+      "surface": "banner stack above the message box",
+      "editor": "chat",
+      "default": true,
+      "cli": "bb genui-next chat set mergedBanners <value>"
+    },
+    {
+      "path": "chat.approvalCard",
+      "owner": "chat",
+      "key": "approvalCard",
+      "kind": "boolean",
+      "label": "Approval cards",
+      "hint": "Approvals and questions sit on a card surface, with a clear ring on the focused button.",
+      "scope": "app",
+      "surface": "approval and question cards",
+      "editor": "chat",
+      "default": true,
+      "cli": "bb genui-next chat set approvalCard <value>"
+    },
+    {
+      "path": "chat.userBubbles",
+      "owner": "chat",
+      "key": "userBubbles",
+      "kind": "boolean",
+      "label": "User bubbles",
+      "hint": "Your messages show as a soft filled bubble without an outline.",
+      "scope": "app",
+      "surface": "user messages",
+      "editor": "chat",
+      "default": true,
+      "cli": "bb genui-next chat set userBubbles <value>"
+    },
+    {
+      "path": "chat.codeChips",
+      "owner": "chat",
+      "key": "codeChips",
+      "kind": "boolean",
+      "label": "Code chips",
+      "hint": "Inline code in messages gets a hairline edge.",
+      "scope": "app",
+      "surface": "inline code in messages",
+      "editor": "chat",
+      "default": true,
+      "cli": "bb genui-next chat set codeChips <value>"
+    },
+    {
+      "path": "chat.messageActions",
+      "owner": "chat",
+      "key": "messageActions",
+      "kind": "boolean",
+      "label": "Message actions",
+      "hint": "The actions under a message get a soft rounded hover, and a clear ring when focused.",
+      "scope": "app",
+      "surface": "message actions",
+      "editor": "chat",
+      "default": true,
+      "cli": "bb genui-next chat set messageActions <value>"
+    },
+    {
+      "path": "chat.selectionPill",
+      "owner": "chat",
+      "key": "selectionPill",
+      "kind": "boolean",
+      "label": "Selection pill",
+      "hint": "The menu over selected text becomes a rounded pill.",
+      "scope": "app",
+      "surface": "text selection menu",
+      "editor": "chat",
+      "default": true,
+      "cli": "bb genui-next chat set selectionPill <value>"
+    },
+    {
+      "path": "chat.workRows",
+      "owner": "chat",
+      "key": "workRows",
+      "kind": "boolean",
+      "label": "Work steps",
+      "hint": "Each command, file read or tool call sits on a taller row, with a soft rounded hover and a clear ring when focused.",
+      "scope": "app",
+      "surface": "work steps",
+      "editor": "chat",
+      "default": true,
+      "cli": "bb genui-next chat set workRows <value>"
+    },
+    {
+      "path": "chat.treeLines",
+      "owner": "chat",
+      "key": "treeLines",
+      "kind": "boolean",
+      "label": "Nested connectors",
+      "hint": "A line joins a group's steps to the group, as BB already draws for an agent's steps.",
+      "scope": "app",
+      "surface": "nested connectors",
+      "editor": "chat",
+      "default": true,
+      "cli": "bb genui-next chat set treeLines <value>"
+    },
+    {
+      "path": "chat.monoLabels",
+      "owner": "chat",
+      "key": "monoLabels",
+      "kind": "boolean",
+      "label": "Step labels",
+      "hint": "Commands, file names, tool names and links in a step use your theme's code font. Descriptions such as Listed files stay in the text font.",
+      "scope": "app",
+      "surface": "step labels",
+      "editor": "chat",
+      "default": true,
+      "cli": "bb genui-next chat set monoLabels <value>"
+    },
+    {
+      "path": "chat.toolChips",
+      "owner": "chat",
+      "key": "toolChips",
+      "kind": "choice",
+      "label": "Tool call row",
+      "hint": "How a step's command, file or name is drawn: on a filled chip, on an outlined chip, or as BB's plain text.",
+      "scope": "app",
+      "surface": "tool call row",
+      "editor": "chat",
+      "default": "surface",
+      "choices": [
+        {
+          "value": "surface",
+          "label": "Filled"
+        },
+        {
+          "value": "outline",
+          "label": "Outlined"
+        },
+        {
+          "value": "plain",
+          "label": "Plain"
+        }
+      ],
+      "cli": "bb genui-next chat set toolChips <value>"
+    },
+    {
+      "path": "chat.loader",
+      "owner": "chat",
+      "key": "loader",
+      "kind": "choice",
+      "label": "Running step",
+      "hint": "What a running step shows in place of its icon: square pixels sweeping, round dots sweeping, a pixel walking a ring, or BB's own icon. With reduced motion it holds still.",
+      "scope": "app",
+      "surface": "running step icon",
+      "editor": "chat",
+      "default": "drive",
+      "choices": [
+        {
+          "value": "drive",
+          "label": "Pixels"
+        },
+        {
+          "value": "dots",
+          "label": "Dots"
+        },
+        {
+          "value": "orbit",
+          "label": "Orbit"
+        },
+        {
+          "value": "bb",
+          "label": "BB's icon"
+        }
+      ],
+      "cli": "bb genui-next chat set loader <value>"
+    },
+    {
+      "path": "chat.shimmer",
+      "owner": "chat",
+      "key": "shimmer",
+      "kind": "boolean",
+      "label": "Shimmer",
+      "hint": "A running step's verb carries a brighter band of light. With reduced motion it stays still.",
+      "scope": "app",
+      "surface": "running step text",
+      "editor": "chat",
+      "default": true,
+      "cli": "bb genui-next chat set shimmer <value>"
+    },
+    {
+      "path": "chat.unreadMarker",
+      "owner": "chat",
+      "key": "unreadMarker",
+      "kind": "boolean",
+      "label": "Unread marker",
+      "hint": "When the first new item is a step, \"New\" follows its label in place of BB's divider line.",
+      "scope": "app",
+      "surface": "unread divider before a step",
+      "editor": "chat",
+      "default": true,
+      "cli": "bb genui-next chat set unreadMarker <value>"
+    }
+  ],
+  "assets": [
+    {
+      "key": "clip",
+      "owner": "background",
+      "title": "Background clip",
+      "description": "The image or video to show: a name and exactly one of file (./-relative, inside the theme package) or url (http or https). Null clears the active media; omitted, it inherits."
+    }
+  ],
+  "sections": [
+    {
+      "path": "genui.libraries",
+      "owner": "genui",
+      "title": "Libraries",
+      "kind": "personal",
+      "family": false,
+      "default": [
+        "core"
+      ]
+    },
+    {
+      "path": "genui.style.density",
+      "owner": "genui",
+      "title": "Density",
+      "kind": "themed",
+      "family": false,
+      "default": "comfortable"
+    },
+    {
+      "path": "genui.style.radius",
+      "owner": "genui",
+      "title": "Corner radius",
+      "kind": "themed",
+      "family": false,
+      "default": "inherit"
+    },
+    {
+      "path": "genui.style.surface",
+      "owner": "genui",
+      "title": "Surface",
+      "kind": "themed",
+      "family": false,
+      "default": "flat"
+    },
+    {
+      "path": "genui.style.border",
+      "owner": "genui",
+      "title": "Borders",
+      "kind": "themed",
+      "family": false,
+      "default": "subtle"
+    },
+    {
+      "path": "genui.style.accent",
+      "owner": "genui",
+      "title": "Accent",
+      "kind": "themed",
+      "family": false,
+      "default": "primary"
+    },
+    {
+      "path": "genui.components.<id>",
+      "owner": "genui",
+      "title": "Components",
+      "kind": "personal",
+      "family": true
+    },
+    {
+      "path": "genui.bindings.<id>",
+      "owner": "genui",
+      "title": "Implementations",
+      "kind": "personal",
+      "family": true
+    },
+    {
+      "path": "genui.componentStyle.<id>",
+      "owner": "genui",
+      "title": "Per-component style",
+      "kind": "themed",
+      "family": true
+    }
+  ]
+}

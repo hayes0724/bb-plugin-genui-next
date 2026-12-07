@@ -1,0 +1,496 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "Generated from the GenUI Next settings registry by `npm run contract`. Do not edit.",
+  "title": "GenUI Next preset.get answer",
+  "description": "A theme's answer to preset.get: ok with the preset, none when the theme has no preset, or unavailable with a stable reason. The preset's themeId must equal the envelope's.",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "envelopeVersion",
+        "themeId",
+        "status",
+        "preset"
+      ],
+      "properties": {
+        "envelopeVersion": {
+          "const": 1
+        },
+        "themeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$",
+          "description": "The theme's local id in its package manifest."
+        },
+        "status": {
+          "const": "ok"
+        },
+        "preset": {
+          "title": "GenUI Next preset",
+          "description": "A theme's requested GenUI Next settings. Every leaf is optional; an omitted leaf inherits.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "themeId"
+          ],
+          "properties": {
+            "version": {
+              "const": 2
+            },
+            "themeId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$",
+              "description": "The theme's local id in its package manifest."
+            },
+            "settings": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "background": {
+                  "type": "object",
+                  "title": "Background",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "title": "Show the background",
+                      "default": true
+                    },
+                    "scope": {
+                      "type": "string",
+                      "enum": [
+                        "all",
+                        "new-thread"
+                      ],
+                      "title": "Where it shows",
+                      "default": "all"
+                    },
+                    "halfOnNewThread": {
+                      "type": "boolean",
+                      "title": "Half wallpaper on New thread",
+                      "description": "Fade the background out at the middle of the New thread screen.",
+                      "default": false
+                    },
+                    "opacity": {
+                      "type": "number",
+                      "minimum": 0.1,
+                      "maximum": 1,
+                      "title": "Opacity",
+                      "default": 1
+                    },
+                    "glass": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1,
+                      "title": "Glass",
+                      "description": "0 keeps the reading column opaque. Higher lets the background show through, blurred.",
+                      "default": 0
+                    },
+                    "fit": {
+                      "type": "string",
+                      "enum": [
+                        "cover",
+                        "contain"
+                      ],
+                      "title": "Fit",
+                      "default": "cover"
+                    },
+                    "pauseOnBlur": {
+                      "type": "boolean",
+                      "title": "Pause when BB is not focused",
+                      "description": "Videos always pause while BB is hidden.",
+                      "default": true
+                    }
+                  }
+                },
+                "chat": {
+                  "type": "object",
+                  "title": "Chat",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "title": "Restyle chat",
+                      "description": "Turns every chat part below on or off at once.",
+                      "default": true
+                    },
+                    "promptBar": {
+                      "type": "boolean",
+                      "title": "Prompt bar",
+                      "description": "The message box has a soft shadow. Its edge becomes more distinct on focus.",
+                      "default": true
+                    },
+                    "mergedBanners": {
+                      "type": "boolean",
+                      "title": "Merged banners",
+                      "description": "The banners above the message box join into one card.",
+                      "default": true
+                    },
+                    "approvalCard": {
+                      "type": "boolean",
+                      "title": "Approval cards",
+                      "description": "Approvals and questions sit on a card surface, with a clear ring on the focused button.",
+                      "default": true
+                    },
+                    "userBubbles": {
+                      "type": "boolean",
+                      "title": "User bubbles",
+                      "description": "Your messages show as a soft filled bubble without an outline.",
+                      "default": true
+                    },
+                    "codeChips": {
+                      "type": "boolean",
+                      "title": "Code chips",
+                      "description": "Inline code in messages gets a hairline edge.",
+                      "default": true
+                    },
+                    "messageActions": {
+                      "type": "boolean",
+                      "title": "Message actions",
+                      "description": "The actions under a message get a soft rounded hover, and a clear ring when focused.",
+                      "default": true
+                    },
+                    "selectionPill": {
+                      "type": "boolean",
+                      "title": "Selection pill",
+                      "description": "The menu over selected text becomes a rounded pill.",
+                      "default": true
+                    },
+                    "workRows": {
+                      "type": "boolean",
+                      "title": "Work steps",
+                      "description": "Each command, file read or tool call sits on a taller row, with a soft rounded hover and a clear ring when focused.",
+                      "default": true
+                    },
+                    "treeLines": {
+                      "type": "boolean",
+                      "title": "Nested connectors",
+                      "description": "A line joins a group's steps to the group, as BB already draws for an agent's steps.",
+                      "default": true
+                    },
+                    "monoLabels": {
+                      "type": "boolean",
+                      "title": "Step labels",
+                      "description": "Commands, file names, tool names and links in a step use your theme's code font. Descriptions such as Listed files stay in the text font.",
+                      "default": true
+                    },
+                    "toolChips": {
+                      "type": "string",
+                      "enum": [
+                        "surface",
+                        "outline",
+                        "plain"
+                      ],
+                      "title": "Tool call row",
+                      "description": "How a step's command, file or name is drawn: on a filled chip, on an outlined chip, or as BB's plain text.",
+                      "default": "surface"
+                    },
+                    "loader": {
+                      "type": "string",
+                      "enum": [
+                        "drive",
+                        "dots",
+                        "orbit",
+                        "bb"
+                      ],
+                      "title": "Running step",
+                      "description": "What a running step shows in place of its icon: square pixels sweeping, round dots sweeping, a pixel walking a ring, or BB's own icon. With reduced motion it holds still.",
+                      "default": "drive"
+                    },
+                    "shimmer": {
+                      "type": "boolean",
+                      "title": "Shimmer",
+                      "description": "A running step's verb carries a brighter band of light. With reduced motion it stays still.",
+                      "default": true
+                    },
+                    "unreadMarker": {
+                      "type": "boolean",
+                      "title": "Unread marker",
+                      "description": "When the first new item is a step, \"New\" follows its label in place of BB's divider line.",
+                      "default": true
+                    }
+                  }
+                },
+                "genui": {
+                  "type": "object",
+                  "title": "Generative UI",
+                  "additionalProperties": false,
+                  "properties": {
+                    "libraries": {
+                      "title": "Libraries",
+                      "description": "The complete list of component libraries (pack IDs) to turn on. A present list replaces the whole list below it; [] turns every library off. A person's own list outranks a theme's.",
+                      "type": "array",
+                      "maxItems": 256,
+                      "uniqueItems": true,
+                      "items": {
+                        "type": "string",
+                        "maxLength": 96,
+                        "pattern": "^[a-z][a-z0-9-]*(?:\\.[a-z][a-z0-9-]*)*$"
+                      },
+                      "default": [
+                        "core"
+                      ]
+                    },
+                    "style": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "density": {
+                          "title": "Density",
+                          "type": "string",
+                          "enum": [
+                            "compact",
+                            "comfortable",
+                            "roomy"
+                          ],
+                          "default": "comfortable"
+                        },
+                        "radius": {
+                          "title": "Corner radius",
+                          "type": "string",
+                          "enum": [
+                            "inherit",
+                            "small",
+                            "medium"
+                          ],
+                          "default": "inherit"
+                        },
+                        "surface": {
+                          "title": "Surface",
+                          "type": "string",
+                          "enum": [
+                            "flat",
+                            "raised"
+                          ],
+                          "default": "flat"
+                        },
+                        "border": {
+                          "title": "Borders",
+                          "type": "string",
+                          "enum": [
+                            "none",
+                            "subtle",
+                            "strong"
+                          ],
+                          "default": "subtle"
+                        },
+                        "accent": {
+                          "title": "Accent",
+                          "type": "string",
+                          "enum": [
+                            "neutral",
+                            "primary"
+                          ],
+                          "default": "primary"
+                        }
+                      }
+                    },
+                    "components": {
+                      "title": "Components",
+                      "description": "Components to turn on or off, by contract ID (`<pack>/<name>@<major>`); an omitted one follows its library's default. A person's own choice outranks a theme's.",
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "maxLength": 96,
+                        "pattern": "^([a-z][a-z0-9-]*(?:\\.[a-z][a-z0-9-]*)*)\\/([a-z][a-z0-9-]*)@([1-9][0-9]{0,3})$"
+                      },
+                      "additionalProperties": {
+                        "type": "boolean"
+                      }
+                    },
+                    "bindings": {
+                      "title": "Implementations",
+                      "description": "The implementation that renders each component, by contract ID; an omitted one uses the canonical implementation. A person's own choice outranks a theme's.",
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "maxLength": 96,
+                        "pattern": "^([a-z][a-z0-9-]*(?:\\.[a-z][a-z0-9-]*)*)\\/([a-z][a-z0-9-]*)@([1-9][0-9]{0,3})$"
+                      },
+                      "additionalProperties": {
+                        "type": "string",
+                        "maxLength": 96,
+                        "pattern": "^[a-z][a-z0-9-]*(?:\\.[a-z0-9-]+)*$"
+                      }
+                    },
+                    "componentStyle": {
+                      "title": "Per-component style",
+                      "description": "Style settings for one component, by contract ID, over the shared genui.style settings. A component uses only the settings it supports.",
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "maxLength": 96,
+                        "pattern": "^([a-z][a-z0-9-]*(?:\\.[a-z][a-z0-9-]*)*)\\/([a-z][a-z0-9-]*)@([1-9][0-9]{0,3})$"
+                      },
+                      "additionalProperties": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "density": {
+                            "type": "string",
+                            "enum": [
+                              "compact",
+                              "comfortable",
+                              "roomy"
+                            ]
+                          },
+                          "radius": {
+                            "type": "string",
+                            "enum": [
+                              "inherit",
+                              "small",
+                              "medium"
+                            ]
+                          },
+                          "surface": {
+                            "type": "string",
+                            "enum": [
+                              "flat",
+                              "raised"
+                            ]
+                          },
+                          "border": {
+                            "type": "string",
+                            "enum": [
+                              "none",
+                              "subtle",
+                              "strong"
+                            ]
+                          },
+                          "accent": {
+                            "type": "string",
+                            "enum": [
+                              "neutral",
+                              "primary"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "clip": {
+              "title": "Background clip",
+              "description": "The image or video to show: a name and exactly one of file (./-relative, inside the theme package) or url (http or https). Null clears the active media; omitted, it inherits.",
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "name",
+                    "file"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 120,
+                      "pattern": "\\S"
+                    },
+                    "file": {
+                      "type": "string",
+                      "pattern": "^\\.\\/(?!\\.\\.?(?:\\/|$))[^/\\\\]+(?:\\/(?!\\.\\.?(?:\\/|$))[^/\\\\]+)*$"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "name",
+                    "url"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 120,
+                      "pattern": "\\S"
+                    },
+                    "url": {
+                      "type": "string",
+                      "maxLength": 2048,
+                      "pattern": "^https?:\\/\\/[^\\s/?#]+\\S*$"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "envelopeVersion",
+        "themeId",
+        "status"
+      ],
+      "properties": {
+        "envelopeVersion": {
+          "const": 1
+        },
+        "themeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$",
+          "description": "The theme's local id in its package manifest."
+        },
+        "status": {
+          "const": "none"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "envelopeVersion",
+        "themeId",
+        "status",
+        "reason"
+      ],
+      "properties": {
+        "envelopeVersion": {
+          "const": 1
+        },
+        "themeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$",
+          "description": "The theme's local id in its package manifest."
+        },
+        "status": {
+          "const": "unavailable"
+        },
+        "reason": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "description": "A stable, lower snake case reason."
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The preset field at fault, dotted."
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    }
+  ]
+}

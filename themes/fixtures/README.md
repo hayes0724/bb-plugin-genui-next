@@ -29,14 +29,16 @@ bb plugin install path:themes/fixtures/theme-fixture-dusk --yes
 bb theme set plugin:theme-fixture-dawn:dawn
 ```
 
-The packages build only inside this repository: `server.ts` imports
-`../../shared/theme-server` and `../../../contract/*.json`, and the packages
-declare no dependencies, so zod and the plugin SDK come from the repository's
-own `node_modules`. A package copied elsewhere fails to build. The template
-(`themes/theme-default`) instead carries copies of `contract/` and
-`themes/shared/`, imports them from there, and declares `zod` and
-`@get-bb/plugin-sdk` as dependencies (Git installs leave out
-devDependencies).
+Each package carries copies of `contract/` and `themes/shared/` (without
+tests), as the template does, and its `server.ts` imports only those: BB's
+server build refuses a source import from outside the plugin directory, even
+on a path install. `npm run theme-template` rewrites the copies with their
+`VENDORED.json` and `.gitattributes`, and `themes/shared/template-copy.test.ts`
+fails when they are stale. The packages still build only inside this
+repository: they declare no dependencies, so zod and the plugin SDK come from
+the repository's own `node_modules`. The template (`themes/theme-default`)
+also declares `zod` and `@get-bb/plugin-sdk` as dependencies, so a Git install
+of it alone builds (Git installs leave out devDependencies).
 
 ## Assets and licences
 
