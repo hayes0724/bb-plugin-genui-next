@@ -178,7 +178,10 @@ describe("style", () => {
     const set = handlers(genui)["genui.style.set"];
     const before = revision(genui);
     expect(set({ expected: at(genui), leaf: "density", value: "huge" })).toMatchObject({ ok: false, code: "invalid" });
+    expect(set({ expected: at(genui), leaf: "density", value: "raised" })).toMatchObject({ ok: false, code: "invalid", message: "density has no value raised; its values are compact, comfortable, roomy." });
     expect(set({ expected: at(genui), leaf: "accent", value: "neutral", component: "styled/tile@1" })).toMatchObject({ ok: false, code: "unsupported" });
+    expect(set({ expected: at(genui), leaf: "density", value: "compact", component: "styled/nope@1" })).toMatchObject({ ok: false, code: "unsupported", message: "styled/nope@1 does not use the density setting." });
+    expect(set({ expected: at(genui), leaf: "density", value: null, component: "styled/nope@1" })).toMatchObject({ ok: false, code: "unsupported" });
     const stale = at(genui);
     set({ expected: stale, leaf: "density", value: "compact" });
     expect(set({ expected: stale, leaf: "density", value: "roomy" })).toMatchObject({ ok: false, code: "conflict" });
