@@ -32,9 +32,16 @@ describe("the server's vocabulary", () => {
     expect(byName.get("a renderer missing")!.unavailable.get("AcmeGaugeV1")).toBe("AcmeGaugeV1 cannot be shown by this version.");
     expect(byName.get("a recipe")!.callable.has("MineStatusV1")).toBe(true);
     expect(byName.get("a recipe")!.recipes.get("MineStatusV1")).toEqual({ nodes: 2, depth: 2, slots: {} });
-    expect(byName.get("a recipe over a missing renderer")!.unavailable.get("BlindMeterV1")).toBe("BlindMeterV1 needs a component that cannot be shown.");
+    expect(byName.get("a recipe over a missing renderer")!.unavailable.get("BlindMeterV1")).toBe("BlindMeterV1 needs AcmeGaugeV1, which this version of GenUI Next cannot display.");
     expect(byName.get("a removed pack")!.unavailable.get("AcmeGaugeV1")).toBe("AcmeGaugeV1 is no longer installed.");
     expect(byName.get("100 contracts")!.callable.size).toBeGreaterThan(90);
     expect([...byName.get("a restricted slot")!.slots.keys()]).toEqual(["BoxBoxV1"]);
+  });
+
+  it("says only that a component cannot be displayed when the answer does not name what a recipe reaches", () => {
+    const { answer, views } = parityScenarios().find((s) => s.name === "a recipe")!;
+    const recipe = answer.recipes[0]!;
+    const lost = { ...answer, recipes: [{ ...recipe, template: { use: "gone/thing@1", props: {} } }] };
+    expect(serverVocabulary(lost, (key) => views.has(key)).unavailable.get(recipe.alias)).toBe(`${recipe.alias} needs a component this version of GenUI Next cannot display.`);
   });
 });

@@ -7,8 +7,10 @@
 //   real signature (props in call order, so positional arguments map).
 // - A callable recipe becomes a component with its own signature when its
 //   whole expansion is drawable: every contract it reaches is such a native
-//   or such a recipe. Otherwise it is a stand-in, "needs a component that
-//   cannot be shown". The pre-pass counts a recipe call by its expansion.
+//   or such a recipe. Otherwise it is a stand-in naming the first component
+//   it reaches that has no view: "<Alias> needs <Component>, which this
+//   version of GenUI Next cannot display." The pre-pass counts a recipe call
+//   by its expansion.
 // - A callable alias whose view is missing, and every unavailable alias, is a
 //   stand-in with the same signature and a note saying why it is not shown.
 // - Anything else is unknown; the pre-pass refuses it.
@@ -111,7 +113,7 @@ export function vocabularyOf(answer: ActiveSetAnswer, hasView: (rendererKey: str
   const callable = new Set<string>();
   const unavailable = new Map<string, string>();
   const slots = new Map<string, SlotRule[]>();
-  const aliasOf = new Map([...answer.callable, ...answer.unavailable].map((entry) => [entry.id, entry.alias]));
+  const aliasOf = new Map([...answer.callable, ...answer.recipes, ...answer.unavailable].map((entry) => [entry.id, entry.alias]));
   for (const entry of answer.callable) {
     if (!hasView(entry.rendererKey)) {
       unavailable.set(entry.alias, NOTES["renderer-missing"](entry.alias));
@@ -127,12 +129,17 @@ export function vocabularyOf(answer: ActiveSetAnswer, hasView: (rendererKey: str
     if (rules.length > 0) slots.set(entry.alias, rules);
   }
   const recipes = new Map<string, AnswerRecipe["expansion"]>();
-  const drawable = drawableRecipes(answer, new Set(entries.map((e) => e.id)));
+  const blockers = recipeBlockers(answer, new Set(entries.map((e) => e.id)));
   for (const recipe of answer.recipes) {
     if (callable.has(recipe.alias) || unavailable.has(recipe.alias)) continue;
     const props = propsOf(recipe.signature);
-    if (!drawable.has(recipe.id)) {
-      const note = `${recipe.alias} needs a component that cannot be shown.`;
+    const blocker = blockers.get(recipe.id) ?? null;
+    if (blocker !== null) {
+      const name = aliasOf.get(blocker);
+      const note =
+        name === undefined
+          ? `${recipe.alias} needs a component this version of GenUI Next cannot display.`
+          : `${recipe.alias} needs ${name}, which this version of GenUI Next cannot display.`;
       unavailable.set(recipe.alias, note);
       entries.push({ kind: "stand-in", alias: recipe.alias, id: recipe.id, props, description: recipe.signature.text, note });
       continue;
@@ -155,23 +162,37 @@ export function vocabularyOf(answer: ActiveSetAnswer, hasView: (rendererKey: str
   return { entries, callable, unavailable, slots, recipes };
 }
 
-/** The recipes whose whole expansion is drawable: every contract it reaches is in `natives`, or such a recipe. */
-function drawableRecipes(answer: ActiveSetAnswer, natives: ReadonlySet<string>): Set<string> {
+/**
+ * Per recipe, the first contract its expansion reaches, in template order,
+ * that is neither in `natives` nor such a recipe: what keeps it from being
+ * drawn. null when the whole expansion is drawable.
+ */
+function recipeBlockers(answer: ActiveSetAnswer, natives: ReadonlySet<string>): Map<string, string | null> {
   const byId = new Map(answer.recipes.map((r) => [r.id, r]));
-  const known = new Map<string, boolean>();
-  const drawable = (id: string): boolean => {
-    if (natives.has(id)) return true;
+  const known = new Map<string, string | null>();
+  const blockerOf = (id: string): string | null => {
+    if (natives.has(id)) return null;
     const recipe = byId.get(id);
-    if (recipe === undefined) return false;
+    if (recipe === undefined) return id;
     if (!known.has(id)) {
-      known.set(id, false); // a cycle draws nothing; the catalog refuses one anyway
-      known.set(id, reaches(recipe.template));
+      known.set(id, id); // a cycle draws nothing; the catalog refuses one anyway
+      known.set(id, within(recipe.template));
     }
     return known.get(id)!;
   };
-  const reaches = (node: RecipeNode): boolean =>
-    drawable(node.use) && Object.values(node.props).every((value) => !("nodes" in value) || value.nodes.every(reaches));
-  return new Set(answer.recipes.filter((r) => drawable(r.id)).map((r) => r.id));
+  const within = (node: RecipeNode): string | null => {
+    const own = blockerOf(node.use);
+    if (own !== null) return own;
+    for (const value of Object.values(node.props)) {
+      if (!("nodes" in value)) continue;
+      for (const child of value.nodes) {
+        const found = within(child);
+        if (found !== null) return found;
+      }
+    }
+    return null;
+  };
+  return new Map(answer.recipes.map((r) => [r.id, blockerOf(r.id)]));
 }
 
 /** A child in a slot that does not take it. */

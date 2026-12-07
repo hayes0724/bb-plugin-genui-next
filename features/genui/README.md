@@ -504,7 +504,9 @@ A Custom recipe call renders from the answer alone: no request, no import.
     "`<Alias>` needs a component that is turned off." as the root, a
     stand-in nested.
   - A recipe whose expansion reaches a contract with no view here stands in
-    with "`<Alias>` needs a component that cannot be shown.".
+    naming the first one: "`<Alias>` needs `<Component>`, which this
+    version of GenUI Next cannot display.", with no advice to turn anything
+    on. The fence and the agent check use the same words.
 - **Bounds.** The fence's element and depth limits count a call as its
   full expansion. That is the recipe's own nodes, plus each slot's content
   times the places the expansion puts it, at the level it lands. Content

@@ -287,14 +287,19 @@ describe("a recipe's diagnostics and fallbacks", () => {
     expect(text(nested)).toBe("StatusCardV1 needs a component that is turned off.Visible");
   });
 
-  it("stands in for a recipe that reaches a component with no view here", async () => {
+  it("stands in for a recipe that reaches a component with no view here, naming that component, even through a nested recipe", async () => {
     const host = await load();
-    host.admit(testAnswer([card("plain", "PlainCardV1", [{ use: "TestPlainV1", props: { label: { value: "x" } } }])]));
+    const plain = card("plain", "PlainCardV1", [note("before"), { use: "TestPlainV1", props: { label: { value: "x" } } }]);
+    const outer = card("outer", "OuterV1", [{ use: "PlainCardV1", props: { title: { value: "in" } } }]);
+    host.admit(testAnswer([plain, outer]));
+    const NOTE = "PlainCardV1 needs TestPlainV1, which this version of GenUI Next cannot display.";
     const nested = host.fence('root = CoreStackV1([PlainCardV1("t"), CoreTextV1("after")])');
-    expect(text(nested)).toBe("PlainCardV1 needs a component that cannot be shown.after");
+    expect(text(nested)).toBe(`${NOTE}after`);
     const root = host.fence('root = PlainCardV1("t")');
     expect(original(root)).not.toBeNull();
-    expect(text(root)).toContain("PlainCardV1 needs a component that cannot be shown.");
+    expect(text(root)).toContain(NOTE);
+    const through = host.fence('root = CoreStackV1([OuterV1("t")])');
+    expect(text(through)).toBe("OuterV1 needs TestPlainV1, which this version of GenUI Next cannot display.");
   });
 
   it("keeps a breaking revision apart: a new major under a new alias, the old alias drawing the old recipe until it is removed", async () => {
