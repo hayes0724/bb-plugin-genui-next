@@ -11,7 +11,8 @@
 // previewed (import.ts, custom.ts): `genui.import.*` for files and providers,
 // `genui.custom.*` for local definitions. `bb genui-next genui library
 // import` (alias `add`) is the same writer from the CLI, and commands.ts holds
-// the other library and component commands.
+// the other library and component commands. The Settings manager's reads and
+// writes are manager-rpc.ts, over the same command cores.
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import type { ServerFeatureRegistration } from "../server";
@@ -23,7 +24,9 @@ import { activeSetAnswerSchema, projectActiveSet } from "./active-answer";
 import { agentRpcMethods, registerAgent } from "./agent/register";
 import { importCommand } from "./cli";
 import { genuiCommands } from "./commands";
+import { BUILTIN_PACKS } from "./engine";
 import { createImporter, exportPack, MAX_FILE_TEXT_BYTES } from "./import";
+import { managerHandlers, managerRpcMethods } from "./manager-rpc";
 import { PACK_FORMAT } from "./schema";
 import { createGenuiService } from "./service";
 
@@ -59,6 +62,7 @@ export const rpcContract = defineRpcContract({
   "genui.custom.remove": { input: z.strictObject({ contractId: z.string(), expected: revisionSchema, preview: previewSchema }), output: outcomeSchema },
   "genui.pack.export": { input: z.strictObject({ packId: z.string() }), output: z.strictObject({ text: z.string().nullable() }) },
   ...agentRpcMethods,
+  ...managerRpcMethods,
 });
 
 export function registerGenuiServer(bb: BbPluginApi): ServerFeatureRegistration {
@@ -89,6 +93,7 @@ export function registerGenuiServer(bb: BbPluginApi): ServerFeatureRegistration 
     "genui.custom.remove": ({ contractId, expected, preview }) => json(genui.removeDefinition(contractId, expected, preview)),
     "genui.pack.export": ({ packId }) => ({ text: exportPack(genui.read().catalog, packId) }),
     ...agent.handlers,
+    ...managerHandlers(genui, new Set(BUILTIN_PACKS.map((pack) => pack.id))),
   });
   return {
     commands: {

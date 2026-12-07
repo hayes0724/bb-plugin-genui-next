@@ -192,12 +192,13 @@ Recipe contracts render in fences: see "Recipes in a fence" below.
 ## Library and component commands
 
 `commands.ts` holds `bb genui-next genui library list|enable|disable|swap|remove`
-and `genui component list|bind|save|remove`, over the same service as the
-manager (`library import`, alias `add`, is `cli.ts`).
+and `genui component list|enable|disable|bind|save|remove`, over the same
+service as the manager (`library import`, alias `add`, is `cli.ts`).
 
-- **Selection writes** (enable, disable, swap, bind) plan one change from the
-  head: the complete `genui.libraries` list, or `genui.bindings.<id>`
-  (`canonical` inherits it). The service previews it against the basis
+- **Selection writes** (enable, disable, swap, bind, component enable and
+  disable) plan one change from the head: the complete `genui.libraries`
+  list, `genui.components.<id>` for each component whose choice changes, or
+  `genui.bindings.<id>` (`canonical` inherits it). The service previews it against the basis
   `{epoch, revision}` and commits it only with that preview. A break is
   refused unless `--disable-dependants` adds `genui.components.<id> = false`
   for each broken ID to the same write.
@@ -213,6 +214,17 @@ manager (`library import`, alias `add`, is `cli.ts`).
   way, so a token grants nothing.
 - Refusals are `PluginCliError`s with stable codes, exit 1; usage errors exit
   2 plugin-wide (`usageErrorExitCode` in the root `server.ts`).
+- **The manager** (`manager-rpc.ts`) runs the same write cores
+  (`selectionResult`, `catalogResult`) behind `genui.selection` and
+  `genui.library.remove`: an intent (`enable`, `disable`, `swap`, `bind`,
+  `components`) with `preview` or `expect`, answered with the command's JSON
+  value or its refusal's code, message and hint. So Settings and the CLI make
+  the same change and refuse alike. `genui.manager` reads the rows
+  (`manager.ts`): totals over the whole catalog, libraries, components with
+  why each is inactive, and style with each value's source;
+  `genui.manager.details` reads one component's signature, dependencies,
+  dependants, implementations, examples and definition. `genui.style.set`
+  writes one shared or per-component style leaf, or inherits it with `null`.
 
 ## When the engine cannot serve a pack
 
