@@ -398,6 +398,37 @@ if (PHASE === "switches") {
     await sleep(300);
     phaseRounds.push(await phaseRead());
   }
+  // The plugin's attribute writes over one switch each way (outside every profile): how many per mark,
+  // and how many found the same value already there (a scope scanned twice).
+  const countWrites = async (thread, lastRow) => {
+    await page.evaluate(() => {
+      const counts = {};
+      const native = Element.prototype.setAttribute;
+      window.__gnxWrites = { counts, native };
+      Element.prototype.setAttribute = function (name, value) {
+        if (name.startsWith("data-gnx-chat")) {
+          const entry = (counts[name] ??= { sets: 0, same: 0 });
+          entry.sets += 1;
+          if (this.getAttribute(name) === String(value)) entry.same += 1;
+        }
+        return native.call(this, name, value);
+      };
+    });
+    try {
+      await switchTo(thread, lastRow);
+      await sleep(300);
+    } finally {
+      return page.evaluate(() => {
+        Element.prototype.setAttribute = window.__gnxWrites.native;
+        const { counts } = window.__gnxWrites;
+        delete window.__gnxWrites;
+        return { counts, rows: document.querySelectorAll("[data-timeline-row-id]").length, elements: document.querySelectorAll("[data-timeline-row-id] *").length };
+      });
+    }
+  };
+  out.writes = { toA: await countWrites(A, lastA) };
+  await sleep(600);
+  out.writes.toB = await countWrites(B, lastB);
   const byName = {};
   for (const reading of phaseRounds) for (const animation of reading ?? []) (byName[animation.name] ??= []).push(animation.misalignmentMs);
   const spreads = Object.fromEntries(Object.entries(byName).map(([name, values]) => [name, Math.round((Math.max(...values) - Math.min(...values)) * 10) / 10]));
