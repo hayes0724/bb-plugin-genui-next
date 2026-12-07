@@ -41,7 +41,7 @@ describe("exact describe", () => {
         "signature: CoreCardV1(title: string, children?: Component[])",
         "params, in call order:",
         "- title: string, required",
-        "- children: Component[], optional, takes any component",
+        "- children: Component[], optional, at most 50, takes any component",
         "style: none",
         "example:",
         "# A card with text",
