@@ -172,7 +172,16 @@ export interface Scan {
   violations: string[];
   /** `name form` for each reference in a guarded form, the positive control. */
   guarded: string[];
+  /** Function declarations named guarded: a second would pass as the guard. */
+  guards: number;
 }
+
+/** `text` with numeric character entities decoded, as a JSX attribute reads them. */
+const decodeEntities = (text: string) =>
+  text.replace(/&#(?:x([0-9a-f]+)|([0-9]+));/gi, (entity, hex: string | undefined, decimal: string | undefined) => {
+    const code = hex !== undefined ? Number.parseInt(hex, 16) : Number(decimal);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : entity;
+  });
 
 /**
  * A string's value as the program sees it. TypeScript cooks escapes in node.text,
@@ -180,17 +189,14 @@ export interface Scan {
  * letter (named entities spell no letter or digit).
  */
 function cooked(node: ts.StringLiteralLike): string {
-  if (!ts.isJsxAttribute(node.parent)) return node.text;
-  return node.text.replace(/&#(?:x([0-9a-f]+)|([0-9]+));/gi, (entity, hex: string | undefined, decimal: string | undefined) => {
-    const code = hex !== undefined ? Number.parseInt(hex, 16) : Number(decimal);
-    return code <= 0x10ffff ? String.fromCodePoint(code) : entity;
-  });
+  return ts.isJsxAttribute(node.parent) ? decodeEntities(node.text) : node.text;
 }
 
 export function scan(file: string, text: string): Scan {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const violations: string[] = [];
   const guarded: string[] = [];
+  let guards = 0;
   const where = (node: ts.Node) => `${file}:${source.getLineAndCharacterOfPosition(node.getStart()).line + 1}`;
   const whole = (node: ts.Node, how: string, specifier: string) => {
     const target = resolve(file, specifier);
@@ -198,6 +204,7 @@ export function scan(file: string, text: string): Scan {
   };
 
   const visit = (node: ts.Node) => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === "guarded") guards += 1;
     if (ts.isIdentifier(node) && Object.hasOwn(RULES, node.text) && covers(RULES[node.text]!, file)) {
       const why = judge(file, node, RULES[node.text]!);
       if (why !== null) violations.push(`${where(node)} ${node.text}: ${why}`);
@@ -224,30 +231,45 @@ export function scan(file: string, text: string): Scan {
     ts.forEachChild(node, visit);
   };
   visit(source);
-  return { violations, guarded };
+  return { violations, guarded, guards };
+}
+
+/**
+ * `text` with every backslash escape cooked as a string cooks it, in one pass
+ * from the left: \u{…}, \uXXXX, \xXX and octal escapes become the character
+ * they spell, an escaped ordinary character drops its backslash, and a line
+ * continuation joins the line ("fold\Plain" and "\x66oldPlain" are
+ * foldPlain). Identifiers read \u escapes the same way.
+ */
+function cookEscapes(text: string): string {
+  return text.replace(
+    /\\(u\{([0-9a-f]+)\}|u([0-9a-f]{4})|x([0-9a-f]{2})|([0-3][0-7]{0,2}|[4-7][0-7]?)|\r\n|[\s\S])/gi,
+    (escape, body: string, braced?: string, unicode?: string, hex?: string, octal?: string) => {
+      const code = octal !== undefined ? Number.parseInt(octal, 8) : Number.parseInt(braced ?? unicode ?? hex ?? "", 16);
+      if (!Number.isNaN(code)) return code <= 0x10ffff ? String.fromCodePoint(code) : escape;
+      return /^[\r\n\u2028\u2029]/.test(body) ? "" : body;
+    },
+  );
 }
 
 /**
  * Whether `text` (of `file`) can hold a finding: a name whose rule covers the
- * file, or a module specifier ending in run or commit (the only ones that
- * resolve to the run and commit modules), matched on the text as strings
- * cook it: an escaped ordinary letter drops its backslash and a line
- * continuation joins the line ("fold\Plain" is foldPlain). Escapes that spell
- * a character by number (\u, \x, octal; TypeScript reads `executeRun` as
- * executeRun) and JSX entities (&#80;) always send the file to the parser.
- * Only such files are parsed; the rest of the tree cannot break a rule, and
- * parsing all of it was most of this file's time. This assumes code that
- * compiles: a specifier that only resolve() normalizes ("./run/.") or a parse
- * error is not a finding the build would let through.
+ * file, or a relative module specifier whose last segment is run or commit
+ * (the only ones resolve() maps to the run and commit modules), matched on the text as written, as
+ * strings cook it (cookEscapes) and with JSX entities decoded. Only such
+ * files are parsed; the rest of the tree cannot break a rule, and parsing
+ * all of it was most of this file's time. Decoding everywhere, not only
+ * inside strings, can only find more. This assumes code that compiles: a
+ * specifier that only resolve() normalizes ("./run/.") or a parse error is
+ * not a finding the build would let through.
  */
 export function mayMatter(file: string, text: string): boolean {
-  if (/\\[ux0-7]|&#/.test(text)) return true;
-  const plain = text.replace(/\\(\r\n|[\s\S])/g, (_match, next: string) => (/^[\r\n\u2028\u2029]/.test(next) ? "" : next));
+  const cooked = cookEscapes(text);
   const names = Object.keys(RULES).filter((name) => covers(RULES[name]!, file));
-  // Names on the raw text as well: a line ending in a backslash outside a
-  // string (a comment) joins nothing, and the joined text would hide the next line.
-  if (names.length > 0 && new RegExp(`\\b(?:${names.join("|")})\\b`).test(`${text}\n${plain}`)) return true;
-  return /["'`][^"'`]*\b(?:run|commit)(?:\.[cm]?[jt]s)?["'`]/.test(plain);
+  // Each reading on its own: a line ending in a backslash outside a string (a
+  // comment) joins nothing, and the joined text would hide the next line.
+  if (names.length > 0 && new RegExp(`\\b(?:${names.join("|")})\\b`).test(`${text}\n${cooked}\n${decodeEntities(text)}`)) return true;
+  return /["'`]\.[^"'`\n]*\/(?:run|commit)(?:\.[cm]?[jt]s)?["'`]/.test(cooked);
 }
 
 function sourceFiles(dir = ROOT): string[] {
@@ -259,12 +281,12 @@ function sourceFiles(dir = ROOT): string[] {
   });
 }
 
-/** The tree, walked and read once for every test here: each file's text, and its scan when its text may matter. */
-let tree: Array<{ file: string; text: string; result: Scan | null }> | null = null;
+/** The tree, walked and read once for every test here: each file, and its scan when its text may matter. */
+let tree: Array<{ file: string; result: Scan | null }> | null = null;
 const scannedTree = () =>
   (tree ??= sourceFiles().map((file) => {
     const text = readFileSync(posix.join(ROOT, file), "utf8");
-    return { file, text, result: mayMatter(file, text) ? scan(file, text) : null };
+    return { file, result: mayMatter(file, text) ? scan(file, text) : null };
   }));
 
 describe("theme sync's commit paths, on the syntax tree", () => {
@@ -275,14 +297,7 @@ describe("theme sync's commit paths, on the syntax tree", () => {
     const service = results.find((result) => result.file === SERVICE)!;
     expect([...new Set(service.guarded)].sort()).toEqual(["commitFailure guarded", "executeRun guarded", "transact guarded"]);
     // One guard: a second declaration under the same name would pass as the guard.
-    const text = scannedTree().find((entry) => entry.file === SERVICE)!.text;
-    const declarations: ts.Node[] = [];
-    const find = (node: ts.Node): void => {
-      if (ts.isFunctionDeclaration(node) && node.name?.text === "guarded") declarations.push(node);
-      ts.forEachChild(node, find);
-    };
-    find(ts.createSourceFile(SERVICE, text, ts.ScriptTarget.Latest, true));
-    expect(declarations).toHaveLength(1);
+    expect(service.guards).toBe(1);
   });
 
   it("the table names files that exist", () => {
@@ -298,6 +313,11 @@ describe("theme sync's commit paths, on the syntax tree", () => {
     "guarded(signals, async (deps) => commitFailure(deps, input, failure), failed);",
     "guarded(signals, (deps) => { const done = deps.store.transact(body); return done.value; }, failed);",
   ].join("\n");
+
+  it("counts the guard's declarations, so a second one is seen", () => {
+    expect(scan(SERVICE, GOOD_SERVICE).guards).toBe(1);
+    expect(scan(SERVICE, `${GOOD_SERVICE}\nfunction guarded(s, work) { return work(d); }`).guards).toBe(2);
+  });
 
   // Each row is a mutant the scan must catch (or a form it must accept): the
   // file it is written in, its text, and the findings.
@@ -347,6 +367,10 @@ describe("theme sync's commit paths, on the syntax tree", () => {
       [`${SERVICE}:1 executeRun: is called in a function nested in the guard's work`],
     ],
     ["an alias spelled with an escape", SERVICE, "const go = \\u0065xecuteRun;", [`${SERVICE}:1 executeRun: reference`]],
+    ["an alias spelled with a braced escape", SERVICE, "const go = \\u{65}xecuteRun;", [`${SERVICE}:1 executeRun: reference`]],
+    ["a name with a unicode escape in a string", "features/chat/server.ts", 'store["fold\\u0050lain"](x);', ["features/chat/server.ts:1 foldPlain: named by a string"]],
+    ["a name with a three-digit octal escape at the end", "features/chat/server.ts", 'store["foldPlai\\156"](x);', ["features/chat/server.ts:1 foldPlain: named by a string"]],
+    ["a run module spelled with a hex escape", SERVICE, 'import * as r from "./\\x72un";', [`${SERVICE}:1 ${RUN}: namespace import`]],
     // Strings as the scan reads them, cooked: an escaped ordinary letter, a
     // line continuation (LF, CRLF, U+2028), \x and octal escapes, and an
     // entity in a JSX attribute all spell the bare name.
@@ -374,6 +398,7 @@ describe("theme sync's commit paths, on the syntax tree", () => {
     ["a namespace import, a letter escaped", SERVICE, 'import * as c from "./c\\ommit";', [`${SERVICE}:1 ${COMMIT}: namespace import`]],
     ["export * split by a line continuation", "features/theme-sync/index.ts", 'export * from "./ru\\\nn";', [`features/theme-sync/index.ts:1 ${RUN}: export *`]],
     ["a namespace import with an extension", SERVICE, 'import * as r from "./run.js";', [`${SERVICE}:1 ${RUN}: namespace import`]],
+    ["export * from another directory", "features/chat/index.ts", 'export * from "../theme-sync/commit";', [`features/chat/index.ts:1 ${COMMIT}: export *`]],
     ["require, a letter escaped", "features/theme-sync/sneak.ts", 'const c = require("./c\\ommit");', [`features/theme-sync/sneak.ts:1 ${COMMIT}: require`]],
     ["require of a template literal", "features/theme-sync/sneak.ts", "const c = require(`./commit`);", [`features/theme-sync/sneak.ts:1 ${COMMIT}: require`]],
     ["import() of a template literal, a letter escaped", SERVICE, "const c = await import(`./co\\mmit`);", [`${SERVICE}:1 ${COMMIT}: import()`]],
@@ -393,5 +418,18 @@ describe("theme sync's commit paths, on the syntax tree", () => {
     expect(scan(file, text).violations).toEqual(expected);
     // The prefilter never skips a text with a finding.
     if (expected.length > 0) expect(mayMatter(file, text)).toBe(true);
+  });
+
+  // Escapes that spell no rule's name or module do not send a file to the parser.
+  it.each([
+    ["a regex with unicode and hex escapes", "features/chat/server.ts", "const line = /[\\u2028\\u2029\\x00-\\x1f]/;"],
+    ["a string with octal and braced escapes", "features/chat/server.ts", 'const nul = "\\0\\u{1F600}";'],
+    ["a JSX attribute with an entity", "features/chat/view.tsx", 'const a = <b title="&#169; 2026" />;'],
+    ["an escaped backslash before a u", "features/chat/server.ts", 'const path = "C:\\\\u0066oldPlain";'],
+    ["strings ending in run or commit that name no relative module", "features/chat/server.ts", 'const a = ["dry-run", "genui.import.commit", `vitest run`, "run"];'],
+    ["run and commit between strings", "features/chat/server.ts", 'const a = "x" + y;\nconst run = 1; z("commit");'],
+  ] as const)("skips %s", (_name, file, text) => {
+    expect(scan(file, text).violations).toEqual([]);
+    expect(mayMatter(file, text)).toBe(false);
   });
 });
