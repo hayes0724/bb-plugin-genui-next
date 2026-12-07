@@ -221,6 +221,20 @@ describe("export and import of the Custom pack", () => {
     expect(importPack(genui, raised)).toMatchObject({ ok: true, changed: true });
   });
 
+  it("refuses a stale import the head would refuse for its definition revision, rather than offering it as a fresh preview", () => {
+    const genui = start();
+    save(genui, status());
+    const pack = customPack(genui);
+    save(genui, status({ name: "other", alias: "Other" }));
+    const d = pack.components[0]!;
+    const changed = { ...pack, revision: 3, components: [{ ...d, purpose: "Edited by hand." }] };
+    expect(genui.changeCatalog([{ op: "install", pack: changed, expected: 1 }])).toMatchObject({
+      ok: false,
+      code: "invalid",
+      issues: [{ code: "definition-revision", contractId: "custom/status@1" }],
+    });
+  });
+
   it("holds only recipes to the rule: a native component in custom may change without it", () => {
     const genui = start();
     const fixtureCustom = threePackFixture().find((p) => p.id === "custom")!;

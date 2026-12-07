@@ -243,17 +243,20 @@ Custom pack of components a person composes from installed ones.
 
 | Command | Effect |
 | --- | --- |
-| `bb genui-next genui library import <file…> [--dry-run] [--json]` | Import pack JSON files (one pack each, paths relative to the current directory) as one change: print the preview (each pack's revision before and after, contracts added, updated and removed), then commit exactly that. |
-| `bb genui-next genui library import --provider <pluginId> [--dry-run] [--json]` | Import the packs an installed plugin offers through its `packs.get`. |
+| `bb genui-next genui library import <file…> [--preview] [--json]` | Import pack JSON files (one pack each, inside the current directory; run it from the packs' folder) as one change: print the preview (each pack's revision before and after, contracts added, updated and removed), then commit exactly that. |
+| `bb genui-next genui library import --provider <pluginId> [--preview] [--json]` | Import the packs an installed plugin offers through its `packs.get`. |
 
-`--dry-run` prints the preview and writes nothing. A refused import exits 1
-and lists each issue with its code and where it is, such as `too-large` (a
+`--preview` (alias `--dry-run`) prints the preview and writes nothing. A
+refused import exits 1 and lists each issue on stderr with its code and where
+it is, such as `too-large` (a
 pack over 1 MiB or a component over 64 KiB), `duplicate-alias`,
 `unknown-native-key`, `cycle`, `invalid-json` or `provider-unavailable`.
 Nothing changes when an import is refused. If the packs, a file or the
 provider's answer changed between the preview and the commit, nothing is
 written, the new preview is printed and the command exits 1: run it again to
-review it. Wrong arguments (no files and no provider, or both) exit 2.
+review it. With `--json`, a refusal is the CLI's error envelope, code
+`import_invalid` or `import_conflict`. Wrong arguments (no files and no
+provider, or both) exit 2.
 
 ## Procedure
 

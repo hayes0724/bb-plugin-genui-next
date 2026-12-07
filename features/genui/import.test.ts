@@ -8,8 +8,9 @@ import { createAppearanceStore } from "../appearance/store";
 import { backgroundCopy } from "../background/legacy-copy";
 import { MIGRATIONS } from "../migrations";
 import { projectActiveSet } from "./active-answer";
-import { createImporter, exportPack, MAX_FILE_TEXT_BYTES, type CallPacks, type ImportOutcome, type ImportSource } from "./import";
+import { createImporter, exportPack, MAX_FILE_TEXT_BYTES, MAX_PROVIDER_BYTES, type CallPacks, type ImportOutcome, type ImportSource } from "./import";
 import { sizedDescriptor, sizedPack } from "./import-fixtures";
+import { jsonBytes } from "./pack";
 import { createCatalogTable, type CatalogTable } from "./persist";
 import type { PackInput } from "./schema";
 import { createGenuiService, type GenuiService } from "./service";
@@ -287,6 +288,25 @@ describe("provider imports", () => {
     const world = start();
     world.providers.set("acme", okAnswer(fixture.find((p) => p.id === "custom")));
     expect(await importAll(world, [provider("acme")])).toMatchObject({ ok: false, issues: [{ code: "local-pack", packId: "custom" }] });
+  });
+
+  it("refuses an answer over sixteen times the pack limit before validating it, and lets one at the limit through", async () => {
+    expect(MAX_PROVIDER_BYTES).toBe(16 * MiB);
+    // The custom pack is refused right after the size guard, so reaching that refusal shows the guard passed.
+    const answerOf = (bytes: number) => {
+      const packs = [{ id: "custom", pad: "" }];
+      packs[0]!.pad = "x".repeat(bytes - jsonBytes(packs));
+      expect(jsonBytes(packs)).toBe(bytes);
+      return okAnswer(...packs);
+    };
+    const world = start();
+    world.providers.set("acme", answerOf(MAX_PROVIDER_BYTES));
+    expect(await importAll(world, [provider("acme")])).toMatchObject({ ok: false, issues: [{ code: "local-pack" }] });
+    world.providers.set("acme", answerOf(MAX_PROVIDER_BYTES + 1));
+    expect(await importAll(world, [provider("acme")])).toMatchObject({
+      ok: false,
+      issues: [{ code: "too-large", message: `acme answered ${MAX_PROVIDER_BYTES + 1} bytes of packs; the most is ${MAX_PROVIDER_BYTES}` }],
+    });
   });
 
   it("refuses an empty import", async () => {

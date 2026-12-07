@@ -325,8 +325,8 @@ export function createGenuiService(
   /**
    * A refused change. Packs that moved since it was prepared make it a
    * `revision` conflict with its effect at the head, so the person reviews it
-   * again; if the head would refuse it anyway, the head's issues are what
-   * there is to review.
+   * again; if the head would refuse it anyway (its definition revision
+   * included), the head's issues are what there is to review.
    */
   function refusal(
     head: CatalogSnapshot,
@@ -339,6 +339,8 @@ export function createGenuiService(
     const unnamed = changes.map(({ expected: _, ...change }) => change as CatalogChange);
     const fresh = applyCatalogChanges(head, unnamed, options);
     if (!fresh.ok) return { ok: false, code: "invalid", issues: fresh.issues };
+    const definitionIssues = definitionRevisionIssues(head, fresh.snapshot);
+    if (definitionIssues.length) return { ok: false, code: "invalid", issues: definitionIssues };
     // Every change to one pack names the same revision, or the batch is invalid.
     const packs = stale.map(({ packId }) => ({
       id: packId!,

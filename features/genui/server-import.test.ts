@@ -2,7 +2,7 @@
 // `genui library import` command reading files against the CLI's working
 // directory or calling a provider's packs.get, and the genui.import.* and
 // genui.custom.* RPCs.
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
@@ -58,59 +58,59 @@ describe("genui library import from files", () => {
     expect(await catalogRev(host)).toBe(before + 1);
   });
 
-  it("writes nothing on --dry-run and answers JSON on --json", async () => {
+  it.each([["--preview"], ["--dry-run"]])("writes nothing on %s and answers JSON on --json", async (flag) => {
     const host = await load();
     const dir = workdir();
     writeFileSync(join(dir, "summary.json"), JSON.stringify(summary));
     const before = await catalogRev(host);
-    const result = await cli(host, ["summary.json", "--dry-run", "--json"], dir);
+    const result = await cli(host, ["summary.json", flag, "--json"], dir);
     expect(result.exitCode).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({ preview: { ok: true, changed: false, preview: { added: ["acme.reports/summary@1"] }, expected: { "acme.reports": null } } });
     expect(await catalogRev(host)).toBe(before);
   });
 
-  it("refuses a broken file, exits non-zero and leaves the head", async () => {
+  it("refuses a broken file on stderr, exits non-zero and leaves the head", async () => {
     const host = await load();
     const dir = workdir();
     writeFileSync(join(dir, "loop.json"), JSON.stringify({ ...summary, components: [{ ...(summary.components as object[])[0], dependencies: ["nowhere/x@1"] }] }));
     const before = await catalogRev(host);
     const result = await cli(host, ["loop.json"], dir);
     expect(result.exitCode).toBe(1);
-    expect(result.stdout).toMatch(/^Not imported:\n- /);
+    expect(result.stderr).toMatch(/Not imported:\n- /);
     expect(await catalogRev(host)).toBe(before);
+    const json = await cli(host, ["loop.json", "--json"], dir);
+    expect(JSON.parse(json.stdout)).toMatchObject({ ok: false, error: { code: "import_invalid", message: expect.stringMatching(/^Not imported:/) } });
   });
 
-  it("refuses a relative path when the CLI gave no directory, a directory, a missing file and one over the guard", async () => {
+  it("reads only inside the CLI's directory: no directory, a folder, a missing file, an escape, a symlink out and one over the guard", async () => {
     const host = await load();
     const dir = workdir();
+    const outside = workdir();
     mkdirSync(join(dir, "folder"));
     writeFileSync(join(dir, "huge.json"), " ".repeat(MAX_FILE_TEXT_BYTES + 1));
-    expect((await cli(host, ["summary.json"])).stdout).toMatch(/summary\.json is relative.*absolute path/);
-    expect(await cli(host, ["folder"], dir)).toMatchObject({ exitCode: 1, stdout: expect.stringMatching(/folder is not a file/) });
-    expect(await cli(host, ["missing.json"], dir)).toMatchObject({ exitCode: 1, stdout: expect.stringMatching(/missing\.json cannot be read: ENOENT/) });
-    expect(await cli(host, ["huge.json"], dir)).toMatchObject({ exitCode: 1, stdout: expect.stringMatching(/too-large at huge\.json/) });
+    writeFileSync(join(outside, "summary.json"), JSON.stringify(summary));
+    symlinkSync(join(outside, "summary.json"), join(dir, "link.json"));
+    const refused = async (argv: string[], cwd: string | undefined, message: RegExp) =>
+      expect(await cli(host, argv, cwd)).toMatchObject({ exitCode: 1, stderr: expect.stringMatching(message) });
+    await refused(["summary.json"], undefined, /no working directory/);
+    await refused(["folder"], dir, /folder is not a regular file/);
+    await refused(["missing.json"], dir, /missing\.json is not in the working directory/);
+    await refused(["../x.json"], dir, /resolves outside the working directory|is not in the working directory/);
+    await refused([join(outside, "summary.json")], dir, /resolves outside the working directory/);
+    await refused(["link.json"], dir, /link\.json resolves outside the working directory/);
+    await refused(["huge.json"], dir, /too-large at huge\.json: huge\.json is larger than the 4 MB limit/);
   });
 
-  it("refuses a file over the guard before reading it", async () => {
-    const host = await load();
-    const dir = workdir();
-    const path = join(dir, "sealed.json");
-    writeFileSync(path, " ".repeat(MAX_FILE_TEXT_BYTES + 1));
-    chmodSync(path, 0o000);
-    // Reading it would fail; the size alone refuses it.
-    expect(await cli(host, ["sealed.json"], dir)).toMatchObject({ exitCode: 1, stdout: expect.stringMatching(/too-large at sealed\.json: sealed\.json is \d+ bytes/) });
-  });
-
-  it("accepts an absolute path without a directory", async () => {
+  it("accepts an absolute path inside the directory", async () => {
     const host = await load();
     const dir = workdir();
     writeFileSync(join(dir, "summary.json"), JSON.stringify(summary));
-    expect(await cli(host, [join(dir, "summary.json")])).toMatchObject({ exitCode: 0 });
+    expect(await cli(host, [join(dir, "summary.json")], dir)).toMatchObject({ exitCode: 0 });
   });
 
-  it("needs files or --provider, not both", async () => {
+  it("needs files or --provider, not both: a usage error, exit 2", async () => {
     const host = await load();
-    expect((await cli(host, [])).exitCode).toBe(2);
+    expect(await cli(host, [])).toMatchObject({ exitCode: 2, stderr: expect.stringMatching(/not both and not neither/) });
     expect((await cli(host, ["a.json", "--provider", "acme"], workdir())).exitCode).toBe(2);
   });
 });
@@ -134,12 +134,15 @@ describe("genui library import --provider", () => {
     host.harness.sdk.stub("plugins.callRpc", async () => {
       calls++;
       const answer = packsOkSample();
-      return calls === 1 ? answer : { ...answer, packs: [...(answer.packs as object[]), second] };
+      // Each run's preview gets one answer and its commit another.
+      return calls % 2 === 1 ? answer : { ...answer, packs: [...(answer.packs as object[]), second] };
     });
     const before = await catalogRev(host);
     const result = await cli(host, ["--provider", "acme"]);
     expect(result.exitCode).toBe(1);
-    expect(result.stdout).toMatch(/Not imported: a source changed since the preview \(0\)\. Run it again to review the new preview:\nPack acme\.extra: none → 1/);
+    expect(result.stderr).toMatch(/Not imported: a source changed since the preview \(0\)\. Run it again to review the new preview:\nPack acme\.extra: none → 1/);
+    const json = await cli(host, ["--provider", "acme", "--json"]);
+    expect(JSON.parse(json.stdout)).toMatchObject({ ok: false, error: { code: "import_conflict" } });
     expect(await catalogRev(host)).toBe(before);
   });
 
@@ -148,7 +151,7 @@ describe("genui library import --provider", () => {
     host.harness.sdk.stub("plugins.callRpc", async () => {
       throw Object.assign(new Error("no such method"), { code: "unknown_method" });
     });
-    expect(await cli(host, ["--provider", "acme"])).toMatchObject({ exitCode: 1, stdout: expect.stringMatching(/no-provider-method/) });
+    expect(await cli(host, ["--provider", "acme"])).toMatchObject({ exitCode: 1, stderr: expect.stringMatching(/no-provider-method/) });
   });
 });
 

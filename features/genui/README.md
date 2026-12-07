@@ -145,10 +145,13 @@ conflict with the change's effect at the head, and a different effect is a
 `import.ts` reads the sources first, outside any transaction:
 
 - **A local file** holds one pack. `bb genui-next genui library import
-  <file>…` resolves each path against the CLI's working directory (a relative
-  path without one is refused), checks it is a regular file no larger than
-  `MAX_FILE_TEXT_BYTES` before reading it, and sends its text. The RPCs only
-  take text; the server never opens a path it was sent.
+  <file>…` reads each path with the theme packages' reader
+  (`shared/package-file.ts`), rooted at the CLI's working directory, as
+  `fonts add --file` does. The path, relative or absolute, must resolve
+  inside that directory. The file is opened without following a final
+  symlink, and must be a regular file no larger than `MAX_FILE_TEXT_BYTES`.
+  Its bytes must be exactly those checked. Its text is then sent on. The RPCs
+  only take text; the server never opens a path it was sent.
 - **An installed provider** answers `packs.get` with `{format: 1}` (see
   `contract/README.md`). The envelope is read like `preset.get`'s; a failed
   call or an `unavailable` answer is an issue on the import. A provider may

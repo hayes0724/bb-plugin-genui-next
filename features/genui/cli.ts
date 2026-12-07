@@ -2,49 +2,48 @@
 // or an installed provider, through the same writer as the manager. Server
 // only.
 //
-// Files are resolved against the invoking CLI's working directory; a
-// relative path without one is refused. Each is checked to be a regular file
-// within the raw text guard before it is read, so nothing large is read.
-// The command previews, prints the preview and, unless --dry-run, commits
-// exactly what it previewed; a conflict prints the fresh preview and exits
-// non-zero without retrying.
-import { stat, readFile } from "node:fs/promises";
-import { isAbsolute, resolve } from "node:path";
-import { cliCommand, type PluginCliCommand, type PluginCliContext } from "@get-bb/plugin-sdk";
+// Files are read with the theme packages' reader (shared/package-file.ts),
+// rooted at the invoking CLI's working directory, as `fonts add --file` does:
+// a path, relative or absolute, must resolve inside it; the file is opened
+// without following a final symlink, must be a regular file within the raw
+// text guard, and its bytes must be exactly those checked, so nothing larger
+// is read. The command previews, prints the preview and, unless --preview
+// (or its alias --dry-run), commits exactly what it previewed. A refusal or
+// a conflict is a PluginCliError: its text, with a conflict's fresh preview,
+// goes to stderr, and the command does not retry.
+import { PluginCliError, cliCommand, type PluginCliCommand, type PluginCliContext } from "@get-bb/plugin-sdk";
+import { openPackageFile, PackageFileError } from "../shared/package-file";
 import type { CatalogIssue } from "./issues";
 import { MAX_FILE_TEXT_BYTES, type Importer, type ImportOutcome, type ImportSource } from "./import";
 import type { CatalogPreview } from "./service";
+
+/** Reads one file inside `cwd` as text, within the raw text guard. Throws PackageFileError. */
+async function readInside(cwd: string, path: string): Promise<string> {
+  const file = await openPackageFile(cwd, path, { maxBytes: MAX_FILE_TEXT_BYTES, place: "the working directory" });
+  try {
+    return (await file.read()).toString("utf8");
+  } finally {
+    await file.close();
+  }
+}
 
 /** Reads each path as a file source, or says why one cannot be read. Never throws. */
 export async function readPackFiles(
   paths: readonly string[],
   cwd: string | undefined,
 ): Promise<{ ok: true; sources: ImportSource[] } | { ok: false; issues: CatalogIssue[] }> {
+  if (cwd === undefined || cwd === "") {
+    return { ok: false, issues: [{ code: "invalid-pack", message: "This command has no working directory, so it cannot read a file." }] };
+  }
   const issues: CatalogIssue[] = [];
   const sources: ImportSource[] = [];
   for (const path of paths) {
-    const refuse = (message: string, code: CatalogIssue["code"] = "invalid-pack") => void issues.push({ code, path, message });
-    if (!isAbsolute(path) && cwd === undefined) {
-      refuse(`${path} is relative, and the CLI did not say which directory it ran in; give an absolute path`);
-      continue;
-    }
-    const full = isAbsolute(path) ? path : resolve(cwd!, path);
-    let info;
     try {
-      info = await stat(full);
+      sources.push({ kind: "file", name: path, text: await readInside(cwd, path) });
     } catch (error) {
-      refuse(`${path} cannot be read: ${(error as NodeJS.ErrnoException).code ?? String(error)}`);
-      continue;
+      if (!(error instanceof PackageFileError)) throw error;
+      issues.push({ code: error.code === "too_large" ? "too-large" : "invalid-pack", path, message: error.message });
     }
-    if (!info.isFile()) {
-      refuse(`${path} is not a file`);
-      continue;
-    }
-    if (info.size > MAX_FILE_TEXT_BYTES) {
-      refuse(`${path} is ${info.size} bytes; a pack file may be at most ${MAX_FILE_TEXT_BYTES}`, "too-large");
-      continue;
-    }
-    sources.push({ kind: "file", name: path, text: await readFile(full, "utf8") });
   }
   return issues.length ? { ok: false, issues } : { ok: true, sources };
 }
@@ -79,38 +78,41 @@ function describeOutcome(outcome: ImportOutcome, committed: boolean): string[] {
   return [`Not imported: ${why}. Run it again to review the new preview:`, ...describePreview(outcome.preview)];
 }
 
+const codeOf = (outcome: Exclude<ImportOutcome, { ok: true }>) => (outcome.code === "invalid" ? "import_invalid" : "import_conflict");
+
 export function importCommand(importer: Importer): PluginCliCommand {
   return cliCommand({
     summary: "Import declarative component packs from JSON files or an installed plugin's packs.get, after a preview",
-    positionals: [{ name: "files", description: "Pack JSON files, one pack each; relative to the current directory", variadic: true }],
+    positionals: [{ name: "files", description: "Pack JSON files, one pack each, inside the current directory", variadic: true }],
     options: {
       provider: { type: "string" as const, description: "Import what this installed plugin serves through packs.get, instead of files" },
-      "dry-run": { type: "boolean" as const, description: "Show the preview and stop" },
+      preview: { type: "boolean" as const, aliases: ["dry-run"], description: "Show the preview and stop (alias --dry-run)" },
       json: { type: "boolean" as const, description: "Emit machine-readable JSON" },
     },
     run: async (input, ctx: PluginCliContext) => {
       const files = (input.positionals.files as string[] | undefined) ?? [];
       const provider = input.options.provider;
-      const emit = (exitCode: number, outcome: unknown, lines: string[]) => ({
-        exitCode,
-        stdout: input.options.json ? JSON.stringify(outcome) : lines.join("\n"),
-      });
+      const emit = (outcome: unknown, lines: string[]) => ({ exitCode: 0, stdout: input.options.json ? JSON.stringify(outcome) : lines.join("\n") });
+      const refuse = (code: string, lines: string[], exitCode = 1): never => {
+        throw new PluginCliError(lines.join("\n"), { code, exitCode });
+      };
       if ((files.length > 0) === (provider !== undefined && provider !== "")) {
-        const issue: CatalogIssue = { code: "invalid-pack", message: "Name pack files or --provider <pluginId>, not both and not neither" };
-        return emit(2, { ok: false, code: "invalid", issues: [issue] }, describeIssues([issue]));
+        refuse("invalid_value", ["Name pack files or --provider <pluginId>, not both and not neither."], 2);
       }
       let sources: ImportSource[];
       if (provider !== undefined && provider !== "") {
         sources = [{ kind: "provider", pluginId: provider }];
       } else {
         const read = await readPackFiles(files, ctx.cwd);
-        if (!read.ok) return emit(1, { ok: false, code: "invalid", issues: read.issues }, ["Not imported:", ...describeIssues(read.issues)]);
+        if (!read.ok) return refuse("import_invalid", ["Not imported:", ...describeIssues(read.issues)]);
         sources = read.sources;
       }
       const shown = await importer.preview(sources);
-      if (!shown.ok || input.options["dry-run"]) return emit(shown.ok ? 0 : 1, { preview: shown }, describeOutcome(shown, false));
+      if (!shown.ok) return refuse(codeOf(shown), describeOutcome(shown, false));
+      if (input.options.preview) return emit({ preview: shown }, describeOutcome(shown, false));
       const done = await importer.commit({ sources, expected: shown.expected, preview: shown.preview, digests: shown.digests });
-      return emit(done.ok ? 0 : 1, { preview: shown, outcome: done }, [...describeOutcome(shown, false), ...describeOutcome(done, true)]);
+      if (!done.ok) return refuse(codeOf(done), [...describeOutcome(shown, false), ...describeOutcome(done, true)]);
+      return emit({ preview: shown, outcome: done }, [...describeOutcome(shown, false), ...describeOutcome(done, true)]);
     },
   });
 }
