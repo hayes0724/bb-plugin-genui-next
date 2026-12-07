@@ -410,6 +410,19 @@ describe("custom definitions", () => {
     expect(saved(view.genui)).toEqual([["custom/bravo@1", "A titled status card.", "1.0.0"]]);
   });
 
+  it("takes back a passing check once the text changes: Save turns off and the preview goes", async () => {
+    await open();
+    await click(button("Add custom component…"));
+    type(definition("alpha"));
+    await click(button("Check and preview"));
+    await waitFor(() => expect(button("Save").disabled).toBe(false));
+    expect(document.querySelector("[data-gnx-manager-preview]")).not.toBeNull();
+
+    type(definition("alpha", "A changed purpose."));
+    expect(button("Save").disabled).toBe(true);
+    expect(document.querySelector("[data-gnx-manager-preview]")).toBeNull();
+  });
+
   it("saves exactly the checked text, with the text read-only while the save runs", async () => {
     const view = await open();
     await click(button("Add custom component…"));

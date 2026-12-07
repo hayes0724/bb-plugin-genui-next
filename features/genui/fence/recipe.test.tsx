@@ -11,9 +11,10 @@ import { useContext, useEffect, useRef, useState, type ComponentType } from "rea
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActiveSetAnswer } from "../active-answer";
 import type { CustomDefinition } from "../custom";
-import { bindingPath, componentPath } from "../paths";
+import { bindingPath, componentPath, componentStylePath, stylePath } from "../paths";
 import { component, pack } from "../test-fixtures";
-import { customAnswer, RECIPES } from "./fixtures";
+import { coreAnswer, customAnswer, RECIPES } from "./fixtures";
+import { ANSWER_BUTTON_CLASS } from "./views/button";
 
 /** When on, the recipe expansion throws, outside any node it would draw. */
 const expansion = vi.hoisted(() => ({ fail: false }));
@@ -558,5 +559,73 @@ describe("a recipe's drafts", () => {
     expect(statefuls(slot).map((s) => s.text)).toEqual(["r=4", "r=4"]);
     quiet();
     expect(Object.values(stored()!.state)).toEqual([expect.objectContaining({ contract: "test/stateful@1", value: 4 })]);
+  });
+});
+
+// --- Looks, in a real fence. ------------------------------------------------
+// The style a view draws with (look.ts): every built-in view, the Slider
+// included, draws exactly what it drew before style existed when it has no
+// look and when every leaf is at its default; and a native that a recipe
+// expands draws with that native's own look.
+describe("looks in a fence", () => {
+  const PROGRAM = [
+    "root = CoreStackV1([c, s, b])",
+    'c = CoreCardV1("T", [t])',
+    't = CoreTextV1("x")',
+    's = InteractiveSliderV1("Level", 40, 0, 100, 5)',
+    'b = InteractiveButtonV1("Go")',
+  ].join("\n");
+  const tokens = (el: Element | null | undefined) => (el?.getAttribute("class") ?? "").split(/\s+/).filter(Boolean).sort();
+  /** The classes each built-in view drew before style existed. */
+  const PRE_STYLE: Record<string, string> = {
+    card: "rounded-lg border border-border bg-card p-3 text-card-foreground",
+    cardChildren: "mt-2 flex flex-col gap-2",
+    stack: "flex flex-col gap-2",
+    sliderRow: "flex flex-wrap items-center gap-2",
+    range: "min-w-32 flex-1 accent-primary",
+    exact: "w-24 rounded-md border border-input bg-background px-2 py-1 text-sm tabular-nums",
+    button: ANSWER_BUTTON_CLASS,
+  };
+  const drawn = (slot: RenderedSlot) => {
+    const q = (selector: string) => slot.container.querySelector(selector);
+    return {
+      card: tokens(q('[data-gnx-fence-view="core.card"]')),
+      cardChildren: tokens(q('[data-gnx-fence-view="core.card"] > div')),
+      stack: tokens(q('[data-gnx-fence-view="core.stack"]')),
+      sliderRow: tokens(q('[data-gnx-fence-view="interactive.slider"] > div')),
+      range: tokens(q('[data-gnx-fence-view="interactive.slider"] input[type="range"]')),
+      exact: tokens(q('[data-gnx-fence-view="interactive.slider"] input[type="text"]')),
+      button: tokens(q('[data-gnx-fence-view="interactive.button"]')),
+    };
+  };
+
+  it("draws every built-in view with exactly its pre-style classes, with no look and with every leaf at its default", async () => {
+    const expected = Object.fromEntries(Object.entries(PRE_STYLE).map(([key, classes]) => [key, classes.split(/\s+/).filter(Boolean).sort()]));
+    const defaults = coreAnswer({}, [], 2);
+    expect(defaults.style.perComponent["core/card@1"]).toEqual({ density: "comfortable", radius: "inherit", surface: "flat", border: "subtle" });
+    expect(defaults.style.perComponent["interactive/slider@1"]).toEqual({ density: "comfortable", border: "subtle", accent: "primary" });
+    const none = coreAnswer({}, [], 1);
+    const looks = (slot: RenderedSlot) => [...slot.container.querySelectorAll("[data-gnx-fence-view]")].map((v) => v.getAttribute("data-gnx-look"));
+
+    const loaded = await load();
+    loaded.admit({ ...none, style: { ...none.style, perComponent: {} } });
+    const bare = loaded.fence(PROGRAM);
+    expect(looks(bare)).toEqual([null, null, null, null, null]);
+    expect(drawn(bare)).toEqual(expected);
+    bare.lifecycle.unmount();
+
+    loaded.admit(defaults);
+    const styled = loaded.fence(PROGRAM);
+    expect(looks(styled).filter((look) => look !== null)).toHaveLength(4);
+    expect(drawn(styled)).toEqual(expected);
+  });
+
+  it("draws a native a recipe expands with that native's own look", async () => {
+    const loaded = await load();
+    loaded.admit(customAnswer([RECIPES.status], { [stylePath("density")]: "compact", [componentStylePath("core/card@1", "border")]: "strong" }));
+    const slot = loaded.fence('root = StatusCardV1("Build")');
+    const view = slot.container.querySelector('[data-gnx-fence-view="core.card"]');
+    expect(view?.getAttribute("data-gnx-look")).toBe("density=compact radius=inherit surface=flat border=strong");
+    expect(tokens(view)).toEqual(expect.arrayContaining(["p-2", "border-foreground/50"]));
   });
 });
