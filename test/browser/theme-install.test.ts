@@ -1,26 +1,48 @@
 // @vitest-environment jsdom
-// The theme-install probe against a stub page: the DOM is jsdom and the
-// probe's waits are shortened. It checks the probe's own logic (when the
-// palette and the background count as visible, and what the theme's section
-// must say), not BB, the engine or Chromium. The page's own delays and the
-// probe's sleeps are shortened 50 times; the gate and timeout are real time,
-// so the gate cases use small real values.
+// The theme-install probe against a stub page: the DOM is jsdom. It checks the
+// probe's own logic (when the palette and the background count as visible, and
+// what the theme's section must say), not BB, the engine or Chromium.
+//
+// Time is virtual: the probe's Date.now() reads a clock that moves only when
+// the probe sleeps, and the page changes on that clock. So every read lands at
+// a known time, and load cannot move one across a gate. Only a navigation that
+// never answers waits for real, for its timeout.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 type Failure = { check: string };
 type Result = { pass: boolean; failures: Failure[]; timings?: Record<string, number | null> };
 
-/** Compiles the probe like the runner does, with its waits shortened 50 times. */
+/** The virtual clock, and the page changes waiting for it. */
+const START = 1_000_000;
+const clock = { now: START, due: [] as { at: number; apply: () => void }[] };
+/** The page changes `ms` after now, on the virtual clock. */
+const later = (ms: number, apply: () => void) => {
+  clock.due.push({ at: clock.now + ms, apply });
+};
+/** Applies the page changes that are due, oldest first. */
+const applyDue = () => {
+  clock.due.sort((a, b) => a.at - b.at);
+  while (clock.due.length > 0 && clock.due[0].at <= clock.now) clock.due.shift()!.apply();
+};
+/** The probe's sleep: moves the clock, then yields once for real. */
+const virtualSleep = (ms: number) => {
+  clock.now += ms;
+  return new Promise((resolve) => setTimeout(resolve, 0));
+};
+
+/** Compiles the probe like the runner does, with Date.now() and its sleeps on the virtual clock. */
 function loadProbe(): (browser: unknown, base: string, params: unknown) => Promise<string> {
   let source = readFileSync(join(__dirname, "theme-install.js"), "utf8");
   const sleep = "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));";
   if (!source.includes(sleep)) throw new Error("the probe's sleep helper changed; update this test");
-  source = source.replace(sleep, "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms / 50));");
+  source = source.replace(sleep, "const sleep = (ms) => VIRTUAL_SLEEP(ms);");
   const at = source.lastIndexOf("\nJSON.stringify(");
   const body = `${source.slice(0, at)}\nreturn JSON.stringify(${source.slice(at + "\nJSON.stringify(".length)}`;
-  return new Function("browser", "BASE", "PARAMS", `return (async () => {${body}\n})();`) as never;
+  // `Date` shadows the global inside the probe only.
+  const compiled = new Function("browser", "BASE", "PARAMS", "Date", "VIRTUAL_SLEEP", `return (async () => {${body}\n})();`);
+  return (browser, base, params) => compiled(browser, base, params, { now: () => clock.now }, virtualSleep);
 }
 
 /** A page whose goto runs `onGoto` (the app rendering after a delay), never answers when it returns "hang" and rejects when it returns "reject", and whose evaluate runs in jsdom. */
@@ -33,14 +55,16 @@ function stubBrowser(onGoto: (url: string) => void | "hang" | "reject") {
       if (outcome === "hang") await new Promise(() => {});
       if (outcome === "reject") throw new Error("net::ERR_CONNECTION_REFUSED");
     },
-    evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => fn(arg),
+    evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => {
+      applyDue();
+      return fn(arg);
+    },
   };
   return { browser: { getPage: async () => page }, visited };
 }
 
 const THREAD = "/projects/p1/threads/t1";
 const CANVAS = { light: "#eef6f5", dark: "#12201f" };
-const later = (ms: number, fn: () => void) => setTimeout(fn, ms / 50);
 
 /** BB's own default canvas, which a page shows when the palette never applies. */
 const DEFAULT_CANVAS = "oklch(100% 0 0)";
@@ -69,6 +93,11 @@ function threadPage({ canvasAfter, imageAfter, canvas = CANVAS.light, loaded = t
   };
 }
 
+beforeEach(() => {
+  clock.now = START;
+  clock.due = [];
+});
+
 afterEach(() => {
   document.documentElement.removeAttribute("style");
   document.documentElement.className = "";
@@ -85,42 +114,51 @@ describe("theme-install visible", () => {
   const base = { step: "visible", path: THREAD, canvas: CANVAS, gateMs: 15_000, timeoutMs: 30_000 };
 
   it("passes when the palette's colours and the background show within the gate, and times each", async () => {
-    const { result, visited } = await run({ ...base, since: Date.now(), background: true }, threadPage({ canvasAfter: 1000, imageAfter: 3000 }));
+    const { result, visited } = await run({ ...base, since: START, background: true }, threadPage({ canvasAfter: 1000, imageAfter: 3000 }));
     expect(visited).toEqual([`http://bb.test${THREAD}`]);
     expect(result.failures).toEqual([]);
     expect(result.pass).toBe(true);
-    expect(result.timings!.colours).toBeGreaterThan(0);
-    expect(result.timings!.background).toBeGreaterThanOrEqual(result.timings!.colours!);
+    expect(result.timings).toMatchObject({ colours: 1000, background: 3000 });
   });
 
   it("fails the gate when the background shows only after it", async () => {
-    const { result } = await run({ ...base, since: Date.now(), background: true, gateMs: 60, timeoutMs: 1000 }, threadPage({ canvasAfter: 0, imageAfter: 10_000 }));
+    const { result } = await run({ ...base, since: START, background: true, gateMs: 2000, timeoutMs: 30_000 }, threadPage({ canvasAfter: 0, imageAfter: 10_000 }));
     expect(result.pass).toBe(false);
     expect(result.failures.map((f) => f.check)).toEqual(["visible: the background shows within the gate"]);
+    expect(result.timings).toMatchObject({ colours: 0, background: 10_000 });
+  });
+
+  it.each([
+    [2000, []],
+    [2100, ["visible: the palette's colours apply within the gate", "visible: the background shows within the gate"]],
+  ])("counts the gate inclusively: colours and background at %i ms against a 2000 ms gate", async (after, failures) => {
+    const { result } = await run({ ...base, since: START, background: true, gateMs: 2000 }, threadPage({ canvasAfter: after, imageAfter: after }));
+    expect(result.failures.map((f) => f.check)).toEqual(failures);
+    expect(result.timings).toMatchObject({ colours: after, background: after });
   });
 
   it("fails when the background never shows, and names it", async () => {
-    const { result } = await run({ ...base, since: Date.now(), background: true, gateMs: 200, timeoutMs: 300 }, threadPage({ canvasAfter: 500, imageAfter: null }));
+    const { result } = await run({ ...base, since: START, background: true, gateMs: 200, timeoutMs: 300 }, threadPage({ canvasAfter: 500, imageAfter: null }));
     expect(result.pass).toBe(false);
     expect(result.failures.map((f) => f.check)).toContain("visible: the background shows");
     expect(result.timings!.background).toBeNull();
   });
 
   it("with the engine absent: colours only, and no background after the settle", async () => {
-    const colours = await run({ ...base, since: Date.now(), background: false }, threadPage({ canvasAfter: 500, imageAfter: null }));
+    const colours = await run({ ...base, since: START, background: false }, threadPage({ canvasAfter: 500, imageAfter: null }));
     expect(colours.result.failures).toEqual([]);
-    const stray = await run({ ...base, since: Date.now(), background: false }, threadPage({ canvasAfter: 500, imageAfter: 800 }));
+    const stray = await run({ ...base, since: START, background: false }, threadPage({ canvasAfter: 500, imageAfter: 800 }));
     expect(stray.result.failures.map((f) => f.check)).toEqual(["visible: no background (colours only)"]);
   });
 
   it("fails when the palette's colours never apply", async () => {
-    const { result } = await run({ ...base, since: Date.now(), background: false, gateMs: 200, timeoutMs: 300 }, threadPage({ canvasAfter: null, imageAfter: null }));
+    const { result } = await run({ ...base, since: START, background: false, gateMs: 200, timeoutMs: 300 }, threadPage({ canvasAfter: null, imageAfter: null }));
     expect(result.failures.map((f) => f.check)).toContain("visible: the palette's colours apply");
   });
 
   it("fails on a page that shows BB's default canvas, not the palette's", async () => {
     const { result } = await run(
-      { ...base, since: Date.now(), background: false, gateMs: 200, timeoutMs: 300 },
+      { ...base, since: START, background: false, gateMs: 200, timeoutMs: 300 },
       threadPage({ canvasAfter: 0, imageAfter: null, canvas: DEFAULT_CANVAS }),
     );
     expect(result.failures.map((f) => f.check)).toEqual(["visible: the palette's colours apply"]);
@@ -128,14 +166,14 @@ describe("theme-install visible", () => {
   });
 
   it("fails the gate when the colours apply only after it", async () => {
-    const { result } = await run({ ...base, since: Date.now(), background: false, gateMs: 60, timeoutMs: 1000 }, threadPage({ canvasAfter: 10_000, imageAfter: null }));
+    const { result } = await run({ ...base, since: START, background: false, gateMs: 2000, timeoutMs: 30_000 }, threadPage({ canvasAfter: 10_000, imageAfter: null }));
     expect(result.failures.map((f) => f.check)).toEqual(["visible: the palette's colours apply within the gate"]);
-    expect(result.timings!.colours).toBeGreaterThan(60);
+    expect(result.timings!.colours).toBe(10_000);
   });
 
   it("does not count media in an engine layer outside the thread panel", async () => {
     const { result } = await run(
-      { ...base, since: Date.now(), background: true, gateMs: 200, timeoutMs: 300 },
+      { ...base, since: START, background: true, gateMs: 200, timeoutMs: 300 },
       threadPage({ canvasAfter: 0, imageAfter: 0, outsidePanel: true }),
     );
     expect(result.failures.map((f) => f.check)).toEqual(["visible: the background shows"]);
@@ -145,10 +183,12 @@ describe("theme-install visible", () => {
     ["an image", false],
     ["a video", true],
   ])("counts %s only once it can be seen", async (_name, video) => {
-    const params = { ...base, since: Date.now(), background: true, gateMs: 200, timeoutMs: 300 };
+    const params = { ...base, since: START, background: true, gateMs: 200, timeoutMs: 300 };
     const unloaded = await run(params, threadPage({ canvasAfter: 0, imageAfter: 0, loaded: false, video }));
     expect(unloaded.result.failures.map((f) => f.check)).toEqual(["visible: the background shows"]);
-    const loaded = await run({ ...params, since: Date.now() }, threadPage({ canvasAfter: 0, imageAfter: 0, video }));
+    clock.now = START;
+    clock.due = [];
+    const loaded = await run(params, threadPage({ canvasAfter: 0, imageAfter: 0, video }));
     expect(loaded.result.failures).toEqual([]);
   });
 
@@ -156,7 +196,7 @@ describe("theme-install visible", () => {
     ["never answers", "hang", "no answer by the timeout"],
     ["fails", "reject", "net::ERR_CONNECTION_REFUSED"],
   ] as const)("fails, naming it, when the page %s", async (_name, outcome, actual) => {
-    const { result } = await run({ ...base, since: Date.now(), background: false, gateMs: 100, timeoutMs: 200 }, () => outcome);
+    const { result } = await run({ ...base, since: START, background: false, gateMs: 100, timeoutMs: 200 }, () => outcome);
     expect(result.failures).toEqual([{ check: "visible: the thread page loads", expected: `http://bb.test${THREAD}`, actual: expect.stringContaining(actual) }]);
   });
 
@@ -169,7 +209,7 @@ describe("theme-install visible", () => {
     ["an endless timeout", { timeoutMs: Number.POSITIVE_INFINITY }],
   ])("refuses %s before it navigates", async (_name, wrong) => {
     const { browser, visited } = stubBrowser(() => {});
-    await expect(loadProbe()(browser, "http://bb.test", { ...base, since: Date.now(), background: false, ...wrong })).rejects.toThrow(/PARAMS/);
+    await expect(loadProbe()(browser, "http://bb.test", { ...base, since: START, background: false, ...wrong })).rejects.toThrow(/PARAMS/);
     expect(visited).toEqual([]);
   });
 });
@@ -212,10 +252,10 @@ describe("theme-install disclosure", () => {
   it("waits through a pending section for the expected headline", async () => {
     const { result } = await run({ ...base, timeoutMs: 5000, status: "In use: Sample.", says: ["Sample's background"], link: true }, () => {
       later(300, () => render("pending", "Not in use yet.", "Checking."));
-      later(25_000, () => render("in-use", "In use: Sample.", "Install GenUI Next to use Sample's background."));
+      later(2000, () => render("in-use", "In use: Sample.", "Install GenUI Next to use Sample's background."));
     });
     expect(result.failures).toEqual([]);
-    expect(result.timings!.headline).toBeGreaterThanOrEqual(result.timings!.section!);
+    expect(result.timings).toMatchObject({ section: 300, headline: 2000 });
   });
 
   it.each([
