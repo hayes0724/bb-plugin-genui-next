@@ -161,12 +161,12 @@ describe("a pick lands in the matching thread's draft only", () => {
     const box = new DraftBox("Hi");
     render(new FakeComposer(box, threadScope("t1")));
     expect(store.pick("t1", slot("f1", "Yes"))).toBe("added");
-    expect(store.note("f1")?.kind).toBe("added");
+    expect(store.note("f1", "c1")?.kind).toBe("added");
     expect(store.pick("t1", slot("f1", "No"))).toBe("switched");
-    expect(store.note("f1")?.kind).toBe("added");
+    expect(store.note("f1", "c1")?.kind).toBe("added");
     expect(box.draft.text).toBe("Hi\n\nNo");
     expect(store.pick("t1", slot("f1", "No"))).toBe("removed");
-    expect(store.note("f1")?.kind).toBe("removed");
+    expect(store.note("f1", "c1")?.kind).toBe("removed");
     expect(box.draft.text).toBe("Hi");
     expect(staged(store, "f1")).toBeNull();
   });
@@ -177,7 +177,7 @@ describe("a pick lands in the matching thread's draft only", () => {
     h.throwOnReplace = true;
     render(h);
     expect(store.pick("t1", slot("f1", "Yes"))).toBe("failed");
-    expect(store.note("f1")?.kind).toBe("failed");
+    expect(store.note("f1", "c1")?.kind).toBe("failed");
     expect(staged(store, "f1")).toBeNull();
   });
 });
@@ -241,7 +241,7 @@ describe("submission", () => {
     h.notify();
     expect(sent).toEqual([slot("f1", "Yes")]);
     expect(staged(store, "f1")).toBeNull();
-    expect(store.note("f1")?.kind).toBe("sent");
+    expect(store.note("f1", "c1")?.kind).toBe("sent");
     expect(h.listeners.size).toBe(0);
   });
 
@@ -373,7 +373,7 @@ describe("a pick while a send is held (R1)", () => {
     render(h);
     expect(staged(store, "f1")).toBe("Yes");
     expect(staged(store, "f2")).toBeNull();
-    expect(store.note("f2")?.kind).toBe("failed");
+    expect(store.note("f2", "c1")?.kind).toBe("failed");
     expect(sent).toEqual([]);
   });
 
@@ -438,7 +438,7 @@ describe("a pick the readback does not show yet (B4, M2, M3)", () => {
     box.clear();
     render(h);
     h.notify();
-    expect(store.note("f1")?.kind).toBe("sent");
+    expect(store.note("f1", "c1")?.kind).toBe("sent");
   });
 
   it("reverts with a note when the next draft change does not hold it", () => {
@@ -446,7 +446,7 @@ describe("a pick the readback does not show yet (B4, M2, M3)", () => {
     box.type("Hi!");
     render(h);
     expect(staged(store, "f1")).toBeNull();
-    expect(store.note("f1")?.kind).toBe("failed");
+    expect(store.note("f1", "c1")?.kind).toBe("failed");
   });
 
   it("a submission while pending neither folds nor notes, and drops the pending slot", () => {
@@ -459,10 +459,10 @@ describe("a pick the readback does not show yet (B4, M2, M3)", () => {
     box.staleReadback = true;
     env.store.pick("t1", slot("f2", "Blue"));
     box.staleReadback = false;
-    const noteBefore = env.store.note("f2");
+    const noteBefore = env.store.note("f2", "c1");
     h.notify();
     expect(env.sent).toEqual([]);
-    expect(env.store.note("f2")).toEqual(noteBefore);
+    expect(env.store.note("f2", "c1")).toEqual(noteBefore);
     expect(staged(env.store, "f2")).toBeNull();
     expect(staged(env.store, "f1")).toBe("Yes");
   });
@@ -481,6 +481,28 @@ describe("a pick the readback does not show yet (B4, M2, M3)", () => {
     expect(box.hidden).toBeNull();
     expect(staged(store, "f1")).toBeNull();
     expect(h.listeners.size).toBe(0);
+  });
+});
+
+describe("notes", () => {
+  it("belong to the fence and code they were made for", () => {
+    const { store, render } = setup();
+    render(new FakeComposer(new DraftBox(), threadScope("t1")));
+    store.pick("t1", slot("f1", "Yes", "c1"));
+    expect(store.note("f1", "c1")?.kind).toBe("added");
+    expect(store.note("f1", "c2")).toBeNull();
+  });
+
+  it("take a note from the dispatcher, and notify", () => {
+    const { store } = setup();
+    const listener = vi.fn();
+    store.subscribe(listener);
+    store.say("f1", "c1", "no-composer");
+    const first = store.note("f1", "c1")!;
+    store.say("f1", "c1", "no-composer");
+    expect(store.note("f1", "c1")!.kind).toBe("no-composer");
+    expect(store.note("f1", "c1")!.seq).toBeGreaterThan(first.seq);
+    expect(listener).toHaveBeenCalledTimes(2);
   });
 });
 

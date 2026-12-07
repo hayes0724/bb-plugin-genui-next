@@ -26,7 +26,8 @@ import { EMPTY_SHEET, findBlock, stage, type Draft, type Mention, type Sheet, ty
 import type { SheetStorage } from "./storage";
 
 export type PickOutcome = "added" | "switched" | "removed" | "failed" | "no-composer";
-export type NoteKind = "added" | "removed" | "sent" | "failed";
+/** What the card's status line says last: the store's own outcomes, and the dispatcher's refusals. */
+export type NoteKind = "added" | "removed" | "sent" | "failed" | "refused" | "no-composer";
 export interface Note {
   kind: NoteKind;
   /** Grows with every note, so a repeated note still announces. */
@@ -49,8 +50,10 @@ export interface AnswersStore {
   check(threadId: string, draft: Snapshot): void;
   /** The text staged for this fence and code (live, else held), or null. */
   staged(threadId: string, fenceKey: string, code: string): string | null;
-  /** The fence's latest note, or null. */
-  note(fenceKey: string): Note | null;
+  /** The latest note for this fence under this code, or null. */
+  note(fenceKey: string, code: string): Note | null;
+  /** Set a note from outside the store: a refused click, or no composer. */
+  say(fenceKey: string, code: string, kind: NoteKind): void;
   subscribe(listener: () => void): () => void;
   getVersion(): number;
   /** Start listening for submissions. The returned function disposes every listener. */
@@ -62,7 +65,7 @@ interface ThreadState {
   /** The last check that was not held, or the pick's readback, found the live block. */
   present: boolean;
   /** A pick the readback did not show yet: the sheet to go back to, and the fence to note. */
-  pending: { confirmed: Sheet; fenceKey: string } | null;
+  pending: { confirmed: Sheet; fenceKey: string; code: string } | null;
   /** The slots of a submission BB has not reported yet. */
   held: Sheet | null;
   /** The held thread's last handle left before the notice came (H1). */
@@ -94,7 +97,8 @@ export function createAnswersStore(deps: AnswersStoreDeps): AnswersStore {
     return t;
   }
 
-  const setNote = (fenceKey: string, kind: NoteKind) => void notes.set(fenceKey, { kind, seq: ++seq });
+  const noteKey = (fenceKey: string, code: string) => `${fenceKey}\u0000${code}`;
+  const setNote = (fenceKey: string, code: string, kind: NoteKind) => void notes.set(noteKey(fenceKey, code), { kind, seq: ++seq });
 
   function setLive(threadId: string, t: ThreadState, sheet: Sheet) {
     t.live = sheet;
@@ -161,7 +165,7 @@ export function createAnswersStore(deps: AnswersStoreDeps): AnswersStore {
       } catch {
         // The fold stands; only the sent mark is lost.
       }
-      setNote(s.fenceKey, "sent");
+      setNote(s.fenceKey, s.code, "sent");
     }
     commit();
   }
@@ -177,7 +181,7 @@ export function createAnswersStore(deps: AnswersStoreDeps): AnswersStore {
       if (t.live.block !== null && findBlock(draft, t.live.block) !== null) {
         t.present = true;
       } else {
-        setNote(t.pending.fenceKey, "failed");
+        setNote(t.pending.fenceKey, t.pending.code, "failed");
         setLive(threadId, t, t.pending.confirmed);
       }
       t.pending = null;
@@ -187,7 +191,7 @@ export function createAnswersStore(deps: AnswersStoreDeps): AnswersStore {
     if (t.held !== null) {
       if (!t.orphaned && t.held.block !== null && findBlock(draft, t.held.block) !== null) {
         // A failed send's restore: BB's draft wins over a pick made during the hold.
-        for (const s of t.live.slots) setNote(s.fenceKey, "failed");
+        for (const s of t.live.slots) setNote(s.fenceKey, s.code, "failed");
         setLive(threadId, t, t.held);
         t.held = null;
         t.present = true;
@@ -246,18 +250,18 @@ export function createAnswersStore(deps: AnswersStoreDeps): AnswersStore {
       const done = result as StageResult | null;
       const after = handle.draft;
       if (done === null || (!noop && after !== before && after.text !== done.draft.text)) {
-        setNote(slot.fenceKey, "failed");
+        setNote(slot.fenceKey, slot.code, "failed");
         commit();
         return "failed";
       }
       if (!noop && after === before) {
         // B4: not visible yet. Keep the first confirmed sheet across further pending picks.
-        t.pending = { confirmed: t.pending?.confirmed ?? t.live, fenceKey: slot.fenceKey };
+        t.pending = { confirmed: t.pending?.confirmed ?? t.live, fenceKey: slot.fenceKey, code: slot.code };
       }
       setLive(threadId, t, done.sheet);
       t.present = done.sheet.block !== null;
       t.lastDraft = null;
-      setNote(slot.fenceKey, done.sheet.slots.some((s) => s.fenceKey === slot.fenceKey) ? "added" : "removed");
+      setNote(slot.fenceKey, slot.code, done.sheet.slots.some((s) => s.fenceKey === slot.fenceKey) ? "added" : "removed");
       commit();
       return done.sheet.slots.some((s) => s.fenceKey === slot.fenceKey) ? outcome : "removed";
     },
@@ -275,7 +279,12 @@ export function createAnswersStore(deps: AnswersStoreDeps): AnswersStore {
       return match(t.live) ?? match(t.held);
     },
 
-    note: (fenceKey) => notes.get(fenceKey) ?? null,
+    note: (fenceKey, code) => notes.get(noteKey(fenceKey, code)) ?? null,
+
+    say(fenceKey, code, kind) {
+      setNote(fenceKey, code, kind);
+      commit();
+    },
 
     subscribe(listener) {
       listeners.add(listener);
