@@ -287,12 +287,16 @@ import`, alias `add`, is `cli.ts`).
   preview's active set, with no fence place and no thread, so moving a
   Slider or pressing a Button in it keeps nothing and stages no answer.
   Add library… takes files or an installed plugin: a check is
-  `genui.import.preview` for the source on screen. The selection (the
-  source, the plugin or the files) is keyed by a generation that every
-  change and the panel's close move on; a file read, a check or an add
-  that answers under an older key is dropped, and Add commits only the
-  review checked under the current key. Only the latest plugin listing
-  applies, and it picks a plugin only when none is chosen.
+  `genui.import.preview` for the source on screen. Every asynchronous call
+  (a file read, the plugin list, a check, an add) goes through one
+  `settle(token, …)`; the token is this opening of the panel and the
+  selection's generation, which every change of source, files or plugin and
+  every Check moves on. An answer reaches the panel only while its token is
+  current, so a late one changes nothing there: no review, busy state, error
+  or closing. Add commits only the review checked under the current
+  generation. An add's install stays even when its answer is late, and the
+  list shows it when it reads again. A thrown add says it could not confirm
+  the add, since a lost reply can follow an accepted write.
   When a plugin's answer moved before Add (`source-changed`), the review goes
   and the plugin stays chosen, to check again.
   The custom editor (Add custom component…, or Edit… on a custom row, which
