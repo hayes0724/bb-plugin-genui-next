@@ -17,7 +17,7 @@ function status(overrides: Partial<ThemeStatus>): ThemeStatus {
     dropped: [],
     retry: null,
     leaves: {},
-    memory: { phase: "idle", observedThemeId: null, hold: null },
+    memory: { phase: "idle", observedThemeId: null, hold: null, lastRun: null },
     revision: 1,
     activationRev: 1,
     seq: 1,
@@ -75,7 +75,7 @@ export const APPLYING: ThemeStatus = status({
   identity: "acme-themes:plugin:acme-themes:dusk",
   themeId: "plugin:acme-themes:dusk",
   phase: "switching",
-  memory: { phase: "running", observedThemeId: "plugin:acme-themes:dusk", hold: null },
+  memory: { phase: "running", observedThemeId: "plugin:acme-themes:dusk", hold: null, lastRun: { cause: "event:system:config-changed", followUp: false, identity: "acme-themes:plugin:acme-themes:dusk", at: APPLIED_AT } },
 });
 
 /** Applied, but the theme's background media could not be imported: that leaf shows its fallback. */

@@ -1405,3 +1405,144 @@ describe("theme sync: the service's lifecycle", () => {
     expect(w.signals[2]!.seq).toBe(w.head().seq);
   });
 });
+
+describe("theme sync: what woke the last run", () => {
+  /** The run the service last started: what woke it, for which palette, and when. */
+  const lastRun = (w: World) => w.sync.state().lastRun;
+
+  it("startup: the first run of a start", async () => {
+    const w = await appliedA();
+    expect(lastRun(w)).toEqual({ cause: "startup", followUp: false, identity: A, at: expect.any(Number) });
+  });
+
+  it("event:system:config-changed: BB's palette selection event", async () => {
+    const w = await appliedA();
+    w.bb.select("plugin:acme:b");
+    await settle();
+    expect(lastRun(w)).toEqual({ cause: "event:system:config-changed", followUp: false, identity: B, at: w.clock.now() });
+  });
+
+  it("event:system:changed: BB's plugin change event (a new build of the theme's plugin)", async () => {
+    const w = await appliedA();
+    w.bb.setPlugin("acme", { version: "1.0.1" });
+    w.bb.emit("system:changed");
+    await settle();
+    expect(lastRun(w)).toMatchObject({ cause: "event:system:changed", followUp: false, identity: A });
+  });
+
+  it("poll: a selection no event reported, found by the poll tick", async () => {
+    const w = await appliedA();
+    w.bb.select("plugin:acme:b", { silent: true });
+    await w.clock.ticks(1);
+    expect(lastRun(w)).toMatchObject({ cause: "poll", followUp: false, identity: B });
+  });
+
+  it("reconnect: a realtime reconnection", async () => {
+    const w = await appliedA();
+    w.bb.select("plugin:acme:b", { silent: true });
+    w.bb.emit("realtime:connection", { reconnected: true, state: "connected", reconnectDelayMs: null });
+    await settle();
+    expect(lastRun(w)).toMatchObject({ cause: "reconnect", followUp: false, identity: B });
+  });
+
+  it("retry: the backoff timer after a retryable failure", async () => {
+    const w = await appliedA();
+    w.bb.answers.set("b", "hang");
+    w.bb.select("plugin:acme:b");
+    await settle();
+    expect(lastRun(w)).toMatchObject({ cause: "event:system:config-changed", identity: B });
+    await w.clock.advance(10_000);
+    expect(w.sync.state()).toMatchObject({ phase: "waiting_retry", lastError: { reason: "timeout" } });
+    await w.clock.advance(2_000);
+    expect(lastRun(w)).toMatchObject({ cause: "retry", followUp: false, identity: B });
+  });
+
+  it("request:retry: theme retry after a failure", async () => {
+    const w = await appliedA();
+    w.bb.answers.set("b", okAnswer("b", GLASS(7)));
+    w.bb.select("plugin:acme:b");
+    await settle();
+    expect(w.head().activation).toMatchObject({ identity: B, failure: { reason: "invalid_preset" } });
+    w.bb.answers.set("b", okAnswer("b", GLASS(0.6)));
+    await w.sync.request("retry");
+    expect(lastRun(w)).toMatchObject({ cause: "request:retry", followUp: false, identity: B });
+  });
+
+  it("request:reapply: Reset to theme", async () => {
+    const w = await appliedA();
+    await w.sync.request("reapply");
+    expect(lastRun(w)).toMatchObject({ cause: "request:reapply", followUp: false, identity: A });
+  });
+
+  it("superseded: the selection moved after the run's last check, so the service looks again", async () => {
+    const w = await appliedA();
+    const held = w.bb.hold();
+    w.bb.select("plugin:acme:b");
+    await settle();
+    w.bb.select("plugin:other:c", { silent: true });
+    w.bb.answers.set("c", okAnswer("c", GLASS(0.5)));
+    w.bb.gate = null;
+    held.release();
+    await settle();
+    await settle();
+    expect(lastRun(w)).toMatchObject({ cause: "superseded", followUp: false, identity: C });
+  });
+
+  it("a follow-up run names the cause that asked for it", async () => {
+    const w = await appliedA();
+    const held = w.bb.hold();
+    const first = w.sync.request("reapply");
+    await settle();
+    const joined = w.sync.request("reapply");
+    await settle();
+    w.bb.gate = null;
+    held.release();
+    await first;
+    await joined;
+    expect(lastRun(w)).toMatchObject({ cause: "request:reapply", followUp: true, identity: A });
+  });
+
+  it("a follow-up asked for by an event and then a request, then another event, names the request", async () => {
+    const w = await appliedA();
+    const held = w.bb.hold();
+    const first = w.sync.request("reapply");
+    await settle();
+    w.bb.emit("system:changed");
+    await settle();
+    const joined = w.sync.request("reapply");
+    await settle();
+    w.bb.emit("system:changed");
+    await settle();
+    w.bb.gate = null;
+    held.release();
+    await first;
+    await joined;
+    expect(lastRun(w)).toMatchObject({ cause: "request:reapply", followUp: true, identity: A });
+  });
+
+  it("a palette whose plugin is not running: the failure the service commits for it records its cause too", async () => {
+    const w = await appliedA();
+    w.bb.setPlugin("other", { status: "stopped" });
+    w.bb.select("plugin:other:c");
+    await settle();
+    expect(w.sync.state().phase).toBe("waiting_supplier");
+    expect(lastRun(w)).toMatchObject({ cause: "event:system:config-changed", followUp: false, identity: C });
+  });
+
+  it("a request made for a palette the selection has since left: the service looks again, as superseded", async () => {
+    const w = await appliedA();
+    w.bb.select("plugin:acme:b", { silent: true });
+    expect(await w.sync.request("reapply")).toEqual({ kind: "superseded" });
+    await settle();
+    expect(lastRun(w)).toMatchObject({ cause: "superseded", followUp: false, identity: B });
+  });
+
+  it("a wake that starts no run leaves the last run as it was; a restart starts with none until its startup run", async () => {
+    const w = await appliedA();
+    const before = lastRun(w);
+    await w.clock.ticks(1);
+    expect(lastRun(w)).toEqual(before);
+    await w.stop();
+    expect(w.sync.state().lastRun).toBeNull();
+  });
+});

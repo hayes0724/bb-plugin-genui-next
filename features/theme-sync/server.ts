@@ -168,6 +168,9 @@ export function registerThemeServer(
       ...(s.supplier === null ? [] : [`Supplier: ${s.supplier.pluginId} ${s.supplier.version} (${s.supplier.status ?? "unknown"})`]),
       ...Object.entries(s.assets).map(([key, asset]) => `Asset ${key}: ${asset.outcome}`),
       ...(s.retry === null ? [] : [`Retry: attempt ${s.retry.attempt} at ${new Date(s.retry.at).toISOString()}`]),
+      s.memory.lastRun === null
+        ? "Last run: none since the service started"
+        : `Last run: ${s.memory.lastRun.cause}${s.memory.lastRun.followUp ? " (follow-up)" : ""} for ${s.memory.lastRun.identity} at ${new Date(s.memory.lastRun.at).toISOString()}`,
       `Revision ${s.revision}, seq ${s.seq}`,
     ].join("\n");
 

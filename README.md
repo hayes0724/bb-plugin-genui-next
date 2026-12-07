@@ -603,6 +603,16 @@ plugin never changes the palette selection itself.
 - **State.** The service's memory (phase, hold, retry) is rebuilt by one run
   at startup; the start signal tells every panel to read again first. The
   store is the record: `theme status` shows the head and the memory apart.
+- **What woke a run.** The memory's `lastRun` records the run the service
+  last started: its `cause`, the palette (`identity`), when (`at`), and
+  `followUp` when it ran after another run for the same palette, for the
+  cause that asked for it (a request's cause wins over an event's). Causes:
+  `event:system:config-changed` (BB's selection event),
+  `event:system:changed` (its plugin change event), `poll`, `retry` (the
+  backoff timer), `request:retry`, `request:reapply`, `startup`, `reconnect`
+  and `superseded` (a second look after a run found the selection had
+  moved). A wake that starts no run leaves it as it was; a restart starts
+  with none until its startup run. `theme inherit` is an edit, not a run.
 
 The commands are in the skill's Theme section
 (`skills/genui-next/SKILL.md`).

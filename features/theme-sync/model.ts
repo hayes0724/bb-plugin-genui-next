@@ -17,6 +17,35 @@ const leafSchema = z.strictObject({
   keptFrom: z.string().optional(),
 });
 
+/**
+ * What woke a run: BB's palette selection event or its plugin change event,
+ * the poll tick, the backoff timer, a request (`theme retry`, Reset to theme),
+ * the first run of a start, a realtime reconnection, or a second look after a
+ * run found the selection had moved. `theme inherit` is an edit and starts no
+ * run.
+ */
+export const RUN_CAUSES = [
+  "event:system:config-changed",
+  "event:system:changed",
+  "poll",
+  "retry",
+  "request:retry",
+  "request:reapply",
+  "startup",
+  "reconnect",
+  "superseded",
+] as const;
+export type RunCause = (typeof RUN_CAUSES)[number];
+
+/** The run the service last started. `followUp`: it ran after another run for the same palette, for the cause that asked. */
+export const lastRunSchema = z.strictObject({
+  cause: z.enum(RUN_CAUSES),
+  followUp: z.boolean(),
+  identity: z.string(),
+  at: z.number(),
+});
+export type LastRun = z.infer<typeof lastRunSchema>;
+
 export const themeStatusSchema = z.strictObject({
   /** The identity the head's claim names: `<pluginId>:<themeId>` or `plain:<themeId>`. */
   identity: z.string().nullable(),
@@ -39,6 +68,8 @@ export const themeStatusSchema = z.strictObject({
     phase: z.string(),
     observedThemeId: z.string().nullable(),
     hold: z.strictObject({ supplierId: z.string(), since: z.number(), confirming: z.boolean() }).nullable(),
+    /** What woke the last run this start made; null until its first run. */
+    lastRun: lastRunSchema.nullable(),
   }),
   revision: z.number().int(),
   /** The revision whose activation last retired the edits: a switch, a return to a palette, or a Reset to theme. */

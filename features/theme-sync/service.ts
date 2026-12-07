@@ -13,6 +13,7 @@ import type { AppearanceStore, AppearanceView, Tx } from "../appearance/store";
 import type { AssetStep } from "./assets";
 import type { Fault } from "./commit";
 import { decide, type Cause, type Hold, type Last } from "./decide";
+import type { LastRun, RunCause } from "./model";
 import { observe, type Observation, type Target, type Timers } from "./observe";
 import { commitFailure, executeRun, type FailureReason, type Intent, type RunDeps, type RunHost, type RunOutcome } from "./run";
 
@@ -82,6 +83,8 @@ interface Running {
   againIntent: Intent;
   /** Requests merged into the follow-up observation, resolved with its result. */
   againWaiters: Array<(result: WakeResult) => void>;
+  /** What asked for the follow-up: a request's cause wins over an event's, else the latest. */
+  againCause: RunCause | null;
   done: Promise<WakeResult>;
 }
 
@@ -93,12 +96,31 @@ export interface SyncState {
   waitingSupplier: { identity: string; status: string } | null;
   retry: { identity: string; fingerprint: string | null; at: number; attempt: number; reason: string } | null;
   lastError: { reason: string; path?: string; message: string; at: number } | null;
+  /** What woke the last run this session started (memory only). */
+  lastRun: LastRun | null;
 }
 
 /** Staging may download for up to 60 s (the download limit) and wait for the hasher. */
 export const ASSET_TIMEOUT_MS = 120_000;
 
-const STOPPED: SyncState = { phase: "stopped", observed: null, last: null, hold: null, waitingSupplier: null, retry: null, lastError: null };
+const STOPPED: SyncState = { phase: "stopped", observed: null, last: null, hold: null, waitingSupplier: null, retry: null, lastError: null, lastRun: null };
+
+/** A wake's own cause, as a run records it; a request's and a follow-up's are passed in. */
+const RUN_CAUSE: Partial<Record<Cause, RunCause>> = {
+  config: "event:system:config-changed",
+  supplier: "event:system:changed",
+  poll: "poll",
+  retry: "retry",
+  startup: "startup",
+  reconnect: "reconnect",
+  superseded: "superseded",
+};
+
+/** Why a wake happened, for the run it may start. */
+interface Origin {
+  cause: RunCause;
+  followUp: boolean;
+}
 
 type RequestResult = WakeResult | { kind: "nothing" } | { kind: "timeout" };
 
@@ -210,7 +232,7 @@ export function createThemeSync(deps: SyncDeps) {
     signals: Signals;
     open(): void;
     close(reason: unknown): void;
-    wake(cause: Cause, intent?: Intent, requestFor?: string | null): Promise<WakeResult>;
+    wake(cause: Cause, intent?: Intent, requestFor?: string | null, origin?: Origin): Promise<WakeResult>;
     request(kind: "retry" | "reapply", waitMs: number, options?: RequestOptions): Promise<RequestResult>;
     snapshot(): SyncState;
   }
@@ -236,7 +258,7 @@ export function createThemeSync(deps: SyncDeps) {
     let backoff: { identity: string; fingerprint: string | null; attempt: number } | null = null;
     const counting = (target: Target) => backoff !== null && backoff.identity === target.identity && backoff.fingerprint === target.fingerprint;
     const unsubscribes: Array<() => void> = [];
-    const state: Omit<SyncState, "phase"> = { observed: null, last: null, hold: null, waitingSupplier: null, retry: null, lastError: null };
+    const state: Omit<SyncState, "phase"> = { observed: null, last: null, hold: null, waitingSupplier: null, retry: null, lastError: null, lastRun: null };
     /** The last {seq, epoch} this session signalled, the start signal included. */
     let signalled: ChangeSignal | null = null;
 
@@ -269,8 +291,8 @@ export function createThemeSync(deps: SyncDeps) {
     };
 
     /** Starts a wake nobody awaits; whatever goes wrong in it is logged, never left unhandled. */
-    function fire(cause: Cause): void {
-      wake(cause).catch((error: unknown) => log(`theme sync: ${cause} wake: ${describeError(error)}`));
+    function fire(cause: Cause, origin?: Origin): void {
+      wake(cause, undefined, undefined, origin).catch((error: unknown) => log(`theme sync: ${cause} wake: ${describeError(error)}`));
     }
 
     function phase(): Phase {
@@ -330,8 +352,9 @@ export function createThemeSync(deps: SyncDeps) {
       clearRetry();
     }
 
-    function startRun(target: Target, obs: Observation, intent: Intent): Running {
+    function startRun(target: Target, obs: Observation, intent: Intent, origin: Origin): Running {
       const { generation, expected } = deps.store.claim(target.identity);
+      state.lastRun = { ...origin, identity: target.identity, at: now() };
       running?.abort.abort(new Error("superseded"));
       const abort = new AbortController();
       const onStop = () => abort.abort(stopSignal.reason);
@@ -346,6 +369,7 @@ export function createThemeSync(deps: SyncDeps) {
         again: false,
         againIntent: NO_INTENT,
         againWaiters: [],
+        againCause: null,
         done: Promise.resolve({ kind: "idle" }),
       };
       running = run;
@@ -365,7 +389,8 @@ export function createThemeSync(deps: SyncDeps) {
         if (run.again) {
           const waiters = run.againWaiters.splice(0);
           const requested = waiters.length > 0;
-          wake(requested ? "request" : "again", requested ? run.againIntent : undefined).then(
+          const origin = run.againCause === null ? undefined : { cause: run.againCause, followUp: true };
+          wake(requested ? "request" : "again", requested ? run.againIntent : undefined, undefined, origin).then(
             (result) => waiters.forEach((resolve) => resolve(result)),
             (error: unknown) => {
               log(`theme sync: follow-up wake: ${describeError(error)}`);
@@ -384,8 +409,10 @@ export function createThemeSync(deps: SyncDeps) {
      * One wake: observe, then decide. A request carries its intent and the
      * identity it was made for; it waits for the run it starts or joins.
      */
-    async function wake(cause: Cause, intent?: Intent, requestFor?: string | null): Promise<WakeResult> {
+    async function wake(cause: Cause, intent?: Intent, requestFor?: string | null, given?: Origin): Promise<WakeResult> {
       if (stopped) return { kind: "skipped" };
+      // A follow-up wake without a recorded cause ("again" from a test) counts as a second look.
+      const origin: Origin = given ?? { cause: RUN_CAUSE[cause] ?? "superseded", followUp: false };
       const ticket = (tickets += 1);
       if (cause === "retry") clearRetry();
       if (cause === "request") {
@@ -430,7 +457,7 @@ export function createThemeSync(deps: SyncDeps) {
       if (decision.kind !== "waiting_supplier" && decision.kind !== "not_ready") state.waitingSupplier = null;
       if (decision.kind !== "idle" && requestFor !== undefined && requestFor !== decision.target.identity) {
         // The selection moved while the request was made: it is dropped, and the observation decides as usual.
-        fire("config");
+        fire("config", { cause: "superseded", followUp: false });
         return { kind: "superseded" };
       }
       switch (decision.kind) {
@@ -442,6 +469,7 @@ export function createThemeSync(deps: SyncDeps) {
         case "not_ready": {
           // The selection moved to a supplier that is not running: claim (superseding older runs), then the failure path.
           const { generation, expected } = deps.store.claim(decision.target.identity);
+          state.lastRun = { ...origin, identity: decision.target.identity, at: now() };
           running?.abort.abort(new Error("superseded"));
           state.waitingSupplier = { identity: decision.target.identity, status: obs.supplier?.status ?? "missing" };
           if (state.retry !== null) clearRetry();
@@ -464,12 +492,13 @@ export function createThemeSync(deps: SyncDeps) {
           const current = running!;
           current.again = true;
           current.againIntent = mergeIntent(current.againIntent, intent ?? NO_INTENT);
+          if (current.againCause === null || !current.againCause.startsWith("request:") || origin.cause.startsWith("request:")) current.againCause = origin.cause;
           if (intent === undefined) return { kind: "idle" };
           return new Promise<WakeResult>((resolve) => current.againWaiters.push(resolve));
         }
         case "run":
           state.waitingSupplier = null;
-          return startRun(decision.target, obs, intent ?? NO_INTENT).done;
+          return startRun(decision.target, obs, intent ?? NO_INTENT, origin).done;
       }
     }
 
@@ -498,7 +527,7 @@ export function createThemeSync(deps: SyncDeps) {
         timer = timers.setTimeout(() => resolve({ kind: "timeout" }), waitMs);
       });
       try {
-        return await Promise.race([wake("request", intent, view.claim), timeout]);
+        return await Promise.race([wake("request", intent, view.claim, { cause: `request:${kind}`, followUp: false }), timeout]);
       } finally {
         timers.clearTimeout(timer);
       }
