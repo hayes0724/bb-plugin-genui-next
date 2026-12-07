@@ -23,6 +23,16 @@ import type { z } from "zod";
 export type PathKind = "themed" | "personal";
 
 /**
+ * What the full appearance reset (`bb genui-next reset`) does with a path's
+ * base and edits entries: `clear` removes them, so the path resolves to the
+ * active theme's value or its default; `keep` leaves them, for choices that
+ * count as participation, not look (generative UI's libraries, components and
+ * bindings). Declared where each path is; `root.test.ts` names every path's
+ * class, so a new path cannot be added without deciding.
+ */
+export type ResetClass = "clear" | "keep";
+
+/**
  * A reference slot's lookup: the value it resolves to, or what was requested
  * when nothing holds it. Runs inside the reading or writing transaction.
  */
@@ -44,6 +54,8 @@ export interface PathSpec {
   default: unknown;
   /** Defaults to `themed`. */
   kind?: PathKind;
+  /** Defaults to `clear`. */
+  reset?: ResetClass;
   /**
    * Set for a reference slot (selected media, a font asset). A non-null value
    * names something in another table. A slot whose asset is missing resolves
@@ -66,6 +78,8 @@ export interface PathFamily {
   value: (key: string) => z.ZodType;
   /** Defaults to `themed`. */
   kind?: PathKind;
+  /** Defaults to `clear`. */
+  reset?: ResetClass;
   /**
    * How many levels the key spans in a preset's settings tree. 1 (the
    * default) keeps the whole key as one level, dots included; 2 splits it at
@@ -82,6 +96,7 @@ export interface ResolvedPath {
   /** The preset layer: what a theme may publish and author. Equal to `schema` unless the path sets its own. */
   presetSchema: z.ZodType;
   kind: PathKind;
+  reset: ResetClass;
   /** Whether the store resolves a default (fixed paths) or leaves the path out (families). */
   hasDefault: boolean;
   default?: unknown;
@@ -119,6 +134,7 @@ export function createPathLookup(paths: readonly PathSpec[], families: readonly 
       schema: spec.schema,
       presetSchema: spec.presetSchema ?? spec.schema,
       kind: spec.kind ?? "themed",
+      reset: spec.reset ?? "clear",
       hasDefault: true,
       default: spec.default,
       ...(spec.slot === undefined ? {} : { slot: spec.slot }),
@@ -148,6 +164,7 @@ export function createPathLookup(paths: readonly PathSpec[], families: readonly 
       schema,
       presetSchema: schema,
       kind: family.kind ?? "themed",
+      reset: family.reset ?? "clear",
       hasDefault: false,
       family: { prefix: family.prefix, key },
     };

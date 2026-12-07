@@ -565,3 +565,82 @@ describe("theme retry PATH, over RPC and the CLI", () => {
     expect(await rpc<ThemeRunReply>(host, "retry")).toMatchObject({ outcome: "failed", reason: "invalid_preset" });
   });
 });
+
+describe("the full appearance reset under a theme, and the kept-from label", () => {
+  type Reset = { applied: boolean; changed: boolean; revision: { before: number; after: number }; note: string; clear: string[]; kept: string[] };
+  const reset = async (host: Host, ...argv: string[]) => {
+    const result = await host.harness.behavior.runCli(["reset", ...argv, "--json"]);
+    return { exitCode: result.exitCode, json: JSON.parse(result.stdout) as Reset };
+  };
+
+  it("under an applied preset, reset --yes resolves the preset at once: no fetch, the activation moved, and an open Reset to theme review conflicts", async () => {
+    const bb = world();
+    bb.select("plugin:acme:a", { silent: true });
+    const host = await load(bb);
+    await until(async () => (await status(host)).phase === "applied", "A applied");
+    await host.harness.behavior.runCli(["background", "set", "glass", "0.2"]);
+    const onReview = await status(host);
+    const fetches = bb.counts.preset;
+
+    const done = await reset(host, "--yes");
+    expect(done.exitCode).toBe(0);
+    expect(done.json).toMatchObject({ applied: true, changed: true, clear: ["background.glass"] });
+    expect(done.json.note).toContain("The theme's preset (plugin:acme:a) applies at once");
+    const after = await status(host);
+    expect(after.leaves["background.glass"]).toMatchObject({ value: 0.4, source: "preset" });
+    expect(after).toMatchObject({ phase: "applied", identity: "acme:plugin:acme:a", revision: done.json.revision.after, activationRev: done.json.revision.after });
+    expect(bb.counts.preset).toBe(fetches);
+
+    const answer = await rpc<ThemeRunReply>(host, "reapply", {
+      expected: { epoch: onReview.epoch, revision: onReview.revision, identity: onReview.identity, activationRev: onReview.activationRev },
+    });
+    expect(answer).toMatchObject({ outcome: "conflict", conflict: { reason: "activation" } });
+  });
+
+  it("under a theme that failed, the reset says the settings go to factory defaults and points at theme retry", async () => {
+    const bb = world();
+    bb.select("plugin:acme:b", { silent: true });
+    const host = await load(bb);
+    await until(async () => (await status(host)).phase === "failed", "B failed");
+    await host.harness.behavior.runCli(["background", "set", "glass", "0.2"]);
+    const preview = await reset(host);
+    expect(preview.json).toMatchObject({ applied: false, clear: ["background.glass"] });
+    expect(preview.json.note).toContain("factory default");
+    expect(preview.json.note).toContain("theme retry");
+    // Under a failed activation the person's change is an edit, and the reset clears it to the default.
+    const text = (await host.harness.behavior.runCli(["reset"])).stdout;
+    expect(text).toContain("background.glass: 0.2 (edit) -> 0 (default)");
+    expect(text).toContain("Nothing was changed.");
+  });
+
+  it("kept from A shows only while the folded entry stands: a reset keeps a folded choice and its label, a write of it ends the label", async () => {
+    const CARD = "genui.components.core/card@1";
+    const bb = world();
+    bb.answers.set("a", okAnswer("a", { background: { glass: 0.4 }, genui: { components: { "core/card@1": false } } }));
+    bb.select("plugin:acme:a", { silent: true });
+    const host = await load(bb);
+    await until(async () => (await status(host)).phase === "applied", "A applied");
+    await host.harness.behavior.runCli(["background", "set", "glass", "0.2"]);
+    bb.select("default");
+    await until(async () => (await status(host)).identity === "plain:default", "the plain palette");
+
+    const folded = await status(host);
+    expect(folded.leaves[CARD]).toMatchObject({ value: false, source: "base", keptFrom: "acme:plugin:acme:a" });
+    expect(folded.leaves["background.glass"]).toMatchObject({ value: 0.2, source: "base" });
+    expect(folded.leaves["background.glass"]!.keptFrom).toBeUndefined();
+
+    // The reset clears the look and keeps the choice: the label stays on the entry the fold wrote.
+    const done = await reset(host, "--yes");
+    expect(done.json).toMatchObject({ changed: true, clear: ["background.glass"], kept: [CARD] });
+    const afterReset = await status(host);
+    expect(afterReset.leaves["background.glass"]).toMatchObject({ value: 0, source: "default" });
+    expect(afterReset.leaves[CARD]).toMatchObject({ value: false, source: "base", keptFrom: "acme:plugin:acme:a" });
+
+    // A write of the folded path, even to the same source: the entry is yours now, not kept from A.
+    expect((await host.harness.behavior.runCli(["genui", "component", "enable", "core/card@1"])).exitCode).toBe(0);
+    const written = await status(host);
+    expect(written.leaves[CARD]).toMatchObject({ value: true, source: "base" });
+    expect(written.leaves[CARD]!.keptFrom).toBeUndefined();
+    expect((await host.harness.behavior.runCli(["theme", "status"])).stdout).not.toContain("kept from");
+  });
+});

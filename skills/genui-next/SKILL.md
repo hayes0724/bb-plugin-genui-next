@@ -1,6 +1,6 @@
 ---
 name: genui-next
-description: Drive the GenUI Next plugin's customizations from the `bb genui-next` CLI. Use when the user asks to set, change, check, or troubleshoot the animated background behind New thread and thread screens, to add, switch, rename, or remove a background video or image, to turn the chat restyle or one of its parts (such as the prompt bar, user bubbles or code chips) on or off, to set the interface, code or terminal font or add a font from a file or by URL, or to check, retry or reset how a theme plugin's preset is applied, or to check generative UI fence source or print a component's examples as fence source.
+description: Drive the GenUI Next plugin's customizations from the `bb genui-next` CLI. Use when the user asks to set, change, check, or troubleshoot the animated background behind New thread and thread screens, to add, switch, rename, or remove a background video or image, to turn the chat restyle or one of its parts (such as the prompt bar, user bubbles or code chips) on or off, to set the interface, code or terminal font or add a font from a file or by URL, or to check, preview, retry or reset how a theme plugin's preset is applied, to read GenUI Next's whole status or reset its whole appearance, or to check generative UI fence source or print a component's examples as fence source.
 ---
 
 # GenUI Next
@@ -218,9 +218,11 @@ another theme. A plain palette keeps the look the theme left behind.
 
 | Command | Effect |
 | --- | --- |
-| `bb genui-next theme status` | The theme the settings are applied for, its phase (applied, failed, plain, switching, running, waiting_retry, holding, waiting_supplier), the reason when something went wrong, where each setting's value comes from, and what woke the last run (`Last run:`, such as `event:system:config-changed`, `poll` or `request:reapply`). |
+| `bb genui-next theme status [--filter overrides\|problems]` | The theme the settings are applied for, its phase (applied, failed, plain, switching, running, waiting_retry, holding, waiting_supplier), the reason when something went wrong, where each setting's value comes from, and what woke the last run (`Last run:`, such as `event:system:config-changed`, `poll` or `request:reapply`). `--filter overrides` lists only the person's edits and personal choices; `--filter problems` only settings with an issue or a fallback, and assets not in use. |
+| `bb genui-next theme schema` | What a theme's preset may set: every setting with its values and default, and the preset's JSON Schema (with `--json`). |
+| `bb genui-next theme preview <id>` | What choosing the palette `<id>` (as in BB's theme list, such as `plugin:acme:rain`) would change, read from its preset without choosing it or writing anything; another theme retires the edits. |
 | `bb genui-next theme inherit <path,…> [--expected <rev>]` | Give settings back to the layer below: an edit to the theme's value, a personal choice to the theme's suggestion, a plain palette's value to the default. |
-| `bb genui-next theme retry` | Try again what failed: only the theme's failed assets when the rest applied, or the whole theme. Waits up to 30 s. |
+| `bb genui-next theme retry [<path>]` | Try again what failed: only the theme's failed assets when the rest applied, or the whole theme. With a path, only the failed assets that setting uses: `background.media`, `fonts.library`, a font role such as `fonts.mono`, or an asset id such as `clip` or `fonts/0/1`. Waits up to 30 s. |
 | `bb genui-next theme reapply` | Reset to theme: fetch the theme again and, if that works, clear the edits made to it. Personal choices stay. |
 
 `inherit` takes setting paths such as `background.glass`; with `--expected`
@@ -233,7 +235,29 @@ theme or its assets took too long; retried), `supplier_unreachable` (the
 theme's plugin did not answer; retried) or `internal` (an error in GenUI Next
 itself; see the server log). `holding` in `status` means BB
 briefly reports a plain palette while the theme's plugin reloads; the theme is
-kept for up to 60 s.
+kept for up to 60 s. `retry <path>` is refused with `invalid_path` (exit 1)
+when the path names none of the theme's assets, or when the whole theme
+failed: then run `retry` without a path.
+
+## Status and reset
+
+| Command | Effect |
+| --- | --- |
+| `bb genui-next status` | Every feature's own `status`, in one answer, read at one appearance revision. With `--json`, `features` holds each feature's `status --json` answer. |
+| `bb genui-next reset [--expect TOKEN \| --yes]` | The full appearance reset: every background, chat, fonts and generative UI style setting the person stored goes back to the theme's preset, or to its default. |
+
+`reset` alone changes nothing: it prints what would change and a token.
+`reset --expect TOKEN` applies exactly that preview, and is refused (exit 1)
+if the appearance moved since: `conflict_epoch` (BB restarted),
+`conflict_path` (a setting it clears was changed) or `conflict_effect` (the
+theme or the reset's effect changed; the hint carries the token for the new
+effect). `reset --yes` applies whatever the reset clears at that moment. The
+libraries (backgrounds, fonts, component packs), which components and
+implementations are chosen, and which projects use generative UI are kept. It
+does not fetch the theme again: the preset already applied takes effect at
+once. Under a theme that could not be read, the settings go back to their
+defaults until `bb genui-next theme retry` succeeds. Preview first and show the
+person what it clears before applying it.
 
 ## Generative UI components
 

@@ -90,7 +90,8 @@ export function themeStatus(
       leaf.issue = issue.message;
       if (issue.requested !== undefined) leaf.requested = issue.requested;
     }
-    if (folded.has(path) && source === "base") leaf.keptFrom = extra.fold!.from;
+    // Only while the base entry is still the one the fold wrote: a later write or a reset of it ends the label.
+    if (folded.has(path) && source === "base" && view.touched[path] === extra.fold!.revision) leaf.keptFrom = extra.fold!.from;
     status.leaves[path] = leaf;
   }
   return status;

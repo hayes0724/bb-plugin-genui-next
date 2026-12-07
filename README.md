@@ -259,7 +259,13 @@ bb genui-next background status --json
 ```
 
 Every command accepts `--json`. A feature contributes keys under its own name;
-two features declaring the same key is a load error.
+two features declaring the same key is a load error. Two root commands span
+the features, both registered by the appearance feature
+(`features/appearance/server.ts`): `bb genui-next status` runs each
+`<feature> status` command and reads the appearance head before and after, so
+the parts come from one revision (read again, up to three times, when a commit
+lands in between; `coherent` says whether the last attempt held). `bb
+genui-next reset` is the full appearance reset (see the appearance store).
 
 ## The appearance store
 
@@ -272,6 +278,8 @@ every write goes through one boundary.
 | --- | --- |
 | `features/appearance/store.ts` | Revisions, the head pointer, resolution, checked writes, preset publication. Server only. |
 | `features/appearance/lookup.ts` | `specFor` and `treeSegments`: the one lookup from a path, fixed or in a family, to its schema, kind and place in a preset. Browser-safe. |
+| `features/appearance/reset.ts` | The full appearance reset: its preview, its checked or blind apply, and `bb genui-next reset`. Server only. |
+| `features/appearance/root-status.ts` | `bb genui-next status`: every feature's status at one appearance revision. Server only. |
 | `features/appearance/paths.ts` | Every path a revision may hold: each registered leaf, the reference slots, and the preset sections' paths and families. |
 | `features/appearance/model.ts` | The change signal, the basis and conflict shapes, the `appearance.get` view. Browser-safe. |
 | `features/appearance/server.ts` | Starts the head on every server start; registers `appearance.get`. |
@@ -352,6 +360,23 @@ every write goes through one boundary.
   theme check, since a theme change never retires them. Without a basis a write
   is blind and the later commit wins: the CLI, the legacy RPC callers, a Use
   click and a reset are blind.
+- **The full reset.** `bb genui-next reset` and `appearance.reset`
+  (`features/appearance/reset.ts`, through the store's `resetAll`) remove the
+  base and edits entries of every path whose spec says `reset: "clear"` (the
+  default), and of any stored path no spec knows. Paths that say `"keep"` stay:
+  generative UI's libraries, components and bindings (`SELECTION_RESET`), which
+  decide what agents may call. The activation and its preset stay too, so the
+  preset resolves at once with no fetch; inventories (libraries of media,
+  fonts, packs) and project participation are not appearance paths and are not
+  touched. A reset that changes something commits with cause `reset-all` and
+  sets `activation_rev`, so an open Reset to theme review conflicts. The CLI
+  previews by default and prints a preview token (`features/shared/preview-token.ts`,
+  kind `reset`): `--expect TOKEN` applies it checked in the write's
+  transaction (refused `conflict_epoch`, `conflict_path` when a cleared path
+  changed after the basis, or `conflict_effect` when the theme moved or the
+  digest of the cleared paths and the values after differs); `--yes` applies
+  blind. `features/appearance/root.test.ts` walks every path and family and
+  names the class each declares.
 - **The catalog reference.** Each revision names the component catalog
   revision it was committed under (`catalog_rev`, set where revisions are
   written). A catalog change commits a revision with the same layers under the
@@ -568,7 +593,10 @@ plugin never changes the palette selection itself.
 | `features/theme-sync/assets.ts` | The run's asset step: stages each clip a preset names and turns the outcome into its preset entry. |
 | `features/theme-sync/commit.ts` | The commit step (see the appearance store above). |
 | `features/theme-sync/service.ts` | The background service: wakes, the in-memory state, backoff, the hold timer and requests. |
-| `features/theme-sync/status.ts`, `model.ts` | `theme.status` and the replies of the other `theme.*` RPCs. |
+| `features/theme-sync/status.ts`, `model.ts` | `theme.status` (and its `overrides` and `problems` filters) and the replies of the other `theme.*` RPCs. |
+| `features/theme-sync/preview.ts` | `theme.preview`: what choosing a palette would resolve to, read from its preset through the run's own steps, without choosing it or writing anything. |
+| `features/theme-sync/retry-scope.ts` | Which of the theme's asset ids a `theme retry <path>` names. A scoped retry reads only those again; the run keeps every other failed asset's last outcome (`held`), so their files are not read. |
+| `features/theme-sync/schema-text.ts` | `theme schema`: the registry's settings inventory and the preset JSON Schema, from `presetContract`. |
 | `features/theme-sync/server.ts` | Registers the `theme-sync` service, the RPCs and `bb genui-next theme …`. |
 
 - **Wakes.** Startup, `system:config-changed` (a palette selection),
@@ -1155,7 +1183,7 @@ tools/bb-app/                 the bb CLI the build scan uses: bb-app pinned, its
 features/background/          the background feature (table above)
 features/chat/                the chat feature (table above)
 features/fonts/               the fonts feature (table above)
-features/shared/              helpers more than one feature uses: the packaged-file reader (server), the synced-read hook (app)
+features/shared/              helpers more than one feature uses: the packaged-file reader and the preview token (server), the synced-read hook (app)
 features/theme-sync/          theme sync: the service, the `theme` RPCs and CLI (section above)
 features/genui/               reserved for generative UI
 components/ui/, lib/          the vendored button, input, and checkbox the editor uses, and the editors' shared radio group

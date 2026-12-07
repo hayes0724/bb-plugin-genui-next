@@ -12,13 +12,15 @@
 // Selection (libraries, components, bindings) is personal: always written to
 // the base, and the base outranks a theme's suggestion, so a theme switch
 // never undoes a choice. Style is themed like every other appearance setting.
-// SELECTION_KIND is the one place that decides it.
+// SELECTION_KIND is the one place that decides it. The full appearance reset
+// keeps the selection (SELECTION_RESET): it decides what agents may call, in
+// every project, so it counts as participation, not look (spec, Reset row).
 //
 // A family key is the whole rest of the path, never split, so a contract ID
 // may contain dots. `componentStyle` splits at the last dot: contract IDs end
 // in `@<major>` and no leaf name has a dot.
 import { z } from "zod";
-import type { PathKind } from "../appearance/lookup";
+import type { PathKind, ResetClass } from "../appearance/lookup";
 import type { PresetSection, SectionFamily, SectionPath } from "../contract/contract";
 import { BUILTIN_PACKS } from "./engine";
 import {
@@ -33,6 +35,8 @@ import {
 
 /** Where component and pack choices and bindings live (decision 7). */
 export const SELECTION_KIND: PathKind = "personal";
+/** What the full appearance reset does with the selection: kept. Style is cleared like every other look setting. */
+export const SELECTION_RESET: ResetClass = "keep";
 
 export const LIBRARIES_PATH = "genui.libraries";
 export const COMPONENTS_PREFIX = "genui.components.";
@@ -85,6 +89,7 @@ export const genuiPaths: readonly SectionPath[] = [
     schema: librariesSchema,
     default: DEFAULT_LIBRARIES,
     kind: SELECTION_KIND,
+    reset: SELECTION_RESET,
     jsonSchema: {
       description:
         "The complete list of component libraries (pack IDs) to turn on. A present list replaces the whole list below it; [] turns every library off. A person's own list outranks a theme's.",
@@ -116,6 +121,7 @@ export const genuiFamilies: readonly SectionFamily[] = [
     key: contractIdSchema,
     value: () => z.boolean(),
     kind: SELECTION_KIND,
+    reset: SELECTION_RESET,
     jsonSchema: {
       description:
         "Components to turn on or off, by contract ID (`<pack>/<name>@<major>`); an omitted one follows its library's default. A person's own choice outranks a theme's.",
@@ -132,6 +138,7 @@ export const genuiFamilies: readonly SectionFamily[] = [
     key: contractIdSchema,
     value: () => z.string().max(96).regex(KEY_PATTERN),
     kind: SELECTION_KIND,
+    reset: SELECTION_RESET,
     jsonSchema: {
       description:
         "The implementation that renders each component, by contract ID; an omitted one uses the canonical implementation. A person's own choice outranks a theme's.",
