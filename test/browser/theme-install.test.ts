@@ -23,13 +23,15 @@ function loadProbe(): (browser: unknown, base: string, params: unknown) => Promi
   return new Function("browser", "BASE", "PARAMS", `return (async () => {${body}\n})();`) as never;
 }
 
-/** A page whose goto runs `onGoto` (the app rendering after a delay), or never answers when it returns "hang", and whose evaluate runs in jsdom. */
-function stubBrowser(onGoto: (url: string) => void | "hang") {
+/** A page whose goto runs `onGoto` (the app rendering after a delay), never answers when it returns "hang" and rejects when it returns "reject", and whose evaluate runs in jsdom. */
+function stubBrowser(onGoto: (url: string) => void | "hang" | "reject") {
   const visited: string[] = [];
   const page = {
     goto: async (url: string) => {
       visited.push(url);
-      if (onGoto(url) === "hang") await new Promise(() => {});
+      const outcome = onGoto(url);
+      if (outcome === "hang") await new Promise(() => {});
+      if (outcome === "reject") throw new Error("net::ERR_CONNECTION_REFUSED");
     },
     evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => fn(arg),
   };
@@ -73,7 +75,7 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-const run = async (params: Record<string, unknown>, onGoto: (url: string) => void | "hang") => {
+const run = async (params: Record<string, unknown>, onGoto: (url: string) => void | "hang" | "reject") => {
   const { browser, visited } = stubBrowser(onGoto);
   const result = JSON.parse(await loadProbe()(browser, "http://bb.test", params)) as Result;
   return { result, visited };
@@ -150,9 +152,12 @@ describe("theme-install visible", () => {
     expect(loaded.result.failures).toEqual([]);
   });
 
-  it("fails, naming it, when the page never loads", async () => {
-    const { result } = await run({ ...base, since: Date.now(), background: false, gateMs: 100, timeoutMs: 200 }, () => "hang");
-    expect(result.failures.map((f) => f.check)).toEqual(["visible: the thread page loads"]);
+  it.each([
+    ["never answers", "hang", "no answer by the timeout"],
+    ["fails", "reject", "net::ERR_CONNECTION_REFUSED"],
+  ] as const)("fails, naming it, when the page %s", async (_name, outcome, actual) => {
+    const { result } = await run({ ...base, since: Date.now(), background: false, gateMs: 100, timeoutMs: 200 }, () => outcome);
+    expect(result.failures).toEqual([{ check: "visible: the thread page loads", expected: `http://bb.test${THREAD}`, actual: expect.stringContaining(actual) }]);
   });
 
   it.each([
@@ -213,8 +218,11 @@ describe("theme-install disclosure", () => {
     expect(result.timings!.headline).toBeGreaterThanOrEqual(result.timings!.section!);
   });
 
-  it("fails, naming it, when the settings page never loads", async () => {
-    const { result } = await run({ ...base, timeoutMs: 200, status: "In use: Sample.", link: true }, () => "hang");
-    expect(result.failures.map((f) => f.check)).toEqual(["disclosure: the settings page loads"]);
+  it.each([
+    ["never answers", "hang", "no answer by the timeout"],
+    ["fails", "reject", "net::ERR_CONNECTION_REFUSED"],
+  ] as const)("fails, naming it, when the settings page %s", async (_name, outcome, actual) => {
+    const { result } = await run({ ...base, timeoutMs: 200, status: "In use: Sample.", link: true }, () => outcome);
+    expect(result.failures).toEqual([{ check: "disclosure: the settings page loads", expected: "http://bb.test/settings/plugins/genui-theme-default", actual: expect.stringContaining(actual) }]);
   });
 });

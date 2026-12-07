@@ -54,12 +54,17 @@ const expect = (check, ok, expected, actual) => {
 };
 const timings = {};
 const observed = {};
-// Navigates, or says it did not within `ms`. Timed by the clock, not `sleep`.
+// Navigates within `ms` (timed by the clock, not `sleep`): { loaded: true }, or { loaded: false, why }
+// when the navigation fails or does not answer in time. A failure after the deadline is caught too.
 const navigate = async (url, ms) => {
   let timer;
-  const late = new Promise((resolve) => { timer = setTimeout(() => resolve("late"), Math.max(0, ms)); });
+  const late = new Promise((resolve) => { timer = setTimeout(() => resolve({ loaded: false, why: "no answer by the timeout" }), Math.max(0, ms)); });
+  const done = page.goto(url).then(
+    () => ({ loaded: true }),
+    (error) => ({ loaded: false, why: `navigation failed: ${error?.message ?? String(error)}` }),
+  );
   try {
-    return (await Promise.race([page.goto(url).then(() => "loaded"), late])) === "loaded";
+    return await Promise.race([done, late]);
   } finally {
     clearTimeout(timer);
   }
@@ -78,7 +83,7 @@ if (STEP === "visible") {
   const deadline = since + Math.max(gateMs, TIMEOUT_MS);
   timings.colours = null;
   timings.background = null;
-  const loaded = await navigate(BASE + path, deadline - Date.now());
+  const navigation = await navigate(BASE + path, deadline - Date.now());
   timings.navigated = Date.now() - since;
   const read = () =>
     page.evaluate(() => {
@@ -91,7 +96,7 @@ if (STEP === "visible") {
       return { mode, canvas: getComputedStyle(root).getPropertyValue("--canvas").trim(), layer: layer !== null, media: media === null ? null : media.tagName.toLowerCase(), shows };
     });
   let last = null;
-  if (expect("visible: the thread page loads", loaded, BASE + path, "no answer by the timeout")) {
+  if (expect("visible: the thread page loads", navigation.loaded, BASE + path, navigation.why ?? null)) {
     while (Date.now() <= deadline) {
       last = await read();
       const at = Date.now() - since;
@@ -123,7 +128,8 @@ if (STEP === "visible") {
   timings.section = null;
   timings.headline = null;
   let section = null;
-  const loaded = expect("disclosure: the settings page loads", await navigate(url, TIMEOUT_MS), url, "no answer by the timeout");
+  const navigation = await navigate(url, TIMEOUT_MS);
+  const loaded = expect("disclosure: the settings page loads", navigation.loaded, url, navigation.why ?? null);
   if (loaded) {
     // The section can pass through "pending" (or "Last known: …" after a refresh error) first: wait for the headline.
     for (;;) {
