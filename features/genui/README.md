@@ -189,6 +189,32 @@ pack (owner `local`), created by the first save:
 
 Recipe contracts render in fences: see "Recipes in a fence" below.
 
+### The shipped Reports pack and Tests summary
+
+`packs/reports.json` and `packs/tests-summary.json` (see `packs/README.md`)
+are a real declarative pack and Custom definition. Their tests run them
+through the production entry points:
+
+- `report-pack.test.ts` runs the whole plugin on a fake host
+  (`report-world.fixture.ts`). It imports, saves and turns them on through
+  the CLI, writes a reply from `genui_prepare`'s answer on the Tests fixture
+  (its `rows = ` line and its counts), and checks the reply. It also checks
+  the compatible and breaking edits, removal, a Reports revision, and that
+  the active set, the CLI, the manager and `genui_catalog` list the same
+  callable IDs, before and after a restart.
+- `fence/report-replay.test.tsx` renders that reply against the server's
+  answers, under the zero-request spies. It covers:
+  - the Button picked inside the recipe;
+  - a compatible revision;
+  - disable and enable;
+  - Interactive off with its dependants;
+  - the Reports table alone off;
+  - removal and save-back;
+  - a Reports revision;
+  - a send while the summary is off;
+  - a restart with a cold reload.
+- The table's columns are `genui_prepare`'s `COLUMNS` (`reports/rows.ts`), pinned by a test.
+
 ## Library and component commands
 
 `commands.ts` holds `bb genui-next genui library list|enable|disable|swap|remove`

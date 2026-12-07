@@ -1,0 +1,34 @@
+{
+  "name": "tests-summary",
+  "major": 1,
+  "alias": "CustomTestsSummaryV1",
+  "purpose": "A test run's counts, its details and a button that asks for a rerun.",
+  "tags": ["report", "tests"],
+  "props": [
+    { "name": "title", "type": { "type": "string", "maxLength": 80 }, "optional": false },
+    { "name": "failed", "type": { "type": "number", "min": 0, "integer": true }, "optional": false },
+    { "name": "passed", "type": { "type": "number", "min": 0, "integer": true }, "optional": false },
+    { "name": "skipped", "type": { "type": "number", "min": 0, "integer": true }, "optional": false },
+    { "name": "details", "type": { "type": "slot", "multiple": true, "maxItems": 4 }, "optional": false },
+    { "name": "rerun", "type": { "type": "string", "maxLength": 500 }, "optional": true }
+  ],
+  "template": {
+    "use": "core/card@1",
+    "props": {
+      "title": { "input": "title" },
+      "children": {
+        "nodes": [
+          { "use": "reports/test-counts@1", "props": { "failed": { "input": "failed" }, "passed": { "input": "passed" }, "skipped": { "input": "skipped" } } },
+          { "use": "core/stack@1", "props": { "children": { "input": "details" } } },
+          { "use": "interactive/button@1", "props": { "label": { "value": "Ask for a rerun" }, "answer": { "input": "rerun" } } }
+        ]
+      }
+    }
+  },
+  "examples": [
+    {
+      "title": "A run with failures",
+      "props": { "title": "Tests", "failed": 3, "passed": 34, "skipped": 1, "details": [], "rerun": "Please rerun the 3 failing tests." }
+    }
+  ]
+}

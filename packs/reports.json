@@ -1,0 +1,87 @@
+{
+  "format": 1,
+  "id": "reports",
+  "name": "Reports",
+  "owner": "GenUI Next",
+  "version": "1.0.0",
+  "revision": 1,
+  "minEngineVersion": "1.2.0",
+  "components": [
+    {
+      "id": "reports/test-counts@1",
+      "alias": "ReportsTestCountsV1",
+      "purpose": "A test run's failed, passed and skipped counts, side by side.",
+      "tags": ["report", "tests"],
+      "props": [
+        { "name": "failed", "type": { "type": "number", "min": 0, "integer": true }, "optional": false },
+        { "name": "passed", "type": { "type": "number", "min": 0, "integer": true }, "optional": false },
+        { "name": "skipped", "type": { "type": "number", "min": 0, "integer": true }, "optional": false }
+      ],
+      "dependencies": ["core/stack@1", "interactive/metric@1"],
+      "implementation": {
+        "kind": "recipe",
+        "implementationId": "reports.test-counts",
+        "version": "1.0.0",
+        "template": {
+          "use": "core/stack@1",
+          "props": {
+            "children": {
+              "nodes": [
+                { "use": "interactive/metric@1", "props": { "label": { "value": "Failed" }, "value": { "input": "failed" } } },
+                { "use": "interactive/metric@1", "props": { "label": { "value": "Passed" }, "value": { "input": "passed" } } },
+                { "use": "interactive/metric@1", "props": { "label": { "value": "Skipped" }, "value": { "input": "skipped" } } }
+              ]
+            },
+            "direction": { "value": "horizontal" }
+          }
+        }
+      },
+      "examples": [{ "title": "A run with failures", "props": { "failed": 3, "passed": 34, "skipped": 1 } }]
+    },
+    {
+      "id": "reports/test-table@1",
+      "alias": "ReportsTestTableV1",
+      "purpose": "A test run's rows: status, test, where and message, failures first.",
+      "tags": ["report", "tests", "table"],
+      "props": [
+        {
+          "name": "rows",
+          "type": {
+            "type": "array",
+            "items": { "type": "array", "items": { "type": "string", "maxLength": 200 }, "maxItems": 4 },
+            "maxItems": 50
+          },
+          "optional": false,
+          "description": "One row per test: status, test, where, message."
+        },
+        { "name": "caption", "type": { "type": "string", "maxLength": 120 }, "optional": true }
+      ],
+      "dependencies": ["core/table@1"],
+      "implementation": {
+        "kind": "recipe",
+        "implementationId": "reports.test-table",
+        "version": "1.0.0",
+        "template": {
+          "use": "core/table@1",
+          "props": {
+            "columns": { "value": ["Status", "Test", "Where", "Message"] },
+            "rows": { "input": "rows" },
+            "caption": { "input": "caption" }
+          }
+        }
+      },
+      "examples": [
+        {
+          "title": "One failure",
+          "props": {
+            "rows": [
+              ["failed", "invoice › applies a credit note", "src/invoice.test.ts:33", "expected 90 to be 80"],
+              ["passed", "invoice › totals the lines", "src/invoice.test.ts:12", ""]
+            ],
+            "caption": "Showing 2 of 2, failures first."
+          }
+        }
+      ]
+    }
+  ]
+}
