@@ -460,9 +460,12 @@ if (PHASE === "switches") {
   const maxSpread = Math.max(0, ...Object.values(spreads));
   // The phase reaches the animation only if its delay moves with the property: delay minus phase is the same every round.
   const offsetSpreads = Object.fromEntries(Object.entries(offsetsByKey).map(([key, values]) => [key, spreadOf(values)]));
-  const phases = phaseRounds.flatMap((reading) => (reading ?? []).map((animation) => animation.phase)).filter((phase) => phase !== null);
+  // Distinct phases per animation: two periods differ even within one round, so only a key's own rounds tell.
+  const phasesByKey = {};
+  for (const reading of phaseRounds) for (const animation of reading ?? []) if (animation.phase !== null) (phasesByKey[keyOf(animation)] ??= new Set()).add(animation.phase);
+  const distinctPhases = Object.fromEntries(Object.entries(phasesByKey).map(([key, values]) => [key, values.size]));
   const unphased = phaseRounds.flatMap((reading) => (reading ?? []).filter((animation) => animation.phase === null).map((animation) => animation.name));
-  out.phase = { rounds: phaseRounds, spreadMsByAnimation: spreads, maxSpreadMs: maxSpread, offsetSpreadMsByAnimation: offsetSpreads, phaseValuesSeen: new Set(phases).size };
+  out.phase = { rounds: phaseRounds, spreadMsByAnimation: spreads, maxSpreadMs: maxSpread, offsetSpreadMsByAnimation: offsetSpreads, distinctPhasesByAnimation: distinctPhases };
   const after = (await rpc("chat.get", null))?.settings?.loader ?? null;
   const scan = await hasScan();
   const median = (values) => {
@@ -479,7 +482,7 @@ if (PHASE === "switches") {
   expect("the plugin adds a chat stylesheet", scan.plugin.sheets > 0, "> 0", scan.plugin.sheets);
   expect("a running loader after every switch to b", phaseRounds.every((reading) => reading !== null), ROUNDS, phaseRounds.filter((reading) => reading !== null).length);
   expect("every loader animation carries its phase property", unphased.length === 0, [], [...new Set(unphased)]);
-  expect("the rounds wrote different phases (the check below can tell)", new Set(phases).size > 1, "> 1", new Set(phases).size);
+  expect("the rounds wrote different phases for each animation (the check below can tell)", Object.keys(distinctPhases).length > 0 && Object.values(distinctPhases).every((count) => count > 1), "> 1 each", distinctPhases);
   expect("each animation's delay is its phase property plus a fixed offset", Object.values(offsetSpreads).every((spread) => spread <= 0.5) && Object.keys(offsetSpreads).length > 0, "<= 0.5 ms", offsetSpreads);
   expect(`loaders started in different frames share a phase within ${MAX_SPREAD} ms`, maxSpread <= MAX_SPREAD, `<= ${MAX_SPREAD}`, spreads);
   expect("no plugin rule holds :has(", scan.plugin.has.length === 0 && scan.plugin.styleText === 0 && scan.adopted.has === 0, 0, { rules: scan.plugin.has, styleText: scan.plugin.styleText, adopted: scan.adopted.has });
