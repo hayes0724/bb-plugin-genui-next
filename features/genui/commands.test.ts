@@ -461,7 +461,7 @@ describe("after a swap, a binding and a restart", () => {
     const view = restarted.read();
     const answer = projectActiveSet(view, []);
     const listed = ok(await run(restarted, "genui component list", {}));
-    const managerIds = [...answer.callable.map((c) => c.id), ...answer.unavailable.filter((u) => u.reason === "recipe").map((u) => u.id)];
+    const managerIds = [...answer.callable, ...answer.recipes].map((c) => c.id);
     expect([...listed.callable].sort()).toEqual(managerIds.sort());
     expect(listed.bindings).toEqual({ [TABLE]: "reports.table" });
     expect(answer.callable.find((c) => c.id === TABLE)!.rendererKey).toBe("reports.table");
