@@ -49,7 +49,8 @@ const record = (key: string, heights: Array<[number, number]>) => localStorage.s
 interface Page {
   show(html: string): void;
   after(ms: number, fn: () => void): void;
-  request(url: string): void;
+  /** A request, then its response with `body`; null makes reading the body throw. */
+  request(url: string, body?: string | null): void;
   error(message: string): void;
 }
 interface Script {
@@ -60,14 +61,21 @@ interface Script {
 }
 
 function stubBrowser(script: Script) {
-  const listeners = { request: new Set<(arg: unknown) => void>(), pageerror: new Set<(arg: unknown) => void>() };
+  const listeners = { request: new Set<(arg: unknown) => void>(), response: new Set<(arg: unknown) => void>(), pageerror: new Set<(arg: unknown) => void>() };
   const beforeLoad = new Map<string, string>();
   let next = 0;
   const timers: ReturnType<typeof setTimeout>[] = [];
   const control: Page = {
     show: (html) => void (document.body.innerHTML = html),
     after: (ms, fn) => void timers.push(setTimeout(fn, ms)),
-    request: (url) => listeners.request.forEach((listener) => listener({ url: () => url, resourceType: () => "fetch" })),
+    request: (url, body = "") => {
+      listeners.request.forEach((listener) => listener({ url: () => url, resourceType: () => "fetch" }));
+      const buffer = async () => {
+        if (body === null) throw new Error("Could not load body for this request.");
+        return Buffer.from(body);
+      };
+      listeners.response.forEach((listener) => listener({ url: () => url, buffer }));
+    },
     error: (message) => listeners.pageerror.forEach((listener) => listener(new Error(message))),
   };
   const page = {
@@ -95,7 +103,10 @@ function stubBrowser(script: Script) {
   return { browser: { getPage: async () => page }, listeners, beforeLoad, stop: () => timers.splice(0).forEach(clearTimeout) };
 }
 
-const PARAMS = { path: "/projects/p/threads/t", timeoutMs: 400, quietMs: 10_000, holdMs: 400, reserveMs: 300 };
+const HASH = "0123456789abcdef";
+const OTHER = "fedcba9876543210";
+const OWN = `${BASE}/api/v1/plugin-app-assets/${HASH}`;
+const PARAMS = { path: "/projects/p/threads/t", bundleHash: HASH, timeoutMs: 400, quietMs: 10_000, holdMs: 400, reserveMs: 300 };
 let stops: Array<() => void> = [];
 async function run(step: string, script: Script) {
   const stub = stubBrowser(script);
@@ -175,11 +186,18 @@ describe("fence-replay probe: reload", () => {
         page.after(150, () => page.show(thread(rendered({ h: 120 }))));
         page.after(250, () => page.request(`${DAEMON}/status`));
         page.after(260, () => page.request(`${BASE}/assets/Lazy-abc.js`));
-        page.after(265, () => page.request(`${BASE}/api/v1/plugin-app-assets/0123456789abcdef/chunks/lazy-ABC.js`));
+        page.after(265, () => page.request(`${BASE}/api/v1/plugin-app-assets/${OTHER}/chunks/lazy-ABC.js`, "export{}"));
+        page.after(270, () => page.request(`${OWN}/chunks/ci-info-V6PAPRVH.js`));
       },
     });
     expect(checks(result)).toEqual([]);
-    expect(result.requestsAfterCard).toEqual({ outside: [], assets: ["/api/v1/plugin-app-assets/0123456789abcdef/chunks/lazy-ABC.js"], server: ["/assets/Lazy-abc.js"] });
+    expect(result.requestsAfterCard).toEqual({
+      outside: [],
+      orphan: [`/api/v1/plugin-app-assets/${HASH}/chunks/ci-info-V6PAPRVH.js`],
+      assets: [`/api/v1/plugin-app-assets/${OTHER}/chunks/lazy-ABC.js`],
+      server: ["/assets/Lazy-abc.js"],
+    });
+    expect(result.orphanFetches).toEqual([{ url: `${OWN}/chunks/ci-info-V6PAPRVH.js`, bytes: 0 }]);
     expect(stub.beforeLoad.size).toBe(0);
     expect((result.samples as Array<{ state: string }>).map((s) => s.state)).toEqual(["reserved", "rendered"]);
   });
@@ -216,7 +234,68 @@ describe("fence-replay probe: reload", () => {
         page.after(250, () => page.request(`${BASE}/api/v1/plugins/genui-next/rpc/genui.activeSet`));
       },
     });
-    expect(checks(result)).toEqual(["no request to the plugin's RPC or another origin after the card shows"]);
+    expect(checks(result)).toEqual(["no request to the plugin's RPC, its own assets or another origin after the card shows"]);
+  });
+
+  it("fails on a fetch of the plugin's own assets after the card shows, other than the orphan", async () => {
+    settledPage();
+    const { result } = await run("reload", {
+      goto: (page) => {
+        page.show(thread(reserved({ h: 120 })));
+        page.after(150, () => page.show(thread(rendered({ h: 120 }))));
+        page.after(250, () => page.request(`${OWN}/chunks/chunk-ABCDEFGH.js`, "export{}"));
+      },
+    });
+    expect(checks(result)).toEqual(["no request to the plugin's RPC, its own assets or another origin after the card shows"]);
+  });
+
+  it("fails when the orphan chunk has a body, whenever it is fetched", async () => {
+    settledPage();
+    const { result } = await run("reload", {
+      goto: (page) => {
+        page.request(`${OWN}/chunks/ci-info-WIKVR4DX.js`, "var c=[{name:'Agola CI'}];");
+        page.show(thread(reserved({ h: 120 })));
+        page.after(150, () => page.show(thread(rendered({ h: 120 }))));
+      },
+    });
+    expect(checks(result)).toEqual(["every fetch of the plugin's orphan chunk is empty"]);
+  });
+
+  it("fails when the orphan chunk's body cannot be read", async () => {
+    settledPage();
+    const { result } = await run("reload", {
+      goto: (page) => {
+        page.request(`${OWN}/chunks/ci-info-V6PAPRVH.js`, null);
+        page.show(thread(reserved({ h: 120 })));
+        page.after(150, () => page.show(thread(rendered({ h: 120 }))));
+      },
+    });
+    expect(checks(result)).toEqual(["every fetch of the plugin's orphan chunk is empty"]);
+    expect(result.orphanFetches).toEqual([{ url: `${OWN}/chunks/ci-info-V6PAPRVH.js`, bytes: null }]);
+  });
+
+  it.each([
+    ["a source map", "chunks/ci-info-V6PAPRVH.js.map"],
+    ["a longer name", "chunks/x-ci-info-V6PAPRVH.js"],
+    ["outside chunks/", "ci-info-V6PAPRVH.js"],
+    ["a short hash", "chunks/ci-info-V6PAPRV.js"],
+    ["one under another directory", "nested/chunks/ci-info-V6PAPRVH.js"],
+  ])("does not take %s of ci-info for the orphan: fetched after the card, it fails", async (_name, file) => {
+    settledPage();
+    const { result } = await run("reload", {
+      goto: (page) => {
+        page.show(thread(reserved({ h: 120 })));
+        page.after(150, () => page.show(thread(rendered({ h: 120 }))));
+        page.after(250, () => page.request(`${OWN}/${file}`));
+      },
+    });
+    expect(checks(result)).toEqual(["no request to the plugin's RPC, its own assets or another origin after the card shows"]);
+    expect((result.requestsAfterCard as { outside: Array<{ kind: string }> }).outside.map((r) => r.kind)).toEqual(["own"]);
+  });
+
+  it("needs the installed bundle's hash", async () => {
+    const stub = stubBrowser({ goto: () => {} });
+    await expect(loadProbe()(stub.browser, BASE, { ...PARAMS, step: "reload", bundleHash: undefined })).rejects.toThrow("bundleHash");
   });
 
   it("fails before reloading when the card was never settled", async () => {
@@ -339,7 +418,13 @@ describe("fence-replay probe: scroll", () => {
   it("passes when the fence comes back as a new node at its height, with only BB's own requests meanwhile", async () => {
     const { result } = await run("scroll", scroller({ during: [`${BASE}/api/v1/threads/t/timeline?before=9`, `${DAEMON}/status`] }));
     expect(checks(result)).toEqual([]);
-    expect(result.requestsWhileScrolling).toEqual({ plugin: [], assets: 0, server: 1 });
+    expect(result.requestsWhileScrolling).toEqual({ plugin: [], orphan: 0, assets: 0, server: 1 });
+  });
+
+  it("fails on a fetch of the plugin's own chunk, other than the orphan, while scrolling", async () => {
+    const { result } = await run("scroll", scroller({ during: [`${OWN}/chunks/chunk-ABCDEFGH.js`] }));
+    expect(checks(result)).toEqual(["no request to the plugin's RPC, its own assets or another origin while scrolling"]);
+    expect(result.requestsWhileScrolling).toMatchObject({ plugin: [{ url: `${OWN}/chunks/chunk-ABCDEFGH.js`, kind: "own" }] });
   });
 
   it("fails when the same node comes back", async () => {
@@ -354,6 +439,6 @@ describe("fence-replay probe: scroll", () => {
 
   it("fails on a request to the plugin while scrolling", async () => {
     const { result } = await run("scroll", scroller({ during: [`${BASE}/api/v1/plugins/genui-next/rpc/genui.activeSet`] }));
-    expect(checks(result)).toEqual(["no request to the plugin's RPC or another origin while scrolling"]);
+    expect(checks(result)).toEqual(["no request to the plugin's RPC, its own assets or another origin while scrolling"]);
   });
 });

@@ -10,6 +10,7 @@
 //   const PARAMS = {
 //     step: "settle" | "reload" | "delayed" | "refused" | "scroll",
 //     path: "/projects/<p>/threads/<t>",
+//     bundleHash: "<16 hex>",  // the installed bundle's hash, from bb plugin install
 //     timeoutMs: 25000,  // how long to wait for a fence or a record, optional
 //     quietMs: 3000,     // how long to watch requests after the card shows, optional
 //     holdMs: 4000,      // delayed: how long after the fence mounts the active-set read is held, optional
@@ -27,9 +28,9 @@
 // - reload: the same page loads again. From the frame's first animation
 //   frame until the card shows, the card's frame is held (reserved, busy) at
 //   exactly its settled height. After the card shows, no request goes to the
-//   plugin's RPC or another origin. Asset fetches (BB's lazy chunks, and the
-//   plugin chunks BB fetches from each bundle's chunk list) and BB's other
-//   requests are counted, not failed: BB is still loading the page.
+//   plugin's RPC, the plugin's own assets or another origin. BB's requests
+//   and other plugins' assets are counted, not failed: BB is still loading
+//   the page.
 // - delayed: a page script installed before load holds the plugin's
 //   genui.activeSet read until `holdMs` after the first fence frame mounts.
 //   The frame is reserved and busy, then at `reserveMs` shows the source with
@@ -40,14 +41,21 @@
 //   nothing stays busy and the page reports no error.
 // - scroll: the card is scrolled out of BB's window (its frame unmounts) and
 //   back. It comes back as a new node, rendered at once at the same height,
-//   with no request to the plugin's RPC or to another origin meanwhile
-//   (asset fetches and BB's requests are counted).
+//   with no request to the plugin's RPC, its own assets or another origin
+//   meanwhile (BB's requests and other plugins' assets are counted).
+//
+// The plugin's own assets. BB fetches every chunk a bundle's manifest lists.
+// The plugin's one chunk is lang-core's ci-info orphan, built empty (the
+// build scan holds it so); fetching it is allowed at any time, and every
+// fetch of it during a step must return an empty body. Any other fetch of the
+// plugin's assets after the card fails.
 //
 // Every step fails on a page error. Settings are never written.
 //
 // Returns { probe, step, path, pass, failures: [{ check, expected, actual }], ... }.
 if (typeof BASE !== "string" || !/^https?:\/\//.test(BASE)) throw new Error("Prefix the script with const BASE = <BB server URL>;");
-if (typeof PARAMS !== "object" || PARAMS === null || typeof PARAMS.path !== "string") throw new Error("Prefix the script with const PARAMS = { step, path };");
+if (typeof PARAMS !== "object" || PARAMS === null || typeof PARAMS.path !== "string") throw new Error("Prefix the script with const PARAMS = { step, path, bundleHash };");
+if (typeof PARAMS.bundleHash !== "string" || !/^[a-f0-9]{16}$/.test(PARAMS.bundleHash)) throw new Error("PARAMS.bundleHash is the installed bundle's 16-hex hash");
 const STEPS = ["settle", "reload", "delayed", "refused", "scroll"];
 if (!STEPS.includes(PARAMS.step)) throw new Error(`PARAMS.step is one of ${STEPS.join(", ")}`);
 const STEP = PARAMS.step;
@@ -60,6 +68,10 @@ const PREFIX = "gnx.fence.v1:";
 const LOADING = "Components are loading.";
 const ENDED = "The reply ended before this block closed.";
 const PLUGIN_HTTP = "/api/v1/plugins/genui-next/";
+const OWN_ASSETS = `/plugin-app-assets/${PARAMS.bundleHash}/`;
+const ORPHAN = /^chunks\/ci-info-[A-Z0-9]{8}\.js$/;
+/** Kinds a step fails on after the card shows or while scrolling. */
+const FORBIDDEN = ["plugin", "own", "other", "daemon", "data", "blob"];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const page = await browser.getPage("main");
 const failures = [];
@@ -79,7 +91,11 @@ const kindOf = (url) => {
   } catch {
     return "other";
   }
-  if (parsed.origin === origin) return parsed.pathname.startsWith(PLUGIN_HTTP) ? "plugin" : /plugin-app-assets\//.test(parsed.pathname) ? "assets" : "server";
+  if (parsed.origin === origin) {
+    if (parsed.pathname.startsWith(PLUGIN_HTTP)) return "plugin";
+    if (parsed.pathname.includes(OWN_ASSETS)) return ORPHAN.test(parsed.pathname.slice(parsed.pathname.indexOf(OWN_ASSETS) + OWN_ASSETS.length)) ? "orphan" : "own";
+    return /plugin-app-assets\//.test(parsed.pathname) ? "assets" : "server";
+  }
   if (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost") return parsed.pathname === "/status" ? "daemon-status" : "daemon";
   return "other";
 };
@@ -87,6 +103,17 @@ const requests = [];
 const errors = [];
 const onRequest = (request) => requests.push({ at: Date.now(), url: request.url(), kind: kindOf(request.url()) });
 const onError = (error) => errors.push(String(error?.message ?? error));
+/** Every fetch of the empty orphan chunk, with its body's size (null when it could not be read). */
+const orphans = [];
+const onResponse = (response) => {
+  if (kindOf(response.url()) !== "orphan") return;
+  orphans.push(
+    response.buffer().then(
+      (body) => ({ url: response.url(), bytes: body.length }),
+      () => ({ url: response.url(), bytes: null }),
+    ),
+  );
+};
 
 /** In the page: what each fence frame shows, in document order. Self-contained. */
 const readFrames = () =>
@@ -241,6 +268,7 @@ const cardShown = (seen) => seen.length > 0 && seen[0].state === "rendered";
 const result = { probe: "fence-replay", step: STEP, path: PATH };
 const removals = [];
 page.on("request", onRequest);
+page.on("response", onResponse);
 page.on("pageerror", onError);
 try {
   if (STEP === "settle") {
@@ -281,10 +309,10 @@ try {
       expect("the frame's height never differs from the settled height until the card shows", held.length > 0 && off.length === 0, settled.height, off);
       expect("the frame keeps the settled width", held.every((sample) => sample.width === settled.width), settled.width, held.map((sample) => sample.width));
       const after = requests.filter((request) => request.at >= appearedAt);
-      const outside = after.filter((request) => ["plugin", "other", "daemon", "data", "blob"].includes(request.kind)).map((request) => ({ url: request.url, kind: request.kind, atMs: request.at - appearedAt }));
-      expect("no request to the plugin's RPC or another origin after the card shows", outside.length === 0, [], outside);
+      const outside = after.filter((request) => FORBIDDEN.includes(request.kind)).map((request) => ({ url: request.url, kind: request.kind, atMs: request.at - appearedAt }));
+      expect("no request to the plugin's RPC, its own assets or another origin after the card shows", outside.length === 0, [], outside);
       const pathsOf = (kind) => after.filter((request) => request.kind === kind).map((request) => new URL(request.url).pathname);
-      result.requestsAfterCard = { outside, assets: pathsOf("assets"), server: pathsOf("server") };
+      result.requestsAfterCard = { outside, orphan: pathsOf("orphan"), assets: pathsOf("assets"), server: pathsOf("server") };
     } else {
       const heldReads = await page.evaluate(() => window.__gnxHeld ?? 0);
       result.heldReads = heldReads;
@@ -352,18 +380,22 @@ try {
       expect("it is rendered from its first frame back", samples.every((sample) => sample.state === "rendered"), "rendered", samples.map((sample) => sample.state));
       expect("it keeps its height", samples.every((sample) => sample.width !== settled.width || sample.height === settled.height), settled.height, samples.map((sample) => [sample.width, sample.height]));
     }
-    const meanwhile = requests.filter((request) => request.at >= from && ["plugin", "other", "daemon", "data", "blob"].includes(request.kind)).map((request) => ({ url: request.url, kind: request.kind }));
+    const meanwhile = requests.filter((request) => request.at >= from && FORBIDDEN.includes(request.kind)).map((request) => ({ url: request.url, kind: request.kind }));
     const countOf = (kind) => requests.filter((request) => request.at >= from && request.kind === kind).length;
-    result.requestsWhileScrolling = { plugin: meanwhile, assets: countOf("assets"), server: countOf("server") };
-    expect("no request to the plugin's RPC or another origin while scrolling", meanwhile.length === 0, [], meanwhile);
+    result.requestsWhileScrolling = { plugin: meanwhile, orphan: countOf("orphan"), assets: countOf("assets"), server: countOf("server") };
+    expect("no request to the plugin's RPC, its own assets or another origin while scrolling", meanwhile.length === 0, [], meanwhile);
   }
 } catch (error) {
   if (failures.length === 0) failures.push({ check: "the step ran", expected: "no error", actual: String(error?.message ?? error) });
 } finally {
   page.off("request", onRequest);
+  page.off("response", onResponse);
   page.off("pageerror", onError);
   for (const remove of removals) await remove();
 }
 expect("no page error", errors.length === 0, [], errors);
+const orphanFetches = await Promise.all(orphans);
+result.orphanFetches = orphanFetches;
+expect("every fetch of the plugin's orphan chunk is empty", orphanFetches.every((fetch) => fetch.bytes === 0), 0, orphanFetches.filter((fetch) => fetch.bytes !== 0));
 
 JSON.stringify({ ...result, pass: failures.length === 0, failures }, null, 1);

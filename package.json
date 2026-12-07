@@ -2,6 +2,9 @@
   "name": "bb-plugin-genui-next",
   "version": "0.1.0",
   "type": "module",
+  "browser": {
+    "ci-info": false
+  },
   "scripts": {
     "setup": "npm ci && npm rebuild better-sqlite3 --ignore-scripts=false",
     "test": "vitest run",

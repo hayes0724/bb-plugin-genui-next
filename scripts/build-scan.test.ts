@@ -3,11 +3,13 @@
 // builds first and sets GNX_BUILD_SCAN=1. `npm test` skips it; CI runs it
 // (ci.yml, "Build scan"), and on a BB host it goes through the load gate.
 //
-// - dist/chunks holds exactly the allowlisted chunks: the baseline build of
-//   main before the OpenUI packages emitted none; lang-core's ci-info is
-//   split out (`ci-info-*`), referenced by no script and not an entry chunk
-//   in the build manifest, so it is never loaded; and exactly one
-//   esbuild shared runtime helper (`chunk-*`), which app.js imports.
+// - dist/chunks holds one file, lang-core's ci-info chunk, and it is empty.
+//   lang-core imports ci-info dynamically on its telemetry path; esbuild
+//   gives every dynamic-import target its own chunk before it tree-shakes
+//   the code that imports it, and bb's builder takes no esbuild options. The
+//   root package.json maps ci-info to false (its `browser` field), so the
+//   chunk that remains is empty. BB fetches every chunk app.meta.json lists,
+//   so this one costs an empty request per load; nothing else is fetched.
 // - No emitted JS contains `import(`.
 // - No browser file contains the telemetry or network markers below. The
 //   server bundle is held to the OpenUI-specific ones: undici's fetch, a
@@ -19,8 +21,10 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const DIST = fileURLToPath(new URL("../dist/", import.meta.url));
-const CHUNKS = [/^chunk-[A-Z0-9]{8}\.js$/, /^ci-info-[A-Z0-9]{8}\.js$/];
-const BROWSER_MARKERS = ["phc_", "posthog", "cloudfront.net", "jsdelivr", "keepalive", "sendBeacon", "getBuiltinModule"];
+const ORPHAN = /^ci-info-[A-Z0-9]{8}\.js$/;
+/** lang-core's telemetry (its PostHog host, key, capture path and switches) and ci-info's CI list. */
+const TELEMETRY = ["phc_", "posthog", "cloudfront.net", "/capture/", "OPENUI_POSTHOG", "OPENUI_TELEMETRY", "OPENUI_RUNTIME_TELEMETRY", "DO_NOT_TRACK", "Agola", "isCI"];
+const BROWSER_MARKERS = [...TELEMETRY, "jsdelivr", "keepalive", "sendBeacon", "getBuiltinModule"];
 const SERVER_MARKERS = ["phc_", "posthog", "cloudfront.net", "jsdelivr", "sendBeacon", "getBuiltinModule", "@openuidev"];
 
 const files = (dir = DIST): string[] =>
@@ -35,22 +39,15 @@ describe.skipIf(process.env.GNX_BUILD_SCAN !== "1")("the built plugin (run with 
     expect(existsSync(join(DIST, "app.js"))).toBe(true);
   });
 
-  it("emits only the allowlisted chunks: one helper chunk app.js imports, and a ci-info chunk nothing references", () => {
+  it("emits one chunk, lang-core's ci-info orphan, and it is empty; the manifest lists only it and loads no chunk with the app", () => {
     const chunks = files().filter((f) => f.startsWith("chunks/")).map((f) => f.slice("chunks/".length));
-    for (const chunk of chunks) expect(CHUNKS.some((pattern) => pattern.test(chunk)), chunk).toBe(true);
-    // Exactly one shared helper chunk, and app.js imports it.
-    const helpers = chunks.filter((c) => c.startsWith("chunk-"));
-    expect(helpers).toHaveLength(1);
-    expect(read("app.js")).toContain(`chunks/${helpers[0]}`);
-    const ciInfo = chunks.filter((c) => c.startsWith("ci-info-"));
-    expect(ciInfo.length).toBeLessThanOrEqual(1);
-    // The build manifest lists every chunk; only entry chunks are loaded with the app.
-    const manifest = JSON.parse(read("app.meta.json")) as { entryChunks: string[] };
-    for (const chunk of ciInfo) {
-      const referencing = files().filter((f) => f.endsWith(".js") && f !== `chunks/${chunk}` && read(f).includes(chunk));
-      expect(referencing).toEqual([]);
-      expect(manifest.entryChunks).not.toContain(`chunks/${chunk}`);
-    }
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]).toMatch(ORPHAN);
+    expect(read(`chunks/${chunks[0]}`).trim()).toBe("");
+    const manifest = JSON.parse(read("app.meta.json")) as { chunks: string[]; entryChunks: string[] };
+    expect(manifest.chunks).toEqual([`chunks/${chunks[0]}`]);
+    expect(manifest.entryChunks).toEqual([]);
+    expect(files().filter((f) => f.endsWith(".js") && read(f).includes(chunks[0]!))).toEqual([]);
   });
 
   it("has no dynamic import in any emitted script", () => {
