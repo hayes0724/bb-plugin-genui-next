@@ -27,7 +27,7 @@
 //   narrow       At each width, exactly one navigation control is exposed and
 //                the tabs, when shown, are not clipped. 700 px is 1400 px at
 //                200% zoom. Then the viewport narrows 20 px at a time from
-//                420 px until the tabs no longer fit (three short labels fit
+//                420 px until the tabs no longer fit (the short labels fit
 //                at 420): there the picker, labelled Settings section,
 //                replaces them and reaches every view.
 //   rows-<width> At that viewport width (700 is 1400 px at 200% zoom; 390 and
@@ -60,7 +60,8 @@ const PHASE = PARAMS.phase;
 const PATH = PARAMS.path ?? "/settings/plugins/genui-next";
 const TIMEOUT_MS = PARAMS.timeoutMs ?? 20000;
 const SEED_GLASS = 0.3;
-const VIEWS = ["Theme", "Background", "Chat"];
+// The settings views in registry order. The keyboard rows and the picker's reach follow it.
+const VIEWS = ["Theme", "Background", "Chat", "Fonts"];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const page = await browser.getPage("main");
 const origin = new URL(BASE).origin;
@@ -203,11 +204,11 @@ try {
   } else if (PHASE === "keyboard") {
     await page.evaluate(() => document.querySelector('[role="tab"][aria-selected="true"]')?.focus());
     const steps = [
-      ["ArrowRight", "Background"],
-      ["End", "Chat"],
-      ["ArrowRight", "Theme"],
-      ["ArrowLeft", "Chat"],
-      ["Home", "Theme"],
+      ["ArrowRight", VIEWS[1]],
+      ["End", VIEWS.at(-1)],
+      ["ArrowRight", VIEWS[0]],
+      ["ArrowLeft", VIEWS.at(-1)],
+      ["Home", VIEWS[0]],
     ];
     out.steps = [];
     for (const [key, label] of steps) {
@@ -280,7 +281,7 @@ try {
     out.pickerFrom = s.picker === null ? null : out.widths.at(-1).width;
     expect("the picker, labelled Settings section, once the tabs do not fit", s.picker !== null && JSON.stringify(s.picker.options) === JSON.stringify(VIEWS), VIEWS, s.picker);
     out.reachable = [];
-    for (const [value, label] of [["background", "Background"], ["chat", "Chat"], ["theme", "Theme"]]) {
+    for (const [value, label] of [...VIEWS.slice(1), VIEWS[0]].map((label) => [label.toLowerCase(), label])) {
       await setSelect("Settings section", value);
       const shown = await until(`${label} from the picker`, (value) => document.querySelector(`[data-gnx-view="${value}"] [data-gnx-view-body]`)?.childElementCount > 0, value);
       out.reachable.push({ value, shown: shown === true });
