@@ -330,18 +330,18 @@ describe("the public catalog under docs/", () => {
   const tokyoUrl = catalogUrl("theme-tokyo-night");
   const tokyoMapped = tokyoUrl !== undefined && catalogResolver(root)({ git: { url: tokyoUrl, range: "^1.0.0" } }) !== null;
 
-  it("passes, but for the engine's missing licence and the theme packages kept in their own repositories", () => {
+  it("passes, but for the theme packages kept in their own repositories", () => {
     const findings = validateCatalog({ catalogDir: join(root, "docs"), repoRoot: root, mode: "public", resolve: catalogResolver(root, {}) });
-    // Pinned: the engine has no licence yet (no package.json "license", no
-    // LICENSE file). Once one is chosen, add both and drop this pin.
+    // The engine is held to every rule, its licence included (package.json
+    // "license" and a LICENSE file in its directory, the repository root).
     // Tokyo Night lives in its own repository, so this checkout can't read
     // its package; map a checkout of it in GENUI_CATALOG_CHECKOUTS to check it.
-    expect(codes(findings)).toEqual(["genui-next license", "theme-tokyo-night unresolved"]);
+    expect(codes(findings)).toEqual(["theme-tokyo-night unresolved"]);
   });
 
   it.runIf(tokyoMapped)("passes Tokyo Night against the checkout GENUI_CATALOG_CHECKOUTS maps", () => {
     const findings = validateCatalog({ catalogDir: join(root, "docs"), repoRoot: root, mode: "public", resolve: catalogResolver(root) });
-    expect(codes(findings)).toEqual(["genui-next license"]);
+    expect(codes(findings)).toEqual([]);
   });
 
   it("names, in every public-owner repository link outside the tests, a repository the catalog lists", () => {

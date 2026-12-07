@@ -2,6 +2,7 @@
   "name": "bb-plugin-genui-next",
   "version": "0.1.0",
   "type": "module",
+  "license": "MIT",
   "browser": {
     "ci-info": false
   },
