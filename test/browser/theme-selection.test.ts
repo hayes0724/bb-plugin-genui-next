@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 type Failure = { check: string; actual?: unknown };
 type Result = { pass: boolean; failures: Failure[]; [key: string]: unknown };
 type Leaf = { value?: unknown; source?: string; base?: unknown; preset?: unknown; edit?: unknown };
-type Status = { identity: string | null; phase: string; reason?: string; path?: string; revision: number; activationRev: number; seq: number; appliedAt?: number; memory: { phase: string; observedThemeId: string | null; hold: null }; leaves: Record<string, Leaf>; retry: null; assets: Record<string, unknown>; unsupported: string[] };
+type Status = { identity: string | null; phase: string; reason?: string; path?: string; revision: number; activationRev: number; seq: number; appliedAt?: number; memory: { phase: string; observedThemeId: string | null; hold: null; lastRun?: { cause: string; followUp: boolean; identity: string; at: number } | null }; leaves: Record<string, Leaf>; retry: null; assets: Record<string, unknown>; unsupported: string[] };
 
 const BASE = location.origin;
 
@@ -177,6 +177,27 @@ describe("theme-selection await", () => {
       const result = JSON.parse(await loadProbe()(browser, "http://bb.test", params)) as Result;
       expect(visited).toEqual(["http://bb.test/settings/plugins/genui-next"]);
       expect(result.failures).toEqual([]);
+    }
+  });
+
+  it("asserts the run's cause when asked: the last run is for the palette and its cause is one allowed", async () => {
+    const dawn = want.identity;
+    const cases = [
+      [{ cause: "event:system:config-changed", followUp: false, identity: dawn }, null],
+      [{ cause: "poll", followUp: false, identity: dawn }, "the last run's cause"],
+      [{ cause: "event:system:config-changed", followUp: false, identity: "theme-fixture-dusk:plugin:theme-fixture-dusk:dusk" }, "the last run's palette"],
+      [null, "the last run's palette"],
+    ] as const;
+    for (const [lastRun, failed] of cases) {
+      const since = Date.now();
+      const applied = selecting(since, 0, 0);
+      stubRpc({ status: () => {
+        const s = applied();
+        return { ...s, memory: { ...s.memory, lastRun: lastRun === null ? null : { ...lastRun, at: since + 5 } } };
+      } });
+      const { result } = await run({ step: "await", since, expect: { ...want, cause: ["event:system:config-changed", "event:system:changed"] }, timeoutMs: 100 });
+      expect(result.failures.map((f) => f.check)).toEqual(failed === null ? [] : [failed]);
+      expect(result.lastRun).toEqual(lastRun === null ? null : { ...lastRun, at: since + 5 });
     }
   });
 
