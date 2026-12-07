@@ -43,9 +43,12 @@ package, no `.` or `..` segments) or `url` (http or https). Font declarations
 ## packs.get
 
 A plugin that offers component packs registers the server RPC `packs.get`.
-GenUI Next calls it only when a person imports from that plugin
-(`bb genui-next genui library import --provider <pluginId>`), with
-`{format: 1}`, the pack format it reads. A plugin that does not serve that
+GenUI Next calls it only when a person imports from that plugin, with
+`{format: 1}`, the pack format it reads: in Settings (Add library…, from an
+installed plugin), or with `bb genui-next genui library import --provider
+<pluginId>`. Settings lists only plugins whose `packs.get` is registered
+discoverable (`bb.rpc.register(contract, handlers, {experimental_discoverable:
+true})`); the CLI calls any plugin ID. A plugin that does not serve that
 format answers `unavailable` with reason `unsupported_format`.
 
 What the JSON Schema cannot say is checked when the packs are imported, and

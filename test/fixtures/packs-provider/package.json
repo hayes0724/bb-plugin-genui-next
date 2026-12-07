@@ -1,0 +1,20 @@
+{
+  "name": "bb-plugin-packs-provider",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "CC0-1.0",
+  "engines": {
+    "bb": ">=0.51",
+    "bbPluginSdk": ">=0.6.216"
+  },
+  "bb": {
+    "name": "Fixture Packs [Test]",
+    "description": "A throwaway provider for testing GenUI Next: it offers one small component library through packs.get.",
+    "branding": {
+      "icon": "Package"
+    },
+    "server": "./server.ts",
+    "skills": []
+  }
+}

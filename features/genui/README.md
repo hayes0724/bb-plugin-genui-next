@@ -155,7 +155,11 @@ conflict with the change's effect at the head, and a different effect is a
 - **An installed provider** answers `packs.get` with `{format: 1}` (see
   `contract/README.md`). The envelope is read like `preset.get`'s; a failed
   call or an `unavailable` answer is an issue on the import. A provider may
-  not ship the local `custom` pack.
+  not ship the local `custom` pack. Settings' Add library… offers the
+  plugins `genui.import.providers` lists: those that publish `packs.get`
+  discoverably (`bb.sdk.plugins.experimental_discoverRpc`), GenUI Next left
+  out, by name. A failed discovery is an answer (`ok: false`), not a throw.
+  The CLI's `--provider` calls any plugin ID.
 
 Each source has a digest of its parsed packs. A commit reads its sources again
 and is a `source-changed` conflict if any digest differs, so it installs
@@ -282,6 +286,19 @@ import`, alias `add`, is `cli.ts`).
   A preview draws through the fence's own body (`FencePreview`) against the
   preview's active set, with no fence place and no thread, so moving a
   Slider or pressing a Button in it keeps nothing and stages no answer.
+  Add library… takes files or an installed plugin: a check is
+  `genui.import.preview` for the source on screen. Every asynchronous call
+  (a file read, the plugin list, a check, an add) goes through one
+  `settle(token, …)`; the token is this opening of the panel and the
+  selection's generation, which every change of source, files or plugin and
+  every Check moves on. An answer reaches the panel only while its token is
+  current, so a late one changes nothing there: no review, busy state, error
+  or closing. Add commits only the review checked under the current
+  generation. An add's install stays even when its answer is late, and the
+  list shows it when it reads again. A thrown add says it could not confirm
+  the add, since a lost reply can follow an accepted write.
+  When a plugin's answer moved before Add (`source-changed`), the review goes
+  and the plugin stays chosen, to check again.
   The custom editor (Add custom component…, or Edit… on a custom row, which
   keeps the name and major) saves only the text its last check answered:
   an edit drops a check still running, and the text is read-only while a

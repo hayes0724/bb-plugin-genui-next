@@ -17,6 +17,7 @@ import { useRpc } from "@get-bb/plugin-sdk/app";
 import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
 import { Input } from "../../components/ui/input";
+import { RadioGroup } from "../../components/ui/radio-group";
 import { APPEARANCE_CHANGED_CHANNEL } from "../appearance/model";
 import { createSyncedSource, useSyncedRead } from "../shared/synced-read";
 import { ComponentPreview, IssueList } from "./component-preview";
@@ -774,50 +775,232 @@ type ImportShown =
   | { ok: true; preview: { added: string[]; updated: string[]; removed: string[]; packs: Array<{ id: string; from: number | null; to: number | null }> }; expected: Record<string, number | null>; digests: string[] }
   | { ok: false; code: string; issues?: Array<{ code: string; path?: string; message: string }>; reason?: string };
 
+type Source = { kind: "file"; name: string; text: string } | { kind: "provider"; pluginId: string };
+type Providers = { ok: true; plugins: Array<{ pluginId: string; name: string }> } | { ok: false; message: string };
+const providerLabel = (plugin: { pluginId: string; name: string }) => `${plugin.name} (${plugin.pluginId})`;
+
+/** A check's answer, for the sources it checked, under the selection it was asked for. */
+type Review = { key: number; sources: Source[]; shown: ImportShown };
+/** What an answer was asked for: an opening of the Add library panel (null before it mounts) and its selection's generation. */
+type Token = { panel: number | null; gen: number };
+let addPanels = 0;
+
+/**
+ * Adds a library from files or from an installed plugin's packs.get. Both
+ * check first (genui.import.preview) and add exactly what was checked
+ * (genui.import.commit).
+ *
+ * What an asynchronous answer was asked for is a Token: this opening of the
+ * panel (a new id, taken when it mounts and gone when it unmounts) and the
+ * selection's generation, which select() moves on with every change of
+ * source, files or plugin and every Check. Every asynchronous call (a file
+ * read, the plugin list, a check, an add) goes through settle(token, work,
+ * done, failed), the one place an answer reaches the panel: it runs done or
+ * failed only while the token's panel is open and its generation current,
+ * before any panel effect (a review, busy, an error, closing). A review keeps
+ * its generation, and is shown and added only while that is current. An
+ * add's install is the server's: it stays, and the Components list reads it
+ * again by itself. See the token rule in the design notes.
+ */
 function AddLibrary({ rpc, onClose }: { rpc: Rpc; onClose(): void }) {
-  const [files, setFiles] = useState<Array<{ kind: "file"; name: string; text: string }> | null>(null);
-  const [shown, setShown] = useState<ImportShown | null>(null);
+  const [from, setFrom] = useState<"files" | "plugin">("files");
+  const [review, setReview] = useState<Review | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const choose = async (list: FileList | null) => {
-    setShown(null);
-    setError(null);
-    if (list === null || list.length === 0) return;
-    const sources = await Promise.all([...list].map(async (file) => ({ kind: "file" as const, name: file.name, text: await file.text() })));
-    setFiles(sources);
-    setBusy(true);
+  const [providers, setProviders] = useState<Providers | null>(null);
+  const [pluginId, setPluginId] = useState("");
+  const [changed, setChanged] = useState(false);
+  /** This opening's id while it is mounted, else null. */
+  const openPanel = useRef<number | null>(null);
+  useEffect(() => {
+    openPanel.current = ++addPanels;
+    return () => {
+      openPanel.current = null;
+    };
+  }, []);
+  const generation = useRef(0);
+  const [key, setKey] = useState(0);
+  const token = (): Token => ({ panel: openPanel.current, gen: generation.current });
+  /** The one way an answer reaches the panel: done or failed runs only while `at` is current. */
+  const settle = async <T,>(at: Token, work: () => Promise<T>, done: (value: T) => void, failed: (error: unknown) => void): Promise<void> => {
+    let update: () => void;
     try {
-      setShown((await rpc.call("genui.import.preview", { sources })) as ImportShown);
-    } catch {
-      setError("Couldn’t read the library.");
-    } finally {
-      setBusy(false);
+      const value = await work();
+      update = () => done(value);
+    } catch (caught) {
+      update = () => failed(caught);
     }
+    if (at.panel !== null && at.panel === openPanel.current && at.gen === generation.current) update();
   };
-  const add = async () => {
-    if (files === null || shown === null || !shown.ok) return;
+  /** A person changes the selection (or checks again): what was shown goes, and every answer still out for it is dropped. */
+  const select = (): Token => {
+    generation.current++;
+    setKey(generation.current);
+    setError(null);
+    setChanged(false);
+    setBusy(false);
+    return token();
+  };
+  const check = (sources: Source[], at: Token) => {
     setBusy(true);
-    try {
-      const done = (await rpc.call("genui.import.commit", { sources: files, expected: shown.expected, preview: shown.preview, digests: shown.digests })) as ImportShown;
-      if (done.ok) return onClose();
-      setShown(done);
-    } finally {
-      setBusy(false);
-    }
+    return settle(
+      at,
+      () => rpc.call("genui.import.preview", { sources }) as Promise<ImportShown>,
+      (shown) => {
+        setBusy(false);
+        setReview({ key: at.gen, sources, shown });
+      },
+      () => {
+        setBusy(false);
+        setError("Couldn’t read the library.");
+      },
+    );
+  };
+  const listProviders = (at: Token) => {
+    setProviders(null);
+    // Choosing a plugin moves the generation on, so a list that still applies was asked for after any choice.
+    return settle(
+      at,
+      () => rpc.call("genui.import.providers", null) as Promise<Providers>,
+      (answer) => {
+        setProviders(answer);
+        if (answer.ok && answer.plugins.length > 0) setPluginId(answer.plugins[0]!.pluginId);
+      },
+      (caught) => setProviders({ ok: false, message: caught instanceof Error ? caught.message : String(caught) }),
+    );
+  };
+  const switchTo = (next: "files" | "plugin") => {
+    const at = select();
+    setFrom(next);
+    if (next === "plugin" && providers === null) void listProviders(at);
+  };
+  const choose = (list: FileList | null) => {
+    const at = select();
+    if (list === null || list.length === 0) return;
+    setBusy(true);
+    // The same token carries on from the read into its check.
+    void settle(
+      at,
+      () => Promise.all([...list].map(async (file): Promise<Source> => ({ kind: "file", name: file.name, text: await file.text() }))),
+      (sources) => void check(sources, at),
+      () => {
+        setBusy(false);
+        setError("Couldn’t read the library.");
+      },
+    );
+  };
+  const choosePlugin = (next: string) => {
+    select();
+    setPluginId(next);
+  };
+  /** The review for the current selection, or null: nothing older is shown or added. */
+  const shownFor = review !== null && review.key === key ? review : null;
+  const shown = shownFor?.shown ?? null;
+  const add = () => {
+    if (shownFor === null || !shownFor.shown.ok) return;
+    const at = token();
+    const { sources } = shownFor;
+    const checked = shownFor.shown;
+    setBusy(true);
+    return settle(
+      at,
+      () => rpc.call("genui.import.commit", { sources, expected: checked.expected, preview: checked.preview, digests: checked.digests }) as Promise<ImportShown>,
+      (done) => {
+        setBusy(false);
+        if (done.ok) return onClose();
+        // A plugin whose answer moved: keep the plugin, drop the old review, ask for a new check.
+        if (sources[0]?.kind === "provider" && done.reason === "source-changed") {
+          setReview(null);
+          setChanged(true);
+          return;
+        }
+        setReview({ key: at.gen, sources, shown: done });
+      },
+      () => {
+        // A lost reply can follow an accepted write.
+        setBusy(false);
+        setError("Couldn’t confirm whether the library was added. Check the library list.");
+      },
+    );
   };
   const id = useId();
+  const plugins = providers?.ok ? providers.plugins : [];
+  const origin =
+    from === "plugin"
+      ? (() => {
+          const plugin = plugins.find((p) => p.pluginId === (shownFor?.sources[0] as { pluginId?: string } | undefined)?.pluginId);
+          return plugin === undefined ? pluginId : providerLabel(plugin);
+        })()
+      : listed((shownFor?.sources ?? []).map((s) => (s.kind === "file" ? s.name : s.pluginId)));
   return (
     <Panel title="Add a library" onClose={onClose}>
-      <label htmlFor={id} className="text-sm">
-        Library files (JSON)
-      </label>
-      <input id={id} type="file" accept=".json,application/json" multiple onChange={(event) => void choose(event.target.files)} className="text-sm" />
+      <div className="flex flex-col gap-1">
+        <span className="text-xs text-muted-foreground" aria-hidden="true">
+          Add from
+        </span>
+        <RadioGroup
+          label="Add from"
+          value={from}
+          options={[
+            { value: "files", label: "Files" },
+            { value: "plugin", label: "An installed plugin" },
+          ]}
+          onChange={switchTo}
+        />
+      </div>
+      {from === "files" ? (
+        <>
+          <label htmlFor={id} className="text-sm">
+            Library files (JSON)
+          </label>
+          <input id={id} type="file" accept=".json,application/json" multiple onChange={(event) => choose(event.target.files)} className="text-sm" />
+        </>
+      ) : providers === null ? (
+        <p className="text-sm text-muted-foreground">Listing plugins…</p>
+      ) : !providers.ok ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <p role="alert" className="text-sm text-destructive">
+            Couldn’t list plugins.
+          </p>
+          <Button variant="outline" size="sm" onClick={() => void listProviders(token())}>
+            Try again
+          </Button>
+        </div>
+      ) : plugins.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No plugins are offering component libraries here. You can add a library from Files.</p>
+      ) : (
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+          <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-muted-foreground">
+            Plugin
+            <select
+              className={SELECT}
+              value={pluginId}
+              disabled={busy}
+              onChange={(event) => choosePlugin(event.target.value)}
+            >
+              {plugins.map((plugin) => (
+                <option key={plugin.pluginId} value={plugin.pluginId}>
+                  {providerLabel(plugin)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <Button variant="outline" size="sm" className="w-fit" disabled={busy || pluginId === ""} onClick={() => void check([{ kind: "provider", pluginId }], select())}>
+            Check
+          </Button>
+        </div>
+      )}
       {busy ? <p className="text-sm text-muted-foreground">Checking…</p> : null}
       {error === null ? null : (
         <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}
+      {changed ? (
+        <p role="alert" className="text-sm text-destructive">
+          This plugin’s libraries changed since you checked them. Check again before adding.
+        </p>
+      ) : null}
       {shown === null ? null : shown.ok ? (
         <div className="flex flex-col gap-2">
           {shown.preview.packs.map((step) => (
@@ -831,7 +1014,7 @@ function AddLibrary({ rpc, onClose }: { rpc: Rpc; onClose(): void }) {
         </div>
       ) : (
         <>
-          <p className="text-sm text-muted-foreground">From {listed((files ?? []).map((f) => f.name))}. Nothing was added.</p>
+          <p className="text-sm text-muted-foreground">From {origin}. Nothing was added.</p>
           <IssueList
             label="This library can’t be added"
             issues={(shown.issues ?? [{ code: shown.code, message: shown.reason === "source-changed" ? "A file changed since it was checked; choose it again." : "The library changed since it was checked; check it again." }]).map((issue) => ({

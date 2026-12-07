@@ -25,7 +25,7 @@ import { agentRpcMethods, registerAgent } from "./agent/register";
 import { importCommand } from "./cli";
 import { genuiCommands } from "./commands";
 import { BUILTIN_PACKS } from "./engine";
-import { createImporter, exportPack, MAX_FILE_TEXT_BYTES } from "./import";
+import { createImporter, exportPack, listProviders, MAX_FILE_TEXT_BYTES } from "./import";
 import { managerHandlers, managerRpcMethods } from "./manager-rpc";
 import { PACK_FORMAT } from "./schema";
 import { createGenuiService } from "./service";
@@ -55,6 +55,13 @@ export const rpcContract = defineRpcContract({
       digests: z.array(z.string()),
     }),
     output: outcomeSchema,
+  },
+  "genui.import.providers": {
+    input: z.null(),
+    output: z.union([
+      z.strictObject({ ok: z.literal(true), plugins: z.array(z.strictObject({ pluginId: z.string(), name: z.string() })) }),
+      z.strictObject({ ok: z.literal(false), message: z.string() }),
+    ]),
   },
   "genui.custom.preview": { input: z.strictObject({ definition: z.json(), expected: revisionSchema }), output: outcomeSchema },
   "genui.custom.save": { input: z.strictObject({ definition: z.json(), expected: revisionSchema, preview: previewSchema }), output: outcomeSchema },
@@ -87,6 +94,7 @@ export function registerGenuiServer(bb: BbPluginApi): ServerFeatureRegistration 
     "genui.activeSet": () => projectActiveSet(genui.read(), genuiCatalog.builtinIssues(db)),
     "genui.import.preview": async ({ sources }) => json(await importer.preview(sources)),
     "genui.import.commit": async (input) => json(await importer.commit(input)),
+    "genui.import.providers": () => listProviders((method) => bb.sdk.plugins.experimental_discoverRpc({ method }), bb.pluginId),
     "genui.custom.preview": ({ definition, expected }) => json(genui.previewDefinition(definition, expected)),
     "genui.custom.save": ({ definition, expected, preview }) => json(genui.saveDefinition(definition, expected, preview)),
     "genui.custom.previewRemove": ({ contractId, expected }) => json(genui.previewRemoveDefinition(contractId, expected)),

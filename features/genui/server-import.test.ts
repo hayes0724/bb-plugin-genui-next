@@ -192,3 +192,53 @@ describe("the catalog writer RPCs", () => {
     });
   });
 });
+
+describe("genui.import.providers", () => {
+  const published = (pluginId: string, displayName: string, method = "packs.get") => ({
+    pluginId,
+    displayName,
+    method,
+    methodDescription: null,
+    registrationDescription: null,
+    inputSchema: {},
+    outputSchema: {},
+  });
+
+  it("lists the installed plugins that publish packs.get, by name, without GenUI Next itself, once each", async () => {
+    const host = await load();
+    host.harness.sdk.stub("plugins.experimental_discoverRpc", async () => [
+      published("zeta-packs", "Beta Packs"),
+      published("genui-next", "GenUI Next"),
+      published("acme-reports", "Acme Reports"),
+      published("acme-reports", "Acme Reports"),
+      published("other", "Other", "preset.get"),
+      published("alpha-packs", "Beta Packs"),
+    ]);
+    expect(await host.harness.behavior.callRpc("genui.import.providers", null)).toEqual({
+      ok: true,
+      plugins: [
+        { pluginId: "acme-reports", name: "Acme Reports" },
+        { pluginId: "alpha-packs", name: "Beta Packs" },
+        { pluginId: "zeta-packs", name: "Beta Packs" },
+      ],
+    });
+    const calls = host.harness.sdk.callsTo("plugins.experimental_discoverRpc") as Array<[{ method?: string }]>;
+    expect(calls.map(([args]) => args.method)).toEqual(["packs.get"]);
+  });
+
+  it("answers an empty list when no plugin publishes packs.get", async () => {
+    const host = await load();
+    host.harness.sdk.stub("plugins.experimental_discoverRpc", async () => []);
+    expect(await host.harness.behavior.callRpc("genui.import.providers", null)).toEqual({ ok: true, plugins: [] });
+  });
+
+  it("answers not ok, with the reason, when discovery fails, and writes nothing", async () => {
+    const host = await load();
+    host.harness.sdk.stub("plugins.experimental_discoverRpc", async () => {
+      throw new Error("discovery is off");
+    });
+    const before = await catalogRev(host);
+    expect(await host.harness.behavior.callRpc("genui.import.providers", null)).toEqual({ ok: false, message: "discovery is off" });
+    expect(await catalogRev(host)).toBe(before);
+  });
+});
