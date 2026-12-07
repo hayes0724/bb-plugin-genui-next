@@ -25,9 +25,10 @@ describe("the shell variant", () => {
       'import { registerGenuiApp } from "./genui/app";',
       expect.stringContaining("registerGenuiApp, registerSettingsShell"),
     ]);
-    const features = shell.split("\n").find((line) => line.includes("appFeatures"));
-    expect(features).toMatch(/registerSettingsShell\(settingsViews\)\];$/);
-    expect(features).not.toContain("registerGenuiApp");
+    // Every other entry stays, in order, whatever features are added later.
+    const entries = (source: string) => /appFeatures[^=]*=\s*\[(.*)\];/.exec(source)![1]!.split(", ");
+    expect(entries(REGISTRY)).toContain("registerGenuiApp");
+    expect(entries(shell)).toEqual(entries(REGISTRY).filter((entry) => entry !== "registerGenuiApp"));
   });
 
   it("refuses a registry whose GenUI registration it cannot find exactly once", () => {
