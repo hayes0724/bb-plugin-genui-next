@@ -10,14 +10,14 @@
   },
   "bb": {
     "name": "GenUI Theme Template",
-    "description": "A teal BB palette for light and dark mode. First install selects Sample. Colours work on their own. Install GenUI Next for the optional background, or choose Sample Plain for colours only.",
+    "description": "A teal BB palette for light and dark mode. First install selects Sample. Colours work on their own. GenUI Next adds Sample’s optional background. Sample Plain uses the same colours and keeps your current background and other GenUI Next settings.",
     "branding": { "icon": "Sun" },
     "server": "./server.ts",
     "app": "./app.tsx",
     "skills": [],
     "themes": [
       { "id": "sample", "name": "Sample", "description": "Calm teal palette with a GenUI Next background preset.", "css": "./themes/sample.css" },
-      { "id": "sample-plain", "name": "Sample Plain", "description": "The same palette, colours only.", "css": "./themes/sample-plain.css" }
+      { "id": "sample-plain", "name": "Sample Plain", "description": "The same teal colours. Keeps your current background and other GenUI Next settings.", "css": "./themes/sample-plain.css" }
     ]
   },
   "genuiNext": {
