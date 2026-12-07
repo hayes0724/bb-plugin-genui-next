@@ -630,7 +630,7 @@ function findCycles(contracts: ReadonlyMap<string, Located>): CatalogIssue[] {
  * What a recipe becomes once every recipe it uses is expanded, with its own
  * slot inputs left empty.
  */
-interface Expansion {
+export interface Expansion {
   nodes: number;
   depth: number;
   /** Own slot input → how many times its content is placed. */
@@ -653,6 +653,35 @@ function addPlacement(into: Expansion, input: string, times: number, depth: numb
  * will pass.
  */
 function checkExpandedRecipes(contracts: ReadonlyMap<string, Located>): CatalogIssue[] {
+  const summarize = recipeExpander((id) => contracts.get(id)?.descriptor);
+  const issues: CatalogIssue[] = [];
+  for (const [id, { descriptor, packId, path }] of contracts) {
+    const summary = summarize(descriptor);
+    if (!summary) continue;
+    let nodes = summary.nodes;
+    let depth = summary.depth;
+    for (const [input, times] of summary.placements) {
+      nodes += times;
+      depth = Math.max(depth, summary.placementDepth.get(input)! + 1);
+    }
+    const add = (message: string) =>
+      issues.push({ code: "invalid-recipe", packId, contractId: id, path: `${path}.implementation.template`, message });
+    if (nodes > GENUI_LIMITS.maxRecipeNodes) {
+      add(`${id} expands to ${nodes} nodes; the limit is ${GENUI_LIMITS.maxRecipeNodes}`);
+    }
+    if (depth > GENUI_LIMITS.maxRecipeDepth) {
+      add(`${id} expands to ${depth} levels; the limit is ${GENUI_LIMITS.maxRecipeDepth}`);
+    }
+  }
+  return issues;
+}
+
+/**
+ * Each recipe's full expansion (null for a native), memoized: nested recipes
+ * expanded where they are used, a slot's content counted once for every
+ * place its recipe puts it. The graph must be acyclic.
+ */
+export function recipeExpander(lookup: (id: string) => Descriptor | undefined): (descriptor: Descriptor) => Expansion | null {
   const summaries = new Map<string, Expansion>();
 
   const summarize = (descriptor: Descriptor): Expansion | null => {
@@ -666,7 +695,7 @@ function checkExpandedRecipes(contracts: ReadonlyMap<string, Located>): CatalogI
   };
 
   const expand = (node: RecipeNode, slotInputs: ReadonlySet<string>): Expansion => {
-    const target = contracts.get(node.use)?.descriptor;
+    const target = lookup(node.use);
     const inner = target ? summarize(target) : null;
     const out: Expansion = {
       nodes: inner?.nodes ?? 1,
@@ -693,26 +722,7 @@ function checkExpandedRecipes(contracts: ReadonlyMap<string, Located>): CatalogI
     return out;
   };
 
-  const issues: CatalogIssue[] = [];
-  for (const [id, { descriptor, packId, path }] of contracts) {
-    const summary = summarize(descriptor);
-    if (!summary) continue;
-    let nodes = summary.nodes;
-    let depth = summary.depth;
-    for (const [input, times] of summary.placements) {
-      nodes += times;
-      depth = Math.max(depth, summary.placementDepth.get(input)! + 1);
-    }
-    const add = (message: string) =>
-      issues.push({ code: "invalid-recipe", packId, contractId: id, path: `${path}.implementation.template`, message });
-    if (nodes > GENUI_LIMITS.maxRecipeNodes) {
-      add(`${id} expands to ${nodes} nodes; the limit is ${GENUI_LIMITS.maxRecipeNodes}`);
-    }
-    if (depth > GENUI_LIMITS.maxRecipeDepth) {
-      add(`${id} expands to ${depth} levels; the limit is ${GENUI_LIMITS.maxRecipeDepth}`);
-    }
-  }
-  return issues;
+  return summarize;
 }
 
 /**

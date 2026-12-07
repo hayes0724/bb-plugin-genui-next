@@ -1,6 +1,6 @@
 // The server's vocabulary reads every fence name as the app's library does:
 // the same JSON schema, the same callable set, the same stand-ins with the
-// same notes, under each catalog state.
+// same notes and the same recipe expansions, under each catalog state.
 import { describe, expect, it } from "vitest";
 import { libraryKeyOf } from "../active-answer";
 import { GENUI_ENGINE } from "../engine";
@@ -22,6 +22,7 @@ describe("the server's vocabulary", () => {
     expect([...server.unavailable]).toEqual([...app.unavailable]);
     expect([...server.callable].sort()).toEqual([...app.callable].sort());
     expect([...server.slots]).toEqual([...app.slots]);
+    expect([...server.recipes]).toEqual([...app.recipes]);
   });
 
   it("has the states it claims: callable names, stand-ins of every kind", () => {
@@ -29,7 +30,9 @@ describe("the server's vocabulary", () => {
     expect([...byName.get("core")!.callable].sort()).toEqual(["CoreCardV1", "CoreStackV1", "CoreTextV1"]);
     expect(byName.get("core, Text off")!.unavailable.get("CoreTextV1")).toBe("CoreTextV1 is turned off.");
     expect(byName.get("a renderer missing")!.unavailable.get("AcmeGaugeV1")).toBe("AcmeGaugeV1 cannot be shown by this version.");
-    expect(byName.get("a recipe")!.unavailable.get("MineStatusV1")).toBe("MineStatusV1 is a custom component; those do not render in fences yet.");
+    expect(byName.get("a recipe")!.callable.has("MineStatusV1")).toBe(true);
+    expect(byName.get("a recipe")!.recipes.get("MineStatusV1")).toEqual({ nodes: 2, depth: 2, slots: {} });
+    expect(byName.get("a recipe over a missing renderer")!.unavailable.get("BlindMeterV1")).toBe("BlindMeterV1 needs a component that cannot be shown.");
     expect(byName.get("a removed pack")!.unavailable.get("AcmeGaugeV1")).toBe("AcmeGaugeV1 is no longer installed.");
     expect(byName.get("100 contracts")!.callable.size).toBeGreaterThan(90);
     expect([...byName.get("a restricted slot")!.slots.keys()]).toEqual(["BoxBoxV1"]);

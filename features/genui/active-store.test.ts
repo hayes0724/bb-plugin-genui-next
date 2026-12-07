@@ -13,6 +13,7 @@ function answer(seq: number, overrides: Partial<ActiveSetAnswer> = {}): ActiveSe
     catalogRev: 1,
     enabled: true,
     callable: [{ id: "core/text@1", alias: "CoreTextV1", signature, rendererKey: "core.text" }],
+    recipes: [],
     unavailable: [],
     style: { shared: { density: "comfortable" }, perComponent: {} },
     issues: [],
@@ -53,6 +54,21 @@ describe("the active set store", () => {
     const { store, build } = setup();
     store.admit(answer(1));
     store.admit(answer(2, { callable: [{ id: "core/text@1", alias: "CoreTextV1", signature, rendererKey: "core.text-alt" }] }));
+    expect(build).toHaveBeenCalledTimes(2);
+  });
+
+  it("rebuilds the library when only a recipe's template changes, so a call draws the new one", () => {
+    const { store, build } = setup();
+    const recipe = (value: string): ActiveSetAnswer["recipes"][number] => ({
+      id: "custom/note@1",
+      alias: "NoteV1",
+      signature: { text: "NoteV1()", params: [] },
+      stateBindings: [],
+      template: { use: "core/text@1", props: { value: { value } } },
+      expansion: { nodes: 1, depth: 1, slots: {} },
+    });
+    store.admit(answer(1, { recipes: [recipe("old")] }));
+    store.admit(answer(2, { recipes: [recipe("new")] }));
     expect(build).toHaveBeenCalledTimes(2);
   });
 

@@ -2,11 +2,12 @@
 // only, every installed contract that is not callable with its reason, the
 // resolved style apart from the library, and a size cap.
 import { describe, expect, it } from "vitest";
-import { ACTIVE_SET_MAX_BYTES, activeSetAnswerSchema, projectActiveSet, type AnswerSource } from "./active-answer";
+import { ACTIVE_SET_MAX_BYTES, activeSetAnswerSchema, projectActiveSet, UNAVAILABLE_REASONS, type AnswerSource } from "./active-answer";
 import { resolveActiveSet } from "./active-set";
 import { applyCatalogChanges, emptyCatalog, restoreCatalog, type CatalogSnapshot } from "./catalog";
 import { componentPath, LIBRARIES_PATH, stylePath } from "./paths";
 import { selectionFromValues } from "./selection";
+import { customAnswer, RECIPES, recipesAnswer } from "./fence/fixtures";
 import { component, envFor, pack, threePackFixture } from "./test-fixtures";
 
 const fixture = threePackFixture();
@@ -67,11 +68,54 @@ describe("the active set answer", () => {
     expect(answer.unavailable.find((u) => u.id === "core/table@1")).toMatchObject({ reason: "renderer-missing" });
   });
 
-  it("lists a callable recipe as unavailable until custom components render", () => {
-    const values = { ...allOn };
-    const answer = projectActiveSet(source(installAll(), values), []);
+  it("carries a callable recipe in recipes, with its template as stored and its expansion", () => {
+    const answer = projectActiveSet(source(installAll(), allOn), []);
     expect(answer.callable.map((c) => c.id)).not.toContain("custom/status-card@1");
-    expect(answer.unavailable.find((u) => u.id === "custom/status-card@1")).toMatchObject({ reason: "recipe" });
+    expect(answer.unavailable.map((u) => u.id)).not.toContain("custom/status-card@1");
+    expect(answer.recipes.find((r) => r.id === "custom/status-card@1")).toEqual({
+      id: "custom/status-card@1",
+      alias: "CustomStatusCardV1",
+      signature: {
+        text: "CustomStatusCardV1(heading: string, detail?: string)",
+        params: [
+          { position: 0, name: "heading", type: { type: "string", maxLength: 100 }, optional: false },
+          { position: 1, name: "detail", type: { type: "string", maxLength: 200 }, optional: true },
+        ],
+      },
+      stateBindings: [],
+      template: {
+        use: "core/card@1",
+        props: { title: { input: "heading" }, children: { nodes: [{ use: "core/text@1", props: { label: { value: "Details" } } }] } },
+      },
+      expansion: { nodes: 2, depth: 2, slots: {} },
+    });
+    expect(activeSetAnswerSchema.parse(answer)).toEqual(answer);
+  });
+
+  it("counts each slot input's placements through nested recipes: twice, 2 × 2 forwarded, and never", () => {
+    const answer = recipesAnswer();
+    const expansion = (alias: string) => answer.recipes.find((r) => r.alias === alias)!.expansion;
+    // Stack > two cards, each holding the input: it lands under the cards, at level 3.
+    expect(expansion("TwiceV1")).toEqual({ nodes: 3, depth: 2, slots: { body: { placements: 2, depth: 3 } } });
+    // Stack > two TwiceV1, each placing the forwarded input twice.
+    expect(expansion("FourV1")).toEqual({ nodes: 7, depth: 3, slots: { inner: { placements: 4, depth: 4 } } });
+    // TwiceV1's stack > its two cards > the passed card, drawn twice: 1 + 2 + 2 × 1 nodes, 3 deep; the input lands under it, at level 4, twice.
+    expect(expansion("WrappedV1")).toEqual({ nodes: 5, depth: 3, slots: { inner: { placements: 2, depth: 4 } } });
+    expect(expansion("UnusedV1")).toEqual({ nodes: 1, depth: 1, slots: { extra: { placements: 0, depth: 0 } } });
+    // A template names contracts by ID, as stored, whatever alias the definition used.
+    expect(answer.recipes.find((r) => r.alias === "FourV1")!.template).toMatchObject({ use: "core/stack@1", props: { children: { nodes: [{ use: "custom/twice@1" }, { use: "custom/twice@1" }] } } });
+  });
+
+  it("lists a recipe whose dependency is off as dependency-off, and a removed one as removed; never a recipe reason", () => {
+    expect(UNAVAILABLE_REASONS).not.toContain("recipe");
+    const off = customAnswer([RECIPES.status], { [componentPath("core/text@1")]: false });
+    expect(off.recipes.map((r) => r.id)).toEqual([]);
+    expect(off.unavailable.find((u) => u.id === "custom/status-card@1")).toMatchObject({ reason: "dependency-off" });
+    const before = installAll();
+    const after = catalogOf([{ op: "remove", packId: "custom" }], before);
+    const removed = projectActiveSet(source(after, allOn), []);
+    expect(removed.unavailable.find((u) => u.id === "custom/status-card@1")).toMatchObject({ reason: "removed" });
+    expect(removed.recipes).toEqual([]);
   });
 
   it("lists removed contracts the ledger still knows", () => {
@@ -96,7 +140,7 @@ describe("the active set answer", () => {
 
   it("stays under a quarter of the cap for the 100-installed / 80-callable catalog", () => {
     const answer = projectActiveSet(source(installAll(), allOn), []);
-    expect(answer.callable.length + answer.unavailable.length).toBe(100);
+    expect(answer.callable.length + answer.unavailable.length + answer.recipes.length).toBe(100);
     const bytes = new TextEncoder().encode(JSON.stringify(answer)).length;
     console.info(`genui.activeSet for 100 contracts: ${bytes} bytes`);
     expect(bytes).toBeLessThan(ACTIVE_SET_MAX_BYTES / 4);
@@ -104,7 +148,7 @@ describe("the active set answer", () => {
 
   it("drops the lists and reports too_large past the cap", () => {
     const answer = projectActiveSet(source(installAll(), allOn), [], 2_000);
-    expect(answer).toMatchObject({ callable: [], unavailable: [], issues: [{ code: "too_large" }] });
+    expect(answer).toMatchObject({ callable: [], unavailable: [], recipes: [], issues: [{ code: "too_large" }] });
     expect(ACTIVE_SET_MAX_BYTES).toBe(512 * 1024);
   });
 });

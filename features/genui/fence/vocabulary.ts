@@ -5,6 +5,10 @@
 //
 // - A callable alias whose native view exists becomes a component with its
 //   real signature (props in call order, so positional arguments map).
+// - A callable recipe becomes a component with its own signature when its
+//   whole expansion is drawable: every contract it reaches is such a native
+//   or such a recipe. Otherwise it is a stand-in, "needs a component that
+//   cannot be shown". The pre-pass counts a recipe call by its expansion.
 // - A callable alias whose view is missing, and every unavailable alias, is a
 //   stand-in with the same signature and a note saying why it is not shown.
 // - Anything else is unknown; the pre-pass refuses it.
@@ -13,7 +17,8 @@
 //   checker both apply (the catalog's own `validateSlot`).
 import type { ElementNode, LibraryJSONSchema } from "@openuidev/lang-core";
 import { z } from "zod";
-import type { ActiveSetAnswer, AnswerSignature, UnavailableReason } from "../active-answer";
+import type { ActiveSetAnswer, AnswerRecipe, AnswerSignature, UnavailableReason } from "../active-answer";
+import type { RecipeNode } from "../schema";
 import { validateSlot } from "../signature";
 
 /** What the pre-pass reads: the library's JSON schema and how each name is treated. */
@@ -25,6 +30,8 @@ export interface FenceVocabulary {
   unavailable: ReadonlyMap<string, string>;
   /** Callable aliases' restricted slots: each one's prop and the aliases it accepts. */
   slots: ReadonlyMap<string, readonly SlotRule[]>;
+  /** Callable recipe aliases and their expansions, which the pre-pass counts. */
+  recipes: ReadonlyMap<string, AnswerRecipe["expansion"]>;
 }
 
 export interface SlotRule {
@@ -81,16 +88,16 @@ export const NOTES: Readonly<Record<UnavailableReason, (alias: string) => string
   "pack-off": (alias) => `${alias} is turned off.`,
   "dependency-off": (alias) => `${alias} needs a component that is turned off.`,
   "renderer-missing": (alias) => `${alias} cannot be shown by this version.`,
-  recipe: (alias) => `${alias} is a custom component; those do not render in fences yet.`,
   removed: (alias) => `${alias} is no longer installed.`,
 };
 
 /** One name a fence may use, in the order the library defines it. */
 export type VocabularyEntry =
-  | { kind: "callable"; alias: string; id: string; rendererKey: string; props: z.ZodObject; description: string }
+  | { kind: "callable"; alias: string; id: string; rendererKey: string; signature: AnswerSignature; props: z.ZodObject; description: string }
+  | { kind: "recipe"; alias: string; id: string; recipe: AnswerRecipe; props: z.ZodObject; description: string }
   | { kind: "stand-in"; alias: string; id: string; props: z.ZodObject; description: string; note: string };
 
-export interface Vocabulary extends Pick<FenceVocabulary, "callable" | "unavailable" | "slots"> {
+export interface Vocabulary extends Pick<FenceVocabulary, "callable" | "unavailable" | "slots" | "recipes"> {
   /** The library's components, in definition order. */
   entries: VocabularyEntry[];
 }
@@ -111,13 +118,28 @@ export function vocabularyOf(answer: ActiveSetAnswer, hasView: (rendererKey: str
       continue;
     }
     callable.add(entry.alias);
-    entries.push({ kind: "callable", alias: entry.alias, id: entry.id, rendererKey: entry.rendererKey, props: propsOf(entry.signature), description: entry.signature.text });
+    entries.push({ kind: "callable", alias: entry.alias, id: entry.id, rendererKey: entry.rendererKey, signature: entry.signature, props: propsOf(entry.signature), description: entry.signature.text });
     const rules = entry.signature.params.flatMap((param): SlotRule[] =>
       param.type.type === "slot" && Array.isArray(param.type.accepts)
         ? [{ prop: param.name, multiple: param.type.multiple === true, accepts: (param.type.accepts as string[]).map((id) => aliasOf.get(id) ?? id) }]
         : [],
     );
     if (rules.length > 0) slots.set(entry.alias, rules);
+  }
+  const recipes = new Map<string, AnswerRecipe["expansion"]>();
+  const drawable = drawableRecipes(answer, new Set(entries.map((e) => e.id)));
+  for (const recipe of answer.recipes) {
+    if (callable.has(recipe.alias) || unavailable.has(recipe.alias)) continue;
+    const props = propsOf(recipe.signature);
+    if (!drawable.has(recipe.id)) {
+      const note = `${recipe.alias} needs a component that cannot be shown.`;
+      unavailable.set(recipe.alias, note);
+      entries.push({ kind: "stand-in", alias: recipe.alias, id: recipe.id, props, description: recipe.signature.text, note });
+      continue;
+    }
+    callable.add(recipe.alias);
+    recipes.set(recipe.alias, recipe.expansion);
+    entries.push({ kind: "recipe", alias: recipe.alias, id: recipe.id, recipe, props, description: recipe.signature.text });
   }
   for (const entry of answer.unavailable) {
     if (callable.has(entry.alias) || unavailable.has(entry.alias)) continue;
@@ -130,7 +152,26 @@ export function vocabularyOf(answer: ActiveSetAnswer, hasView: (rendererKey: str
     if (callable.has(entry.alias)) continue;
     entries.push({ kind: "stand-in", alias: entry.alias, id: entry.id, props: propsOf(entry.signature), description: entry.signature.text, note: unavailable.get(entry.alias)! });
   }
-  return { entries, callable, unavailable, slots };
+  return { entries, callable, unavailable, slots, recipes };
+}
+
+/** The recipes whose whole expansion is drawable: every contract it reaches is in `natives`, or such a recipe. */
+function drawableRecipes(answer: ActiveSetAnswer, natives: ReadonlySet<string>): Set<string> {
+  const byId = new Map(answer.recipes.map((r) => [r.id, r]));
+  const known = new Map<string, boolean>();
+  const drawable = (id: string): boolean => {
+    if (natives.has(id)) return true;
+    const recipe = byId.get(id);
+    if (recipe === undefined) return false;
+    if (!known.has(id)) {
+      known.set(id, false); // a cycle draws nothing; the catalog refuses one anyway
+      known.set(id, reaches(recipe.template));
+    }
+    return known.get(id)!;
+  };
+  const reaches = (node: RecipeNode): boolean =>
+    drawable(node.use) && Object.values(node.props).every((value) => !("nodes" in value) || value.nodes.every(reaches));
+  return new Set(answer.recipes.filter((r) => drawable(r.id)).map((r) => r.id));
 }
 
 /** A child in a slot that does not take it. */

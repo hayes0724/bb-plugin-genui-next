@@ -1,8 +1,11 @@
 // genui.activeSet: what a fence renders against, projected from one read of
 // the genui service. Browser-safe: the schema is shared with the app.
 //
-// - `callable`: each callable contract's signature and the native renderer
-//   that serves it. Signatures only, never examples or descriptions.
+// - `callable`: each callable native contract's signature and the native
+//   renderer that serves it. Signatures only, never examples or descriptions.
+// - `recipes`: each callable recipe's signature, its template as stored (each
+//   `use` a contract ID that is callable in the same answer, native or
+//   recipe) and its expansion, which the fence's bounds count.
 // - `unavailable`: every installed contract that is not callable, with the
 //   reason, and every removed contract the ledger still knows. A fence draws
 //   a stand-in for these instead of failing.
@@ -13,10 +16,10 @@
 //   `too_large` is set; fences then show their source with that reason.
 import { z } from "zod";
 import type { ActiveSet, ActiveStatus } from "./active-set";
-import type { CatalogSnapshot } from "./catalog";
+import { recipeExpander, type CatalogSnapshot } from "./catalog";
 import { compileSignature } from "./signature";
 import { selectionFromValues } from "./selection";
-import { STYLE_DEFAULTS, type StyleValues } from "./schema";
+import { recipeNodeSchema, STYLE_DEFAULTS, type StyleValues } from "./schema";
 
 export const ACTIVE_SET_MAX_BYTES = 512 * 1024;
 
@@ -35,10 +38,28 @@ const signatureSchema = z.strictObject({
 });
 export type AnswerSignature = z.infer<typeof signatureSchema>;
 
-export const UNAVAILABLE_REASONS = ["component-off", "pack-off", "dependency-off", "renderer-missing", "recipe", "removed"] as const;
+export const UNAVAILABLE_REASONS = ["component-off", "pack-off", "dependency-off", "renderer-missing", "removed"] as const;
 export type UnavailableReason = (typeof UNAVAILABLE_REASONS)[number];
 
 const styleRecord = z.record(z.string(), z.string());
+
+const recipeSchema = z.strictObject({
+  id: z.string(),
+  alias: z.string(),
+  signature: signatureSchema,
+  stateBindings: z.array(z.string()),
+  template: recipeNodeSchema,
+  /** The full expansion, nested recipes drawn where they are used. */
+  expansion: z.strictObject({
+    /** Nodes it draws, its own slot inputs' content excluded. */
+    nodes: z.number().int(),
+    /** Its depth; the root is 1. */
+    depth: z.number().int(),
+    /** Per slot input: how many places it draws the content (through any forwarding), and the deepest level the content's root lands at; 0 and 0 when never. */
+    slots: z.record(z.string(), z.strictObject({ placements: z.number().int(), depth: z.number().int() })),
+  }),
+});
+export type AnswerRecipe = z.infer<typeof recipeSchema>;
 
 export const activeSetAnswerSchema = z.strictObject({
   epoch: z.string(),
@@ -46,6 +67,7 @@ export const activeSetAnswerSchema = z.strictObject({
   catalogRev: z.number().int(),
   enabled: z.boolean(),
   callable: z.array(z.strictObject({ id: z.string(), alias: z.string(), signature: signatureSchema, rendererKey: z.string() })),
+  recipes: z.array(recipeSchema),
   unavailable: z.array(
     z.strictObject({ id: z.string(), alias: z.string(), signature: signatureSchema, reason: z.enum(UNAVAILABLE_REASONS), message: z.string() }),
   ),
@@ -62,6 +84,7 @@ export type ActiveSetAnswer = z.infer<typeof activeSetAnswerSchema>;
 export const libraryKeyOf = (answer: ActiveSetAnswer): string =>
   JSON.stringify([
     answer.callable.map((c) => [c.id, c.alias, c.signature, c.rendererKey]),
+    answer.recipes.map((r) => [r.id, r.alias, r.signature, r.stateBindings, r.template, r.expansion]),
     answer.unavailable.map((u) => [u.id, u.alias, u.signature, u.reason]),
   ]);
 
@@ -93,18 +116,35 @@ export function projectActiveSet(
   maxBytes: number = ACTIVE_SET_MAX_BYTES,
 ): ActiveSetAnswer {
   const callable: ActiveSetAnswer["callable"] = [];
+  const recipes: ActiveSetAnswer["recipes"] = [];
   const unavailable: ActiveSetAnswer["unavailable"] = [];
   const perComponent: Record<string, Record<string, string>> = {};
+  const expand = recipeExpander((id) => catalog.contracts.get(id)?.descriptor);
   for (const entry of active.entries.values()) {
     const descriptor = catalog.contracts.get(entry.id)!.descriptor;
     const signature = signatureOf(descriptor);
     if (entry.callable && entry.implementation.kind === "native" && entry.implementation.rendererKey !== undefined) {
       callable.push({ id: entry.id, alias: entry.alias, signature, rendererKey: entry.implementation.rendererKey });
       perComponent[entry.id] = { ...entry.style } as Record<string, string>;
-    } else if (entry.callable) {
-      unavailable.push({ id: entry.id, alias: entry.alias, signature, reason: "recipe", message: "Custom components do not render in fences yet." });
+    } else if (entry.callable && descriptor.implementation.kind === "recipe") {
+      const summary = expand(descriptor)!;
+      const slots: AnswerRecipe["expansion"]["slots"] = {};
+      for (const prop of descriptor.props) {
+        if (prop.type.type !== "slot") continue;
+        const placements = summary.placements.get(prop.name) ?? 0;
+        slots[prop.name] = { placements, depth: placements === 0 ? 0 : summary.placementDepth.get(prop.name)! + 1 };
+      }
+      recipes.push({
+        id: entry.id,
+        alias: entry.alias,
+        signature,
+        stateBindings: [...descriptor.stateBindings],
+        template: descriptor.implementation.template,
+        expansion: { nodes: summary.nodes, depth: summary.depth, slots },
+      });
     } else {
-      const reason = REASON_OF[entry.status as Exclude<ActiveStatus, "callable">];
+      // A callable native with no renderer key has nothing to draw it.
+      const reason = entry.callable ? "renderer-missing" : REASON_OF[entry.status as Exclude<ActiveStatus, "callable">];
       unavailable.push({ id: entry.id, alias: entry.alias, signature, reason, message: entry.reason ?? reason });
     }
   }
@@ -125,6 +165,7 @@ export function projectActiveSet(
     catalogRev: appearance.catalogRev ?? catalog.revision,
     enabled: true,
     callable,
+    recipes,
     unavailable,
     style: { shared: shared as Record<string, string>, perComponent },
     issues: issues.map(({ code, message }) => ({ code, message })),
@@ -133,6 +174,7 @@ export function projectActiveSet(
   return {
     ...answer,
     callable: [],
+    recipes: [],
     unavailable: [],
     style: { shared: answer.style.shared, perComponent: {} },
     issues: [...answer.issues, { code: "too_large", message: `The component list is larger than ${Math.round(maxBytes / 1024)} KiB.` }],

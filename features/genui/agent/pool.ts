@@ -31,6 +31,7 @@ export function poolOf(context: AgentContext): PoolEntry[] {
     else entries.push({ alias, id, kind: "stand-in", reason: reasons.get(alias) ?? "renderer-missing", note: vocabulary.unavailable.get(alias)!, descriptor });
   };
   for (const entry of answer.callable) add(entry.alias, entry.id);
+  for (const entry of answer.recipes) add(entry.alias, entry.id);
   for (const entry of answer.unavailable) add(entry.alias, entry.id);
   return entries;
 }
