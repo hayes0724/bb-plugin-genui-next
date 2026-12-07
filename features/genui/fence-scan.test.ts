@@ -178,6 +178,24 @@ describe("the fence scanner accepts and normalizes", () => {
     ]);
   });
 
+  it("places each statement and each component call it makes, in source order", () => {
+    const result = accepted(lines('t = CoreTextV1("x")', "", "  root = CoreStackV1([t,", '    CoreCardV1("a", [CoreTextV1("y")]), CoreTextV1("z")])'));
+    expect(result.statements.map(({ name, line, column, calls }) => ({ name, line, column, calls }))).toEqual([
+      { name: "t", line: 1, column: 1, calls: [{ type: "CoreTextV1", line: 1, column: 5 }] },
+      {
+        name: "root",
+        line: 3,
+        column: 3,
+        calls: [
+          { type: "CoreStackV1", line: 3, column: 10 },
+          { type: "CoreCardV1", line: 4, column: 5 },
+          { type: "CoreTextV1", line: 4, column: 22 },
+          { type: "CoreTextV1", line: 4, column: 41 },
+        ],
+      },
+    ]);
+  });
+
   it("counts every occurrence of a reference, and an undefined one as a single leaf", () => {
     const result = accepted(lines('t = CoreTextV1("x")', "root = CoreStackV1([t, t, t, gone])"));
     expect(result.statements.find((s) => s.name === "root")!.counts).toEqual({ elements: 4, elementDepth: 2, values: 9, valueDepth: 4 });
