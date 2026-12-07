@@ -29,7 +29,7 @@ export const HISTORY_TEXT: Record<HistoryKey, (status: InstallStatus) => string>
   "bad-manifest": () => "Its install setting names a palette it doesn't have.",
 };
 
-const FEATURE_TEXT: Record<PresetFeature, string> = { background: "background", chat: "chat styling", genui: "generative UI styling" };
+const FEATURE_TEXT: Record<PresetFeature, string> = { background: "background", chat: "chat styling", fonts: "fonts", genui: "generative UI styling" };
 
 /** "background", "background and chat styling", …; "preset" when the template can't tell what it sets. */
 export function featureText(features: readonly PresetFeature[]): string {
