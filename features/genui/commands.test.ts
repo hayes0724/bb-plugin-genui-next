@@ -24,9 +24,11 @@ const [core, reports, custom] = threePackFixture() as [PackInput, PackInput, Pac
 const alt = pack("alt", [component("alt/a@1"), component("alt/b@1"), component("alt/c@1")]);
 /** Depends on a Reports component, so turning Reports off breaks it. */
 const dash = pack("dash", [component("dash/board@1", { dependencies: ["reports/view-00@1"] })]);
+/** Depends on Dash's board, so it breaks with Dash: a dependant of a dependant. */
+const deep = pack("deep", [component("deep/panel@1", { dependencies: ["dash/board@1"] })]);
 /** Installed, then (see `withoutFuture`) served by no renderer this engine ships, so it cannot be used. */
 const future = pack("future", [component("future/x@1")]);
-const installed = [core, reports, custom, alt, dash, future];
+const installed = [core, reports, custom, alt, dash, deep, future];
 const env: CatalogEnvironment = envFor(installed);
 const TABLE = "core/table@1";
 const idsOf = (p: PackInput) => p.components!.map((c) => c.id);
@@ -185,25 +187,28 @@ describe("library swap", () => {
 
   it("refuses to break a dependant unless told to turn it off in the same change, which outlives the swap", async () => {
     const { genui } = ready();
-    choose(genui, { [LIBRARIES_PATH]: ["core", "reports", "custom", "dash"] });
+    choose(genui, { [LIBRARIES_PATH]: ["core", "reports", "custom", "dash", "deep"] });
     const before = revision(genui);
     expect(refusal(await run(genui, "genui library swap", { old: "reports", new: "alt" }))).toMatchObject({
       exitCode: 1,
       code: "broken_dependants",
-      message: expect.stringContaining("dash/board@1"),
+      message: expect.stringMatching(/: dash\/board@1, deep\/panel@1\.$/),
       hint: expect.stringContaining("--disable-dependants"),
     });
     expect(revision(genui)).toBe(before);
 
     const swapped = ok(await run(genui, "genui library swap", { old: "reports", new: "alt" }, { "disable-dependants": true }));
-    expect(swapped.turnedOff).toEqual(["dash/board@1"]);
-    expect(swapped.preview.lost).toContain("dash/board@1");
+    expect(swapped.turnedOff).toEqual(["dash/board@1", "deep/panel@1"]);
+    expect(swapped.preview.lost).toEqual(expect.arrayContaining(["dash/board@1", "deep/panel@1"]));
     expect(swapped.preview.broken).toEqual([]);
-    expect(swapped.notes).toEqual([expect.stringContaining(`bb genui-next theme inherit ${componentPath("dash/board@1")}`)]);
+    expect(swapped.notes).toEqual([
+      expect.stringContaining(`bb genui-next theme inherit ${componentPath("dash/board@1")}\`, \`bb genui-next theme inherit ${componentPath("deep/panel@1")}`),
+    ]);
     expect(swapped.revision).toEqual({ before, after: before + 1 });
 
     ok(await run(genui, "genui library swap", { old: "alt", new: "reports" }));
     expect(genui.read().active.entries.get("dash/board@1")!.status).toBe("component-off");
+    expect(genui.read().active.entries.get("deep/panel@1")!.status).toBe("component-off");
   });
 
   it("refuses what cannot be swapped, and names two identical libraries a usage error", async () => {
@@ -227,8 +232,14 @@ describe("component bind", () => {
   it("rebinds Table and keeps its identity, membership and the callable count; canonical gives it back", async () => {
     const { genui } = ready();
     const before = genui.read().active;
+    const shown = ok(await run(genui, "genui component bind", { id: TABLE, implementation: "reports.table" }, { preview: true }));
+    expect(shown).toMatchObject({ alias: "Table", callable: { before: before.counts.callable, after: before.counts.callable } });
     const bound = ok(await run(genui, "genui component bind", { id: TABLE, implementation: "reports.table" }));
     expect(bound.preview).toEqual({ gained: [], lost: [], broken: [], rebound: [TABLE] });
+    expect(bound).toMatchObject({ alias: "Table", callable: { before: before.counts.callable, after: before.counts.callable } });
+    expect(await text(genui, "genui component bind", { id: TABLE, implementation: "canonical" }, { preview: true })).toContain(
+      `Table (${TABLE}): ${before.counts.callable} callable before, ${before.counts.callable} after.`,
+    );
     const after = genui.read().active;
     expect(after.entries.get(TABLE)).toMatchObject({ alias: "Table", packId: "core", callable: true, implementation: { implementationId: "reports.table" } });
     expect(after.callable).toEqual(before.callable);
@@ -264,7 +275,7 @@ describe("library remove", () => {
     expect(refusal(await run(genui, "genui library remove", { pack: "reports" }, { preview: true }))).toMatchObject({
       exitCode: 1,
       code: "has_dependants",
-      message: "Components in other libraries depend on reports: dash/board@1 (dash).",
+      message: "Components in other libraries depend on reports: dash/board@1 (dash), deep/panel@1 (deep).",
     });
     expect(genui.read().catalog.packs.has("reports")).toBe(true);
     const shown = ok(await run(genui, "genui library remove", { pack: "alt" }, { preview: true }));
@@ -310,6 +321,28 @@ describe("component save and remove", () => {
       expect(ok(await run(genui, "genui component remove", { id: "custom/status@1" }))).toMatchObject({ changed: true, preview: { removed: ["custom/status@1"] } });
       writeFileSync(join(dir, "broken.json"), "{");
       expect(refusal(await run(genui, "genui component save", { file: "broken.json" }, {}, dir))).toMatchObject({ exitCode: 1, code: "invalid" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a save whose file changed after --preview, writing nothing, and the hint's token commits the file as it is now", async () => {
+    const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = mkdtempSync(join(tmpdir(), "genui-save-"));
+    try {
+      writeFileSync(join(dir, "status.json"), JSON.stringify(status()));
+      const { genui } = start(database(), [core]);
+      const token = ok(await run(genui, "genui component save", { file: "status.json" }, { preview: true }, dir)).token as string;
+      // Same contract, same effect on the catalog: only the definition differs.
+      writeFileSync(join(dir, "status.json"), JSON.stringify(status({ purpose: "Show a build status." })));
+      const refused = refusal(await run(genui, "genui component save", { file: "status.json" }, { expect: token }, dir));
+      expect(refused).toMatchObject({ exitCode: 1, code: "conflict_effect", hint: expect.stringMatching(/^To commit this effect instead: --expect [A-Za-z0-9_-]+$/) });
+      expect(genui.read().catalog.packs.has("custom")).toBe(false);
+      const fresh = refused.hint!.slice("To commit this effect instead: --expect ".length);
+      expect(ok(await run(genui, "genui component save", { file: "status.json" }, { expect: fresh }, dir))).toMatchObject({ changed: true, definitionRevision: 1 });
+      expect(genui.read().catalog.contracts.get("custom/status@1")!.descriptor.purpose).toBe("Show a build status.");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

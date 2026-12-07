@@ -172,9 +172,13 @@ export function dependantsOf(catalog: CatalogSnapshot, packId: string): string[]
 
 // ---------------------------------------------------------------- selection writes
 
-/** A selection change planned from the head, or nothing to do. */
+/**
+ * A selection change planned from the head, or nothing to do. `component`
+ * names the one contract a binding changes, so the result shows its alias
+ * and the callable count before and after.
+ */
 type SelectionPlan =
-  | { change: { set: Record<string, unknown>; inherit: string[] }; notes: string[] }
+  | { change: { set: Record<string, unknown>; inherit: string[] }; notes: string[]; component?: { id: string; alias: string } }
   | { nothing: string };
 
 interface WriteFlags {
@@ -242,12 +246,23 @@ function selectionWrite(genui: GenuiService, flags: WriteFlags, plan: (view: Gen
   const effect = shown.preview;
   const digest = effectDigest(change, effect);
   const result = { change, preview: effect, turnedOff, notes };
+  const callableBefore = view.active.counts.callable;
+  /** The bound component's alias and the callable count before and after, for a binding. */
+  const counted = (after: number) =>
+    planned.component === undefined
+      ? { fields: {}, lines: [] }
+      : {
+          fields: { alias: planned.component.alias, callable: { before: callableBefore, after } },
+          lines: [`${planned.component.alias} (${planned.component.id}): ${callableBefore} callable before, ${after} after.`],
+        };
 
   if (flags.preview) {
     const issued = encodeToken({ v: 1, kind: "selection", basis: basisOf(view), digest });
-    return reply(flags.json, { ok: true, changed: false, stamp: before, ...result, token: issued }, [
+    const count = counted(callableBefore + effect.gained.length - effect.lost.length);
+    return reply(flags.json, { ok: true, changed: false, stamp: before, ...result, ...count.fields, token: issued }, [
       `Preview at revision ${before.revision}:`,
       ...describeSelection(effect),
+      ...count.lines,
       ...notes,
       stampLine(before),
       `To commit exactly this: --expect ${issued}`,
@@ -264,9 +279,12 @@ function selectionWrite(genui: GenuiService, flags: WriteFlags, plan: (view: Gen
   }
   const outcome = genui.write({ expected, ...change, preview: effect });
   if (!outcome.ok) return selectionRefusal(outcome, again);
-  const after = stampOf(genui.read());
-  return reply(flags.json, { ok: true, changed: outcome.changed, stamp: after, revision: { before: before.revision, after: after.revision }, ...result }, [
+  const head = genui.read();
+  const after = stampOf(head);
+  const count = counted(head.active.counts.callable);
+  return reply(flags.json, { ok: true, changed: outcome.changed, stamp: after, revision: { before: before.revision, after: after.revision }, ...result, ...count.fields }, [
     ...describeSelection(effect),
+    ...count.lines,
     ...notes,
     outcome.changed ? stampLine(before, after) : `Nothing changed. ${stampLine(before)}`,
   ]);
@@ -312,16 +330,17 @@ export function planBind(view: GenuiView, id: string, implementation: string): S
   const canonical = entry.implementations[0]!;
   const known = entry.implementations.map((i) => i.implementationId);
   const path = bindingPath(id);
+  const component = { id, alias: entry.alias };
   const stored = Object.prototype.hasOwnProperty.call(view.appearance.layers.base, path);
   if (implementation === "canonical" || implementation === canonical.implementationId) {
     if (!stored) return { nothing: `${id} already uses its canonical implementation, ${canonical.implementationId}.` };
-    return { change: { set: {}, inherit: [path] }, notes: [`${id} goes back to its canonical implementation, ${canonical.implementationId}.`] };
+    return { change: { set: {}, inherit: [path] }, notes: [`${id} goes back to its canonical implementation, ${canonical.implementationId}.`], component };
   }
   const chosen = entry.implementations.find((i) => i.implementationId === implementation);
   if (chosen === undefined) return refuse("unknown_implementation", `${id} has no implementation ${implementation}.`, `Its implementations: ${listed(known)} (or canonical).`);
   if (!chosen.available) return refuse("unavailable_implementation", `${implementation} cannot render ${id} here.`, `Its usable implementations: ${listed(entry.implementations.filter((i) => i.available).map((i) => i.implementationId))}.`);
   if (stored && view.appearance.layers.base[path] === implementation) return { nothing: `${id} is already bound to ${implementation}.` };
-  return { change: { set: { [path]: implementation }, inherit: [] }, notes: [] };
+  return { change: { set: { [path]: implementation }, inherit: [] }, notes: [], component };
 }
 
 // ---------------------------------------------------------------- catalog writes
