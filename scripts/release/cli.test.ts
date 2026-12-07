@@ -35,6 +35,7 @@ const cli = (...args: string[]) => {
 describe("sources", () => {
   it("exits 0 on the public fixture and 1 on the private one, printing each finding, with --json", () => {
     expect(cli("sources", join(FIXTURES, "public-candidate"), "--policy", policy, "--tag", "v1.0.0")).toMatchObject({ status: 0, out: "release sources: clean\n" });
+    expect(cli("sources", join(FIXTURES, "public-candidate"), "--policy", policy, "--tag", "v1.0.0", "--as", "repo")).toMatchObject({ status: 0, out: "release sources: clean\n" });
     const json = join(dir, "private.json");
     const refused = cli("sources", join(FIXTURES, "private-candidate"), "--policy", policy, "--tag", "v1.0.0", "--json", json);
     expect(refused.status).toBe(1);

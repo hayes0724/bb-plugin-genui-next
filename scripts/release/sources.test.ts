@@ -264,6 +264,35 @@ describe("rule 6: local paths", () => {
     ]);
   });
 
+  it("passes a system path in a repository's own files, never in a packed candidate or a source map", () => {
+    const tmp = `/${["tmp", "build-42", "out.log"].join("/")}`;
+    const varTmp = `/${["var", "tmp", "x.log"].join("/")}`;
+    const text = Buffer.from(`See ${tmp}, ${varTmp} and file://${tmp}.\nNot ${localRoot("x", "y")}.\n`);
+    const candidate = mutated((f) => {
+      f.set("README.md", text);
+      f.set("docs/run.md", text);
+      f.set("dist/server.js.map", map([tmp]));
+    });
+    for (const as of ["repo", "managed-build"] as const) {
+      const report = checkSources(candidate, POLICY, { tag: "v1.0.0", as });
+      const local = [...report.findings, ...report.notes].filter((f) => f.code === "local-path").map((f) => `${f.file}: ${f.detail}`);
+      expect(local, as).toEqual(
+        as === "repo"
+          ? [`README.md: ${localRoot("x", "y")}.`, `docs/run.md: ${localRoot("x", "y")}.`, `dist/server.js.map: sources: an absolute path: ${tmp}`]
+          : [`README.md: ${localRoot("x", "y")}.`, `docs/run.md: ${localRoot("x", "y")}.`, `dist/server.js.map: sources: an absolute path: ${tmp} (built on the installing host)`],
+      );
+    }
+    expect(codes(candidate)).toEqual([
+      `local-path README.md: ${tmp}`,
+      `local-path README.md: file://${tmp}.`,
+      `local-path README.md: ${localRoot("x", "y")}.`,
+      `local-path docs/run.md: ${tmp}`,
+      `local-path docs/run.md: file://${tmp}.`,
+      `local-path docs/run.md: ${localRoot("x", "y")}.`,
+      `local-path dist/server.js.map: sources: an absolute path: ${tmp}`,
+    ]);
+  });
+
   it("accepts a reviewed placeholder by its allowPaths entry, and logs it", () => {
     const placeholder = `/${["srv", "w"].join("/")}`;
     const candidate = mutated((f) => f.set("test/rows.ts", Buffer.from(`rootPath: "${placeholder}"\n`)));

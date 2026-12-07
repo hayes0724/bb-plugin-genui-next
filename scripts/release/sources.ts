@@ -33,9 +33,15 @@ export interface SourceOptions {
    * "managed-build": a tree built the way BB installs it; its dist/ was built
    * on the installing host and is never distributed, so a local path there is
    * a note.
+   * "repo": a repository's own tree, as Git publishes it.
+   * Outside dist/, "repo" and "managed-build" pass a path under a generic
+   * system prefix (SYSTEM_PATH); "packed" fails it.
    */
-  readonly as?: "packed" | "managed-build";
+  readonly as?: As;
 }
+
+export type As = "packed" | "managed-build" | "repo";
+export const AS_MODES: readonly As[] = ["packed", "managed-build", "repo"];
 
 export interface Note {
   readonly code: string;
@@ -333,6 +339,13 @@ function versionRule(candidate: Candidate, manifest: Record<string, Json>, lock:
  * without their slashes here so this file does not match itself.
  */
 const LOCAL_ROOTS = ["home", "Users", "root", "srv", "tmp", "private", "mnt", "media"];
+/**
+ * Generic system prefixes. A path under one names no person or host, so in a
+ * repository's own files (--as repo, and a managed build outside dist/) it is
+ * no finding; a packed candidate and every source map keep the strict rule,
+ * since a build directory can sit anywhere.
+ */
+const SYSTEM_PATH = /^(?:file:\/\/)?\/(?:tmp|var\/tmp|etc|usr|dev|proc)\//;
 const LOCAL_PATH = new RegExp(`(?:^|[^A-Za-z0-9_.~-])((?:file://)?/(?:${LOCAL_ROOTS.join("|")})/[^\\s"'\`<>()\\[\\]{},;]+|/var/folders/[^\\s"'\`<>()\\[\\]{},;]+|[A-Za-z]:\\\\Users\\\\[^\\s"'\`<>]*)`, "g");
 
 /**
@@ -346,7 +359,7 @@ const withoutScheme = (entry: string) => {
   return entry.replace(/^[A-Za-z][A-Za-z0-9+.-]*:(\/\/)?/, "");
 };
 
-function localPathRule(candidate: Candidate, policy: Policy, as: "packed" | "managed-build"): { findings: Finding[]; notes: Note[] } {
+function localPathRule(candidate: Candidate, policy: Policy, as: As): { findings: Finding[]; notes: Note[] } {
   const findings: Finding[] = [];
   const notes: Note[] = [];
   // A managed build's dist/ gets one note per file and kind: a map can name dozens of entries.
@@ -384,6 +397,7 @@ function localPathRule(candidate: Candidate, policy: Policy, as: "packed" | "man
     for (const { encoding, text } of views(bytes)) {
       for (const match of text.matchAll(LOCAL_PATH)) {
         const path = match[1]!;
+        if (as !== "packed" && !inDist(file) && SYSTEM_PATH.test(path)) continue;
         const allowed = policy.allowPaths.find((a) => a.file === file && (path === a.path || path.startsWith(`${a.path}/`)));
         if (allowed !== undefined) {
           notes.push({ code: "allowed-path", file, detail: `${path} (allowed: ${allowed.path})` });

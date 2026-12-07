@@ -3,7 +3,7 @@
 // --policy (policy.ts); this repository holds none.
 //
 //   node scripts/release/cli.ts sources <dir|tarball> <policy>
-//        [--tag <tag>] [--tag-prefix <prefix>] [--range <range>] [--as packed|managed-build]
+//        [--tag <tag>] [--tag-prefix <prefix>] [--range <range>] [--as packed|managed-build|repo]
 //   node scripts/release/cli.ts history --repo <dir> <policy> [--ref <ref>]...
 //   node scripts/release/cli.ts reproducible --repo <dir> --commit <commit> [--subdir <dir>] --out <dir>
 //   node scripts/release/cli.ts compare --a <dir> --a-built-at <path> --b <dir> --b-built-at <path>
@@ -20,7 +20,7 @@ import { readCandidate } from "./candidate.ts";
 import { scanHistory } from "./history.ts";
 import { loadPolicy, makePolicy, parseAllowPath, readPatternFile, Unreadable, type Policy } from "./policy.ts";
 import { compareBuilds, runReproducible, type Comparison } from "./reproducible.ts";
-import { checkSources, type Note } from "./sources.ts";
+import { AS_MODES, checkSources, type As, type Note } from "./sources.ts";
 
 class Usage extends Error {}
 
@@ -100,8 +100,8 @@ export function main(argv: readonly string[]): number {
 
   if (command === "sources") {
     if (positionals.length !== 1) throw new Usage("sources takes one candidate: a package directory or an npm pack tarball");
-    const as = values.as ?? "packed";
-    if (as !== "packed" && as !== "managed-build") throw new Usage("--as is packed or managed-build");
+    const as = (values.as ?? "packed") as As;
+    if (!AS_MODES.includes(as)) throw new Usage(`--as is one of ${AS_MODES.join(", ")}`);
     const report = checkSources(readCandidate(positionals[0]!), policy(), { tag: values.tag, tagPrefix: values["tag-prefix"], range: values.range, as });
     save(report);
     for (const a of report.assets) console.log(`asset ${a.path} ${a.bytes} bytes sha256:${a.sha256} licence ${a.licence ?? "(no README row)"}`);
