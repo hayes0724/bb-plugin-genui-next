@@ -30,7 +30,8 @@ function loadProbe(): (browser: unknown, base: string, params: unknown) => Promi
 
 const CARD =
   '<div data-gnx-fence="" data-gnx-fence-state="rendered"><section data-gnx-fence-view="core.card" class="rounded-lg"><header><h3 class="text-sm">Status</h3></header>' +
-  '<div class="mt-2"><div><p data-gnx-fence-view="core.text" class="text-sm">All good.</p></div></div></section></div>';
+  '<div class="mt-2"><div><p data-gnx-fence-view="core.text" class="text-sm">All good.</p></div></div></section>' +
+  '<p id="_r_0_" role="status" aria-live="polite" data-gnx-answer-status="" class="mt-1 text-xs"></p></div>';
 const SOURCE =
   '<div data-gnx-fence="" data-gnx-fence-state="source"><ul role="status" data-gnx-fence-notes=""><li>UnknownWidget is not a known component.</li></ul>' +
   '<pre><code>root = UnknownWidget("x")</code></pre></div>';
@@ -122,6 +123,23 @@ describe("fence probe", () => {
     const html = THREAD.replace('<h3 class="text-sm">', '<h3 class="text-sm" style="color:red"><img src="x">');
     const { result } = await run({ html });
     expect(checks(result)).toEqual(["the rendered fence uses only the allowed elements and attributes"]);
+  });
+
+  it.each(["_r_0_", "_r_1v_", "«r3»", ":r12:"])("allows the answers status line's React id, %s", async (id) => {
+    const { result } = await run({ html: THREAD.replace('id="_r_0_"', `id="${id}"`) });
+    expect(checks(result)).toEqual([]);
+  });
+
+  it.each([
+    ["on another element", THREAD.replace('<h3 class="text-sm">', '<h3 id="_r_0_" class="text-sm">')],
+    ["on a status line that is not the answers'", THREAD.replace('data-gnx-answer-status=""', "")],
+    ["on the answers status line as another element", THREAD.replace(/<p (id="_r_0_"[^>]*)><\/p>/, "<span $1></span>")],
+    ["on the answers status line without its role", THREAD.replace('role="status" aria-live', "aria-live")],
+    ["that is not a React id", THREAD.replace('id="_r_0_"', 'id="answer-status"')],
+  ])("fails on an id %s", async (_, html) => {
+    const { result } = await run({ html });
+    expect(checks(result)).toEqual(["the rendered fence uses only the allowed elements and attributes"]);
+    expect(JSON.stringify(result)).toContain("[id]");
   });
 
   it("fails when the unknown component's fence is not BB's source with its note", async () => {

@@ -27,7 +27,10 @@
 // UDP disabled).
 //
 // DOM: inside a rendered fence only div, section, header, h3, p, span, ul and
-// li, with class, role, aria-* and data-* attributes.
+// li, with class, role, aria-* and data-* attributes. One id is allowed: on
+// the answers' status line (p, role status, data-gnx-answer-status), which
+// its buttons name in aria-describedby, and only in the form React's useId
+// gives on the client (:r0:, «r0» or _r_0_).
 //
 // Returns { probe, path, pass, failures: [{ check, expected, actual }], fence, requests }.
 // Settings are never written.
@@ -69,7 +72,11 @@ const onRequest = (request) => requests.push({ at: Date.now(), url: request.url(
 /** What the page shows of the fences. Runs in the page: self-contained. */
 const report = () => {
   const TAGS = new Set(["DIV", "SECTION", "HEADER", "H3", "P", "SPAN", "UL", "LI"]);
-  const allowedAttribute = (name) => name === "class" || name === "role" || name.startsWith("aria-") || name.startsWith("data-");
+  const REACT_ID = /^(?::r[0-9a-v]+:|«r[0-9a-v]+»|_r_[0-9a-v]+_)$/;
+  const statusId = (element) =>
+    element.tagName === "P" && element.getAttribute("role") === "status" && element.hasAttribute("data-gnx-answer-status") && REACT_ID.test(element.getAttribute("id") ?? "");
+  const allowedAttribute = (element, name) =>
+    name === "class" || name === "role" || name.startsWith("aria-") || name.startsWith("data-") || (name === "id" && statusId(element));
   const fences = [...document.querySelectorAll("[data-gnx-fence]")];
   const rendered = fences.filter((fence) => fence.getAttribute("data-gnx-fence-state") === "rendered");
   const sources = fences.filter((fence) => fence.getAttribute("data-gnx-fence-state") === "source");
@@ -77,7 +84,7 @@ const report = () => {
   for (const fence of rendered) {
     for (const element of [fence, ...fence.querySelectorAll("*")]) {
       if (!TAGS.has(element.tagName)) outside.push(element.tagName.toLowerCase());
-      for (const name of element.getAttributeNames()) if (!allowedAttribute(name)) outside.push(`${element.tagName.toLowerCase()}[${name}]`);
+      for (const name of element.getAttributeNames()) if (!allowedAttribute(element, name)) outside.push(`${element.tagName.toLowerCase()}[${name}]`);
     }
   }
   return {
