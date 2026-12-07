@@ -28,7 +28,9 @@
 //                  behind it is asserted too: once it holds, the status's
 //                  memory.lastRun must be for expect.identity with one of
 //                  those causes (event:system:config-changed for a
-//                  selection, poll for a poll pickup). lastRun is returned
+//                  selection, poll for a poll pickup), started no earlier
+//                  than expect.runAfter (default `since`), so a leftover run
+//                  for the same palette does not pass. lastRun is returned
 //                  either way.
 //                  Timings from `since`: observed (when this probe first saw
 //                  the service's memory name the palette), applied (the
@@ -256,6 +258,8 @@ if (STEP === "status") {
     if (want.cause !== undefined) {
       const causes = [want.cause].flat();
       if (expect("the last run's palette", out.lastRun?.identity === want.identity, want.identity, out.lastRun)) {
+        const after = want.runAfter ?? since;
+        expect("the last run started after the selection", out.lastRun.at >= after, after, out.lastRun.at);
         expect("the last run's cause", causes.includes(out.lastRun.cause), causes, out.lastRun.cause);
       }
     }

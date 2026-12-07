@@ -201,6 +201,21 @@ describe("theme-selection await", () => {
     }
   });
 
+  it("refuses a run for the palette that started before the selection, and takes runAfter as the bound", async () => {
+    const since = Date.now();
+    const applied = selecting(since, 0, 0);
+    const withRun = (at: number) => () => {
+      const s = applied();
+      return { ...s, memory: { ...s.memory, lastRun: { cause: "event:system:config-changed", followUp: false, identity: want.identity, at } } };
+    };
+    stubRpc({ status: withRun(since - 50) });
+    const stale = (await run({ step: "await", since, expect: { ...want, cause: "event:system:config-changed" }, timeoutMs: 100 })).result;
+    expect(stale.failures.map((f) => f.check)).toEqual(["the last run started after the selection"]);
+    stubRpc({ status: withRun(since - 50) });
+    const bounded = (await run({ step: "await", since, expect: { ...want, cause: "event:system:config-changed", runAfter: since - 100 }, timeoutMs: 100 })).result;
+    expect(bounded.failures).toEqual([]);
+  });
+
   it("opens the Theme view first when the page is on another origin", async () => {
     const since = Date.now();
     stubRpc({ status: selecting(since, 0, 0) });
