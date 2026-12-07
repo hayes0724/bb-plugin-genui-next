@@ -8,7 +8,8 @@
 // replaces BB's code block keeps its block gap (my-2), so adjacent fences do
 // not touch.
 //
-// Around every state is one frame, the only element measured. A rendered
+// Around every state is one frame, the only element measured, which also
+// carries the host's stream status (streaming, closed, unclosed). A rendered
 // fence's quiet height is kept per width; on a later load at the same width,
 // with the same program, the frame holds that height, empty and busy, until
 // the card or the source shows, for 3 s at most. The frame also tells the
@@ -429,7 +430,7 @@ export function OpenUiFence({ code, status, language, index, message, Original }
   const place = useMemo(() => (recordCode === null ? null : { key, code: recordCode, memory: fenceMemory }), [key, recordCode]);
   const reserving = reserved !== null && loading;
   return (
-    <div ref={frameRef} data-gnx-fence-frame="" aria-busy={reserving ? "true" : undefined}>
+    <div ref={frameRef} data-gnx-fence-frame="" data-gnx-fence-status={status} aria-busy={reserving ? "true" : undefined}>
       {reserving ? (
         <Reserved height={reserved} />
       ) : (

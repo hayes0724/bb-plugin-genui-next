@@ -551,7 +551,9 @@ never calls RPC, `fetch` or `import()`.
   program's hash, its settled height per width and its components' local
   state.
   - One frame element, `data-gnx-fence-frame`, wraps every state and is the
-    only element measured.
+    only element measured. It carries the host's stream status as
+    `data-gnx-fence-status` (`streaming`, `closed` or `unclosed`), which the
+    live stream check reads.
   - A rendered, complete fence's height is kept once it has been still for
     250 ms and two frames.
   - On a later load at the same width with the same program, the frame holds
