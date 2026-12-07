@@ -14,6 +14,7 @@
 // for each of them and V6 to V8 with a context that has those views, as the
 // parity test does. Two control rows pin what the shipped views give instead.
 import type { PluginCliCommand } from "@get-bb/plugin-sdk";
+import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import Database from "better-sqlite3";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,6 +33,8 @@ import { contributedSection, librariesOf, standingCost } from "./agent/instructi
 import { poolOf, type PoolEntry } from "./agent/pool";
 import { missingVocabulary } from "./agent/prepare";
 import { searchAnswer } from "./agent/search";
+import { readPolicy, updatePolicy } from "./agent/policy";
+import { registerAgent } from "./agent/register";
 import { genuiAgentTools } from "./agent/tools";
 import { genuiCommands } from "./commands";
 import { buildFenceLibrary, type FenceLibrary } from "./fence/library";
@@ -59,7 +62,9 @@ const TABLE = "core/table@1";
 
 const opened: Database.Database[] = [];
 const dirs: string[] = [];
-afterEach(() => {
+const hosts: Array<ReturnType<typeof createFakePluginHost>> = [];
+afterEach(async () => {
+  await Promise.all(hosts.splice(0).map((host) => host.harness.lifecycle.dispose()));
   opened.splice(0).forEach((db) => db.close());
   dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
 });
@@ -462,11 +467,27 @@ describe("controls: the stub views are why the synthetic keys draw, and a missin
     expect(full.v.V1.callable.has("core/view-03@1") && full.v.V4.callable.has("core/view-03@1") && full.v.V6.callable.has("core/view-03@1")).toBe(true);
   });
 
-  it("the real genui_catalog handler, on the shipped views, names the synthetic keys renderer-missing and keeps Card callable", async () => {
+  it("the registered genui_catalog handler, on the shipped views, names the synthetic keys renderer-missing and keeps Card callable", async () => {
     const world = await a0();
-    const tools = genuiAgentTools({ read: () => world.genui.read(), issues: () => [], eligible: async () => true, reports: NO_REPORTS });
-    const text = (await tools.catalog.execute({}, { signal: new AbortController().signal } as never)) as unknown as string;
-    const lines = String(typeof text === "string" ? text : JSON.stringify(text)).split("\n");
+    // The plugin's own registration over this world: registerAgent on a fake host, the policy allowing the project.
+    const host = createFakePluginHost({
+      pluginId: "genui-next",
+      sdk: {
+        threads: {
+          get: async ({ threadId }: { threadId: string }) => ({ id: threadId, projectId: "p", parentThreadId: null, originKind: null, originPluginId: null }),
+          getPluginMetadata: async () => ({}),
+        },
+      } as never,
+    });
+    hosts.push(host);
+    expect(updatePolicy(world.db, readPolicy(world.db).revision, { enabled: true })).toMatchObject({ ok: true });
+    expect(updatePolicy(world.db, readPolicy(world.db).revision, { project: "p", on: true })).toMatchObject({ ok: true });
+    registerAgent(host.bb, { db: world.db, read: () => world.genui.read(), issues: () => [] });
+    const result: unknown = await host.harness.behavior.callAgentTool("genui_catalog", {}, { threadId: "t1", projectId: "p" });
+    // A plain answer comes back as text, a refusal as a content envelope.
+    const text = typeof result === "string" ? result : (result as { content: Array<{ text: string }> }).content[0]!.text;
+    const lines = text.split("\n");
+    expect(lines[0]).toMatch(/^ok /);
     expect(lines.find((line) => line.startsWith("Card (core/card@1)"))).not.toMatch(/unavailable/);
     expect(lines.find((line) => line.startsWith("CoreView03V1 (core/view-03@1)"))).toMatch(/\[unavailable: renderer-missing\]/);
   });
