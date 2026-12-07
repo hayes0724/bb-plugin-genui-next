@@ -49,8 +49,8 @@ const record = (key: string, heights: Array<[number, number]>) => localStorage.s
 interface Page {
   show(html: string): void;
   after(ms: number, fn: () => void): void;
-  /** A request, then its response with `body`. */
-  request(url: string, body?: string): void;
+  /** A request, then its response with `body`; null makes reading the body throw. */
+  request(url: string, body?: string | null): void;
   error(message: string): void;
 }
 interface Script {
@@ -70,7 +70,11 @@ function stubBrowser(script: Script) {
     after: (ms, fn) => void timers.push(setTimeout(fn, ms)),
     request: (url, body = "") => {
       listeners.request.forEach((listener) => listener({ url: () => url, resourceType: () => "fetch" }));
-      listeners.response.forEach((listener) => listener({ url: () => url, buffer: async () => Buffer.from(body) }));
+      const buffer = async () => {
+        if (body === null) throw new Error("Could not load body for this request.");
+        return Buffer.from(body);
+      };
+      listeners.response.forEach((listener) => listener({ url: () => url, buffer }));
     },
     error: (message) => listeners.pageerror.forEach((listener) => listener(new Error(message))),
   };
@@ -257,6 +261,38 @@ describe("fence-replay probe: reload", () => {
     expect(checks(result)).toEqual(["every fetch of the plugin's orphan chunk is empty"]);
   });
 
+  it("fails when the orphan chunk's body cannot be read", async () => {
+    settledPage();
+    const { result } = await run("reload", {
+      goto: (page) => {
+        page.request(`${OWN}/chunks/ci-info-V6PAPRVH.js`, null);
+        page.show(thread(reserved({ h: 120 })));
+        page.after(150, () => page.show(thread(rendered({ h: 120 }))));
+      },
+    });
+    expect(checks(result)).toEqual(["every fetch of the plugin's orphan chunk is empty"]);
+    expect(result.orphanFetches).toEqual([{ url: `${OWN}/chunks/ci-info-V6PAPRVH.js`, bytes: null }]);
+  });
+
+  it.each([
+    ["a source map", "chunks/ci-info-V6PAPRVH.js.map"],
+    ["a longer name", "chunks/x-ci-info-V6PAPRVH.js"],
+    ["outside chunks/", "ci-info-V6PAPRVH.js"],
+    ["a short hash", "chunks/ci-info-V6PAPRV.js"],
+    ["one under another directory", "nested/chunks/ci-info-V6PAPRVH.js"],
+  ])("does not take %s of ci-info for the orphan: fetched after the card, it fails", async (_name, file) => {
+    settledPage();
+    const { result } = await run("reload", {
+      goto: (page) => {
+        page.show(thread(reserved({ h: 120 })));
+        page.after(150, () => page.show(thread(rendered({ h: 120 }))));
+        page.after(250, () => page.request(`${OWN}/${file}`));
+      },
+    });
+    expect(checks(result)).toEqual(["no request to the plugin's RPC, its own assets or another origin after the card shows"]);
+    expect((result.requestsAfterCard as { outside: Array<{ kind: string }> }).outside.map((r) => r.kind)).toEqual(["own"]);
+  });
+
   it("needs the installed bundle's hash", async () => {
     const stub = stubBrowser({ goto: () => {} });
     await expect(loadProbe()(stub.browser, BASE, { ...PARAMS, step: "reload", bundleHash: undefined })).rejects.toThrow("bundleHash");
@@ -383,6 +419,12 @@ describe("fence-replay probe: scroll", () => {
     const { result } = await run("scroll", scroller({ during: [`${BASE}/api/v1/threads/t/timeline?before=9`, `${DAEMON}/status`] }));
     expect(checks(result)).toEqual([]);
     expect(result.requestsWhileScrolling).toEqual({ plugin: [], orphan: 0, assets: 0, server: 1 });
+  });
+
+  it("fails on a fetch of the plugin's own chunk, other than the orphan, while scrolling", async () => {
+    const { result } = await run("scroll", scroller({ during: [`${OWN}/chunks/chunk-ABCDEFGH.js`] }));
+    expect(checks(result)).toEqual(["no request to the plugin's RPC, its own assets or another origin while scrolling"]);
+    expect(result.requestsWhileScrolling).toMatchObject({ plugin: [{ url: `${OWN}/chunks/chunk-ABCDEFGH.js`, kind: "own" }] });
   });
 
   it("fails when the same node comes back", async () => {
