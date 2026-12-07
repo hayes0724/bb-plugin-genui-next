@@ -14,8 +14,10 @@ import { backgroundCopy } from "../background/legacy-copy";
 import { packsOkSample } from "../contract/packs";
 import { MIGRATIONS } from "../migrations";
 import { ComponentsSection } from "./components-section";
+import { BUILTIN_PACKS } from "./engine";
 import { createImporter, listProviders, type PublishedMethod } from "./import";
 import { managerHandlers } from "./manager-rpc";
+import { LIBRARIES_PATH } from "./paths";
 import { createCatalogTable } from "./persist";
 import type { PackInput } from "./schema";
 import { createGenuiService, type GenuiService } from "./service";
@@ -58,6 +60,9 @@ export function seededService(installed: readonly PackInput[], set: Record<strin
   if (!done.ok) throw new Error(`write refused: ${JSON.stringify(done)}`);
   return genui;
 }
+
+/** The built-in libraries alone, Core and Interactive on: for rows that need no larger catalog. */
+export const builtInService = (): GenuiService => seededService(BUILTIN_PACKS, { [LIBRARIES_PATH]: ["core", "interactive"] });
 
 export interface View {
   genui: GenuiService;

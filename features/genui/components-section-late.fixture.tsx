@@ -7,9 +7,8 @@
 import { act, screen } from "@testing-library/react";
 import { expect } from "vitest";
 import { packsOkSample } from "../contract/packs";
-import { BUILTIN_PACKS } from "./engine";
-import { LIBRARIES_PATH } from "./paths";
 import {
+  builtInService,
   button,
   chooseFiles,
   choosePlugin,
@@ -23,11 +22,7 @@ import {
   PROVIDERS,
   published,
   radio,
-  seededService,
 } from "./components-section.fixture";
-
-/** The built-in libraries, Core and Interactive on. */
-const builtIns = () => seededService(BUILTIN_PACKS, { [LIBRARIES_PATH]: ["core", "interactive"] });
 
 // Every late answer against every newer choice, in both completion orders
 // (the token rule's table). Each row starts an operation and holds its
@@ -75,7 +70,7 @@ const look = () => {
 /** One row: start `op`, make the `newer` choice, release the old answer in `order`, and check the open panel. */
 export async function lateAnswer(_title: string, op: Op, newer: Newer, outcome: Outcome, order: Order): Promise<void> {
   let late = false;
-  const view = await open(builtIns(), {
+  const view = await open(builtInService(), {
     // The held listing answers a different set when released, so applying it would show.
     published: async () => (late ? [published("acme-reports", "Acme Reports")] : PROVIDERS()),
     // Zeta offers a library of its own, so its review does not depend on an old Add's install.
