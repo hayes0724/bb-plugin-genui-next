@@ -92,6 +92,11 @@ export const INTEGRATION_FILES: readonly string[] = [
   "themes/theme-default/template.test.ts",
   "scripts/supply-chain.test.ts",
   "scripts/paired-build.gate.test.ts",
+  "scripts/release/self-scan.test.ts",
+  "scripts/release/history.test.ts",
+  "scripts/release/reproducible.test.ts",
+  "scripts/release/cli.test.ts",
+  "themes/shared/template-pack.test.ts",
 ];
 
 /**

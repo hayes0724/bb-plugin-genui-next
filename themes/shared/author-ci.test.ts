@@ -151,6 +151,7 @@ describe("the tree hash", () => {
       shared: treeHash(join(engine, "shared"), (path) => !path.endsWith(".test.ts")),
     });
     expect(readFileSync(join(pkg, ".gitattributes"), "utf8")).toBe(`${GITATTRIBUTES.join("\n")}\n`);
+    expect(readFileSync(join(pkg, ".gitignore"), "utf8")).toBe("node_modules/\ndist/\n");
   });
 });
 
