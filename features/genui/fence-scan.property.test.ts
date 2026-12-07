@@ -36,9 +36,14 @@ function parseCounts(root: unknown): { elements: number; elementDepth: number } 
 }
 
 const EXCLUDED = /[#/'`$@\r\u2028\u2029]/;
-const STATEMENT_LINE = /^[a-z_][A-Za-z0-9_]* = \S/;
+const STRING = /"(?:[^"\\]|\\.)*"/g;
+/** Outside strings, `$` only starts a $variable and `/` is only division between spaces. */
+const OUTSIDE_ALLOWED = /\$[a-z_][A-Za-z0-9_]*| \/ /g;
+const STATEMENT_LINE = /^\$?[a-z_][A-Za-z0-9_]* = \S/;
 
-function check(seed: number, code: string, complete: boolean, stats: { accepted: number; refused: number }) {
+type Stats = { accepted: number; refused: number; withState: number; withExpression: number };
+
+function check(seed: number, code: string, complete: boolean, stats: Stats) {
   const label = `seed ${seed}: ${JSON.stringify(code)} (complete: ${complete})`;
   const scan = scanFence(code, { complete });
   if (!scan.ok) {
@@ -51,7 +56,10 @@ function check(seed: number, code: string, complete: boolean, stats: { accepted:
     expect(names, label).toEqual([]);
     return;
   }
-  expect(scan.text, label).not.toMatch(EXCLUDED);
+  if (scan.state.length > 0) stats.withState++;
+  if (/ [-+*/] |\(-|-\$/.test(scan.text.replace(STRING, '""'))) stats.withExpression++;
+  for (const literal of scan.text.match(STRING) ?? []) expect(literal, label).not.toMatch(EXCLUDED);
+  expect(scan.text.replace(STRING, '""').replace(OUTSIDE_ALLOWED, " "), label).not.toMatch(EXCLUDED);
   for (const line of scan.text.split("\n")) expect(line, label).toMatch(STATEMENT_LINE);
   expect(
     split(tokenize(scan.text)).map((s) => s.id),
@@ -60,6 +68,10 @@ function check(seed: number, code: string, complete: boolean, stats: { accepted:
   const parsed = createStreamingParser(FENCE_TEST_SCHEMA).set(scan.text, true);
   expect(parsed.meta.statementCount, label).toBe(names.length);
   for (const name of parsed.meta.unresolved) expect(scan.undefinedNames, label).toContain(name);
+  // lang-core declares exactly the scanner's $variables, with the same defaults, and gives null to the undeclared ones.
+  expect(Object.keys(parsed.stateDeclarations).sort(), label).toEqual([...scan.state.map((v) => v.name), ...scan.undeclaredState].sort());
+  for (const { name, value } of scan.state) expect(Object.is(parsed.stateDeclarations[name], value), `${label} ${name}`).toBe(true);
+  for (const name of scan.undeclaredState) expect(parsed.stateDeclarations[name], label).toBeNull();
   const bound = scan.statements.reduce(
     (max, s) => ({ elements: Math.max(max.elements, s.counts.elements), elementDepth: Math.max(max.elementDepth, s.counts.elementDepth) }),
     { elements: 0, elementDepth: 0 },
@@ -72,7 +84,7 @@ function check(seed: number, code: string, complete: boolean, stats: { accepted:
 
 describe("the fence scanner over generated inputs", () => {
   it.each([1, 2, 3, 4])("agrees with lang-core and bounds its parse (run %i)", (run) => {
-    const stats = { accepted: 0, refused: 0 };
+    const stats: Stats = { accepted: 0, refused: 0, withState: 0, withExpression: 0 };
     for (let i = 0; i < 500; i++) {
       const seed = run * 1_000_000 + i;
       const r = rng(seed);
@@ -84,5 +96,8 @@ describe("the fence scanner over generated inputs", () => {
     // The generator must exercise both outcomes.
     expect(stats.accepted).toBeGreaterThan(100);
     expect(stats.refused).toBeGreaterThan(100);
+    // …and accept $variables and expressions often enough to mean something.
+    expect(stats.withState, JSON.stringify(stats)).toBeGreaterThan(20);
+    expect(stats.withExpression, JSON.stringify(stats)).toBeGreaterThan(20);
   });
 });
