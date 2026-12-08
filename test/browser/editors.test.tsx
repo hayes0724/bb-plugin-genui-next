@@ -24,7 +24,7 @@ import { presetAssets, presetSections, settingsGroups } from "../../features/set
 import { SETTINGS_SECTION_ID } from "../../features/shell/app";
 
 type Row = { path: string; elsewhere?: string; label?: string; choices?: { value: string; label: string }[]; component?: string; valuePath?: string; defaultValue: unknown; sample: unknown; setup?: string[][] };
-type Read = { pass: boolean; failures: { check: string; actual?: unknown }[]; value?: unknown; role?: string; name?: string; alerts?: string[]; used?: boolean; added?: boolean };
+type Read = { pass: boolean; failures: { check: string; actual?: unknown }[]; value?: unknown; role?: string; name?: string; alerts?: string[]; used?: boolean; added?: boolean | "exists" };
 
 /** Compiles a probe like the runner does, with its waits shortened 50 times. */
 function loadProbe(file: string): (browser: unknown, base: string, params: unknown) => Promise<string> {
@@ -72,8 +72,12 @@ const TYPES: Record<string, string> = { ".png": "image/png", ".ttf": "font/ttf" 
  * The settings section with `values` written as the person's own edits; a page over it whose goto keeps it.
  * `projects: false` gives BB no project list; `relay: false` keeps the plugin's change signals from the page.
  * A background upload lands `landMs` after its last chunk, as a live one does, never within the probe's own look.
+ * `fontAnswer` rewrites a font add's answer (a library that names another face).
  */
-async function settingsPage(values: Record<string, unknown>, { projects = true, relay: relaying = true, landMs = 100 } = {}) {
+async function settingsPage(
+  values: Record<string, unknown>,
+  { projects = true, relay: relaying = true, landMs = 100, fontAnswer = (answer: Record<string, unknown>) => answer } = {},
+) {
   // The BB a real page has: a project list (without one the Availability section alerts) and no other plugins.
   const list = projects ? async () => [{ id: "p", name: "Payroll" }] : async () => Promise.reject(new Error("no projects"));
   const host = createFakePluginHost({
@@ -90,7 +94,8 @@ async function settingsPage(values: Record<string, unknown>, { projects = true, 
       method,
       async (input: unknown) => {
         if (method === "background.finishUpload") await landed(landMs);
-        return host.harness.behavior.callRpc(method, input);
+        const answer = await host.harness.behavior.callRpc(method, input);
+        return method === "fonts.addFromFile" ? fontAnswer(answer as Record<string, unknown>) : answer;
       },
     ]),
   );
@@ -315,6 +320,21 @@ describe("the editors probe's write, past the plain rows", () => {
 });
 
 describe("the editors probe's write, at the edges", () => {
+  it("takes the library's own answer for a font face it already holds, that face exactly, and records it", async () => {
+    const { browser, rpc } = await settingsPage({});
+    const font = { step: "upload", kind: "font", file: fixture("theme-fixture-dusk/assets/fonts/fixture-block.ttf"), family: "Fixture Block", weight: "400", style: "normal", timeoutMs: 400 };
+    expect((await run(browser, font)).added).toBe(true);
+    const again = await run(browser, font);
+    expect({ pass: again.pass, added: again.added, alerts: again.alerts, failures: again.failures }).toEqual({
+      pass: true,
+      added: "exists",
+      alerts: ["Fixture Block 400 normal is already in the library."],
+      failures: [],
+    });
+    const { library } = (await rpc["fonts.get"]!(null)) as { library: unknown[] };
+    expect(library).toHaveLength(1);
+  });
+
   it("leaves a switch alone when it already shows the value", async () => {
     const { browser, rpc } = await settingsPage({});
     const row = (await rowsPromise).find((entry) => entry.path === "background.enabled")!;
@@ -428,6 +448,17 @@ describe("the editors probe's write fails", () => {
     writeFileSync(file, "not an image");
     const result = await run(browser, { step: "upload", kind: "background", file, timeoutMs: 400 });
     expect({ ...checks(result), alerts: result.alerts?.length }).toEqual({ pass: false, checks: ['the entry "notes" within 400 ms', "no alert in the view"], alerts: 1 });
+  });
+
+  it("on a font the library says it holds as another face: neither added nor that face, and its alert stands", async () => {
+    const other = (answer: Record<string, unknown>) => ({ ...answer, outcome: "exists", face: { ...(answer.face as Record<string, unknown>), weight: "700" } });
+    const { browser } = await settingsPage({}, { fontAnswer: other });
+    const result = await run(browser, { step: "upload", kind: "font", file: fixture("theme-fixture-dusk/assets/fonts/fixture-block.ttf"), family: "Fixture Block", weight: "400", style: "normal", timeoutMs: 400 });
+    expect({ ...checks(result), added: result.added }).toEqual({
+      pass: false,
+      checks: ['"Added Fixture Block." or "Fixture Block 400 normal is already in the library." within 400 ms', "no alert in the view"],
+      added: false,
+    });
   });
 
   it("on an upload whose entry never shows under the name given", async () => {
