@@ -60,7 +60,7 @@
     {
       "id": "theme-tokyo-night",
       "displayName": "Tokyo Night",
-      "description": "Tokyo Night stays dark in both BB appearance modes. First install selects Tokyo Night. Colours work on their own. GenUI Next adds a Shinjuku street at night, Inter for text and Fira Code for code and the terminal. Tokyo Night Plain uses the same colours and keeps your current background and other GenUI Next settings.",
+      "description": "Tokyo Night uses Enkia's MIT-licensed colour scheme and stays dark in both BB appearance modes. Requires BB 0.51 or later. First install selects Tokyo Night. Colours work on their own. Install GenUI Next for the Shinjuku street background, Inter for text and Fira Code for code and the terminal. Tokyo Night Plain uses the same colours and keeps your current background and other GenUI Next settings. The background is a cropped and darkened version of Franck Michel's “Shijuku intersection #3” (CC BY 2.0). Both fonts use the SIL Open Font License 1.1.",
       "icon": {
         "url": "./icons/theme-tokyo-night.svg"
       },
@@ -90,7 +90,7 @@
     {
       "id": "theme-matrix",
       "displayName": "Matrix",
-      "description": "An always-dark BB palette with phosphor-green text on near-black. First install selects Matrix. Colours work on their own. GenUI Next adds animated code rain and JetBrains Mono. Matrix Plain uses the same colours and keeps your current background and other GenUI Next settings.",
+      "description": "Matrix stays dark in both BB appearance modes, with phosphor-green text on near-black. Requires BB 0.51 or later. First install selects Matrix. Colours work on their own. Install GenUI Next for animated code rain and JetBrains Mono for text, code and the terminal. Matrix Plain uses the same colours and keeps your current background and other GenUI Next settings. The original code rain is released under CC0 1.0. JetBrains Mono uses the SIL Open Font License 1.1.",
       "icon": {
         "url": "./icons/theme-matrix.svg"
       },
