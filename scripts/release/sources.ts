@@ -252,8 +252,13 @@ function denyRule(candidate: Candidate, policy: Policy, as: As): { findings: Fin
   return { findings, notes };
 }
 
-/** esbuild's end-of-file block of preserved licence comments: `<path>:` then the comment, indented, per source. */
-const LICENCE_BLOCK = /\/\*! Bundled license information:\n([\s\S]*?)\n\*\//g;
+/**
+ * esbuild's block of preserved licence comments, `<path>:` then the comment,
+ * indented, per source: only at the end of the file, before at most a
+ * sourceMappingURL line, and with no comment end inside it, so a
+ * block-shaped comment anywhere else is never read as one.
+ */
+const LICENCE_BLOCK = /\/\*! Bundled license information:\n((?:(?!\*\/)[\s\S])*)\n\*\/\n?(?:\/\/# sourceMappingURL=[^\n]*\n?)?$/;
 
 /**
  * The licence comments a node_modules package preserved in a managed build's
@@ -272,7 +277,8 @@ function packageLicenceComments(candidate: Candidate, file: string, text: string
   const sources = mapSources(candidate, file);
   if (sources.length === 0) return { comments, rest: text };
   const blank: [number, number][] = [];
-  for (const block of text.matchAll(LICENCE_BLOCK)) {
+  const block = LICENCE_BLOCK.exec(text);
+  if (block !== null) {
     let at = block.index + block[0].indexOf("\n") + 1;
     let entry: { path: string; start: number; end: number } | null = null;
     const close = () => {

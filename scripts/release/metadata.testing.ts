@@ -38,17 +38,57 @@ export const idat = (bytes: Buffer): Chunk => ["IDAT", bytes];
 
 // ---- Exif (TIFF) -----------------------------------------------------------------
 
-/** A little-endian TIFF with one ASCII Artist entry in IFD0. */
-export function tiffArtist(artist: string): Buffer {
-  const value = Buffer.concat([latin1(artist), NUL]);
-  const entry = Buffer.alloc(12);
-  entry.writeUInt16LE(0x013b, 0); // Artist
-  entry.writeUInt16LE(2, 2); // ASCII
-  entry.writeUInt32LE(value.length, 4);
-  entry.writeUInt32LE(8 + 2 + 12 + 4, 8);
-  const header = Buffer.from([0x49, 0x49, 42, 0, 8, 0, 0, 0]);
-  return Buffer.concat([header, Buffer.from([1, 0]), entry, Buffer.alloc(4), value]);
+export interface TiffEntry {
+  readonly tag: number;
+  /** 1 BYTE, 2 ASCII, 4 LONG or 7 UNDEFINED: one byte a unit but LONG. */
+  readonly type: 1 | 2 | 4 | 7;
+  readonly value: Buffer;
 }
+
+/**
+ * A little-endian TIFF: IFD0, then the Exif and GPS sub-IFDs it points to,
+ * then IFD1 as IFD0's next IFD. Values over four bytes follow their IFD.
+ */
+export function tiff(ifd0: readonly TiffEntry[], more: { exif?: readonly TiffEntry[]; gps?: readonly TiffEntry[]; ifd1?: readonly TiffEntry[] } = {}): Buffer {
+  const pointer = (tag: number): TiffEntry => ({ tag, type: 4, value: Buffer.alloc(4) });
+  const first = [...ifd0, ...(more.exif ? [pointer(0x8769)] : []), ...(more.gps ? [pointer(0x8825)] : [])];
+  const ifds = [first, more.exif, more.gps, more.ifd1].filter((ifd): ifd is readonly TiffEntry[] => ifd !== undefined);
+  const outside = (value: Buffer) => (value.length > 4 ? value.length + (value.length % 2) : 0);
+  const sizes = ifds.map((ifd) => 2 + 12 * ifd.length + 4 + ifd.reduce((sum, e) => sum + outside(e.value), 0));
+  const offsets = sizes.map((_, i) => 8 + sizes.slice(0, i).reduce((a, b) => a + b, 0));
+  const at = (ifd: readonly TiffEntry[] | undefined) => (ifd === undefined ? 0 : offsets[ifds.indexOf(ifd)]!);
+  const parts: Buffer[] = [Buffer.from([0x49, 0x49, 42, 0, 8, 0, 0, 0])];
+  ifds.forEach((ifd, i) => {
+    const head = Buffer.alloc(2 + 12 * ifd.length + 4);
+    head.writeUInt16LE(ifd.length, 0);
+    let value = offsets[i]! + head.length;
+    const values: Buffer[] = [];
+    ifd.forEach((entry, j) => {
+      const e = 2 + 12 * j;
+      const data = entry.tag === 0x8769 ? le32(at(more.exif)) : entry.tag === 0x8825 && entry.type === 4 ? le32(at(more.gps)) : entry.value;
+      head.writeUInt16LE(entry.tag, e);
+      head.writeUInt16LE(entry.type, e + 2);
+      head.writeUInt32LE(entry.type === 4 ? data.length / 4 : data.length, e + 4);
+      if (data.length <= 4) data.copy(head, e + 8);
+      else {
+        head.writeUInt32LE(value, e + 8);
+        values.push(data.length % 2 === 0 ? data : Buffer.concat([data, NUL]));
+        value += outside(data);
+      }
+    });
+    head.writeUInt32LE(i === 0 ? at(more.ifd1) : 0, 2 + 12 * ifd.length);
+    parts.push(head, ...values);
+  });
+  return Buffer.concat(parts);
+}
+const le32 = (n: number) => {
+  const b = Buffer.alloc(4);
+  b.writeUInt32LE(n);
+  return b;
+};
+
+/** A TIFF with one ASCII Artist entry in IFD0. */
+export const tiffArtist = (artist: string) => tiff([{ tag: 0x013b, type: 2, value: Buffer.concat([latin1(artist), NUL]) }]);
 
 // ---- JPEG ---------------------------------------------------------------------
 
@@ -63,6 +103,11 @@ export function jpeg(segments: readonly Segment[], scan: Buffer): Buffer {
 }
 export const com = (text: string): Segment => [0xfe, latin1(text)];
 export const exifApp1 = (artist: string): Segment => [0xe1, Buffer.concat([latin1("Exif\0\0"), tiffArtist(artist)])];
+/** One chunk of extended XMP: the extension namespace, a 32-character GUID, the full length and this chunk's offset. */
+export const xmpExtensionApp1 = (chunk: string): Segment => [
+  0xe1,
+  Buffer.concat([latin1("http://ns.adobe.com/xmp/extension/\0"), latin1("0".repeat(32)), u32(Buffer.byteLength(chunk)), u32(0), Buffer.from(chunk)]),
+];
 export const xmpApp1 = (creator: string): Segment => [0xe1, Buffer.concat([latin1("http://ns.adobe.com/xap/1.0/\0"), Buffer.from(xmpPacket(creator))])];
 /** Photoshop's APP13 with one IPTC By-line (2:80). */
 export function iptcApp13(byline: string): Segment {
@@ -138,12 +183,19 @@ const base128 = (n: number) => {
   return Buffer.from(bytes);
 };
 
-/** WOFF 2: one Brotli stream; known tags by index, others written out; glyf and loca with the null transform (3). */
-export function woff2(tables: Tables, metadata?: string): Buffer {
+/**
+ * WOFF 2: one Brotli stream; known tags by index, others written out. glyf
+ * and loca take the null transform (version 3), unless `transformedGlyf`:
+ * then glyf is version 0, its data stands for the transformed table, and its
+ * original length is written as larger, as a real transform's is.
+ */
+export function woff2(tables: Tables, metadata?: string, transformedGlyf = false): Buffer {
   const records = tables.map(([tag, data]) => {
     const index = WOFF2_TAGS.indexOf(tag);
-    const transform = tag === "glyf" || tag === "loca" ? 3 : 0;
-    return Buffer.concat([Buffer.from([(index === -1 ? 63 : index) | (transform << 6)]), index === -1 ? latin1(tag) : Buffer.alloc(0), base128(data.length)]);
+    const transformed = transformedGlyf && tag === "glyf";
+    const transform = tag === "glyf" || tag === "loca" ? (transformed ? 0 : 3) : 0;
+    const lengths = transformed ? [base128(data.length + 1000), base128(data.length)] : [base128(data.length)];
+    return Buffer.concat([Buffer.from([(index === -1 ? 63 : index) | (transform << 6)]), index === -1 ? latin1(tag) : Buffer.alloc(0), ...lengths]);
   });
   const stream = brotliCompressSync(Buffer.concat(tables.map(([, data]) => data)));
   const dirEnd = 48 + records.reduce((sum, r) => sum + r.length, 0);

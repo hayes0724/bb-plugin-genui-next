@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import { readCandidate, readDirectory, readTarball, type Candidate } from "./candidate.ts";
 import { makePolicy, readPatterns, Unreadable } from "./policy.ts";
 import { checkSources, specTarget, type SourceOptions } from "./sources.ts";
-import { box, com, exifApp1, ftyp, idat, iptcApp13, iTXt, jpeg, nameTable, png, sfnt, tEXt, tiffArtist, udtaComment, woff, woff2, xmpApp1, xmpPacket, xmpUuid, zTXt } from "./metadata.testing.ts";
+import { box, com, exifApp1, ftyp, idat, iptcApp13, iTXt, jpeg, nameTable, png, sfnt, tEXt, tiff, tiffArtist, udtaComment, woff, woff2, xmpApp1, xmpExtensionApp1, xmpPacket, xmpUuid, zTXt } from "./metadata.testing.ts";
 import { packFiles, tar } from "./tar.testing.ts";
 
 const FIXTURES = fileURLToPath(new URL("./fixtures/", import.meta.url));
@@ -205,6 +205,13 @@ describe("rule 2: a package's preserved licence comment in a managed build's dis
     ]);
   });
 
+  it("matches a map source that resolves above the candidate, as a workspace's hoisted node_modules does", () => {
+    // genui-next's own build: its map lists ../../node_modules/… from dist/, which resolves to ../node_modules/….
+    const r = report(built(bundle([["undici/lib/web/websocket/frame.js", COMMENT]]), ["../../node_modules/undici/lib/web/websocket/frame.js"]));
+    expect(lines(r)).toEqual([]);
+    expect(r.notes.find((n) => n.code === "licence-comment")?.detail).toMatch(/^undici \(undici\/lib\/web\/websocket\/frame\.js\): /);
+  });
+
   it("names a scoped package by its scope and name", () => {
     const r = report(built(bundle([["@scope/pkg/lib/x.js", COMMENT]]), ["../node_modules/@scope/pkg/lib/x.js"]));
     expect(lines(r)).toEqual([]);
@@ -248,6 +255,16 @@ describe("rule 2: a package's preserved licence comment in a managed build's dis
   it("refuses an inline /*! comment in dist/: only the end-of-file block names its source", () => {
     const inline = Buffer.from(`/*! ws. MIT License. Private Person */var a=1;\n//# sourceMappingURL=server.js.map\n`);
     expect(lines(report(built(inline, WS)))).toEqual(["private-identity dist/server.js:1: utf8: Private Person"]);
+  });
+
+  it("refuses a block-shaped comment that does not end the file: only esbuild's end-of-file block is read", () => {
+    const early = `/*! Bundled license information:\n\nundici/lib/web/websocket/frame.js:\n  ${COMMENT}\n*/var b=2;`;
+    const r = report(built(bundle([["undici/lib/web/websocket/frame.js", COMMENT]], early), WS));
+    expect(lines(r)).toEqual([
+      "private-identity dist/server.js:4: utf8: Private Person",
+      "private-identity dist/server.js:4: utf8: private.example.invalid",
+    ]);
+    expect(r.notes.filter((n) => n.code === "licence-comment")).toHaveLength(1);
   });
 
   it("excuses only the package's entry when the block also holds the package's own code", () => {
@@ -329,9 +346,25 @@ describe("rule 3 in binaries: text-bearing metadata only, never payload", () => 
     ["a WOFF name table", "assets/face.woff", () => woff([["glyf", scan], ["name", nameTable([{ platform: 3, text: address }])]])],
     ["WOFF extended metadata", "assets/face.woff", () => woff([["name", named]], `<metadata><vendor name="${address}"/></metadata>`)],
     ["a WOFF2 name table", "assets/face.woff2", () => woff2([["glyf", scan], ["name", nameTable([{ platform: 3, text: address }])]])],
+    ["a WOFF2 name table after a transformed glyf", "assets/face.woff2", () => woff2([["glyf", scan], ["name", nameTable([{ platform: 3, text: address }])]], undefined, true)],
+    ["a JPEG's extended XMP", "assets/still.jpg", () => jpeg([xmpExtensionApp1(`<dc:creator>${address}</dc:creator>`)], scan)],
+    ["an MP4 track's user data", "assets/clip.mp4", () => Buffer.concat([ftyp(), box("moov", box("trak", udtaComment(address)))])],
     ["WOFF2 extended metadata", "assets/face.woff2", () => woff2([["name", named]], `<metadata><vendor name="${address}"/></metadata>`)],
   ])("finds an unapproved address in %s", (_, file, make) => {
     expect(codes(mutated((f) => f.set(file, make())))).toEqual(found(file));
+  });
+
+  it("finds addresses in Exif's XP tags, UserComment, Exif and GPS sub-IFDs, and IFD1", () => {
+    const [xp, comment, gps, thumbnail] = ["xp", "comment", "gps", "thumbnail"].map(unreserved);
+    const ascii = (text: string) => Buffer.from(`${text}\0`, "latin1");
+    const exif = tiff([{ tag: 0x9c9d, type: 1, value: Buffer.from(`${xp}\0`, "utf16le") }], {
+      exif: [{ tag: 0x9286, type: 7, value: Buffer.concat([Buffer.from("UNICODE\0", "latin1"), Buffer.from(comment!, "utf16le")]) }],
+      gps: [{ tag: 0x001d, type: 2, value: ascii(gps!) }],
+      ifd1: [{ tag: 0x013b, type: 2, value: ascii(thumbnail!) }],
+    });
+    const file = "assets/still.jpg";
+    const report = checkSources(mutated((f) => f.set(file, jpeg([[0xe1, Buffer.concat([Buffer.from("Exif\0\0", "latin1"), exif])]], scan))), POLICY, tag);
+    expect(report.findings.map((f) => f.detail).sort()).toEqual([xp, comment, gps, thumbnail].map((a) => `an e-mail address not approved: ${a}`).sort());
   });
 
   it.each([
