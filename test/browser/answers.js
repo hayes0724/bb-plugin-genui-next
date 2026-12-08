@@ -17,10 +17,13 @@
 //   yes = InteractiveButtonV1("Deploy", "Yes, deploy it")
 //   no = InteractiveButtonV1("Wait")
 //
-// - stage: types text into the thread's message box, tries to add a mention
-//   (picked with the mouse, only when BB's "@" list offers an option), clicks
-//   Deploy. The draft must hold the text, any mention added and, after a
-//   blank line, the answer. The button is pressed and
+// - stage: types text into the thread's message box, adds a mention, clicks
+//   Deploy. The mention is another thread of the run, read from BB's sidebar:
+//   "@" and its title's leading word (BB searches only once there is text
+//   after "@"), then BB's first option, picked with the mouse. With no such
+//   thread, or no option within MENTION_WAIT_MS, the step fails. The draft
+//   must hold the text, the mention and, after a blank line, the answer. The
+//   button is pressed and
 //   the status says so. Nothing is requested from the click until 1.5 s
 //   after it, other than the daemon's status poll.
 // - edit: types a line after the answer, then switches to Wait and withdraws
@@ -46,6 +49,8 @@ const MODE = PARAMS.mode ?? "light";
 if (MODE !== "light" && MODE !== "dark") throw new Error(`mode must be light or dark, not ${MODE}`);
 const TIMEOUT_MS = PARAMS.timeoutMs ?? 25000;
 const QUIET_MS = 1500;
+// BB's "@" list: its search waits 120 ms after the last key, then asks the server.
+const MENTION_WAIT_MS = 5000;
 const TYPED = "Before I decide:";
 const ANSWER = "Yes, deploy it";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -155,6 +160,20 @@ async function caretAtEnd() {
 }
 
 /** Requests from `since` on, other than the daemon's status poll. */
+/**
+ * The mention's query: the leading word of the first sidebar thread other than the answer's own, so
+ * BB's "@" list has text to search (it searches nothing for a bare "@"); null when there is none.
+ * A word, because a space ends BB's query.
+ */
+function mentionQuery(threads, current) {
+  for (const { id, title } of threads) {
+    if (id === current) continue;
+    const word = /^[\p{L}\p{N}]+/u.exec(title.trim())?.[0] ?? "";
+    if (word !== "") return word;
+  }
+  return null;
+}
+
 const requestsSince = (since) =>
   requests.filter((r) => r.at >= since && kindOf(r.url) !== "daemon-status").map((r) => ({ url: r.url, type: r.type, kind: kindOf(r.url), atMs: r.at - since }));
 
@@ -176,16 +195,25 @@ try {
     await until("the card's buttons", (s) => s.buttons.length === 2 && s.buttons.every((b) => !b.disabled));
     await caretAtEnd();
     await page.keyboard.type(TYPED, { delay: 20 });
-    // A mention, picked with the mouse from BB's own list, when it offers one.
-    await page.keyboard.type(" @", { delay: 20 });
-    const option = await page.waitForSelector('[role="option"]', { timeout: 3000 }).catch(() => null);
-    if (option !== null) {
-      extra.mentionOption = await option.evaluate((o) => o.textContent);
-      await option.click();
-      await sleep(300);
-    } else {
-      await page.keyboard.press("Backspace");
-      await page.keyboard.press("Backspace");
+    // A mention: another thread of the run, by its title's leading word, picked with the mouse from BB's list.
+    const current = PATH.split("/").pop();
+    const threads = await page.evaluate(() =>
+      [...document.querySelectorAll("a[data-sidebar-thread-id]")].map((a) => ({ id: a.getAttribute("data-sidebar-thread-id"), title: a.textContent?.trim() ?? "" })),
+    );
+    const query = mentionQuery(threads, current);
+    extra.mentionQuery = query;
+    let option = null;
+    if (expect("another thread of the run to mention, by its title", query !== null, "a sidebar thread other than the answer's", threads)) {
+      await page.keyboard.type(` @${query}`, { delay: 20 });
+      option = await page.waitForSelector('[role="option"]', { timeout: MENTION_WAIT_MS }).catch(() => null);
+      if (expect(`BB's @ list offers an option for "${query}"`, option !== null, `an option within ${MENTION_WAIT_MS} ms`, null)) {
+        extra.mentionOption = await option.evaluate((o) => o.textContent);
+        await option.click();
+        await sleep(300);
+      } else {
+        // " @" and the query, typed back out: the rest of the step still runs on the person's text.
+        for (let i = 0; i < query.length + 2; i += 1) await page.keyboard.press("Backspace");
+      }
     }
     const before = await seen();
     extra.before = before;
