@@ -5,7 +5,7 @@
 // path the registry does not have, or when a live row has no predicate.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { settingsInventory } from "../../features/contract/contract";
 import { LEAF_TITLES, valueLabel } from "../../features/genui/manager-model";
 import { STYLE_DEFAULTS, STYLE_LEAF_NAMES, STYLE_LEAVES, type StyleLeaf } from "../../features/genui/schema";
@@ -270,6 +270,78 @@ describe("the surface step", () => {
     expect(stub.visits).toEqual(["http://bb.test/r"]);
   });
 
+  /**
+   * BB 0.51's running turn as a live run showed it: one summary, "Running 2 commands", whose own
+   * header shines, opened over a finished step and the running one. The summary's row carries the
+   * running mark, so both steps sit inside a running row; only the running step's header shines.
+   * A step's `now` and `bb` are its padding-left with the plugin's sheets on and off.
+   */
+  const runningGroup = (steps: string[]) =>
+    `<div data-timeline-row-id="t:summary:1" data-gnx-chat-work="summary" data-gnx-chat-running=""><div><div class="group/timeline-row"><button data-gnx-chat-step="summary" data-gnx-probe-opened=""><span><span data-gnx-chat-icon=""><span title="Running 2 commands"><span class="animate-shine">Running</span><span>2 commands</span></span></span></span></button></div><div><div><div><div data-timeline-row-list="" data-gnx-chat-tree="">${steps.join("")}</div></div></div></div></div></div>`;
+  const pad = (now: string, bb: string) => `data-computed='${JSON.stringify({ "padding-left": now })}' data-computed-bb='${JSON.stringify({ "padding-left": bb })}'`;
+  const finishedStep = (padding: string) =>
+    `<div data-timeline-row-id="t:command:1" data-gnx-chat-work="command"><div><div class="group/timeline-row"><button data-gnx-chat-step="command" ${padding}><span><span><span data-icon="Terminal"></span><span title="Ran npm test"><span>Ran</span><span data-gnx-chat-label="code">npm test</span></span></span></span></button></div></div></div>`;
+  const runningStep = (padding: string, before: Record<string, string> = {}, iconDisplay = "inline-block") =>
+    `<div data-timeline-row-id="t:command:2" data-gnx-chat-work="command" data-gnx-chat-running=""><div><div class="group/timeline-row"><button data-gnx-chat-step="command" ${padding}><span><span data-gnx-chat-icon="" data-computed-before='${JSON.stringify(before)}'><span data-icon="Terminal" data-computed='${JSON.stringify({ display: iconDisplay })}'></span><span title="Running npm run build"><span class="animate-shine">Running</span><span data-gnx-chat-label="code">npm run build</span></span></span></span></button></div></div></div>`;
+  const checkOn = async (path: string, value: unknown, markup: string) => {
+    document.head.innerHTML = '<style data-gnx-chat-style=""></style>';
+    document.body.innerHTML = markup;
+    const stub = stubBrowser();
+    restore = stub.restore;
+    try {
+      return (await run({ step: "surface", path, value, pages: PAGES, timeoutMs: 200 }, stub.browser)).holds;
+    } finally {
+      stub.restore();
+    }
+  };
+
+  it("workRows reads a finished step inside a running summary, and never the running step", async () => {
+    const restyled = pad("4px", "8px");
+    const bbs = pad("8px", "8px");
+    // As shown: the finished step first. Then the running one first, which must be passed over.
+    const table: [boolean, string, boolean][] = [
+      [true, runningGroup([finishedStep(restyled), runningStep(bbs)]), true],
+      [false, runningGroup([finishedStep(restyled), runningStep(bbs)]), false],
+      [false, runningGroup([finishedStep(bbs), runningStep(restyled)]), true],
+      [true, runningGroup([finishedStep(bbs), runningStep(restyled)]), false],
+      [true, runningGroup([runningStep(bbs), finishedStep(restyled)]), true],
+      [false, runningGroup([runningStep(restyled), finishedStep(bbs)]), true],
+    ];
+    const got = [];
+    for (const [value, markup] of table) got.push(await checkOn("chat.workRows", value, markup));
+    expect(got).toEqual(table.map(([, , holds]) => holds));
+  });
+
+  it("the loader reads the running step's own icon, not the shining summary over it", async () => {
+    const drive = { "background-image": "linear-gradient(red 0px, red 0px)", "animation-name": "gnx-chat-px-a, gnx-chat-px-b" };
+    const bbOwn = { "background-image": "none", "animation-name": "none" };
+    const step = (before: Record<string, string>, display: string) => runningGroup([finishedStep(pad("8px", "8px")), runningStep(pad("8px", "8px"), before, display)]);
+    const table: [unknown, string, boolean][] = [
+      ["drive", step(drive, "none"), true],
+      ["bb", step(drive, "none"), false],
+      ["bb", step(bbOwn, "inline-block"), true],
+      ["drive", step(bbOwn, "inline-block"), false],
+    ];
+    const got = [];
+    for (const [value, markup] of table) got.push(await checkOn("chat.loader", value, markup));
+    expect(got).toEqual(table.map(([, , holds]) => holds));
+  });
+
+  it("the unread marker reads BB's divider by its divider:<id> key, as a live run recorded it", async () => {
+    // BB 0.51 keys the window item `divider:thread-unread-divider`; the first unread row after it is a step.
+    const divider = (now: string, bb: string) =>
+      `<div id="thread-detail-timeline-panel"><div data-timeline-window-key="divider:thread-unread-divider" data-computed='${JSON.stringify({ overflow: now })}' data-computed-bb='${JSON.stringify({ overflow: bb })}'></div>${finishedStep(pad("8px", "8px"))}</div>`;
+    const table: [boolean, string, boolean][] = [
+      [true, divider("hidden", "visible"), true],
+      [false, divider("hidden", "visible"), false],
+      [false, divider("visible", "visible"), true],
+      [true, divider("visible", "visible"), false],
+    ];
+    const got = [];
+    for (const [value, markup] of table) got.push(await checkOn("chat.unreadMarker", value, markup));
+    expect(got).toEqual(table.map(([, , holds]) => holds));
+  });
+
   it("reads an exact value where one maps to one result: the right value holds, a near or wrong one fails", async () => {
     const computed = (values: Record<string, string>, attribute = "data-computed") => `${attribute}='${JSON.stringify(values)}'`;
     const sheet = '<style data-gnx-background=""></style>';
@@ -478,5 +550,66 @@ describe("the surface step", () => {
     await expect(run({ step: "surface", path: "genui.libraries", value: [], pages: PAGES }, stub.browser)).rejects.toThrow(/no live row for genui.libraries/);
     await expect(run({ step: "surface", path: "chat.nothing", value: true, pages: PAGES }, stub.browser)).rejects.toThrow(/no live row/);
     await expect(run({ step: "surface", path: "chat.approvalCard", value: true, pages: { thread: "/t" } }, stub.browser)).rejects.toThrow(/PARAMS.pages.approval/);
+  });
+});
+
+describe("the selection pill", () => {
+  /**
+   * A thread as BB lays it out: the person's question first, the agent's prose after. BB makes only an
+   * agent's message body selectable for its actions, so its pill opens only over a selection there.
+   * Each paragraph's box is its data-rect (x, y, width, height); the pill's box-shadow is restyled or BB's.
+   */
+  async function thread(restyled: boolean, { late = false } = {}) {
+    document.head.innerHTML = '<style data-gnx-chat-style=""></style>';
+    const question = '<div data-message-column=""><div class="ml-auto"><div class="items-end"><div class="rounded-xl"><div data-markdown-preview=""><p data-rect="900,60,200,20">Fixture question: show the parts.</p></div></div></div></div></div>';
+    // The agent's column may hold an end-aligned box deeper down (its actions row); only the person's has one as a child.
+    const reply = '<div data-message-column=""><div data-markdown-preview=""><p data-prose="" data-rect="500,300,600,20">Fixture prose for the interface font, long enough to select a few words of it with the mouse.</p></div><div class="flex"><button class="ml-auto">More</button></div></div>';
+    // `late`: the reply renders after the question, as when the thread is still loading.
+    document.body.innerHTML = question + (late ? "" : reply);
+    if (late) setTimeout(() => document.body.insertAdjacentHTML("beforeend", reply), 60);
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const [x, y, width, height] = (this.getAttribute("data-rect") ?? "0,0,0,0").split(",").map(Number) as [number, number, number, number];
+      return { left: x, top: y, x, y, width, height, right: x + width, bottom: y + height, toJSON: () => ({}) } as DOMRect;
+    });
+    const stub = stubBrowser();
+    restore = stub.restore;
+    const page = (await stub.browser.getPage()) as Record<string, unknown>;
+    let at = { x: 0, y: 0 };
+    let pressed: { x: number; y: number } | null = null;
+    const under = (point: { x: number; y: number }) =>
+      [...document.querySelectorAll("[data-rect]")].find((element) => {
+        const box = element.getBoundingClientRect();
+        return point.x >= box.left && point.x <= box.right && point.y >= box.top && point.y <= box.bottom;
+      }) ?? null;
+    page.mouse = {
+      move: async (x: number, y: number) => void (at = { x, y }),
+      down: async () => void (pressed = at),
+      up: async () => {
+        const from = pressed === null ? null : under(pressed);
+        pressed = null;
+        if (from?.hasAttribute("data-prose") !== true || at.x <= from.getBoundingClientRect().left) return;
+        document.body.insertAdjacentHTML("beforeend", `<div role="group" aria-label="Selection actions" data-computed='${JSON.stringify({ "box-shadow": restyled ? "rgba(0, 0, 0, 0.2) 0px 2px 8px" : "rgba(0, 0, 0, 0.1) 0px 1px 2px" })}' data-computed-bb='${JSON.stringify({ "box-shadow": "rgba(0, 0, 0, 0.1) 0px 1px 2px" })}'></div>`);
+      },
+    };
+    return stub;
+  }
+
+  it("is opened by dragging over the agent's prose, not the person's question, and read against BB's own", async () => {
+    let stub = await thread(true);
+    expect(await run({ step: "surface", path: "chat.selectionPill", value: true, pages: PAGES, timeoutMs: 300 }, stub.browser)).toMatchObject({ pass: true, holds: true });
+    stub.restore();
+    vi.restoreAllMocks();
+    stub = await thread(false);
+    expect(await run({ step: "surface", path: "chat.selectionPill", value: false, pages: PAGES, timeoutMs: 300 }, stub.browser)).toMatchObject({ pass: true, holds: true });
+    stub.restore();
+    vi.restoreAllMocks();
+    stub = await thread(false);
+    expect(await run({ step: "surface", path: "chat.selectionPill", value: true, pages: PAGES, timeoutMs: 300 }, stub.browser)).toMatchObject({ holds: false });
+    stub.restore();
+    vi.restoreAllMocks();
+    // The reply rendering after the question: the step waits for the agent's prose, not any paragraph.
+    stub = await thread(true, { late: true });
+    expect(await run({ step: "surface", path: "chat.selectionPill", value: true, pages: PAGES, timeoutMs: 1000 }, stub.browser)).toMatchObject({ pass: true, holds: true });
+    vi.restoreAllMocks();
   });
 });
