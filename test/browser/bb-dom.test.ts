@@ -190,6 +190,19 @@ describe("the scanners", () => {
     expect(callbackLeaks("const run = (fn, ...args) => page.evaluateOnNewDocument(`(${fn})(${args.map(String)})`);\nawait run((f) => f(), () => BB.x);")).toEqual(["2 (run's args): the callback names BB"]);
   });
 
+  it("R3 flags a call that passes fewer arguments than its callback needs, which throws only live", () => {
+    // The page passes what the call passes: a dropped argument is undefined in the page.
+    expect(callbackLeaks("await page.evaluate((root, dom) => dom.panel, x);")).toEqual(["1 evaluate: the callback needs 2 arguments, the call passes 1"]);
+    expect(callbackLeaks("const read = (dom) => dom.row;\nawait page.evaluate(read);")).toEqual(["2 evaluate: read, the callback, needs 1 argument, the call passes 0"]);
+    expect(callbackLeaks("await page.waitForFunction((sel, dom) => 1, { timeout: 5 }, '#a');")).toEqual(["1 waitForFunction: the callback needs 2 arguments, the call passes 1"]);
+    // $eval, $$eval and an element handle's evaluate pass the element(s) first.
+    expect(callbackLeaks("await page.$$eval('p', (all, dom) => all.length);")).toEqual(["1 $$eval: the callback needs 2 arguments, the call passes 1"]);
+    expect(callbackLeaks("await page.$eval('p', (el) => el.id);\nawait handle.evaluate((el) => el.id);\nawait page.evaluate((a, b = 2, ...rest) => a, 1);")).toEqual([]);
+    expect(callbackLeaks("await handle.evaluate((el, dom) => el.id);")).toEqual(["1 evaluate: the callback needs 2 arguments, the call passes 1"]);
+    // A spread can't be counted, so it isn't.
+    expect(callbackLeaks("await page.evaluate((a, b) => a, ...args);")).toEqual([]);
+  });
+
   it("R1's hooks each name something BB 0.51 renders (checked against the fixtures once captured)", () => {
     const html = Object.entries(INDEX.regions).filter(([, r]) => r.status === "capture").map(([name]) => read(join(FIXTURES, `${name}.html`))).join("\n");
     if (html === "") return;

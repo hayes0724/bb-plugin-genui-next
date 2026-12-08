@@ -219,9 +219,32 @@ export function callbackLeaks(source: string): string[] {
     const name = calleeName(call);
     if (name === null || !Object.hasOwn(CALLBACK_AT, name) || !ts.isPropertyAccessExpression(call.expression)) continue;
     const arg = call.arguments[CALLBACK_AT[name]];
-    if (arg) check(arg, `${lineOf(file, call)} ${name}`, new Set());
+    if (!arg) continue;
+    check(arg, `${lineOf(file, call)} ${name}`, new Set());
+    arity(call, name, arg);
   }
   return found;
+
+  /**
+   * A call must pass every argument its callback needs: Puppeteer sends what the call passes, so a
+   * dropped one is undefined in the page and throws only live. $eval, $$eval and an element handle's
+   * evaluate (any receiver but the page or a frame) pass the element(s) first. A spread isn't counted.
+   */
+  function arity(call: ts.CallExpression, name: string, arg: ts.Expression) {
+    const fn = ts.isArrowFunction(arg) || ts.isFunctionExpression(arg) ? arg : ts.isIdentifier(arg) ? functions.get(arg.text) : undefined;
+    if (fn === undefined || call.arguments.some(ts.isSpreadElement)) return;
+    const required = (fn as ts.SignatureDeclaration).parameters.filter((p) => !p.initializer && !p.dotDotDotToken && !p.questionToken).length;
+    const receiver = (call.expression as ts.PropertyAccessExpression).expression;
+    const receiverName = ts.isIdentifier(receiver) ? receiver.text : ts.isPropertyAccessExpression(receiver) ? receiver.name.text : "";
+    const onPage = /^(page|frame)$/i.test(receiverName) || /(Page|Frame)$/.test(receiverName);
+    const element = name === "$eval" || name === "$$eval" || !onPage ? 1 : 0;
+    const data = Math.max(0, call.arguments.length - CALLBACK_AT[name] - (name === "waitForFunction" ? 2 : 1));
+    const passes = data + element;
+    if (required <= passes) return;
+    const what = fn === arg ? "the callback" : `${(arg as ts.Identifier).text}, the callback,`;
+    const plural = (n: number) => `${n} argument${n === 1 ? "" : "s"}`;
+    found.push(`${lineOf(file, call)} ${name}: ${what} needs ${plural(required)}, the call passes ${passes}`);
+  }
 }
 
 export type Count = number | "some";
