@@ -70,7 +70,7 @@ const requests = [];
 const onRequest = (request) => requests.push({ at: Date.now(), url: request.url(), type: request.resourceType() });
 
 /** What the page shows of the fences. Runs in the page: self-contained. */
-const report = () => {
+const report = (messageColumn) => {
   const TAGS = new Set(["DIV", "SECTION", "HEADER", "H3", "P", "SPAN", "UL", "LI"]);
   const REACT_ID = /^(?::r[0-9a-v]+:|«r[0-9a-v]+»|_r_[0-9a-v]+_)$/;
   const statusId = (element) =>
@@ -89,7 +89,7 @@ const report = () => {
   }
   return {
     rendered: rendered.map((fence) => ({
-      inMessage: fence.closest("[data-message-column]") !== null,
+      inMessage: fence.closest(messageColumn) !== null,
       views: [...fence.querySelectorAll("[data-gnx-fence-view]")].map((view) => view.getAttribute("data-gnx-fence-view")),
       title: fence.querySelector('[data-gnx-fence-view="core.card"] h3')?.textContent ?? null,
       texts: [...fence.querySelectorAll('[data-gnx-fence-view="core.text"]')].map((text) => text.textContent),
@@ -115,7 +115,7 @@ try {
   const deadline = Date.now() + TIMEOUT_MS;
   for (;;) {
     const before = Date.now();
-    const seen = await page.evaluate(report);
+    const seen = await page.evaluate(report, BB.messageColumn.css);
     if (seen.rendered.length > 0) {
       appearedAt = before;
       break;
@@ -128,7 +128,7 @@ try {
   }
   if (appearedAt !== null) {
     await sleep(QUIET_MS);
-    final = await page.evaluate(report);
+    final = await page.evaluate(report, BB.messageColumn.css);
   }
 } finally {
   page.off("request", onRequest);

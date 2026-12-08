@@ -62,7 +62,7 @@ function stubBrowser(model: Model) {
       emit(`${BASE}/projects/p/threads/t`);
       draw();
     },
-    evaluate: async (fn: () => unknown) => runInPage(fn),
+    evaluate: async (fn: (...args: unknown[]) => unknown, ...args: unknown[]) => runInPage(fn, ...args),
     focus: async (selector: string) => void (focused = selector.includes("range") ? "range" : "field"),
     click: async (selector: string) => void (focused = selector.includes("range") ? "range" : "field"),
     keyboard: {

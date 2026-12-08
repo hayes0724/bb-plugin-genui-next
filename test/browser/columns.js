@@ -35,7 +35,7 @@ const expect = (check, ok, expected, actual) => {
 };
 
 function measure() {
-  return page.evaluate(() => {
+  return page.evaluate(({ panelCss, columnCss, footerCss, textCss }) => {
     const rgba = (color) => {
       const canvas = document.createElement("canvas");
       canvas.width = canvas.height = 1;
@@ -66,10 +66,10 @@ function measure() {
     };
     const background = themeColor("--background", "background-color");
     const foreground = themeColor("--foreground", "color");
-    const panel = document.querySelector('[id="thread-detail-timeline-panel"]');
-    const column = panel?.querySelector(".thread-scrollbar > div > .mx-auto");
-    const footer = panel?.querySelector("[data-scroll-footer] > .bg-background > .mx-auto");
-    const text = panel?.querySelector("[data-markdown-preview] p");
+    const panel = document.querySelector(panelCss);
+    const column = panel?.querySelector(columnCss);
+    const footer = panel?.querySelector(footerCss);
+    const text = panel?.querySelector(textCss);
     const columnColor = column ? rgba(getComputedStyle(column).backgroundColor) : null;
     const footerColor = footer ? rgba(getComputedStyle(footer).backgroundColor) : null;
     const textColor = text ? rgba(getComputedStyle(text).color) : null;
@@ -84,14 +84,14 @@ function measure() {
       contrast: textColor && columnColor ? ratio(textColor, columnColor) : null,
       themeContrast: ratio(foreground, background),
     };
-  });
+  }, { panelCss: BB.timelinePanel.css, columnCss: BB.readingColumn.css, footerCss: BB.footerColumn.css, textCss: BB.markdownParagraph.css });
 }
 
 const results = [];
 let saved = null;
 try {
   await page.goto(BASE + PATH);
-  await page.waitForSelector('[id="thread-detail-timeline-panel"] [data-markdown-preview] p', { timeout: TIMEOUT_MS });
+  await page.waitForSelector(`${BB.timelinePanel.css} ${BB.markdownParagraph.css}`, { timeout: TIMEOUT_MS });
   saved = await page.evaluate(async () => {
     const response = await fetch("/api/v1/plugins/genui-next/rpc/background.get", {
       method: "POST",

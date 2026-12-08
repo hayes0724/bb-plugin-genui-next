@@ -79,11 +79,11 @@ const kindOf = (url) => {
 const requests = [];
 const onRequest = (request) => requests.push({ at: Date.now(), url: request.url(), type: request.resourceType() });
 
-const EDITOR = '[data-app-composer] [contenteditable="true"]';
+const EDITOR = BB.composerEditor.css;
 
 /** What the page shows of the card and the message box. Runs in the page: self-contained. */
-const report = () => {
-  const editor = document.querySelector('[data-app-composer] [contenteditable="true"]');
+const report = (editorCss) => {
+  const editor = document.querySelector(editorCss);
   const buttons = [...document.querySelectorAll('[data-gnx-fence-view="interactive.button"]')].map((b) => ({
     label: b.textContent?.trim() ?? "",
     text: b.textContent,
@@ -116,7 +116,7 @@ const report = () => {
     pills: editor === null ? 0 : editor.querySelectorAll('[contenteditable="false"]').length,
   };
 };
-const seen = () => page.evaluate(report);
+const seen = () => page.evaluate(report, EDITOR);
 const button = (label) => seen().then((s) => s.buttons.find((b) => b.label === label));
 
 async function until(what, test) {
@@ -323,11 +323,11 @@ try {
     extra.before = before;
     expect("the card is not folded before the send", before.buttons.every((b) => !b.disabled), false, before.buttons.map((b) => b.disabled));
     // BB's own send menu: a menu trigger in the message box whose items include Send later.
-    const triggers = await page.$$eval('[data-app-composer] button[aria-haspopup="menu"]', (buttons) => buttons.map((b, i) => ({ i, label: b.getAttribute("aria-label"), text: b.textContent?.trim() ?? "" })));
+    const triggers = await page.$$eval(BB.composerMenuButton.css, (buttons) => buttons.map((b, i) => ({ i, label: b.getAttribute("aria-label"), text: b.textContent?.trim() ?? "" })));
     extra.triggers = triggers;
     let opened = false;
     for (const trigger of triggers) {
-      const handles = await page.$$('[data-app-composer] button[aria-haspopup="menu"]');
+      const handles = await page.$$(BB.composerMenuButton.css);
       await handles[trigger.i].click();
       const item = await page.waitForSelector('[role="menuitem"]', { timeout: 1500 }).catch(() => null);
       const items = item === null ? [] : await page.$$eval('[role="menuitem"]', (all) => all.map((m) => m.textContent?.trim() ?? ""));

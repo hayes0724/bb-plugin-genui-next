@@ -91,8 +91,18 @@ const PHASE = PARAMS.phase;
 const TIMEOUT_MS = PARAMS.timeoutMs ?? 20000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const threadOf = (path) => /\/threads\/(thr_[a-z0-9]+)/.exec(path ?? "")?.[1] ?? null;
-const PANEL = '[id="thread-detail-timeline-panel"]';
-const DIVIDER = '[data-timeline-window-key^="divider:"]';
+const PANEL = BB.timelinePanel.css;
+/** BB's hooks the page-side code reads; passed into each callback, where BB does not exist. */
+const DOM = Object.freeze({
+  panel: BB.timelinePanel.css,
+  row: BB.timelineRow.css,
+  rowAttr: BB.timelineRow.attr,
+  divider: BB.unreadDivider.css,
+  dividerAttr: BB.unreadDivider.attr,
+  verb: BB.runningVerb.css,
+  iconAttr: BB.stepIcon.attr,
+  sidebarAttr: BB.sidebarRow.attr,
+});
 /**
  * Each chat.loader choice as styles.ts draws it: round or square cells, its animations in order,
  * their period, and the stagger between them (animation i starts at its period's phase plus
@@ -121,7 +131,7 @@ const out = { probe: "chat-motion", phase: PHASE };
 /** Opens `path` by URL and waits for its timeline. */
 async function open(path) {
   await page.goto(BASE + path);
-  await page.waitForSelector(`${PANEL} [data-timeline-row-id]`, { timeout: TIMEOUT_MS });
+  await page.waitForSelector(`${PANEL} ${BB.timelineRow.css}`, { timeout: TIMEOUT_MS });
 }
 
 /** Calls a plugin RPC from the page. */
@@ -141,15 +151,15 @@ const openSidebarGroups = () =>
 
 /** The running step: its row, header (button), icon holder, BB's icon, verb, and the loader's computed look. */
 const runningParts = () =>
-  page.evaluate(() => {
-    const verb = document.querySelector('[id="thread-detail-timeline-panel"] [data-timeline-row-id] .animate-shine');
+  page.evaluate((dom) => {
+    const verb = document.querySelector(`${dom.panel} ${dom.verb}`);
     if (verb === null) return null;
-    const row = verb.closest("[data-timeline-row-id]");
+    const row = verb.closest(dom.row);
     const box = row.firstElementChild;
     const top = box?.firstElementChild ?? null;
     const step = top?.classList.contains("group/timeline-row") && top.firstElementChild?.tagName === "BUTTON" ? top.firstElementChild : top?.tagName === "DIV" ? top : null;
     const holder = step?.firstElementChild?.firstElementChild ?? null;
-    const icon = holder === null ? null : [...holder.children].find((child) => child.hasAttribute("data-icon")) ?? null;
+    const icon = holder === null ? null : [...holder.children].find((child) => child.hasAttribute(dom.iconAttr)) ?? null;
     const before = holder === null ? null : getComputedStyle(holder, "::before");
     const verbStyle = getComputedStyle(verb);
     // The close-up: the holder (icon or loader) through the verb, padded; the whole header when the holder is missing.
@@ -161,12 +171,12 @@ const runningParts = () =>
     const holderStyle = holder === null ? null : getComputedStyle(holder);
     const phases = holderStyle === null ? {} : Object.fromEntries([650, 950, 1400].map((period) => [period, holderStyle.getPropertyValue(`--gnx-chat-phase-${period}`).trim() || null]));
     return {
-      rowId: row.getAttribute("data-timeline-row-id"),
+      rowId: row.getAttribute(dom.rowAttr),
       rowWork: row.getAttribute("data-gnx-chat-work"),
       stepTag: step?.tagName ?? null,
       holderMarked: holder?.hasAttribute("data-gnx-chat-icon") ?? false,
       holderText: holder?.textContent.trim().slice(0, 80) ?? null,
-      icon: icon === null ? null : { tag: icon.tagName.toLowerCase(), name: icon.getAttribute("data-icon"), display: getComputedStyle(icon).display },
+      icon: icon === null ? null : { tag: icon.tagName.toLowerCase(), name: icon.getAttribute(dom.iconAttr), display: getComputedStyle(icon).display },
       loader: before === null ? null : { content: before.content, width: before.width, height: before.height, animationName: before.animationName, animationDuration: before.animationDuration, animationDelay: before.animationDelay, backgroundImage: before.backgroundImage.slice(0, 60), round: before.backgroundImage.includes("radial-gradient"), square: before.backgroundImage.includes("linear-gradient") },
       phases,
       clip,
@@ -174,10 +184,10 @@ const runningParts = () =>
       root: { chat: document.documentElement.getAttribute("data-gnx-chat"), loader: document.documentElement.getAttribute("data-gnx-chat-loader") },
       reducedMotion: matchMedia("(prefers-reduced-motion: reduce)").matches,
     };
-  });
+  }, DOM);
 
 const waitRunning = async () => {
-  await page.waitForFunction(() => document.querySelector('[id="thread-detail-timeline-panel"] [data-gnx-chat-icon]') !== null, { timeout: TIMEOUT_MS }).catch(() => {});
+  await page.waitForFunction((panel) => document.querySelector(`${panel} [data-gnx-chat-icon]`) !== null, { timeout: TIMEOUT_MS }, PANEL).catch(() => {});
   await sleep(500);
   return runningParts();
 };
@@ -345,15 +355,15 @@ if (PHASE === "switches") {
   const lastRowOf = async (path, thread) => {
     await open(path);
     await sleep(2000);
-    return page.evaluate((thread) => [...document.querySelectorAll(`[data-timeline-row-id^="${thread}:"]`)].at(-1)?.getAttribute("data-timeline-row-id") ?? null, thread);
+    return page.evaluate((thread, dom) => [...document.querySelectorAll(`[${dom.rowAttr}^="${thread}:"]`)].at(-1)?.getAttribute(dom.rowAttr) ?? null, thread, DOM);
   };
   const switchTo = (thread, lastRow) =>
     page.evaluate(
-      (thread, lastRow) =>
+      (thread, lastRow, dom) =>
         new Promise((resolve, reject) => {
-          const link = document.querySelector(`a[data-sidebar-thread-id="${thread}"]`);
+          const link = document.querySelector(`a[${dom.sidebarAttr}="${thread}"]`);
           if (!link) return reject(new Error(`No sidebar row for ${thread}`));
-          const selector = `[data-timeline-row-id="${CSS.escape(lastRow)}"]`;
+          const selector = `[${dom.rowAttr}="${CSS.escape(lastRow)}"]`;
           const start = performance.now();
           let done = false;
           const there = () => document.querySelector(selector) !== null && location.pathname.endsWith(thread);
@@ -375,7 +385,7 @@ if (PHASE === "switches") {
           }, 10000);
         }),
       thread,
-      lastRow,
+      lastRow, DOM,
     );
   const lastA = await lastRowOf(PARAMS.a, A);
   await openSidebarGroups();
@@ -483,7 +493,7 @@ if (PHASE === "switches") {
         return counts;
       });
     }
-    return { counts, ...(await page.evaluate(() => ({ rows: document.querySelectorAll("[data-timeline-row-id]").length, elements: document.querySelectorAll("[data-timeline-row-id] *").length }))) };
+    return { counts, ...(await page.evaluate((dom) => ({ rows: document.querySelectorAll(dom.row).length, elements: document.querySelectorAll(`${dom.row} *`).length }), DOM)) };
   };
   out.writes = { toA: await countWrites(A, lastA) };
   await sleep(600);
@@ -568,7 +578,7 @@ if (PHASE === "switches") {
   if (parts !== null) {
     const look = choice === null ? null : LOADER_LOOKS[choice];
     expect("the step header is found by position (button)", parts.stepTag === "BUTTON", "BUTTON", parts.stepTag);
-    expect("BB's step icon carries data-icon inside the holder", parts.icon !== null && parts.icon.name !== null && parts.icon.name !== "", "an element with data-icon", parts.icon);
+    expect("BB's step icon carries data-icon inside the holder", parts.icon !== null && parts.icon.name !== null && parts.icon.name !== "", `an element with ${BB.stepIcon.attr}`, parts.icon);
     expect("the verb carries data-gnx-chat-shine", parts.verb.marked, true, false);
     expect("the verb reads Running", /^Running\b/.test(parts.verb.text), "Running…", parts.verb.text);
     if (choice === "bb") {
@@ -631,20 +641,20 @@ if (PHASE === "switches") {
   await media("", "");
   await open(PARAMS.from);
   await openSidebarGroups();
-  await page.waitForSelector(`a[data-sidebar-thread-id="${U}"]`, { timeout: TIMEOUT_MS });
+  await page.waitForSelector(BB.sidebarRowOf.css(U), { timeout: TIMEOUT_MS });
   // The recorder: every frame, the divider, the row after it (the step, once seen, by id) and the row
   // above; frames are kept when something changed. Layout shifts are kept with their sources' rows.
-  await page.evaluate((U) => {
+  await page.evaluate((U, dom) => {
     const state = { thread: U, stepId: null, frames: [], shifts: [], started: performance.now(), last: "" };
     window.__gnxMotion = state;
-    const rowOf = (node) => (node instanceof Element ? node : node?.parentElement)?.closest?.("[data-timeline-row-id]") ?? null;
+    const rowOf = (node) => (node instanceof Element ? node : node?.parentElement)?.closest?.(dom.row) ?? null;
     new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) {
         state.shifts.push({
           at: Math.round(entry.startTime - state.started),
           value: Math.round(entry.value * 10000) / 10000,
           recentInput: entry.hadRecentInput,
-          rows: (entry.sources ?? []).map((source) => rowOf(source.node)?.getAttribute("data-timeline-row-id") ?? (source.node?.getAttribute?.("data-timeline-window-key") ?? null)),
+          rows: (entry.sources ?? []).map((source) => rowOf(source.node)?.getAttribute(dom.rowAttr) ?? (source.node?.getAttribute?.(dom.dividerAttr) ?? null)),
         });
       }
     }).observe({ type: "layout-shift" });
@@ -653,14 +663,14 @@ if (PHASE === "switches") {
     const channel = new MessageChannel();
     const kindOf = (rowId) => rowId?.split(":")[1] ?? null;
     const read = () => {
-      const panel = document.querySelector('[id="thread-detail-timeline-panel"]');
-      const divider = panel?.querySelector('[data-timeline-window-key^="divider:"]') ?? null;
-      if (state.stepId === null && divider !== null && location.pathname.endsWith(U)) state.stepId = divider.nextElementSibling?.getAttribute("data-timeline-row-id") ?? null;
-      const step = state.stepId === null ? null : panel?.querySelector(`[data-timeline-row-id="${CSS.escape(state.stepId)}"]`) ?? null;
-      const above = step?.previousElementSibling?.matches('[data-timeline-window-key^="divider:"]') ? step.previousElementSibling.previousElementSibling : step?.previousElementSibling ?? null;
+      const panel = document.querySelector(dom.panel);
+      const divider = panel?.querySelector(dom.divider) ?? null;
+      if (state.stepId === null && divider !== null && location.pathname.endsWith(U)) state.stepId = divider.nextElementSibling?.getAttribute(dom.rowAttr) ?? null;
+      const step = state.stepId === null ? null : panel?.querySelector(`[${dom.rowAttr}="${CSS.escape(state.stepId)}"]`) ?? null;
+      const above = step?.previousElementSibling?.matches(dom.divider) ? step.previousElementSibling.previousElementSibling : step?.previousElementSibling ?? null;
       const header = step?.querySelector("[data-gnx-chat-unread-step]") ?? null;
       const record = {
-        divider: divider === null ? null : { key: divider.getAttribute("data-timeline-window-key"), before: divider.nextElementSibling?.getAttribute("data-timeline-row-id") ?? null, beforeKind: kindOf(divider.nextElementSibling?.getAttribute("data-timeline-row-id")), marked: divider.hasAttribute("data-gnx-chat-unread"), height: Math.round(divider.getBoundingClientRect().height * 10) / 10 },
+        divider: divider === null ? null : { key: divider.getAttribute(dom.dividerAttr), before: divider.nextElementSibling?.getAttribute(dom.rowAttr) ?? null, beforeKind: kindOf(divider.nextElementSibling?.getAttribute(dom.rowAttr)), marked: divider.hasAttribute("data-gnx-chat-unread"), height: Math.round(divider.getBoundingClientRect().height * 10) / 10 },
         step: step === null ? null : { gap: above === null ? null : Math.round((step.getBoundingClientRect().top - above.getBoundingClientRect().bottom) * 10) / 10, top: Math.round(step.getBoundingClientRect().top * 10) / 10, new: header !== null && getComputedStyle(header, "::after").content.includes("New") },
       };
       const text = JSON.stringify(record);
@@ -671,16 +681,16 @@ if (PHASE === "switches") {
     channel.port1.onmessage = read;
     const frame = () => channel.port2.postMessage(0);
     state.raf = requestAnimationFrame(frame);
-  }, U);
-  await page.click(`a[data-sidebar-thread-id="${U}"]`);
+  }, U, DOM);
+  await page.click(BB.sidebarRowOf.css(U));
   await page.waitForFunction(() => window.__gnxMotion.stepId !== null, { timeout: TIMEOUT_MS }).catch(() => {});
   await sleep(2000);
-  const now = await page.evaluate(() => {
+  const now = await page.evaluate((dom) => {
     const state = window.__gnxMotion;
     state.openedAt = Math.round(performance.now() - state.started);
-    const panel = document.querySelector('[id="thread-detail-timeline-panel"]');
-    const divider = panel.querySelector('[data-timeline-window-key^="divider:"]');
-    const step = state.stepId === null ? null : panel.querySelector(`[data-timeline-row-id="${CSS.escape(state.stepId)}"]`);
+    const panel = document.querySelector(dom.panel);
+    const divider = panel.querySelector(dom.divider);
+    const step = state.stepId === null ? null : panel.querySelector(`[${dom.rowAttr}="${CSS.escape(state.stepId)}"]`);
     const header = step?.querySelector("[data-gnx-chat-unread-step]") ?? null;
     // BB's gap between window items with no divider between them, in the same list.
     const list = step?.parentElement ?? null;
@@ -688,7 +698,7 @@ if (PHASE === "switches") {
     const items = list === null ? [] : [...list.children];
     for (let index = 1; index < items.length; index += 1) {
       const [a, b] = [items[index - 1], items[index]];
-      if (a.matches('[data-timeline-window-key^="divider:"]') || b.matches('[data-timeline-window-key^="divider:"]')) continue;
+      if (a.matches(dom.divider) || b.matches(dom.divider)) continue;
       gaps.push(Math.round((b.getBoundingClientRect().top - a.getBoundingClientRect().bottom) * 10) / 10);
     }
     const counts = {};
@@ -697,13 +707,13 @@ if (PHASE === "switches") {
     const above = divider?.previousElementSibling ?? step?.previousElementSibling ?? null;
     return {
       stepId: state.stepId,
-      divider: divider === null ? null : { key: divider.getAttribute("data-timeline-window-key"), marked: divider.hasAttribute("data-gnx-chat-unread"), height: divider.getBoundingClientRect().height, text: divider.textContent.trim().slice(0, 40), role: divider.querySelector("[role]")?.getAttribute("role") ?? null },
+      divider: divider === null ? null : { key: divider.getAttribute(dom.dividerAttr), marked: divider.hasAttribute("data-gnx-chat-unread"), height: divider.getBoundingClientRect().height, text: divider.textContent.trim().slice(0, 40), role: divider.querySelector("[role]")?.getAttribute("role") ?? null },
       step: step === null ? null : { work: step.getAttribute("data-gnx-chat-work"), headerMarked: header !== null, newText: header === null ? null : getComputedStyle(header, "::after").content, gap: above === null ? null : Math.round((step.getBoundingClientRect().top - above.getBoundingClientRect().bottom) * 10) / 10 },
       baselineGap: baseline,
       gaps: counts,
       frames: state.frames.length,
     };
-  });
+  }, DOM);
   const recorded = await page.evaluate(() => ({ frames: window.__gnxMotion.frames, shifts: window.__gnxMotion.shifts }));
   const offGap = recorded.frames.filter((frame) => frame.step !== null && frame.step.gap !== null && now.baselineGap !== null && Math.abs(frame.step.gap - now.baselineGap) > 0.5);
   const staleFolds = recorded.frames.filter(staleFold);
@@ -722,12 +732,12 @@ if (PHASE === "switches") {
     expect("no painted frame showed a folded divider before a message", staleFolds.length === 0, 0, staleFolds.slice(0, 5));
   }
 } else if (PHASE === "unread-clear") {
-  const state = await page.evaluate(() => {
+  const state = await page.evaluate((dom) => {
     const state = window.__gnxMotion;
     if (state === undefined) return null;
-    const panel = document.querySelector('[id="thread-detail-timeline-panel"]');
-    const divider = panel?.querySelector('[data-timeline-window-key^="divider:"]') ?? null;
-    const step = state.stepId === null ? null : panel?.querySelector(`[data-timeline-row-id="${CSS.escape(state.stepId)}"]`) ?? null;
+    const panel = document.querySelector(dom.panel);
+    const divider = panel?.querySelector(dom.divider) ?? null;
+    const step = state.stepId === null ? null : panel?.querySelector(`[${dom.rowAttr}="${CSS.escape(state.stepId)}"]`) ?? null;
     const header = step?.querySelector("[data-gnx-chat-unread-step]") ?? null;
     const above = step?.previousElementSibling ?? null;
     return {
@@ -735,12 +745,12 @@ if (PHASE === "switches") {
       stepId: state.stepId,
       openedAt: state.openedAt ?? null,
       onThread: location.pathname.endsWith(state.thread),
-      divider: divider === null ? null : { key: divider.getAttribute("data-timeline-window-key"), before: divider.nextElementSibling?.getAttribute("data-timeline-row-id") ?? null, marked: divider.hasAttribute("data-gnx-chat-unread"), height: divider.getBoundingClientRect().height },
-      step: step === null ? null : { headerMarked: header !== null, newText: header === null ? null : getComputedStyle(header, "::after").content, aboveIsDivider: above?.matches('[data-timeline-window-key^="divider:"]') ?? false, gap: above === null ? null : Math.round((step.getBoundingClientRect().top - above.getBoundingClientRect().bottom) * 10) / 10 },
+      divider: divider === null ? null : { key: divider.getAttribute(dom.dividerAttr), before: divider.nextElementSibling?.getAttribute(dom.rowAttr) ?? null, marked: divider.hasAttribute("data-gnx-chat-unread"), height: divider.getBoundingClientRect().height },
+      step: step === null ? null : { headerMarked: header !== null, newText: header === null ? null : getComputedStyle(header, "::after").content, aboveIsDivider: above?.matches(dom.divider) ?? false, gap: above === null ? null : Math.round((step.getBoundingClientRect().top - above.getBoundingClientRect().bottom) * 10) / 10 },
       frames: state.frames,
       shifts: state.shifts,
     };
-  });
+  }, DOM);
   expect("the recorder from unread-open is still running on U", state !== null && state.onThread, true, state === null ? null : { onThread: state.onThread });
   if (state !== null) {
     const since = state.openedAt ?? 0;

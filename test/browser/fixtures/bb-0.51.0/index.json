@@ -1,0 +1,125 @@
+{
+  "bb": "0.51.0",
+  "regions": {
+    "sidebar.threads": {
+      "status": "gap",
+      "reason": "not captured yet",
+      "what": "the project's thread list, three rows, one a child thread's"
+    },
+    "composer.empty": {
+      "status": "gap",
+      "reason": "not captured yet",
+      "what": "the follow-up composer, empty"
+    },
+    "composer.text": {
+      "status": "gap",
+      "reason": "not captured yet",
+      "what": "the follow-up composer with text"
+    },
+    "composer.chips": {
+      "status": "gap",
+      "reason": "not captured yet",
+      "what": "a draft holding a mention chip"
+    },
+    "mention.at": {
+      "status": "gap",
+      "reason": "not captured yet",
+      "what": "the mention menu after \"@\", rooted at [data-app-composer]"
+    },
+    "mention.query": {
+      "status": "gap",
+      "reason": "not captured yet",
+      "what": "the mention menu after \"@<title prefix>\""
+    },
+    "send.menu": {
+      "status": "gap",
+      "reason": "not captured yet",
+      "what": "the send menu open"
+    },
+    "dialog.sendLater": {
+      "status": "gap",
+      "reason": "not captured yet",
+      "what": "the Send later dialog"
+    },
+    "timeline.running": {
+      "status": "gap",
+      "reason": "not captured yet",
+      "what": "a running turn, folded: a finished step and a running step"
+    },
+    "timeline.running.open": {
+      "status": "gap",
+      "reason": "not captured yet",
+      "what": "the same running turn, opened"
+    },
+    "timeline.finished": {
+      "status": "gap",
+      "reason": "not captured yet",
+      "what": "a finished turn, collapsed and expanded"
+    },
+    "timeline.unread": {
+      "status": "gap",
+      "reason": "not captured yet",
+      "what": "the unread divider and the first unread step after it"
+    },
+    "thread.column": {
+      "status": "gap",
+      "reason": "not captured yet",
+      "what": "the reading column with genui-next's background layer"
+    },
+    "message.prose": {
+      "status": "gap",
+      "reason": "not captured yet",
+      "what": "agent prose, inline code, a code block, the user bubble, message actions, fence views"
+    },
+    "selection.pill": {
+      "status": "gap",
+      "reason": "not captured yet",
+      "what": "the Selection actions pill after a selection over agent prose"
+    },
+    "banner.approval": {
+      "status": "gap",
+      "reason": "not captured yet",
+      "what": "the approval card in the banner stack"
+    },
+    "banner.child": {
+      "status": "gap",
+      "reason": "not captured yet",
+      "what": "a running child thread's banner"
+    },
+    "banner.userQuestion": {
+      "status": "gap",
+      "reason": "not captured yet: needs an agent turn that asks the user a question",
+      "what": "a user question card in the banner stack"
+    },
+    "banner.planReview": {
+      "status": "gap",
+      "reason": "not captured yet: needs an agent turn that proposes a plan",
+      "what": "a plan review card in the banner stack"
+    },
+    "terminal.open": {
+      "status": "gap",
+      "reason": "not captured yet",
+      "what": "the right-panel toggle and the terminal's toolbar tab"
+    },
+    "newThread": {
+      "status": "gap",
+      "reason": "not captured yet",
+      "what": "the New thread page"
+    },
+    "settings.view": {
+      "status": "gap",
+      "reason": "not captured yet",
+      "what": "genui-next's settings view inside BB's plugin settings page"
+    },
+    "settings.appearance": {
+      "status": "gap",
+      "reason": "not captured yet",
+      "what": "BB's Appearance settings page, with its Palette button"
+    },
+    "menu.palette": {
+      "status": "gap",
+      "reason": "not captured yet",
+      "what": "BB's Palette menu, open"
+    }
+  }
+}

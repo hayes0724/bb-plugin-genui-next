@@ -84,7 +84,7 @@ const EXPECT = PARAMS.expect;
 const TIMEOUT_MS = PARAMS.timeoutMs ?? 25000;
 const SETTLE_MS = PARAMS.settleMs ?? 1500;
 const DRAFT = "Half-written reply";
-const COMPOSER = "[data-follow-up-composer] [contenteditable]";
+const COMPOSER = BB.followUpEditor.css;
 const PLUGIN_HTTP = "/api/v1/plugins/genui-next/";
 const ACTIVE_SET = `${PLUGIN_HTTP}rpc/genui.activeSet`;
 const OWN_ASSETS = `/plugin-app-assets/${PARAMS.bundleHash}/`;
@@ -104,7 +104,7 @@ const errors = [];
 const onError = (error) => errors.push(String(error?.message ?? error));
 
 /** What the page shows of the Table fence. Runs in the page: self-contained. */
-const report = () => {
+const report = ({ messageColumn, composer: composerCss }) => {
   const TAGS = new Set(["DIV", "SECTION", "HEADER", "H3", "P", "SPAN", "UL", "LI", "TABLE", "CAPTION", "THEAD", "TBODY", "TR", "TH", "TD"]);
   const REACT_ID = /^(?::r[0-9a-v]+:|«r[0-9a-v]+»|_r_[0-9a-v]+_)$/;
   const statusId = (element) =>
@@ -127,11 +127,11 @@ const report = () => {
     if (!TAGS.has(element.tagName)) outside.push(element.tagName.toLowerCase());
     for (const name of element.getAttributeNames()) if (!allowedAttribute(element, name)) outside.push(`${element.tagName.toLowerCase()}[${name}]`);
   }
-  const composer = document.querySelector("[data-follow-up-composer] [contenteditable]");
+  const composer = document.querySelector(composerCss);
   const state = window.__gnxTableSwap ?? null;
   return {
     view: view.getAttribute("data-gnx-fence-view"),
-    inMessage: fence.closest("[data-message-column]") !== null,
+    inMessage: fence.closest(messageColumn) !== null,
     marked: state !== null && frame.__gnxTableSwapFrame === state.token,
     card: fence.querySelector('[data-gnx-fence-view="core.card"] h3')?.textContent ?? null,
     note: [...fence.querySelectorAll('[data-gnx-fence-view="core.text"]')].map((p) => p.textContent),
@@ -189,7 +189,7 @@ const measure = () => {
 async function until(view, timeoutMs = TIMEOUT_MS) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const seen = await page.evaluate(report);
+    const seen = await page.evaluate(report, { messageColumn: BB.messageColumn.css, composer: BB.followUpEditor.css });
     if (seen !== null && seen.view === view) return seen;
     if (Date.now() > deadline) return seen;
     await sleep(100);
@@ -344,7 +344,7 @@ try {
       }, table);
       await page.focus(COMPOSER);
       await page.keyboard.type(DRAFT);
-      seen = await page.evaluate(report);
+      seen = await page.evaluate(report, { messageColumn: BB.messageColumn.css, composer: BB.followUpEditor.css });
       expect("the draft is in the focused composer", seen !== null && (seen.draft ?? "").includes(DRAFT) && seen.composerFocused, { draft: DRAFT, composerFocused: true }, seen);
       expect("the table reads as one named table with headers and cells", table !== null && table.role === "table" && table.name === "Checks" && table.columns.length === 3 && table.rows.length === 3, "table named Checks, 3 columns, 3 rows", table);
     }

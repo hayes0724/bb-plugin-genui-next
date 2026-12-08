@@ -45,8 +45,8 @@ function stubBrowser(html: string, after: string[]) {
       document.body.innerHTML = html;
       await new Promise((resolve) => setTimeout(resolve, 5));
     },
-    evaluate: async (fn: () => { blocks: unknown[] }) => {
-      const result = runInPage(fn);
+    evaluate: async (fn: (...args: unknown[]) => { blocks: unknown[] }, ...args: unknown[]) => {
+      const result = runInPage(fn, ...args);
       if (!seen && result.blocks.length >= 3) {
         seen = true;
         setTimeout(() => after.forEach(emit), 0);

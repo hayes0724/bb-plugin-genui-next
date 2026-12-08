@@ -63,7 +63,7 @@ const requests = [];
 const onRequest = (request) => requests.push({ at: Date.now(), url: request.url(), type: request.resourceType() });
 
 /** The rendered Tests cards. Runs in the page: self-contained. */
-const report = () => {
+const report = (messageColumn) => {
   const fences = [...document.querySelectorAll('[data-gnx-fence][data-gnx-fence-state="rendered"]')];
   return {
     blocks: fences
@@ -71,7 +71,7 @@ const report = () => {
       .map((fence) => {
         const table = fence.querySelector('[data-gnx-fence-view="core.table"] table');
         return {
-          inMessage: fence.closest("[data-message-column]") !== null,
+          inMessage: fence.closest(messageColumn) !== null,
           texts: [...fence.querySelectorAll('[data-gnx-fence-view="core.text"]')].map((text) => text.textContent),
           table:
             table === null
@@ -98,7 +98,7 @@ try {
   const deadline = Date.now() + TIMEOUT_MS;
   for (;;) {
     const before = Date.now();
-    const seen = await page.evaluate(report);
+    const seen = await page.evaluate(report, BB.messageColumn.css);
     if (seen.blocks.length >= wanted) {
       appearedAt = before;
       break;
@@ -111,7 +111,7 @@ try {
   }
   if (appearedAt !== null) {
     await sleep(QUIET_MS);
-    final = await page.evaluate(report);
+    final = await page.evaluate(report, BB.messageColumn.css);
   }
 } finally {
   page.off("request", onRequest);
