@@ -41,8 +41,11 @@ const call = <T = FontsSnapshot>(host: Host, method: string, input: unknown = nu
 const stored = async (host: Host) => (await call(host, "fonts.get")).settings;
 
 /** Every RPC straight to the host; `calls` records what the view sent. */
-/** Every RPC straight to the host; `calls` records what the view sent. While `hold.gate` is set, a call waits on it before it reaches the host. */
-async function renderEditor(host: Host) {
+/**
+ * Every RPC straight to the host; `calls` records what the view sent. While `hold.gate` is set, a call waits on it before it reaches the host.
+ * `answer` replaces the host for a method (fonts.addFromUrl, whose download the fake host cannot make).
+ */
+async function renderEditor(host: Host, answer: Readonly<Record<string, (input: unknown) => Promise<unknown>>> = {}) {
   const calls: Array<{ method: string; input: unknown }> = [];
   const hold: { gate: Promise<void> | null } = { gate: null };
   const rpc = Object.fromEntries(
@@ -51,7 +54,7 @@ async function renderEditor(host: Host) {
       async (input: unknown) => {
         calls.push({ method, input });
         if (hold.gate !== null) await hold.gate;
-        return host.harness.behavior.callRpc(method, input);
+        return Object.hasOwn(answer, method) ? answer[method]!(input) : host.harness.behavior.callRpc(method, input);
       },
     ]),
   );
@@ -610,7 +613,7 @@ describe("the Fonts view", () => {
       });
 
       /** The library with Inter (from a theme install, as a promotion leaves it), Lora and Arvo, the editor open. */
-      async function seeded() {
+      async function seeded(answer: Parameters<typeof renderEditor>[1] = {}) {
         const host = await load();
         const db = host.bb.storage.database() as unknown as Database.Database;
         // Added (and listed) first, so the highlighted row is found by the face's id, not by its place.
@@ -618,7 +621,7 @@ describe("the Fonts view", () => {
         addFontBytes(db, { family: "Inter", weight: "100 900", style: "normal", bytes: Buffer.from(FONT), source: "url", sourceUrl: null, origin: "genui-theme-default" });
         addFontBytes(db, { family: "Lora", weight: 400, style: "italic", bytes: woff2(1400, 44), source: "url", sourceUrl: null });
         const before = await call(host, "fonts.get");
-        const rendered = await renderEditor(host);
+        const rendered = await renderEditor(host, answer);
         return { host, before, ...rendered };
       }
       const row = (label: string) => within(screen.getByRole("list", { name: "Font library" })).getByRole("button", { name: `Remove ${label}` }).closest("li")!;
@@ -686,6 +689,31 @@ describe("the Fonts view", () => {
         await act(async () => fireEvent.click(within(row("Lora 400 italic")).getByRole("button", { name: "Remove Lora 400 italic" })));
         await waitFor(() => expect(screen.queryByRole("button", { name: "Remove Lora 400 italic" })).toBeNull());
         expect(highlighted()).toEqual([]);
+      });
+
+      it("clears the URL when the face is added by URL, with the same status and row, and sends only fonts.addFromUrl", async () => {
+        // The server's answer to a URL whose face is already there: the snapshot, outcome exists, and the face found.
+        const { host, before, calls } = await seeded({
+          "fonts.addFromUrl": async () => {
+            const snapshot = await call(host, "fonts.get");
+            return { ...snapshot, outcome: "exists", face: snapshot.library.find((face) => face.family === "Inter")! };
+          },
+        });
+        await act(async () => fireEvent.click(within(form()).getByRole("radio", { name: "URL" })));
+        await act(async () => {
+          fireEvent.change(within(form()).getByLabelText(/Font file URL/), { target: { value: "https://fonts.example/Inter.woff2" } });
+          fireEvent.change(familyInput(), { target: { value: "Inter" } });
+          fireEvent.change(within(form()).getByLabelText("Weight"), { target: { value: "100 900" } });
+        });
+        await submit();
+        const status = await within(form()).findByText("Inter 100 900 normal is already in the library.");
+        expect([status.getAttribute("role"), status.getAttribute("data-gnx-add-outcome")]).toEqual(["status", "exists"]);
+        expect(within(form()).getByLabelText<HTMLInputElement>(/Font file URL/).value).toBe("");
+        expect(familyInput().value).toBe("Inter");
+        expect(screen.queryAllByRole("alert")).toEqual([]);
+        await waitFor(() => expect(highlighted()).toEqual([row("Inter 100 900 normal")]));
+        expect(calls.map((entry) => entry.method).filter((method) => method !== "fonts.get")).toEqual(["fonts.addFromUrl"]);
+        expect(await stored(host)).toEqual(before.settings);
       });
 
       it("assigns the face to no role: the add form is not a role's own control", async () => {
