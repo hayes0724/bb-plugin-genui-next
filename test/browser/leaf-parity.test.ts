@@ -487,11 +487,14 @@ describe("the selection pill", () => {
    * agent's message body selectable for its actions, so its pill opens only over a selection there.
    * Each paragraph's box is its data-rect (x, y, width, height); the pill's box-shadow is restyled or BB's.
    */
-  async function thread(restyled: boolean) {
+  async function thread(restyled: boolean, { late = false } = {}) {
     document.head.innerHTML = '<style data-gnx-chat-style=""></style>';
-    document.body.innerHTML =
-      '<div data-message-column=""><div class="ml-auto"><div class="items-end"><div class="rounded-xl"><div data-markdown-preview=""><p data-rect="900,60,200,20">Fixture question: show the parts.</p></div></div></div></div></div>' +
-      '<div data-message-column=""><div data-markdown-preview=""><p data-prose="" data-rect="500,300,600,20">Fixture prose for the interface font, long enough to select a few words of it with the mouse.</p></div></div>';
+    const question = '<div data-message-column=""><div class="ml-auto"><div class="items-end"><div class="rounded-xl"><div data-markdown-preview=""><p data-rect="900,60,200,20">Fixture question: show the parts.</p></div></div></div></div></div>';
+    // The agent's column may hold an end-aligned box deeper down (its actions row); only the person's has one as a child.
+    const reply = '<div data-message-column=""><div data-markdown-preview=""><p data-prose="" data-rect="500,300,600,20">Fixture prose for the interface font, long enough to select a few words of it with the mouse.</p></div><div class="flex"><button class="ml-auto">More</button></div></div>';
+    // `late`: the reply renders after the question, as when the thread is still loading.
+    document.body.innerHTML = question + (late ? "" : reply);
+    if (late) setTimeout(() => document.body.insertAdjacentHTML("beforeend", reply), 60);
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
       const [x, y, width, height] = (this.getAttribute("data-rect") ?? "0,0,0,0").split(",").map(Number) as [number, number, number, number];
       return { left: x, top: y, x, y, width, height, right: x + width, bottom: y + height, toJSON: () => ({}) } as DOMRect;
@@ -530,6 +533,11 @@ describe("the selection pill", () => {
     vi.restoreAllMocks();
     stub = await thread(false);
     expect(await run({ step: "surface", path: "chat.selectionPill", value: true, pages: PAGES, timeoutMs: 300 }, stub.browser)).toMatchObject({ holds: false });
+    stub.restore();
+    vi.restoreAllMocks();
+    // The reply rendering after the question: the step waits for the agent's prose, not any paragraph.
+    stub = await thread(true, { late: true });
+    expect(await run({ step: "surface", path: "chat.selectionPill", value: true, pages: PAGES, timeoutMs: 1000 }, stub.browser)).toMatchObject({ pass: true, holds: true });
     vi.restoreAllMocks();
   });
 });
