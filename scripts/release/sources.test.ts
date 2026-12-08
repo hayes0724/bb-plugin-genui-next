@@ -334,6 +334,16 @@ describe("rule 3 in binaries: text-bearing metadata only, never payload", () => 
     expect(codes(mutated((f) => f.set(file, make())))).toEqual(found(file));
   });
 
+  it.each([
+    ["latin-1 text file", () => Buffer.from(`Café notice: ${address}\n`, "latin1")],
+    ["UTF-16LE text file with a byte-order mark", () => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`Notice: ${address}\n`, "utf16le")])],
+    ["UTF-16BE text file with a byte-order mark", () => Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(`Notice: ${address}\n`, "utf16le").swap16()])],
+  ])("reads a %s whole, though it is not UTF-8", (_, make) => {
+    const report = checkSources(mutated((f) => f.set("NOTICE", make())), POLICY, tag);
+    expect(report.findings.map((f) => `${f.code} ${f.file}: ${f.detail}`)).toEqual(found("NOTICE"));
+    expect(report.notes.filter((n) => n.code === "email-sweep")).toEqual([]);
+  });
+
   it("reads only the XMP packets of an unknown binary, and notes it", () => {
     const blob = Buffer.concat([Buffer.from("GIF89a"), payload, Buffer.from(xmpPacket(unreserved("creator")))]);
     const report = checkSources(mutated((f) => f.set("assets/anim.gif", blob)), POLICY, tag);

@@ -11,6 +11,9 @@
 //   fonts     the name table of TTF/OTF, WOFF (inflated) and WOFF2 (Brotli),
 //             and WOFF and WOFF2 extended metadata
 //
+// A text file that is not UTF-8 is read whole: UTF-16 with a byte-order
+// mark, or latin-1 (no NUL, and nearly every byte printable or whitespace).
+//
 // Any binary, known or not, also has its XMP packets read. An unknown format
 // gives only those, and says so. A structure that stops making sense keeps
 // what was read before it, and says where it stopped. Rule 2's deny patterns
@@ -18,7 +21,7 @@
 import { brotliDecompressSync, inflateSync } from "node:zlib";
 
 export interface Metadata {
-  /** "PNG", "JPEG", "ISO BMFF", "font", or null for a format not read here. */
+  /** "PNG", "JPEG", "ISO BMFF", "font", "UTF-16 text", "latin-1 text", or null for a format not read here. */
   readonly format: string | null;
   readonly texts: string[];
   /** Why reading stopped before the end, when it did. */
@@ -37,6 +40,8 @@ export function binaryMetadata(bytes: Buffer): Metadata {
     else if (format === "JPEG") readJpeg(bytes, texts);
     else if (format === "ISO BMFF") readBoxes(bytes, 0, bytes.length, texts, 0);
     else if (format === "font") readFont(bytes, texts);
+    else if (format === "UTF-16 text") texts.push(utf16Text(bytes));
+    else if (format === "latin-1 text") texts.push(bytes.toString("latin1"));
   } catch (error) {
     stopped = (error as Error).message;
   }
@@ -51,7 +56,23 @@ function formatOf(bytes: Buffer): string | null {
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "JPEG";
   if (bytes.length >= 8 && ["ftyp", "moov", "mdat", "free", "skip", "wide", "pnot"].includes(ascii(bytes, 4, 4))) return "ISO BMFF";
   if (bytes.length >= 4 && ["\u0000\u0001\u0000\u0000", "OTTO", "true", "wOFF", "wOF2"].includes(ascii(bytes, 0, 4))) return "font";
+  if (bytes.length >= 2 && ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff))) return "UTF-16 text";
+  if (isLatin1Text(bytes)) return "latin-1 text";
   return null;
+}
+
+/** No NUL, and at least 95% of bytes printable or whitespace in latin-1: compressed data has NULs and control bytes throughout. */
+function isLatin1Text(bytes: Buffer): boolean {
+  if (bytes.length === 0 || bytes.includes(0)) return false;
+  let printable = 0;
+  for (const byte of bytes) if (byte === 0x09 || byte === 0x0a || byte === 0x0d || (byte >= 0x20 && byte <= 0x7e) || byte >= 0xa0) printable++;
+  return printable >= bytes.length * 0.95;
+}
+
+/** UTF-16 after its byte-order mark, in the order the mark gives. */
+function utf16Text(bytes: Buffer): string {
+  const body = Buffer.from(bytes.subarray(2, bytes.length - (bytes.length % 2)));
+  return (bytes[0] === 0xfe ? body.swap16() : body).toString("utf16le");
 }
 
 /** A bounds-checked slice: a length past the end is a malformed structure, not a short read. */
