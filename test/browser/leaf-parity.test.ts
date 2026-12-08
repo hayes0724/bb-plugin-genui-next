@@ -339,8 +339,9 @@ describe("the surface step", () => {
 
   it("density: the slider's row shows the shared value and the Card its own, so an override on the Card is read on both sides", async () => {
     const stated = (values: Record<string, string>) => `data-computed='${JSON.stringify(values)}'`;
+    // A div inside the label comes first in the document: only the view's own div child is the row.
     const fence = (pad: string, gap: string | null) =>
-      `<div data-gnx-fence-view="core.card" ${stated({ "padding-top": pad })}></div><div data-gnx-fence-view="interactive.slider"><label>Level</label>${gap === null ? "" : `<div ${stated({ "column-gap": gap })}><input type="range"></div>`}</div>`;
+      `<div data-gnx-fence-view="core.card" ${stated({ "padding-top": pad })}></div><div data-gnx-fence-view="interactive.slider"><label><div ${stated({ "column-gap": "0px" })}>Level</div></label>${gap === null ? "" : `<div ${stated({ "column-gap": gap })}><input type="range"></div>`}</div>`;
     const check = async (value: string, pad: string, gap: string | null, cardDensity?: string) => {
       document.body.innerHTML = fence(pad, gap);
       const stub = stubBrowser();
