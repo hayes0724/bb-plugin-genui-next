@@ -10,7 +10,7 @@ const BASE = "http://127.0.0.1:41000";
 const CURRENT = "thr_answer1";
 const PATH = `/projects/proj_p1/threads/${CURRENT}`;
 
-type Result = { pass: boolean; failures: Array<{ check: string; expected: unknown; actual: unknown }>; seen: { mentionQuery?: string | null; mentionOption?: string; before?: { draft: string; pills: number }; after?: { draft: string; pills: number } } };
+type Result = { pass: boolean; failures: Array<{ check: string; expected: unknown; actual: unknown }>; seen: { mentionQuery?: string | null; mentionTitle?: string | null; mentionOption?: string; before?: { draft: string; pills: number }; after?: { draft: string; pills: number } } };
 
 /** Compiles the probe like the runner does, with its waits shortened 50 times. */
 function loadProbe(): (browser: unknown, base: string, params: unknown) => Promise<string> {
@@ -26,14 +26,14 @@ function loadProbe(): (browser: unknown, base: string, params: unknown) => Promi
 interface Model {
   /** The sidebar's threads, as [id, title]. */
   threads: Array<[string, string]>;
-  /** The titles BB's "@" list offers for a query (BB 0.51 searches only once there is text after "@"). */
+  /** The labels BB's "@" list offers for a query (BB 0.51 searches only once there is text after "@"). */
   offers?: (query: string) => string[];
 }
 
 /** A page whose message box, "@" list and card follow `model`; `typed` collects what the probe types. */
 function stubBrowser(model: Model) {
   const typed: string[] = [];
-  const waits: number[] = [];
+  const waits: Array<{ timeout: number; arg: unknown }> = [];
   let text = "";
   let pills: string[] = [];
   let staged = false;
@@ -42,7 +42,11 @@ function stubBrowser(model: Model) {
   const queryNow = () => /(?:^|\s)@(\S*)$/.exec(text)?.[1] ?? null;
   const draw = () => {
     const draft = `${text}${pills.map((p) => `<span contenteditable="false">${p}</span>`).join("")}${staged ? "\n\nYes, deploy it" : ""}`;
-    const sidebar = model.threads.map(([id, title]) => `<a data-sidebar-thread-id="${id}" href="/projects/proj_p1/threads/${id}">${title}</a>`).join("");
+    // BB 0.51's thread-list row: the link is an empty overlay (its name is "Open <title>"), and the title is
+    // a sibling span carrying it as its `title`.
+    const sidebar = model.threads
+      .map(([id, title]) => `<span class="row"><a data-sidebar-thread-id="${id}" href="/projects/proj_p1/threads/${id}" aria-label="Open ${title}"></a><span><span class="bb-thread-title" title="${title}"><span>${title}</span></span></span></span>`)
+      .join("");
     const list = options.length === 0 ? "" : `<div role="listbox">${options.map((o) => `<div role="option">${o}</div>`).join("")}</div>`;
     document.body.innerHTML =
       `<nav>${sidebar}</nav>` +
@@ -56,7 +60,7 @@ function stubBrowser(model: Model) {
     options = query === null ? [] : offers(query);
   };
   const handle = (el: Element) => ({
-    evaluate: async (fn: (el: Element) => unknown) => fn(el),
+    evaluate: async (fn: (el: Element, ...args: unknown[]) => unknown, ...args: unknown[]) => fn(el, ...args),
     click: async () => {
       if (el.getAttribute("role") === "option") {
         // BB replaces "@query" with the mention's chip.
@@ -70,14 +74,15 @@ function stubBrowser(model: Model) {
   const page = {
     goto: async () => draw(),
     emulateMediaFeatures: async () => {},
-    waitForFunction: async (fn: (arg: unknown) => unknown, _opts: unknown, arg: unknown) => {
+    waitForFunction: async (fn: (arg: unknown) => unknown, opts: { timeout: number }, arg: unknown) => {
+      waits.push({ timeout: opts.timeout, arg });
       if (!fn(arg)) throw new Error("waitForFunction timed out");
     },
     click: async () => {},
     evaluate: async (fn: (arg?: unknown) => unknown, arg?: unknown) => fn(arg),
     $$: async (selector: string) => [...document.querySelectorAll(selector)].map(handle),
     waitForSelector: async (selector: string, opts: { timeout: number }) => {
-      waits.push(opts.timeout);
+      waits.push({ timeout: opts.timeout, arg: selector });
       const el = document.querySelector(selector);
       return el === null ? null : handle(el);
     },
@@ -152,8 +157,32 @@ describe("answers stage: the mention", () => {
   it("fails, not carries on, when BB's list offers no option within the wait, and leaves no '@query' in the draft", async () => {
     const { result, waits, draft } = await stage({ threads: RUN_THREADS, offers: () => [] });
     expect(result.pass).toBe(false);
-    expect(checks(result)).toContain('BB\'s @ list offers an option for "Live"');
-    expect(waits[0]).toBeGreaterThanOrEqual(5000);
+    expect(checks(result)).toContain('BB\'s @ list offers the thread "Live check: tests report setup." for "@Live"');
+    // The wait for the thread's option, by its title, lasts MENTION_WAIT_MS.
+    expect(waits.find((w) => w.arg === "Live check: tests report setup.")?.timeout).toBeGreaterThanOrEqual(5000);
+    expect(draft().text).toBe("Before I decide:");
+    expect(draft().pills).toEqual([]);
+  });
+
+  it("reads each title from the row's title span: BB's link itself is an empty overlay", async () => {
+    const { result } = await stage({ threads: RUN_THREADS });
+    expect(result.seen.mentionTitle).toBe("Live check: tests report setup.");
+    // Nothing of the title is the link's own text in BB's row (the run's first failure: every title read "").
+    expect([...document.querySelectorAll("a[data-sidebar-thread-id]")].every((a) => a.textContent === "")).toBe(true);
+  });
+
+  it("picks the option holding the thread's title, not BB's first option (files and folders come first)", async () => {
+    const files = (query: string) => (query === "" ? [] : ["Live notes.md", "Live/", ...RUN_THREADS.map(([, title]) => title).filter((title) => title.startsWith(query))]);
+    const { result, draft } = await stage({ threads: RUN_THREADS, offers: files });
+    expect(checks(result)).toEqual([]);
+    expect(result.seen.mentionOption).toBe("Live check: tests report setup.");
+    expect(draft().pills).toEqual(["Live check: tests report setup."]);
+  });
+
+  it("fails when the list offers options but none is the thread, and leaves no '@query' in the draft", async () => {
+    const { result, draft } = await stage({ threads: RUN_THREADS, offers: (query) => (query === "" ? [] : ["Live notes.md"]) });
+    expect(result.pass).toBe(false);
+    expect(checks(result)).toContain('BB\'s @ list offers the thread "Live check: tests report setup." for "@Live"');
     expect(draft().text).toBe("Before I decide:");
     expect(draft().pills).toEqual([]);
   });

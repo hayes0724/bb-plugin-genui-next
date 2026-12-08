@@ -20,8 +20,9 @@
 // - stage: types text into the thread's message box, adds a mention, clicks
 //   Deploy. The mention is another thread of the run, read from BB's sidebar:
 //   "@" and its title's leading word (BB searches only once there is text
-//   after "@"), then BB's first option, picked with the mouse. With no such
-//   thread, or no option within MENTION_WAIT_MS, the step fails. The draft
+//   after "@"), then that thread's option (the one holding its title), picked
+//   with the mouse. With no such
+//   thread, or no option for it within MENTION_WAIT_MS, the step fails. The draft
 //   must hold the text, the mention and, after a blank line, the answer. The
 //   button is pressed and
 //   the status says so. Nothing is requested from the click until 1.5 s
@@ -159,21 +160,21 @@ async function caretAtEnd() {
   }, EDITOR);
 }
 
-/** Requests from `since` on, other than the daemon's status poll. */
 /**
- * The mention's query: the leading word of the first sidebar thread other than the answer's own, so
- * BB's "@" list has text to search (it searches nothing for a bare "@"); null when there is none.
- * A word, because a space ends BB's query.
+ * The thread to mention: the first sidebar thread other than the answer's own, with its title and the
+ * query to type after "@", its title's leading word, so BB's "@" list has text to search (it searches
+ * nothing for a bare "@"); null when there is none. A word, because a space ends BB's query.
  */
-function mentionQuery(threads, current) {
+function mentionTarget(threads, current) {
   for (const { id, title } of threads) {
     if (id === current) continue;
-    const word = /^[\p{L}\p{N}]+/u.exec(title.trim())?.[0] ?? "";
-    if (word !== "") return word;
+    const query = /^[\p{L}\p{N}]+/u.exec(title.trim())?.[0] ?? "";
+    if (query !== "") return { id, title: title.trim(), query };
   }
   return null;
 }
 
+/** Requests from `since` on, other than the daemon's status poll. */
 const requestsSince = (since) =>
   requests.filter((r) => r.at >= since && kindOf(r.url) !== "daemon-status").map((r) => ({ url: r.url, type: r.type, kind: kindOf(r.url), atMs: r.at - since }));
 
@@ -197,16 +198,33 @@ try {
     await page.keyboard.type(TYPED, { delay: 20 });
     // A mention: another thread of the run, by its title's leading word, picked with the mouse from BB's list.
     const current = PATH.split("/").pop();
+    // BB's sidebar row: the link (data-sidebar-thread-id) is an empty overlay; the title is the row's
+    // .bb-thread-title, which carries it whole as its `title`.
     const threads = await page.evaluate(() =>
-      [...document.querySelectorAll("a[data-sidebar-thread-id]")].map((a) => ({ id: a.getAttribute("data-sidebar-thread-id"), title: a.textContent?.trim() ?? "" })),
+      [...document.querySelectorAll("a[data-sidebar-thread-id]")].map((a) => {
+        const span = a.parentElement?.querySelector(".bb-thread-title") ?? null;
+        return { id: a.getAttribute("data-sidebar-thread-id"), title: (span?.getAttribute("title") || span?.textContent || "").trim() };
+      }),
     );
-    const query = mentionQuery(threads, current);
-    extra.mentionQuery = query;
+    const target = mentionTarget(threads, current);
+    extra.mentionQuery = target?.query ?? null;
+    extra.mentionTitle = target?.title ?? null;
     let option = null;
-    if (expect("another thread of the run to mention, by its title", query !== null, "a sidebar thread other than the answer's", threads)) {
+    if (expect("another thread of the run to mention, by its title", target !== null, "a sidebar thread other than the answer's", threads)) {
+      const { query, title } = target;
       await page.keyboard.type(` @${query}`, { delay: 20 });
-      option = await page.waitForSelector('[role="option"]', { timeout: MENTION_WAIT_MS }).catch(() => null);
-      if (expect(`BB's @ list offers an option for "${query}"`, option !== null, `an option within ${MENTION_WAIT_MS} ms`, null)) {
+      // The thread's own option: the list also offers files and folders, so the first may not be it.
+      await page
+        .waitForFunction((t) => [...document.querySelectorAll('[role="option"]')].some((o) => o.textContent.includes(t)), { timeout: MENTION_WAIT_MS }, title)
+        .catch(() => {});
+      for (const candidate of await page.$$('[role="option"]')) {
+        if (await candidate.evaluate((o, t) => o.textContent.includes(t), title)) {
+          option = candidate;
+          break;
+        }
+      }
+      const options = option === null ? await page.evaluate(() => [...document.querySelectorAll('[role="option"]')].map((o) => o.textContent)) : null;
+      if (expect(`BB's @ list offers the thread "${title}" for "@${query}"`, option !== null, `its option within ${MENTION_WAIT_MS} ms`, options)) {
         extra.mentionOption = await option.evaluate((o) => o.textContent);
         await option.click();
         await sleep(300);
