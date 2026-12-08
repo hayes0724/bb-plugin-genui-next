@@ -3,7 +3,7 @@
 // whole with the <html> attributes, and a region it can't reach is still recorded, found: false, with
 // a failure naming why. The pages here carry no BB markup: the capture itself is what reads BB's DOM.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { computedOf, type ComputedProp } from "./bb-page.ts";
+import { COMPUTED, computedOf } from "./bb-page.ts";
 import { loadProbe, runInPage } from "./probe-harness.ts";
 
 const BASE = "http://bb.test";
@@ -38,19 +38,32 @@ function stubPage(pages: Record<string, string>) {
   return { calls, browser: { getPage: async () => page } };
 }
 
-// jsdom has no cascade: a stub getComputedStyle gives each element its data-want values, the inherited
-// ones from its parent and the rest initial, as a browser's cascade would.
-const PROPS: ComputedProp[] = ["font-family", "color", "background-color", "opacity", "padding", "gap"];
-const ROOT_STYLE: Record<string, string> = { "font-family": '"Inter", system-ui, sans-serif', color: "rgb(0, 0, 0)" };
-const INITIAL: Record<string, string> = { "background-color": "rgba(0, 0, 0, 0)", opacity: "1", padding: "0px", gap: "normal" };
-const want = (el: Element | null, prop: string): string => {
-  if (el === null) return ROOT_STYLE[prop];
+// jsdom has no cascade: a stub getComputedStyle gives each element its data-want values (its ::before
+// its data-want-before), the inherited ones from its parent and the rest initial, as a browser would.
+const ROOT_STYLE: Record<string, string> = { "font-family": '"Inter", system-ui, sans-serif', "font-size": "16px", color: "rgb(0, 0, 0)", "accent-color": "auto", "--canvas": "#fff" };
+const want = (el: Element | null, prop: string, pseudo?: string): string => {
+  if (el === null) return ROOT_STYLE[prop] ?? "";
+  const rule = COMPUTED[prop];
+  if (pseudo === "::before") {
+    const own = JSON.parse(el.getAttribute("data-want-before") ?? "{}")[prop];
+    if (own !== undefined) return own;
+    if (prop === "content") return el.hasAttribute("data-want-before") ? "normal" : "none";
+    if (rule.inherited) return want(el, prop);
+    return rule.initial === "currentcolor" ? want(el, "color", pseudo) : rule.initial!;
+  }
   const own = JSON.parse(el.getAttribute("data-want") ?? "{}")[prop];
   if (own !== undefined) return own;
-  return prop === "font-family" || prop === "color" ? want(el.parentElement, prop) : INITIAL[prop];
+  if (rule.inherited) return want(el.parentElement, prop);
+  return rule.initial === "currentcolor" ? want(el, "color") : rule.initial!;
 };
+const first = (family: string) => family.split(",")[0].trim().replace(/^"|"$/g, "");
+const HTML_COMPUTED = Object.fromEntries(
+  Object.entries(COMPUTED)
+    .filter(([, rule]) => rule.inherited)
+    .map(([prop]) => [prop, prop === "font-family" ? first(want(null, prop)) : want(null, prop)]),
+);
 beforeEach(() => {
-  vi.spyOn(window, "getComputedStyle").mockImplementation((el: Element) => ({ getPropertyValue: (prop: string) => want(el, prop) }) as CSSStyleDeclaration);
+  vi.spyOn(window, "getComputedStyle").mockImplementation((el: Element, pseudo?: string | null) => ({ getPropertyValue: (prop: string) => want(el, prop, pseudo ?? undefined) }) as CSSStyleDeclaration);
 });
 
 const run = async (pages: Record<string, string>, params: Record<string, unknown>) => {
@@ -75,8 +88,9 @@ describe("dom-capture", () => {
         root: { css: "main" },
         state: "genui-next's settings page inside BB's settings",
         found: true,
-        html: '<main data-computed="{&quot;font-family&quot;:&quot;Inter&quot;,&quot;color&quot;:&quot;rgb(0, 0, 0)&quot;}"><h1>GenUI Next</h1></main>',
+        html: "<main><h1>GenUI Next</h1></main>",
         htmlAttributes: { class: "dark" },
+        htmlComputed: HTML_COMPUTED,
         url: `${BASE}/settings/plugins/genui-next`,
         viewport: { width: 1400, height: 900 },
       },
@@ -100,26 +114,31 @@ describe("dom-capture", () => {
     expect(out.calls.at(-1)).toBe("press Escape");
   });
 
-  it("D5: the computed styles the probes read come back through computedOf for every element, and the page is not written to", async () => {
+  it("D5: the computed styles the probes read, and a ::before's with content, come back through computedOf for every element; the page is not written to", async () => {
     const markup =
-      '<main data-want=\'{"gap":"8px","background-color":"rgb(1, 2, 3)"}\'>' +
-      '<section data-want=\'{"font-family":"gnx-font-0123456789abcdef, Inter","padding":"4px 8px"}\'><p data-want=\'{"color":"rgb(9, 9, 9)","opacity":"0.5"}\'>a</p><svg><g></g></svg></section>' +
+      '<main data-want=\'{"gap":"8px","background-color":"rgb(1, 2, 3)","display":"block"}\'>' +
+      '<section data-want=\'{"font-family":"gnx-font-0123456789abcdef, Inter","padding-left":"4px","border-top-color":"rgb(7, 7, 7)"}\'>' +
+      '<p data-want=\'{"color":"rgb(9, 9, 9)","opacity":"0.5"}\' data-want-before=\'{"content":"\\"\\"","width":"12px","animation-name":"spin","background-image":"url(x)"}\'>a</p><svg><g></g></svg></section>' +
       "<p>b</p></main>";
     const out = await run({ "/s": markup }, { path: "/s", regions: ["settings.view"] });
-    expect(document.querySelector("[data-computed]")).toBeNull();
-    const captured = new DOMParser().parseFromString(out.captures[0].html, "text/html").body.firstElementChild!;
+    expect(document.querySelector("[data-computed], [data-computed-before]")).toBeNull();
+    const doc = new DOMParser().parseFromString(out.captures[0].html, "text/html");
+    doc.documentElement.setAttribute("data-computed", JSON.stringify(out.captures[0].htmlComputed));
+    const captured = doc.body.firstElementChild!;
     const live = [document.querySelector("main")!, ...document.querySelectorAll("main *")];
     const back = [captured, ...captured.querySelectorAll("*")];
     expect(back).toHaveLength(live.length);
-    const first = (family: string) => family.split(",")[0].trim().replace(/^"|"$/g, "");
     for (const [at, el] of live.entries()) {
-      for (const prop of PROPS) {
-        const expected = prop === "font-family" ? first(want(el, prop)) : want(el, prop);
-        expect(computedOf(back[at], prop), `<${el.localName}> #${at} ${prop}`).toBe(expected);
+      for (const [prop, rule] of Object.entries(COMPUTED)) {
+        const where = `<${el.localName}> #${at} ${prop}`;
+        if (rule.only === undefined) expect(computedOf(back[at], prop), where).toBe(prop === "font-family" ? first(want(el, prop)) : want(el, prop));
+        expect(computedOf(back[at], prop, "::before"), `${where} ::before`).toBe(prop === "font-family" ? first(want(el, prop, "::before")) : want(el, prop, "::before"));
       }
     }
-    // Only what the cascade doesn't imply is written.
+    // Only what the cascade doesn't imply is written, and a ::before only where it has content.
     expect(back.filter((el) => el.hasAttribute("data-computed")).map((el) => el.localName)).toEqual(["main", "section", "p"]);
+    expect(back.filter((el) => el.hasAttribute("data-computed-before")).map((el) => el.localName)).toEqual(["p"]);
+    expect(JSON.parse(back[2].getAttribute("data-computed-before")!)).toEqual({ content: '""', width: "12px", "animation-name": "spin", "background-image": "url(x)" });
   });
 
   it("D4: every region loads the page afresh, so one region's state never leaks into the next", async () => {

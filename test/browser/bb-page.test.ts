@@ -13,7 +13,7 @@ writeFileSync(
   JSON.stringify({
     bb: "0.51.0",
     regions: {
-      sidebar: { status: "capture", root: "nav", route: "/", state: "three threads", html: { class: "dark" } },
+      sidebar: { status: "capture", root: "nav", route: "/", state: "three threads", html: { class: "dark" }, htmlComputed: { color: "rgb(200, 200, 200)", "font-family": "Inter" } },
       timeline: { status: "capture", root: "#t", route: "/t", state: "a finished turn" },
       composer: { status: "gap", reason: "not captured yet" },
     },
@@ -61,7 +61,7 @@ describe("bbPage", () => {
     vi.advanceTimersByTime(1);
     expect(document.body.innerHTML).toBe('<div id="t"><p class="reply">Done</p><span data-mark="check"></span></div>');
     page("timeline", [from("sidebar", '[data-row="thr_0002"]', "#t")]);
-    expect(document.body.innerHTML).toBe('<div id="t"><p class="reply">Done</p><span data-mark="check"></span><a data-row="thr_0002">Two</a></div>');
+    expect(document.body.innerHTML).toBe('<div id="t"><p class="reply">Done</p><span data-mark="check"></span><a data-row="thr_0002" data-computed="{&quot;font-family&quot;:&quot;Inter&quot;,&quot;color&quot;:&quot;rgb(200, 200, 200)&quot;}">Two</a></div>');
   });
 
   it("P5: computedOf reads a captured style: the element's own, an ancestor's when inherited, else the initial value; an edit wins", () => {
@@ -70,10 +70,28 @@ describe("bbPage", () => {
     expect(computedOf(reply, "font-family")).toBe("Inter");
     expect(computedOf(reply, "opacity")).toBe("0.5");
     expect(computedOf(reply, "gap")).toBe("normal");
-    expect(computedOf(reply, "padding")).toBe("0px");
+    expect(computedOf(reply, "padding-top")).toBe("0px");
+    expect(computedOf(reply, "border-top-color")).toBe("rgb(1, 1, 1)");
+    expect(computedOf(reply, "content", "::before")).toBe("none");
+    expect(() => computedOf(reply, "width")).toThrow("computedOf: width is recorded on a ::before only");
+    expect(() => computedOf(reply, "cursor")).toThrow("computedOf: cursor is not a property the capture records (bb-dom.js COMPUTED)");
     expect(computedOf(document.querySelector("#t")!, "gap")).toBe("4px");
     page("timeline", [computed(".reply", { color: "rgb(2, 2, 2)" })]);
     expect(() => computedOf(document.querySelector("[data-mark]")!, "color")).toThrow("computedOf: nothing above <span> states color");
+  });
+
+  it("P6: a node moved by from or later keeps the styles it inherited where it was captured", () => {
+    vi.useFakeTimers();
+    // The sidebar's <html> styles reach its rows; brought into the timeline, a row keeps them.
+    page("timeline", [computed("#t", { color: "rgb(1, 1, 1)", "font-family": "Mono" }), from("sidebar", '[data-row="thr_0002"]', "#t")]);
+    const row = document.querySelector('#t [data-row="thr_0002"]')!;
+    expect(computedOf(row, "color")).toBe("rgb(200, 200, 200)");
+    expect(computedOf(row, "font-family")).toBe("Inter");
+    // Out and back: what it inherited is written on it before it goes.
+    page("sidebar", [later('[data-row="thr_0001"]', 10)]);
+    vi.advanceTimersByTime(10);
+    expect(JSON.parse(document.querySelector('[data-row="thr_0001"]')!.getAttribute("data-computed")!)).toEqual({ color: "rgb(200, 200, 200)", "font-family": "Inter" });
+    expect(document.documentElement.getAttribute("data-computed")).toBe('{"color":"rgb(200, 200, 200)","font-family":"Inter"}');
   });
 
   it("P4: an edit whose selector matches nothing throws, so a stale edit can't pass silently", () => {

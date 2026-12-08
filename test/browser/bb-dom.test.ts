@@ -11,7 +11,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { callbackLeaks, type Entry, handMarkup, HOOKS, hookFindings, regionMismatch } from "./bb-dom-scan";
+import { callbackLeaks, type Entry, handMarkup, HOOKS, hookFindings, regionMismatch, styleReads } from "./bb-dom-scan";
 import { loadProbe } from "./probe-harness";
 
 const HERE = __dirname;
@@ -22,6 +22,7 @@ const PROBES = readdirSync(HERE).filter((f) => f.endsWith(".js") && f !== "bb-do
 const TESTS = readdirSync(HERE).filter((f) => /\.test\.tsx?$/.test(f) && f !== "bb-dom.test.ts").sort();
 
 const BB = new Function(`${read(join(HERE, "bb-dom.js"))}\nreturn BB;`)() as Record<string, Entry>;
+const COMPUTED = new Function(`${read(join(HERE, "bb-dom.js"))}\nreturn COMPUTED;`)() as Record<string, { inherited?: true; initial?: string; only?: string }>;
 type Region = { status: "capture" | "gap"; reason?: string; what: string; root?: string };
 const INDEX = JSON.parse(read(join(FIXTURES, "index.json"))) as { bb: string; regions: Record<string, Region> };
 
@@ -140,9 +141,38 @@ describe("R: the probes name BB's DOM only through the registry", () => {
   it.each(PROBES)("R3: %s passes BB's selectors, and anything else of its own, into the page as arguments", (probe) => {
     expect(callbackLeaks(read(join(HERE, probe)))).toEqual([]);
   });
+
+  it.each(PROBES)("C: every computed style %s reads by name is one the capture records (COMPUTED)", (probe) => {
+    expect(styleReads(read(join(HERE, probe))).filter(({ prop }) => !Object.hasOwn(COMPUTED, prop)).map(({ prop, line }) => `${line}: ${prop}`)).toEqual([]);
+  });
+
+  it("C: each COMPUTED property is inherited or has an initial value, not both", () => {
+    for (const [prop, rule] of Object.entries(COMPUTED)) {
+      expect(rule.inherited === true ? rule.initial === undefined : typeof rule.initial === "string", prop).toBe(true);
+      expect([undefined, "::before"], prop).toContain(rule.only);
+    }
+    // Custom properties inherit.
+    for (const prop of Object.keys(COMPUTED).filter((name) => name.startsWith("--"))) expect(COMPUTED[prop].inherited, prop).toBe(true);
+  });
 });
 
 describe("the scanners", () => {
+  it("C reads the computed styles a probe names: by property, by getPropertyValue, directly or through a variable", () => {
+    const source = [
+      "const style = getComputedStyle(el);",
+      "const pseudo = el ? getComputedStyle(el, '::before') : null;",
+      "const a = style.backgroundColor + style.getPropertyValue('--font-mono') + pseudo.webkitMaskImage;",
+      "const b = getComputedStyle(x).paddingTop + getComputedStyle(x).getPropertyValue(prop) + other.color;",
+      "style.setProperty('x', 1);",
+    ].join("\n");
+    expect(styleReads(source)).toEqual([
+      { prop: "background-color", line: 3 },
+      { prop: "--font-mono", line: 3 },
+      { prop: "-webkit-mask-image", line: 3 },
+      { prop: "padding-top", line: 4 },
+    ]);
+  });
+
   it("R1 reads code, not comments, and flags hooks, BB's aria-labels and the registry's label texts", () => {
     const source = [
       "// [data-app-composer] in a comment is prose",
@@ -172,6 +202,7 @@ describe("the scanners", () => {
   it("R3 reads literal, named and passed-through callbacks, and fails what it cannot resolve", () => {
     expect(callbackLeaks("await page.evaluate((sel) => document.querySelector(sel), BB.row.css);")).toEqual([]);
     expect(callbackLeaks("await page.evaluate(() => document.querySelector(BB.row.css));")).toEqual(["1 evaluate: the callback names BB"]);
+    expect(callbackLeaks("await page.evaluate(() => Object.keys(COMPUTED));")).toEqual(["1 evaluate: the callback names the probe's COMPUTED"]);
     expect(callbackLeaks("const report = () => BB.x;\nawait page.evaluate(report);")).toEqual(["2 evaluate: report, the callback, names BB"]);
     expect(callbackLeaks("function f() { return BB.x; }\nawait page.$$eval('p', f);")).toEqual(["2 $$eval: f, the callback, names BB"]);
     expect(callbackLeaks("const until = async (fn) => page.waitForFunction(fn);\nawait until(() => BB.x);\nawait until(() => 1);")).toEqual(["2 (until's fn): the callback names BB"]);

@@ -81,6 +81,43 @@ export function handMarkup(source: string): string[] {
  * declaration in the file; a callback that is an enclosing function's parameter at every call of
  * that function. Anything else fails, naming the call.
  */
+/** The names bb-dom.js declares before every probe; like BB, none of them exists in the page. */
+const REGISTRY_NAMES = new Set(["BB", "COMPUTED"]);
+
+const METHODS = new Set(["getPropertyValue", "getPropertyPriority", "setProperty", "removeProperty", "item", "length", "cssText"]);
+const kebab = (name: string) => name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`).replace(/^webkit-/, "-webkit-");
+
+/**
+ * The computed-style properties a probe reads by name: getComputedStyle(...).someProp, or
+ * .getPropertyValue("some-prop"), directly or through a variable it was assigned to. A read by a
+ * computed name (getPropertyValue(prop)) can't be resolved here; those are listed from their sources.
+ */
+export function styleReads(source: string): Array<{ prop: string; line: number }> {
+  const file = parse(source);
+  const styles = new Set<string>();
+  const isStyleCall = (node: ts.Node) => ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "getComputedStyle";
+  const collect = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      const init = ts.isConditionalExpression(node.initializer) ? [node.initializer.whenTrue, node.initializer.whenFalse] : [node.initializer];
+      if (init.some(isStyleCall)) styles.add(node.name.text);
+    }
+    ts.forEachChild(node, collect);
+  };
+  collect(file);
+  const isStyle = (node: ts.Node) => isStyleCall(node) || (ts.isIdentifier(node) && styles.has(node.text));
+  const out: Array<{ prop: string; line: number }> = [];
+  const visit = (node: ts.Node) => {
+    if (ts.isPropertyAccessExpression(node) && isStyle(node.expression) && !METHODS.has(node.name.text)) out.push({ prop: kebab(node.name.text), line: lineOf(file, node) });
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "getPropertyValue" && isStyle(node.expression.expression)) {
+      const [arg] = node.arguments;
+      if (arg !== undefined && (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg))) out.push({ prop: arg.text, line: lineOf(file, node) });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return out;
+}
+
 export function callbackLeaks(source: string): string[] {
   const file = parse(source);
   const found: string[] = [];
@@ -124,7 +161,7 @@ export function callbackLeaks(source: string): string[] {
     const outer = new Set(declarations.filter((d) => !inside(d.node, fn) && inside(fn, scopeOf(d.node))).map((d) => d.name));
     const used = new Set<string>();
     const walk = (node: ts.Node) => {
-      if (ts.isIdentifier(node) && isReference(node) && !own.has(node.text) && (outer.has(node.text) || node.text === "BB")) used.add(node.text);
+      if (ts.isIdentifier(node) && isReference(node) && !own.has(node.text) && (outer.has(node.text) || REGISTRY_NAMES.has(node.text))) used.add(node.text);
       ts.forEachChild(node, walk);
     };
     walk(fn);

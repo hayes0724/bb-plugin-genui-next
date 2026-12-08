@@ -82,3 +82,60 @@ const BB = Object.freeze({
   // BB's palette menu button.
   paletteButton: { css: 'button[aria-label="Palette"]', in: { "settings.appearance": 1 } },
 });
+
+// The computed styles the probes read (getComputedStyle). The DOM capture records them on every element
+// of a region as data-computed JSON, and on an element's ::before, where it has content, as
+// data-computed-before; <html>'s inherited ones go in the fixture index. A value is written only where
+// the cascade doesn't imply it, and bb-page.ts computedOf reads them back the same way:
+// - inherited: omitted where it equals the parent's (a ::before's parent is its element);
+// - initial: omitted where it equals this ("currentcolor": the element's own color);
+// - only: "::before" for a property recorded on a ::before alone.
+// font-family is its first family only. Reviewed by hand: bb-dom.test.ts fails on a probe that reads a
+// property statically that isn't here. The dynamic reads come from their sources: leaf-parity's table of
+// parts, columns.js's theme colours (--background, --foreground), chat-motion's phases.
+const COMPUTED = Object.freeze({
+  "font-family": { inherited: true },
+  "font-size": { inherited: true },
+  color: { inherited: true },
+  "accent-color": { inherited: true },
+  "--background": { inherited: true },
+  "--foreground": { inherited: true },
+  "--canvas": { inherited: true },
+  "--component": { inherited: true },
+  "--font-mono": { inherited: true },
+  "--font-terminal": { inherited: true },
+  "--gnx-chat-phase-650": { inherited: true },
+  "--gnx-chat-phase-950": { inherited: true },
+  "--gnx-chat-phase-1400": { inherited: true },
+  display: { initial: "inline" },
+  content: { initial: "normal" },
+  opacity: { initial: "1" },
+  "background-color": { initial: "rgba(0, 0, 0, 0)" },
+  "background-image": { initial: "none" },
+  "padding-top": { initial: "0px" },
+  "padding-right": { initial: "0px" },
+  "padding-bottom": { initial: "0px" },
+  "padding-left": { initial: "0px" },
+  "margin-bottom": { initial: "0px" },
+  gap: { initial: "normal" },
+  "grid-template-columns": { initial: "none" },
+  "box-shadow": { initial: "none" },
+  overflow: { initial: "visible" },
+  "overflow-x": { initial: "visible" },
+  "overflow-y": { initial: "visible" },
+  "border-top-left-radius": { initial: "0px" },
+  "border-top-color": { initial: "currentcolor" },
+  "outline-color": { initial: "currentcolor" },
+  "outline-style": { initial: "none" },
+  "outline-width": { initial: "0px" },
+  "backdrop-filter": { initial: "none" },
+  "mask-image": { initial: "none" },
+  "-webkit-mask-image": { initial: "none" },
+  "object-fit": { initial: "fill" },
+  "animation-name": { initial: "none" },
+  "animation-duration": { initial: "0s" },
+  "animation-delay": { initial: "0s" },
+  // The loader's box: read on a ::before only, so recorded only there (an element's would be layout).
+  width: { initial: "auto", only: "::before" },
+  height: { initial: "auto", only: "::before" },
+});

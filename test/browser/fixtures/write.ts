@@ -19,6 +19,8 @@ interface Raw {
   found: boolean;
   html: string | null;
   htmlAttributes: Record<string, string>;
+  /** <html>'s inherited computed styles (the registry's COMPUTED). */
+  htmlComputed?: Record<string, string>;
   url: string;
   viewport: { width: number; height: number } | null;
 }
@@ -50,7 +52,8 @@ export function writeFixtures({ raw, fixtures = FIXTURES }: { raw: string; fixtu
     if (capture.found && capture.html !== null) {
       files.set(name, normaliser.region(name, capture.html));
       const html = Object.fromEntries(Object.entries(capture.htmlAttributes).map(([key, value]) => [key, normaliser.value(`${name} (<html ${key}>)`, value, key)]));
-      index.regions[name] = { status: "capture", ...what, root, route, state: capture.state, html, viewport: capture.viewport };
+      const computed = capture.htmlComputed === undefined ? {} : { htmlComputed: Object.fromEntries(Object.entries(capture.htmlComputed).map(([key, value]) => [key, normaliser.value(`${name} (<html> ${key})`, value, "data-computed")])) };
+      index.regions[name] = { status: "capture", ...what, root, route, state: capture.state, html, ...computed, viewport: capture.viewport };
       captured.push(name);
     } else {
       files.set(name, null);

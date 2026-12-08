@@ -16,7 +16,7 @@
 //     timeoutMs: 15000,                      // per wait (optional)
 //   };
 //
-// Returns { probe, pass, failures, captures: [{ region, root, state, found, html, htmlAttributes, url, viewport }] }.
+// Returns { probe, pass, failures, captures: [{ region, root, state, found, html, htmlAttributes, htmlComputed, url, viewport }] }.
 // A region whose state or root can't be reached is captured with found: false and a failure naming why.
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const page = await browser.getPage("main");
@@ -170,13 +170,13 @@ const REGIONS = {
 };
 
 /**
- * In the page: the root's outerHTML (or null) and the <html> element's attributes. Each element of the
- * copy carries the computed styles the probes read as data-computed JSON, written only where the
- * cascade doesn't imply them (bb-page.ts computedOf reads them back): font-family (its first family)
- * and color where they differ from the parent's, always on the root; the rest where they differ from
- * their initial value. The page itself is not written to.
+ * In the page: the root's outerHTML (or null), the <html> element's attributes and its inherited
+ * computed styles. Each element of the copy carries the computed styles the probes read (`computed`,
+ * the registry's COMPUTED) as data-computed JSON, and its ::before, where that has content, as
+ * data-computed-before; a value is written only where the cascade doesn't imply it (bb-page.ts
+ * computedOf reads them back). The page itself is not written to.
  */
-function readRegion(root) {
+function readRegion(root, computed) {
   let element = null;
   if (root.css !== undefined) element = document.querySelector(root.css);
   else {
@@ -188,29 +188,45 @@ function readRegion(root) {
     }
   }
   const htmlAttributes = Object.fromEntries([...document.documentElement.attributes].map((a) => [a.name, a.value]));
-  if (element === null) return { html: null, htmlAttributes };
-  const inherited = ["font-family", "color"];
-  const initial = { "background-color": "rgba(0, 0, 0, 0)", opacity: "1", padding: "0px", gap: "normal" };
-  const read = (el) => {
-    const style = getComputedStyle(el);
+  const all = Object.entries(computed);
+  const read = (el, pseudo) => {
+    const style = getComputedStyle(el, pseudo);
     const values = {};
-    for (const prop of [...inherited, ...Object.keys(initial)]) values[prop] = style.getPropertyValue(prop).trim();
+    for (const [prop, rule] of all) if (pseudo !== undefined || rule.only === undefined) values[prop] = style.getPropertyValue(prop).trim();
     values["font-family"] = (values["font-family"].split(",")[0] ?? "").trim().replace(/^["']|["']$/g, "");
     return values;
   };
+  /** What the cascade doesn't imply: inherited values unlike the parent's, the rest unlike their initial. */
+  const implied = (own, parent) => {
+    const kept = {};
+    for (const [prop, rule] of all) {
+      if (own[prop] === undefined) continue;
+      if (rule.inherited) {
+        if (parent === undefined || own[prop] !== parent[prop]) kept[prop] = own[prop];
+      } else if (own[prop] !== (rule.initial === "currentcolor" ? own.color : rule.initial)) kept[prop] = own[prop];
+    }
+    return kept;
+  };
+  const htmlValues = read(document.documentElement);
+  const htmlComputed = Object.fromEntries(all.filter(([, rule]) => rule.inherited).map(([prop]) => [prop, htmlValues[prop]]));
+  if (element === null) return { html: null, htmlAttributes, htmlComputed };
   const live = [element, ...element.querySelectorAll("*")];
   const copy = element.cloneNode(true);
   const copies = [copy, ...copy.querySelectorAll("*")];
-  const values = new Map(live.map((el) => [el, read(el)]));
+  const values = new Map([[document.documentElement, htmlValues], ...live.map((el) => [el, read(el)])]);
   live.forEach((el, at) => {
     const own = values.get(el);
-    const parent = at === 0 ? undefined : values.get(el.parentElement);
-    const kept = {};
-    for (const prop of inherited) if (parent === undefined || own[prop] !== parent[prop]) kept[prop] = own[prop];
-    for (const [prop, value] of Object.entries(initial)) if (own[prop] !== value) kept[prop] = own[prop];
+    // The root is compared with <html>, which the fixture holds (bb-page.ts), not with BB's elements between.
+    const parent = at === 0 ? htmlValues : values.get(el.parentElement);
+    const kept = implied(own, parent);
     if (Object.keys(kept).length > 0) copies[at].setAttribute("data-computed", JSON.stringify(kept));
+    const content = getComputedStyle(el, "::before").getPropertyValue("content").trim();
+    if (content !== "none" && content !== "normal" && content !== "") {
+      const before = read(el, "::before");
+      copies[at].setAttribute("data-computed-before", JSON.stringify({ ...implied(before, own), content: before.content }));
+    }
   });
-  return { html: copy.outerHTML, htmlAttributes };
+  return { html: copy.outerHTML, htmlAttributes, htmlComputed };
 }
 
 for (const region of PARAMS.regions ?? []) {
@@ -225,10 +241,10 @@ for (const region of PARAMS.regions ?? []) {
   } catch (error) {
     reached = expect(`${region}: its state`, false, spec.state, String(error && error.message ? error.message : error));
   }
-  const read = await page.evaluate(readRegion, root);
+  const read = await page.evaluate(readRegion, root, COMPUTED);
   const found = read.html !== null;
   if (reached) expect(`${region}: its root`, found, root, null);
-  captures.push({ region, root, state: spec.state, found, html: read.html, htmlAttributes: read.htmlAttributes, url: page.url(), viewport: page.viewport() });
+  captures.push({ region, root, state: spec.state, found, html: read.html, htmlAttributes: read.htmlAttributes, htmlComputed: read.htmlComputed, url: page.url(), viewport: page.viewport() });
   if (spec.after !== undefined) await spec.after().catch(() => {});
 }
 

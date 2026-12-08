@@ -54,7 +54,7 @@ describe("writeFixtures", () => {
         capture("sidebar.threads", '<nav><a data-sidebar-thread-id="thr_k3m9x2pq7d42">One</a></nav>', "http://127.0.0.1:41234/projects/proj_4h7k2m9q3x88/threads/thr_k3m9x2pq7d42", {
           htmlAttributes: { class: "light", lang: "en", "data-thread": "thr_k3m9x2pq7d42" },
         }),
-        capture("terminal.open", '<div><span>/home/dev/x</span></div>', "http://127.0.0.1:41234/projects/proj_4h7k2m9q3x88", { root: { around: ["a", "b"] } }),
+        capture("terminal.open", '<div><span>/home/dev/x</span></div>', "http://127.0.0.1:41234/projects/proj_4h7k2m9q3x88", { root: { around: ["a", "b"] }, htmlComputed: { color: "rgb(0, 0, 0)", "--font-mono": "/home/dev/fonts" } }),
       ],
       { "sidebar.threads": { status: "gap", reason: "not captured yet", what: "the thread list" }, "terminal.open": { status: "gap", reason: "not captured yet", what: "the terminal" } },
     );
@@ -63,7 +63,7 @@ describe("writeFixtures", () => {
     expect(readFileSync(join(t.fixtures, "terminal.open.html"), "utf8")).toBe("<div><span>&lt;host-home&gt;/x</span></div>");
     expect(t.index().regions).toEqual({
       "sidebar.threads": { status: "capture", what: "the thread list", root: "nav", route: "/projects/proj_0001/threads/thr_0001", state: "sidebar.threads's state", html: { class: "light", lang: "en", "data-thread": "thr_0001" }, viewport: { width: 1400, height: 900 } },
-      "terminal.open": { status: "capture", what: "the terminal", root: "around a, b", route: "/projects/proj_0001", state: "terminal.open's state", html: { class: "light", lang: "en" }, viewport: { width: 1400, height: 900 } },
+      "terminal.open": { status: "capture", what: "the terminal", root: "around a, b", route: "/projects/proj_0001", state: "terminal.open's state", html: { class: "light", lang: "en" }, htmlComputed: { color: "rgb(0, 0, 0)", "--font-mono": "<host-home>/fonts" }, viewport: { width: 1400, height: 900 } },
     });
   });
 
