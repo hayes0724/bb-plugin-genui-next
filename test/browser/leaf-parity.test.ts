@@ -237,6 +237,90 @@ describe("the surface step", () => {
     expect(await check('"Courier New", "Georgia", system-ui', "Georgia")).toBe(false);
   });
 
+  /**
+   * A family with faces in the library is drawn under genui-next's alias (features/fonts/compose.ts):
+   * the probe reads each role's resolution with fonts.get, from the page as fonts.js does. Here
+   * fetch answers it; a role it does not name reads as BB's own.
+   */
+  const INTER = "gnx-font-0123456789abcdef";
+  const FIRA = "gnx-font-fedcba9876543210";
+  const ROLES = {
+    sans: { kind: "library", family: "Inter", alias: INTER, faces: [{}] },
+    mono: { kind: "library", family: "Fira Code", alias: FIRA, faces: [{}] },
+    terminal: { kind: "library", family: "Fira Code", alias: FIRA, faces: [{}] },
+  };
+  function answerFontsGet(roles: Record<string, unknown> | null) {
+    const asked: string[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: { body?: string }) => {
+      asked.push(`${url} ${init?.body ?? ""}`);
+      if (roles === null) return { json: async () => ({ ok: false, error: { code: "not_found" } }) };
+      return { json: async () => ({ ok: true, result: { roles } }) };
+    }) as never;
+    return { asked, restore: () => (globalThis.fetch = real) };
+  }
+
+  it("a library family is drawn under its alias: the role's alias holds for its family, nothing else does", async () => {
+    const check = async (path: string, selector: "p" | "code", stack: string, value: string, roles: Record<string, unknown> | null = ROLES) => {
+      document.head.innerHTML = `<style data-gnx-fonts="">[data-markdown-preview] ${selector} { font-family: ${stack}; }</style>`;
+      document.body.innerHTML = '<div data-message-column=""><div data-markdown-preview=""><p>Hello <code>x</code></p></div></div>';
+      const fonts = answerFontsGet(roles);
+      const stub = stubBrowser();
+      restore = stub.restore;
+      try {
+        return [(await run({ step: "surface", path, value, pages: PAGES, timeoutMs: 200 }, stub.browser)).holds, fonts.asked];
+      } finally {
+        stub.restore();
+        fonts.restore();
+      }
+    };
+    const rpc = "/api/v1/plugins/genui-next/rpc/fonts.get null";
+    expect(await check("fonts.sans", "p", `"${INTER}", system-ui`, "Inter")).toEqual([true, [rpc]]);
+    // CSS matches a family without ASCII case.
+    expect(await check("fonts.sans", "p", `"${INTER}", system-ui`, "inter")).toEqual([true, [rpc]]);
+    expect(await check("fonts.sans", "p", `"${INTER}", system-ui`, "Fira Code")).toEqual([false, [rpc]]);
+    // The mono role's alias on the text is not the sans role's family.
+    expect(await check("fonts.sans", "p", `"${FIRA}", system-ui`, "Inter")).toEqual([false, [rpc]]);
+    // A library role drawn by its family name is not drawing the library's faces.
+    expect(await check("fonts.sans", "p", '"Inter", system-ui', "Inter")).toEqual([false, [rpc]]);
+    expect(await check("fonts.mono", "code", `"${FIRA}", monospace`, "Fira Code")).toEqual([true, [rpc]]);
+    expect(await check("fonts.mono", "code", `"${INTER}", monospace`, "Fira Code")).toEqual([false, [rpc]]);
+    // A system family is drawn by its name, never an alias.
+    const system = { ...ROLES, sans: { kind: "system", family: "Georgia", declared: false } };
+    expect((await check("fonts.sans", "p", '"Georgia", system-ui', "Georgia", system))[0]).toBe(true);
+    expect((await check("fonts.sans", "p", `"${INTER}", system-ui`, "Georgia", system))[0]).toBe(false);
+    // With no resolution to read, only the family's own name holds.
+    expect((await check("fonts.sans", "p", '"Georgia", system-ui', "Georgia", null))[0]).toBe(true);
+    expect((await check("fonts.sans", "p", `"${INTER}", system-ui`, "Inter", null))[0]).toBe(false);
+  });
+
+  it("the terminal draws a library family under the terminal role's alias", async () => {
+    const check = async (drawn: string[], value: string, roles: Record<string, unknown> = ROLES) => {
+      document.head.innerHTML = '<style data-gnx-fonts=""></style>';
+      document.body.innerHTML = '<div id="thread-detail-timeline-panel"></div><button aria-label="Hide right panel"></button><div role="toolbar"><button><span>Terminal 1</span></button></div><div class="xterm"><canvas></canvas></div>';
+      document.documentElement.setAttribute("data-computed", JSON.stringify({ "font-size": "16px", "--font-terminal": `"${FIRA}", Menlo, monospace` }));
+      document.documentElement.setAttribute("data-computed-bb", JSON.stringify({ "--font-terminal": "Menlo, monospace" }));
+      (window as unknown as { __gnxProbeCanvasFonts?: string[] }).__gnxProbeCanvasFonts = drawn;
+      const fonts = answerFontsGet(roles);
+      const stub = stubBrowser();
+      restore = stub.restore;
+      try {
+        return (await run({ step: "surface", path: "fonts.terminal", value, pages: PAGES, terminalTitle: "Terminal 1", timeoutMs: 200 }, stub.browser)).holds;
+      } finally {
+        stub.restore();
+        fonts.restore();
+        document.documentElement.removeAttribute("data-computed-bb");
+        delete (window as unknown as { __gnxProbeCanvasFonts?: string[] }).__gnxProbeCanvasFonts;
+      }
+    };
+    expect(await check([`400 13px "${FIRA}", Menlo, monospace`], "Fira Code")).toBe(true);
+    expect(await check([`400 13px "${FIRA}", Menlo, monospace`], "Inter")).toBe(false);
+    expect(await check([`400 13px "${INTER}", Menlo, monospace`], "Fira Code")).toBe(false);
+    expect(await check(['400 13px "Fira Code", Menlo, monospace'], "Fira Code")).toBe(false);
+    // The terminal role, not the mono one, is read: here they differ.
+    expect(await check([`400 13px "${FIRA}", Menlo, monospace`], "Fira Code", { ...ROLES, terminal: { kind: "library", family: "Fira Code", alias: INTER, faces: [{}] } })).toBe(false);
+  });
+
   it("reads an exact value where one maps to one result", async () => {
     document.head.innerHTML = '<style data-gnx-background="">.gnx-bg-layer { opacity: 0.4; }</style>';
     document.body.innerHTML = '<div id="thread-detail-timeline-panel"><div class="gnx-bg-layer"></div></div>';
@@ -325,6 +409,36 @@ describe("the surface step", () => {
     const got = [];
     for (const [value, markup] of table) got.push(await checkOn("chat.loader", value, markup));
     expect(got).toEqual(table.map(([, , holds]) => holds));
+  });
+
+  it("the loader opens a folded summary that shines over its steps, and reads the running step that shows after the click", async () => {
+    // As a page first shows the turn: the summary alone, its own header shining, no steps until it is opened.
+    const drive = { "background-image": "linear-gradient(red 0px, red 0px)", "animation-name": "gnx-chat-px-a, gnx-chat-px-b" };
+    const bbOwn = { "background-image": "none", "animation-name": "none" };
+    const folded = async (value: unknown, before: Record<string, string>, display: string) => {
+      document.head.innerHTML = '<style data-gnx-chat-style=""></style>';
+      document.body.innerHTML = runningGroup([]).replace(' data-gnx-probe-opened=""', "");
+      let clicks = 0;
+      document.querySelector('button[data-gnx-chat-step="summary"]')!.addEventListener("click", () => {
+        clicks += 1;
+        // BB opens it after a render; a second click would fold it again.
+        setTimeout(() => {
+          if (clicks === 1) document.querySelector("[data-timeline-row-list]")!.innerHTML = finishedStep(pad("8px", "8px")) + runningStep(pad("8px", "8px"), before, display);
+        }, 60);
+      });
+      const stub = stubBrowser();
+      restore = stub.restore;
+      try {
+        const result = await run({ step: "surface", path: "chat.loader", value, pages: PAGES, timeoutMs: 500 }, stub.browser);
+        return [result.holds, clicks];
+      } finally {
+        stub.restore();
+      }
+    };
+    expect(await folded("drive", drive, "none")).toEqual([true, 1]);
+    expect(await folded("bb", drive, "none")).toEqual([false, 1]);
+    expect(await folded("bb", bbOwn, "inline-block")).toEqual([true, 1]);
+    expect(await folded("drive", bbOwn, "inline-block")).toEqual([false, 1]);
   });
 
   it("the unread marker reads BB's divider by its divider:<id> key, as a live run recorded it", async () => {
