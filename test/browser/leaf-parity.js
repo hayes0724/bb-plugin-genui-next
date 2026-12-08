@@ -15,6 +15,9 @@
 //                  //   that is the thread's first unread row; approval: a pending approval
 //                  //   card; terminal: a thread with an environment and an open terminal
 //     terminalTitle,  // the terminal's tab title on `pages.terminal` (fonts.terminal only)
+//     cardDensity,    // genui.style.density only: the Card's own density when a theme or the person
+//                     // overrides it (genui.componentStyle.core/card@1.density); absent, the Card
+//                     // follows `value`
 //     timeoutMs: 20000,
 //   };
 //
@@ -78,6 +81,8 @@ const STEP_TREE = "[data-gnx-chat-tree]";
 const RUNNING_VERB = ".animate-shine";
 const CARD = '[data-gnx-fence-view="core.card"]';
 const SLIDER = '[data-gnx-fence-view="interactive.slider"] input[type="range"]';
+/** The slider's row (its range and exact field), the view's one div: spaced by the shared density's gap. */
+const SLIDER_ROW = '[data-gnx-fence-view="interactive.slider"] > div';
 
 const STYLE_CHOICES = {
   density: [["compact", "Compact"], ["comfortable", "Comfortable"], ["roomy", "Roomy"]],
@@ -92,6 +97,8 @@ const STYLE_DEFAULTS = { density: "comfortable", radius: "inherit", surface: "fl
 const choicesOf = (pairs) => pairs.map(([value, label]) => ({ value, label }));
 /** Tailwind's spacing, in rem: p-2, p-3 and p-5. */
 const PADDING_REM = { compact: 0.5, comfortable: 0.75, roomy: 1.25 };
+/** Tailwind's spacing, in rem: gap-1, gap-2 and gap-4 (features/genui/fence/look.ts GAP). */
+const GAP_REM = { compact: 0.25, comfortable: 0.5, roomy: 1 };
 /** The component whose own style the componentStyle row overrides, and the setting. */
 const STYLED_COMPONENT = "core/card@1";
 
@@ -459,9 +466,15 @@ const pages = PARAMS.pages ?? {};
     },
     "genui.style.density": async (v) => {
       if (!(await open("thread", CARD))) return;
-      const [pad, root] = await readOn([{ selector: CARD, prop: "padding-top" }, { selector: ":root", prop: "font-size" }]);
-      const want = PADDING_REM[v] * px(root.value);
-      holds("the card's padding", Math.abs(px(pad.value) - want) < 0.5, `${want}px`, pad.value);
+      if ((await until(`${SLIDER_ROW} on thread`, (sel) => document.querySelector(sel) !== null, SLIDER_ROW)) === null) return;
+      const [pad, gap, root] = await readOn([{ selector: CARD, prop: "padding-top" }, { selector: SLIDER_ROW, prop: "column-gap" }, { selector: ":root", prop: "font-size" }]);
+      // The slider has no override, so its row shows the shared density; the Card shows its own when one is set.
+      if (PARAMS.cardDensity !== undefined && !Object.hasOwn(PADDING_REM, PARAMS.cardDensity)) throw new Error(`PARAMS.cardDensity must be one of ${Object.keys(PADDING_REM).join(", ")}`);
+      const card = PARAMS.cardDensity ?? v;
+      const wantPad = PADDING_REM[card] * px(root.value);
+      const wantGap = GAP_REM[v] * px(root.value);
+      holds(`the card's padding (${card === v ? "the shared density" : `its own ${card}`})`, Math.abs(px(pad.value) - wantPad) < 0.5, `${wantPad}px`, pad.value);
+      holds("the slider row's gap (the shared density)", Math.abs(px(gap.value) - wantGap) < 0.5, `${wantGap}px`, gap.value);
     },
     "genui.style.radius": async (v) => {
       if (!(await open("thread", CARD))) return;
