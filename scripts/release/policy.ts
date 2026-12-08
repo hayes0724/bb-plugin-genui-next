@@ -151,7 +151,7 @@ export function isText(bytes: Uint8Array): boolean {
 const utf16le = (buffer: Buffer) => buffer.subarray(0, buffer.length - (buffer.length % 2)).toString("utf16le");
 
 /**
- * The views a file is scanned in: UTF-8 for text; for binaries latin-1 (PNG
+ * The views rules 2 and 6 scan a file in: UTF-8 for text; for binaries latin-1 (PNG
  * text and XMP are ASCII) and UTF-16 (font names are UTF-16BE). UTF-16 is read
  * little-endian from byte 0 and from byte 1: a big-endian string at an odd
  * offset reads correctly in the first and one at an even offset in the

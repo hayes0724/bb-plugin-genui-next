@@ -6,9 +6,13 @@
 //
 //   unapproved-source    rule 1: a URL or path the package would install or
 //                        advertise that is not on an approved prefix
-//   private-identity     rule 2: a deny-pattern hit in a path or a file
+//   private-identity     rule 2: a deny-pattern hit in a path or a file (in
+//                        a managed build's dist/, a hit in a node_modules
+//                        package's preserved licence comment is a note)
 //   unapproved-identity  rule 3: a person field or an e-mail address that is
-//                        not approved (under dist/, e-mails are notes)
+//                        not approved (under dist/, e-mails are notes); in a
+//                        binary, only its text-bearing metadata is swept
+//                        (metadata.ts)
 //   version-mismatch     rule 4: a version that is not the resolved one
 //   local-path           rule 6: an absolute local path, or a source map
 //                        entry outside the package
@@ -20,6 +24,7 @@ import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import semver from "semver";
 import type { Candidate, Finding } from "./candidate.ts";
+import { binaryMetadata } from "./metadata.ts";
 import { approvedUrl, denyHitsIn, isReservedDomain, isText, parseIdentity, Unreadable, views, type Policy } from "./policy.ts";
 
 export interface SourceOptions {
@@ -101,7 +106,9 @@ export function checkSources(candidate: Candidate, policy: Policy, options: Sour
   if (candidate.skipped > 0) notes.push({ code: "node-modules-skipped", file: "node_modules", detail: `${candidate.skipped} files, never packed` });
 
   findings.push(...sourceRule(candidate, policy, manifest, lock));
-  findings.push(...denyRule(candidate, policy));
+  const deny = denyRule(candidate, policy, options.as ?? "packed");
+  findings.push(...deny.findings);
+  notes.push(...deny.notes);
   const identity = identityRule(candidate, policy, manifest);
   findings.push(...identity.findings);
   notes.push(...identity.notes);
@@ -226,14 +233,92 @@ function sourceRule(candidate: Candidate, policy: Policy, manifest: Record<strin
 
 // ---- Rule 2: deny patterns ------------------------------------------------------
 
-function denyRule(candidate: Candidate, policy: Policy): Finding[] {
+function denyRule(candidate: Candidate, policy: Policy, as: As): { findings: Finding[]; notes: Note[] } {
   const findings: Finding[] = [];
-  for (const [file, bytes] of candidate.files) {
+  const notes: Note[] = [];
+  for (const [file, original] of candidate.files) {
     for (const hit of denyHitsIn(Buffer.from(file), policy.deny)) findings.push({ code: "private-identity", file, detail: `the path matches a deny pattern: ${hit.match}` });
+    let bytes = original;
+    if (as === "managed-build" && inDist(file) && isText(original)) {
+      const excused = packageLicenceComments(candidate, file, original.toString("utf8"));
+      for (const { pkg, path, comment } of excused.comments) {
+        const matches = [...new Set(denyHitsIn(Buffer.from(comment), policy.deny).map((hit) => hit.match))];
+        if (matches.length > 0) notes.push({ code: "licence-comment", file, detail: `${pkg} (${path}): ${matches.join(", ")} in its preserved licence comment, built on the installing host` });
+      }
+      bytes = Buffer.from(excused.rest);
+    }
     for (const hit of denyHitsIn(bytes, policy.deny)) findings.push({ code: "private-identity", file, line: hit.encoding === "utf8" ? hit.line : undefined, detail: `${hit.encoding}: ${hit.match}` });
   }
-  return findings;
+  return { findings, notes };
 }
+
+/**
+ * esbuild's block of preserved licence comments, `<path>:` then the comment,
+ * indented, per source: only at the end of the file, before at most a
+ * sourceMappingURL line, and with no comment end inside it, so a
+ * block-shaped comment anywhere else is never read as one.
+ */
+const LICENCE_BLOCK = /\/\*! Bundled license information:\n((?:(?!\*\/)[\s\S])*)\n\*\/\n?(?:\/\/# sourceMappingURL=[^\n]*\n?)?$/;
+
+/**
+ * The licence comments a node_modules package preserved in a managed build's
+ * dist/, which was built on the installing host and is never distributed: a
+ * deny hit in one is a note naming the package, not a failure. Each is an
+ * entry of esbuild's end-of-file block whose path the file's source map
+ * lists under node_modules/. The block names a package's file with
+ * everything up to node_modules/ removed, so the map decides: without it, or
+ * for the candidate's own code, an entry is not excused. `rest` is the text
+ * with the excused comments blanked, line breaks kept, so every other hit
+ * keeps its line. An inline /*! comment names no source and is never
+ * excused.
+ */
+function packageLicenceComments(candidate: Candidate, file: string, text: string): { comments: { pkg: string; path: string; comment: string }[]; rest: string } {
+  const comments: { pkg: string; path: string; comment: string }[] = [];
+  const sources = mapSources(candidate, file);
+  if (sources.length === 0) return { comments, rest: text };
+  const blank: [number, number][] = [];
+  const block = LICENCE_BLOCK.exec(text);
+  if (block !== null) {
+    let at = block.index + block[0].indexOf("\n") + 1;
+    let entry: { path: string; start: number; end: number } | null = null;
+    const close = () => {
+      if (entry === null || entry.end <= entry.start) return;
+      const fromPackage = sources.some((source) => source === `node_modules/${entry!.path}` || source.endsWith(`/node_modules/${entry!.path}`));
+      if (fromPackage) {
+        comments.push({ pkg: packageOf(entry.path), path: entry.path, comment: text.slice(entry.start, entry.end) });
+        blank.push([entry.start, entry.end]);
+      }
+    };
+    for (const line of block[1]!.split("\n")) {
+      const header = /^(\S.*):$/.exec(line);
+      if (header !== null) {
+        close();
+        entry = { path: header[1]!, start: at + line.length + 1, end: at + line.length + 1 };
+      } else if (entry !== null && line.startsWith("  ")) entry.end = at + line.length;
+      at += line.length + 1;
+    }
+    close();
+  }
+  let rest = text;
+  for (const [start, end] of blank.reverse()) rest = rest.slice(0, start) + rest.slice(start, end).replace(/[^\n]/g, " ") + rest.slice(end);
+  return { comments, rest };
+}
+
+/** The sources a file's sibling source map lists, without any scheme, relative to the candidate root where they resolve inside it. */
+function mapSources(candidate: Candidate, file: string): string[] {
+  const bytes = candidate.files.get(`${file}.map`);
+  if (bytes === undefined) return [];
+  try {
+    const map: unknown = JSON.parse(bytes.toString("utf8"));
+    if (!isObject(map) || !Array.isArray(map.sources)) return [];
+    return map.sources.filter((s): s is string => typeof s === "string").map((s) => posix.normalize(posix.join(posix.dirname(file), withoutScheme(s).replace(/\\/g, "/"))));
+  } catch {
+    return [];
+  }
+}
+
+/** `undici/lib/x.js` → `undici`; `@scope/pkg/lib/x.js` → `@scope/pkg`. */
+const packageOf = (path: string) => path.split("/").slice(0, path.startsWith("@") ? 2 : 1).join("/");
 
 // ---- Rule 3: identities ---------------------------------------------------------
 
@@ -276,7 +361,7 @@ function identityRule(candidate: Candidate, policy: Policy, manifest: Record<str
   const distEmails = new Map<string, number>();
   for (const [file, bytes] of candidate.files) {
     const seen = new Set<string>();
-    for (const { text } of views(bytes)) {
+    for (const text of emailTexts(file, bytes, notes)) {
       for (const match of text.matchAll(EMAIL)) {
         const email = match[0];
         const domain = match[1]!;
@@ -294,6 +379,20 @@ function identityRule(candidate: Candidate, policy: Policy, manifest: Record<str
   }
   for (const [email, files] of distEmails) notes.push({ code: "dist-email", file: "dist", detail: `${email} in ${files} built file(s)` });
   return { findings, notes };
+}
+
+/**
+ * The text rule 3 sweeps for addresses: a text file whole, and of a binary
+ * only its text-bearing metadata (metadata.ts), never its payload. Random
+ * bytes in a video frame or a glyph outline can read as an address. Rule 2
+ * still reads every byte.
+ */
+function emailTexts(file: string, bytes: Buffer, notes: Note[]): string[] {
+  if (isText(bytes)) return [bytes.toString("utf8")];
+  const metadata = binaryMetadata(bytes);
+  if (metadata.format === null) notes.push({ code: "email-sweep", file, detail: "an unknown binary format: only its XMP packets were read for e-mail addresses" });
+  else if (metadata.stopped !== undefined) notes.push({ code: "email-sweep", file, detail: `${metadata.format}: read in part: ${metadata.stopped}` });
+  return metadata.texts;
 }
 
 // ---- Rule 4: versions -----------------------------------------------------------
