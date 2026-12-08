@@ -71,8 +71,9 @@ const TYPES: Record<string, string> = { ".png": "image/png", ".ttf": "font/ttf" 
 /**
  * The settings section with `values` written as the person's own edits; a page over it whose goto keeps it.
  * `projects: false` gives BB no project list; `relay: false` keeps the plugin's change signals from the page.
+ * A background upload lands `landMs` after its last chunk, as a live one does, never within the probe's own look.
  */
-async function settingsPage(values: Record<string, unknown>, { projects = true, relay: relaying = true } = {}) {
+async function settingsPage(values: Record<string, unknown>, { projects = true, relay: relaying = true, landMs = 100 } = {}) {
   // The BB a real page has: a project list (without one the Availability section alerts) and no other plugins.
   const list = projects ? async () => [{ id: "p", name: "Payroll" }] : async () => Promise.reject(new Error("no projects"));
   const host = createFakePluginHost({
@@ -83,7 +84,16 @@ async function settingsPage(values: Record<string, unknown>, { projects = true, 
   await plugin(host.bb);
   const store = openAppearanceStore(host.bb);
   if (Object.keys(values).length > 0) store.transact((tx) => tx.write({ expected: null, set: values, cause: "edit" }));
-  const rpc = Object.fromEntries(host.harness.registrations.rpcMethods.map((method) => [method, (input: unknown) => host.harness.behavior.callRpc(method, input)]));
+  const landed = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const rpc = Object.fromEntries(
+    host.harness.registrations.rpcMethods.map((method) => [
+      method,
+      async (input: unknown) => {
+        if (method === "background.finishUpload") await landed(landMs);
+        return host.harness.behavior.callRpc(method, input);
+      },
+    ]),
+  );
   const app = await loadPluginApp(() => import("../../app"));
   const section = app.settingsSections.find((registration) => registration.id === SETTINGS_SECTION_ID)!;
   const slot = renderSlot(section, {}, { rpc: rpc as never, pluginId: "genui-next", sdk: { theme: { catalog: async () => ({ plugins: [] }) } } as never });
