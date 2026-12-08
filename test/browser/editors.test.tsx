@@ -72,11 +72,12 @@ const TYPES: Record<string, string> = { ".png": "image/png", ".ttf": "font/ttf" 
  * The settings section with `values` written as the person's own edits; a page over it whose goto keeps it.
  * `projects: false` gives BB no project list; `relay: false` keeps the plugin's change signals from the page.
  * A background upload lands `landMs` after its last chunk, as a live one does, never within the probe's own look.
+ * A component style write answers `styleMs` after it is asked, as a live one does: till then its select shows the old value.
  * `fontAnswer` rewrites a font add's answer (a library that names another face).
  */
 async function settingsPage(
   values: Record<string, unknown>,
-  { projects = true, relay: relaying = true, landMs = 100, fontAnswer = (answer: Record<string, unknown>) => answer } = {},
+  { projects = true, relay: relaying = true, landMs = 100, styleMs = 0, fontAnswer = (answer: Record<string, unknown>) => answer } = {},
 ) {
   // The BB a real page has: a project list (without one the Availability section alerts) and no other plugins.
   const list = projects ? async () => [{ id: "p", name: "Payroll" }] : async () => Promise.reject(new Error("no projects"));
@@ -94,6 +95,7 @@ async function settingsPage(
       method,
       async (input: unknown) => {
         if (method === "background.finishUpload") await landed(landMs);
+        if (method === "genui.style.set") await landed(styleMs);
         const answer = await host.harness.behavior.callRpc(method, input);
         return method === "fonts.addFromFile" ? fontAnswer(answer as Record<string, unknown>) : answer;
       },
@@ -262,6 +264,16 @@ describe("the editors probe's write", () => {
   });
 });
 
+describe("the editors probe's write, when the plugin answers later", () => {
+  it("waits for a component style select to show the value written, as the store answers", async () => {
+    const { browser, rpc } = await settingsPage({}, { styleMs: 600 });
+    const row = (await rowsPromise).find((entry) => entry.path === "genui.componentStyle.<id>")!;
+    const result = await run(browser, { ...readParams(row), path: row.valuePath, step: "write", value: row.sample, timeoutMs: 3000 });
+    expect({ pass: result.pass, shown: result.value, failures: result.failures }).toEqual({ pass: true, shown: row.sample, failures: [] });
+    expect(await heldOf(rpc, row.valuePath!, row.sample)).toBe(row.sample);
+  });
+});
+
 /** A row's setup as the values it writes: only `fonts set <slot> <family>` is known. */
 function setupValues(setup: string[][]): Record<string, unknown> {
   return Object.fromEntries(
@@ -403,6 +415,15 @@ describe("the editors probe's write fails", () => {
     const result = await run(browser, { step: "write", path: "genui.components.core/card@1", component: "core/card@1", value: false, timeoutMs: 400 });
     expect({ ...checks(result), shown: result.value, status: (result as { status?: string }).status }).toEqual({ pass: false, checks: ["the row shows the value written"], shown: true, status: "Active" });
     expect(await heldOf(rpc, "genui.components.core/card@1", false)).toBe(false);
+  });
+
+  it("on a component style select that does not show the value within the probe's time", async () => {
+    const { browser, rpc } = await settingsPage({}, { styleMs: 1500 });
+    const row = (await rowsPromise).find((entry) => entry.path === "genui.componentStyle.<id>")!;
+    const result = await run(browser, { ...readParams(row), path: row.valuePath, step: "write", value: row.sample, timeoutMs: 400 });
+    expect({ ...checks(result), shown: result.value }).toEqual({ pass: false, checks: ["the select shows the value written"], shown: null });
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(await heldOf(rpc, row.valuePath!, row.sample)).toBe(row.sample);
   });
 
   it("on a component style value its select does not offer", async () => {

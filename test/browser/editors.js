@@ -324,8 +324,14 @@ if (STEP === "write") {
         }, label);
         if (shown !== null) {
           await page.select("select[data-gnx-probe-target]", value === null ? "" : String(value));
-          const after = await until(`the ${label} select`, findComponentSelect, { label });
-          const now = after === null ? undefined : after.value === "" ? null : after.value;
+          // Read back, from here: the select is the store's answer, so it shows the old value until the write lands.
+          const valueOf = (found) => (found === null ? undefined : found.value === "" ? null : found.value);
+          const started = Date.now();
+          let now = valueOf(await page.evaluate(findComponentSelect, { label }));
+          while (now !== (value ?? null) && Date.now() - started < TIMEOUT_MS) {
+            await sleep(150);
+            now = valueOf(await page.evaluate(findComponentSelect, { label }));
+          }
           out.value = now;
           expect("the select shows the value written", now === (value ?? null), value ?? null, now ?? null);
         }
