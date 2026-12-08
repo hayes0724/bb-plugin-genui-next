@@ -5,7 +5,7 @@
 // path the registry does not have, or when a live row has no predicate.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { settingsInventory } from "../../features/contract/contract";
 import { LEAF_TITLES, valueLabel } from "../../features/genui/manager-model";
 import { STYLE_DEFAULTS, STYLE_LEAF_NAMES, STYLE_LEAVES, type StyleLeaf } from "../../features/genui/schema";
@@ -127,9 +127,14 @@ describe("the leaf-parity table", () => {
 /**
  * A page over jsdom: evaluate runs the function here. jsdom ignores a disabled
  * <style>, so while one is disabled getComputedStyle reads with its text set
- * aside, as Chromium does.
+ * aside, as Chromium does. jsdom also computes few of the properties the exact
+ * predicates read (object-fit, mask-image, backdrop-filter, accent-color, a
+ * pseudo-element's, var()), so a test states them: `data-computed` (JSON, the
+ * element's), `data-computed-before` (its ::before) and `data-computed-bb`
+ * (what it shows while the plugin's sheets are off); an element styled inline
+ * with var(--x) reads `vars["--x"]` for that property.
  */
-function stubBrowser() {
+function stubBrowser(vars: Record<string, string> = {}) {
   const real = window.getComputedStyle.bind(window);
   window.getComputedStyle = ((element: Element, pseudo?: string | null) => {
     const off = [...document.querySelectorAll("style")].filter((style) => style.disabled);
@@ -138,7 +143,17 @@ function stubBrowser() {
     try {
       const computed = real(element, pseudo);
       const values = new Map([...Array.from(computed)].map((name) => [name, computed.getPropertyValue(name)]));
-      return { getPropertyValue: (name: string) => values.get(name) ?? computed.getPropertyValue(name), opacity: computed.opacity } as CSSStyleDeclaration;
+      const attribute = pseudo === "::before" ? "data-computed-before" : off.length > 0 && element.hasAttribute("data-computed-bb") ? "data-computed-bb" : "data-computed";
+      for (const [name, value] of Object.entries(JSON.parse(element.getAttribute(attribute) ?? "{}") as Record<string, string>)) values.set(name, value);
+      for (const declaration of ((element as HTMLElement).style?.cssText ?? "").split(";")) {
+        const match = /^\s*([\w-]+)\s*:\s*var\((--[\w-]+)\)\s*$/.exec(declaration);
+        if (match === null) continue;
+        const value = vars[match[2]!] ?? "";
+        values.set(match[1]!, value);
+        if (match[1] === "border-radius") values.set("border-top-left-radius", value);
+      }
+      const read = (name: string) => values.get(name) ?? computed.getPropertyValue(name);
+      return { getPropertyValue: read, opacity: read("opacity"), display: read("display"), color: read("color"), borderTopLeftRadius: read("border-top-left-radius") } as unknown as CSSStyleDeclaration;
     } finally {
       off.forEach((style, i) => (style.textContent = texts[i]!));
     }
@@ -154,7 +169,10 @@ function stubBrowser() {
 
 const PAGES = { thread: "/projects/p/threads/t", newThread: "/projects/p", running: "/r", unread: "/u", approval: "/a", terminal: "/t" };
 let restore = () => {};
+// The root's font size, which a card's rem padding is read against.
+beforeEach(() => document.documentElement.setAttribute("data-computed", JSON.stringify({ "font-size": "16px" })));
 afterEach(() => {
+  document.documentElement.removeAttribute("data-computed");
   restore();
   document.head.innerHTML = "";
   document.body.innerHTML = "";
@@ -250,6 +268,208 @@ describe("the surface step", () => {
     expect(result).toMatchObject({ pass: true, holds: true });
     expect(clicks).toBe(1);
     expect(stub.visits).toEqual(["http://bb.test/r"]);
+  });
+
+  it("reads an exact value where one maps to one result: the right value holds, a near or wrong one fails", async () => {
+    const computed = (values: Record<string, string>, attribute = "data-computed") => `${attribute}='${JSON.stringify(values)}'`;
+    const sheet = '<style data-gnx-background=""></style>';
+    const timeline = (layer: string) => `<div id="thread-detail-timeline-panel">${layer}<div class="thread-scrollbar"><div><div class="mx-auto" ${computed({ "backdrop-filter": "blur(8px)" })} ${computed({ "backdrop-filter": "none" }, "data-computed-bb")}></div></div></div></div>`;
+    const root = (mask: string) => `<div id="root-compose-main-panel"><div class="gnx-bg-layer" ${computed({ "mask-image": mask })}></div></div>`;
+    const card = `<div data-gnx-fence-view="core.card" ${computed({ "padding-top": "8px", "border-top-left-radius": "10px", "box-shadow": "rgba(0, 0, 0, 0.1) 0px 4px 6px", "border-top-color": "rgb(1, 2, 3)" })}></div><div data-gnx-fence-view="interactive.slider"><input type="range" ${computed({ "accent-color": "rgb(9, 9, 9)" })}></div>`;
+    const vars = { "--radius": "6px", "--border": "rgb(1, 2, 3)", "--primary": "rgb(9, 9, 9)", "--foreground": "rgb(0, 0, 0)" };
+    const pages: [string, string, [unknown, boolean][]][] = [
+      ["background.enabled", timeline('<div class="gnx-bg-layer"></div>'), [[true, true], [false, false]]],
+      ["background.enabled", timeline(""), [[false, true], [true, false]]],
+      ["background.scope", timeline('<div class="gnx-bg-layer"></div>') + root("none"), [["all", true], ["new-thread", false]]],
+      ["background.scope", timeline("") + root("none"), [["new-thread", true], ["all", false]]],
+      ["background.halfOnNewThread", root("linear-gradient(black 0%, black 35%, transparent 55%)"), [[true, true], [false, false]]],
+      ["background.halfOnNewThread", root("none"), [[false, true], [true, false]]],
+      ["background.opacity", timeline(`<div class="gnx-bg-layer" ${computed({ opacity: "0.4" })}></div>`), [[0.4, true], [0.45, false], [0.401, false], [1, false]]],
+      ["background.glass", timeline(""), [[0.5, true], [0.55, false], [0.4, false], [0, false]]],
+      ["background.fit", timeline(`<div class="gnx-bg-layer"><video ${computed({ "object-fit": "contain" })}></video></div>`), [["contain", true], ["cover", false], ["fill", false]]],
+      ["genui.style.density", card, [["compact", true], ["comfortable", false], ["roomy", false]]],
+      ["genui.componentStyle.<id>", card, [["compact", true], [null, false], ["roomy", false]]],
+      ["genui.style.radius", card, [["medium", true], ["small", false], ["inherit", false]]],
+      ["genui.style.surface", card, [["raised", true], ["flat", false]]],
+      ["genui.style.border", card, [["subtle", true], ["strong", false], ["none", false]]],
+      ["genui.style.accent", card, [["primary", true], ["neutral", false]]],
+    ];
+    const results: [string, unknown, boolean][] = [];
+    for (const [path, markup, cases] of pages) {
+      for (const [value] of cases) {
+        document.head.innerHTML = sheet;
+        document.body.innerHTML = markup;
+        const stub = stubBrowser(vars);
+        restore = stub.restore;
+        const result = await run({ step: "surface", path, value, pages: PAGES, timeoutMs: 200 }, stub.browser);
+        stub.restore();
+        results.push([path, value, result.holds === true]);
+      }
+    }
+    expect(results).toEqual(pages.flatMap(([path, , cases]) => cases.map(([value, holds]) => [path, value, holds])));
+  });
+
+  it("the card's other style leaves: a flat card has no shadow, no border is transparent, the theme's radius is BB's, a neutral accent is the foreground", async () => {
+    const stated = (values: Record<string, string>) => `data-computed='${JSON.stringify(values)}'`;
+    const vars = { "--radius": "6px", "--border": "rgb(1, 2, 3)", "--primary": "rgb(9, 9, 9)", "--foreground": "rgb(0, 0, 0)" };
+    const check = async (path: string, value: unknown, card: Record<string, string>, accent = "rgb(0, 0, 0)") => {
+      document.body.innerHTML = `<div data-gnx-fence-view="core.card" ${stated(card)}></div><div data-gnx-fence-view="interactive.slider"><input type="range" ${stated({ "accent-color": accent })}></div>`;
+      const stub = stubBrowser(vars);
+      restore = stub.restore;
+      const result = await run({ step: "surface", path, value, pages: PAGES, timeoutMs: 200 }, stub.browser);
+      stub.restore();
+      return result.holds;
+    };
+    expect(await check("genui.style.surface", "flat", { "box-shadow": "none" })).toBe(true);
+    expect(await check("genui.style.surface", "raised", { "box-shadow": "none" })).toBe(false);
+    expect(await check("genui.style.border", "none", { "border-top-color": "rgba(0, 0, 0, 0)" })).toBe(true);
+    expect(await check("genui.style.border", "subtle", { "border-top-color": "rgba(0, 0, 0, 0)" })).toBe(false);
+    expect(await check("genui.style.border", "strong", { "border-top-color": "rgb(100, 100, 100)" })).toBe(true);
+    expect(await check("genui.style.border", "strong", { "border-top-color": "rgb(1, 2, 3)" })).toBe(false);
+    expect(await check("genui.style.border", "subtle", { "border-top-color": "rgb(100, 100, 100)" })).toBe(false);
+    expect(await check("genui.style.radius", "inherit", { "border-top-left-radius": "6px" })).toBe(true);
+    expect(await check("genui.style.radius", "small", { "border-top-left-radius": "6px" })).toBe(false);
+    expect(await check("genui.style.radius", "small", { "border-top-left-radius": "3px" })).toBe(true);
+    expect(await check("genui.style.accent", "neutral", {})).toBe(true);
+    expect(await check("genui.style.accent", "primary", {})).toBe(false);
+    expect(await check("genui.style.density", "roomy", { "padding-top": "20px" })).toBe(true);
+    expect(await check("genui.style.density", "roomy", { "padding-top": "19px" })).toBe(false);
+    expect(await check("genui.componentStyle.<id>", null, { "padding-top": "12px" })).toBe(true);
+  });
+
+  it("glass 0 is BB's own column, and the video pauses on blur exactly when pauseOnBlur is on", async () => {
+    document.head.innerHTML = '<style data-gnx-background=""></style>';
+    const column = (now: string, bb: string) => `<div id="thread-detail-timeline-panel"><div class="gnx-bg-layer"><video></video></div><div class="thread-scrollbar"><div><div class="mx-auto" data-computed='${JSON.stringify({ "backdrop-filter": now })}' data-computed-bb='${JSON.stringify({ "backdrop-filter": bb })}'></div></div></div></div>`;
+    const glass = async (now: string, value: number) => {
+      document.body.innerHTML = column(now, "none");
+      const stub = stubBrowser();
+      restore = stub.restore;
+      const result = await run({ step: "surface", path: "background.glass", value, pages: PAGES, timeoutMs: 200 }, stub.browser);
+      stub.restore();
+      return result.holds;
+    };
+    expect(await glass("none", 0)).toBe(true);
+    expect(await glass("blur(0px)", 0)).toBe(false);
+    expect(await glass("none", 0.5)).toBe(false);
+    // The engine, as backdrop.ts: on a window blur it pauses when pauseOnBlur is on and BB has no focus.
+    const pauses = async (setting: boolean, value: boolean) => {
+      document.body.innerHTML = column("none", "none");
+      const video = document.querySelector("video")!;
+      let paused = false;
+      Object.defineProperty(video, "paused", { get: () => paused });
+      const onBlur = () => {
+        if (setting && !document.hasFocus()) paused = true;
+      };
+      window.addEventListener("blur", onBlur);
+      const stub = stubBrowser();
+      restore = stub.restore;
+      try {
+        return (await run({ step: "surface", path: "background.pauseOnBlur", value, pages: PAGES, timeoutMs: 200 }, stub.browser)).holds;
+      } finally {
+        stub.restore();
+        window.removeEventListener("blur", onBlur);
+      }
+    };
+    expect(await pauses(true, true)).toBe(true);
+    expect(await pauses(false, false)).toBe(true);
+    expect(await pauses(false, true)).toBe(false);
+    expect(await pauses(true, false)).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(document, "hasFocus"), "hasFocus put back").toBe(false);
+  });
+
+  it("the running step: the loader paints in BB's icon's place by its kind, bb shows BB's icon, and the shimmer is the band's animation", async () => {
+    const running = (before: Record<string, string>, iconDisplay: string, verbAnimation = "none") =>
+      `<div data-gnx-chat-step="command"><span data-gnx-chat-icon="" data-computed-before='${JSON.stringify(before)}'><span data-icon="terminal" data-computed='${JSON.stringify({ display: iconDisplay })}'></span><span class="animate-shine" data-computed='${JSON.stringify({ "animation-name": verbAnimation })}'>Running</span></span></div>`;
+    const check = async (path: string, value: unknown, markup: string) => {
+      document.head.innerHTML = '<style data-gnx-chat-style=""></style>';
+      document.body.innerHTML = markup;
+      const stub = stubBrowser();
+      restore = stub.restore;
+      const result = await run({ step: "surface", path, value, pages: PAGES, timeoutMs: 200 }, stub.browser);
+      stub.restore();
+      return result.holds;
+    };
+    const drive = running({ "background-image": "linear-gradient(red 0px, red 0px)", "animation-name": "gnx-chat-px-a, gnx-chat-px-b" }, "none");
+    const dots = running({ "background-image": "radial-gradient(closest-side, red 90%, transparent)", "animation-name": "gnx-chat-px-a" }, "none");
+    const orbit = running({ "background-image": "linear-gradient(red 0px, red 0px)", "animation-name": "gnx-chat-orb-0, gnx-chat-orb-1" }, "none");
+    const bb = running({ "background-image": "none", "animation-name": "none" }, "inline-block");
+    // BB's icon showing with a loader still painted beside it is not BB's own; square and round pixels at once are neither drive nor orbit.
+    const bbPainted = running({ "background-image": "linear-gradient(red 0px, red 0px)", "animation-name": "none" }, "inline-block");
+    const mixed = running({ "background-image": "linear-gradient(red 0px, red 0px), radial-gradient(closest-side, red 90%, transparent)", "animation-name": "gnx-chat-px-a" }, "none");
+    const table: [unknown, string, boolean][] = [
+      ["drive", drive, true], ["dots", drive, false], ["orbit", drive, false], ["bb", drive, false],
+      ["dots", dots, true], ["drive", dots, false],
+      ["orbit", orbit, true], ["drive", orbit, false],
+      ["bb", bb, true], ["drive", bb, false],
+      ["bb", bbPainted, false], ["drive", mixed, false],
+    ];
+    const got = [];
+    for (const [value, markup] of table) got.push([value, await check("chat.loader", value, markup)]);
+    expect(got).toEqual(table.map(([value, , holds]) => [value, holds]));
+    expect(await check("chat.shimmer", true, running({}, "none", "gnx-chat-shimmer"))).toBe(true);
+    expect(await check("chat.shimmer", false, running({}, "none", "gnx-chat-shimmer"))).toBe(false);
+    expect(await check("chat.shimmer", false, running({}, "none", "shine"))).toBe(true);
+    expect(await check("chat.shimmer", true, running({}, "none", "shine"))).toBe(false);
+  });
+
+  it("a tool row's label is a chip unless plain, and chat.enabled needs the root mark as well as the prompt box", async () => {
+    const label = (now: Record<string, string>, bb: Record<string, string>) =>
+      `<div data-gnx-chat-step="command"><span data-gnx-chat-label="code" data-computed='${JSON.stringify(now)}' data-computed-bb='${JSON.stringify(bb)}'>npm test</span></div>`;
+    const check = async (path: string, value: unknown, markup: string, rootMark = false) => {
+      document.head.innerHTML = '<style data-gnx-chat-style=""></style>';
+      document.body.innerHTML = markup;
+      if (rootMark) document.documentElement.setAttribute("data-gnx-chat", "promptBar");
+      const stub = stubBrowser();
+      restore = stub.restore;
+      try {
+        return (await run({ step: "surface", path, value, pages: PAGES, timeoutMs: 200 }, stub.browser)).holds;
+      } finally {
+        stub.restore();
+        document.documentElement.removeAttribute("data-gnx-chat");
+      }
+    };
+    const bbLook = { "box-shadow": "none", "background-color": "rgba(0, 0, 0, 0)" };
+    const outline = label({ "box-shadow": "rgb(1, 2, 3) 0px 0px 0px 1px inset", "background-color": "rgba(0, 0, 0, 0)" }, bbLook);
+    const plain = label(bbLook, bbLook);
+    expect(await check("chat.toolChips", "outline", outline)).toBe(true);
+    expect(await check("chat.toolChips", "plain", outline)).toBe(false);
+    expect(await check("chat.toolChips", "plain", plain)).toBe(true);
+    expect(await check("chat.toolChips", "surface", plain)).toBe(false);
+    const prompt = `<div data-app-composer=""><form data-promptbox="" data-computed='${JSON.stringify({ "box-shadow": "black 0px 1px 2px" })}' data-computed-bb='${JSON.stringify({ "box-shadow": "none" })}'></form></div>`;
+    expect(await check("chat.enabled", true, prompt, true)).toBe(true);
+    expect(await check("chat.enabled", true, prompt, false)).toBe(false);
+    expect(await check("chat.enabled", false, prompt, true)).toBe(false);
+  });
+
+  it("the terminal draws the set family first, or BB's own stack's first family for null", async () => {
+    const check = async (drawn: string[], value: string | null) => {
+      document.head.innerHTML = '<style data-gnx-fonts=""></style>';
+      document.body.innerHTML = '<div id="thread-detail-timeline-panel"></div><button aria-label="Hide right panel"></button><div role="toolbar"><button><span>Terminal 1</span></button></div><div class="xterm"><canvas></canvas></div>';
+      document.documentElement.setAttribute("data-computed", JSON.stringify({ "font-size": "16px", "--font-terminal": '"Iosevka Term", Menlo, monospace' }));
+      document.documentElement.setAttribute("data-computed-bb", JSON.stringify({ "--font-terminal": "Menlo, monospace" }));
+      (window as unknown as { __gnxProbeCanvasFonts?: string[] }).__gnxProbeCanvasFonts = drawn;
+      const stub = stubBrowser();
+      restore = stub.restore;
+      try {
+        return (await run({ step: "surface", path: "fonts.terminal", value, pages: PAGES, terminalTitle: "Terminal 1", timeoutMs: 200 }, stub.browser)).holds;
+      } finally {
+        stub.restore();
+        document.documentElement.removeAttribute("data-computed-bb");
+        delete (window as unknown as { __gnxProbeCanvasFonts?: string[] }).__gnxProbeCanvasFonts;
+      }
+    };
+    const set = '400 13px "Iosevka Term", Menlo, monospace';
+    const bbs = "400 13px Menlo, monospace";
+    // The last monospace canvas font counts; a sample's sans-serif canvas font does not.
+    expect(await check([bbs, set, "12px sans-serif"], "Iosevka Term")).toBe(true);
+    expect(await check([set, bbs], "Iosevka Term")).toBe(false);
+    expect(await check([set], "Courier New")).toBe(false);
+    expect(await check([bbs], null)).toBe(true);
+    expect(await check([set], null)).toBe(false);
+    expect(await check([], null)).toBe(false);
+    expect(await check(["12px sans-serif"], "Iosevka Term")).toBe(false);
+    // Later in the stack it is only a fallback.
+    expect(await check(['400 13px Menlo, "Iosevka Term", monospace'], "Iosevka Term")).toBe(false);
   });
 
   it("refuses a path with no live row, and a row's page it was not given", async () => {
