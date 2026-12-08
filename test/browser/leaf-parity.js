@@ -8,7 +8,12 @@
 //     // surface:
 //     path,        // a row's path (see ROWS)
 //     value,       // the value the surface must show (the setting's effective value now)
-//     pages,       // routes by key: { thread, newThread, running, unread, approval, terminal }
+//     pages,       // routes by key: { thread, newThread, running, unread, approval, terminal }:
+//                  //   thread: a reply with prose, inline code, a code block and a card fence;
+//                  //   newThread: "/"; running: a turn with a finished step, a step held
+//                  //   running and a child thread still running (its banner); unread: a step
+//                  //   that is the thread's first unread row; approval: a pending approval
+//                  //   card; terminal: a thread with an environment and an open terminal
 //     terminalTitle,  // the terminal's tab title on `pages.terminal` (fonts.terminal only)
 //     timeoutMs: 20000,
 //   };
@@ -113,7 +118,7 @@ const ROWS = [
   { path: "chat.enabled", defaultValue: true, sample: false, write: ["chat", "set", "enabled", "off"], pages: ["thread"] },
   ...[
     ["promptBar", "thread"],
-    ["mergedBanners", "thread"],
+    ["mergedBanners", "running"],
     ["approvalCard", "approval"],
     ["userBubbles", "thread"],
     ["codeChips", "thread"],
@@ -337,7 +342,8 @@ const pages = PARAMS.pages ?? {};
       await againstBB("thread", PROMPT_BOX, "box-shadow", v, "the prompt box");
     },
     "chat.promptBar": (v) => againstBB("thread", PROMPT_BOX, "box-shadow", v, "the prompt box"),
-    "chat.mergedBanners": (v) => againstBB("thread", BANNER_STACK, "box-shadow", v, "the banner stack"),
+    // The running thread's composer holds a banner: its child thread, still running.
+    "chat.mergedBanners": (v) => againstBB("running", `${BANNER_STACK}:has(> section[aria-label])`, "box-shadow", v, "the banner stack"),
     "chat.approvalCard": (v) => againstBB("approval", APPROVAL_CARD, "background-color", v, "the approval card"),
     "chat.userBubbles": (v) => againstBB("thread", USER_BUBBLE, "background-color", v, "the user's message"),
     "chat.codeChips": (v) => againstBB("thread", INLINE_CODE, "box-shadow", v, "inline code"),
