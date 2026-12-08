@@ -4,9 +4,9 @@
 // events are scripted. It checks the probe's own logic (what counts as held,
 // released, settled or remounted, and which requests count), not BB,
 // Chromium or the fence itself.
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { loadProbe, runInPage } from "./probe-harness";
 
 const BASE = "http://127.0.0.1:41000";
 const DAEMON = "http://127.0.0.1:41001";
@@ -16,15 +16,6 @@ type Failure = { check: string };
 type Result = { pass: boolean; failures: Failure[]; [key: string]: unknown };
 
 /** Compiles the probe like the runner does, with its waits shortened 50 times. */
-function loadProbe(): (browser: unknown, base: string, params: unknown) => Promise<string> {
-  let source = readFileSync(join(__dirname, "fence-replay.js"), "utf8");
-  const sleep = "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));";
-  if (!source.includes(sleep)) throw new Error("the probe's sleep helper changed; update this test");
-  source = source.replace(sleep, "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms / 50));");
-  const at = source.lastIndexOf("\nJSON.stringify(");
-  const body = `${source.slice(0, at)}\nreturn JSON.stringify(${source.slice(at + "\nJSON.stringify(".length)}`;
-  return new Function("browser", "BASE", "PARAMS", `return (async () => {${body}\n})();`) as never;
-}
 
 // ---- Frames as the fence draws them, sized for the stubbed layout. ----------
 interface Box {
@@ -115,7 +106,7 @@ function stubBrowser(script: Script) {
       await new Promise((resolve) => setTimeout(resolve, 5));
     },
     evaluate: async (fn: string | ((...args: unknown[]) => unknown), ...args: unknown[]) => {
-      const value = typeof fn === "string" ? (0, eval)(fn) : fn(...args);
+      const value = runInPage(fn, ...args);
       if (Array.isArray(value) && (value[0] as { state?: string } | undefined)?.state === "rendered") {
         for (const run of onCard.splice(0)) timers.push(setTimeout(run, 0));
       }
@@ -143,7 +134,7 @@ let stops: Array<() => void> = [];
 async function run(step: string, script: Script, params: Partial<typeof PARAMS> = {}) {
   const stub = stubBrowser(script);
   stops.push(stub.stop);
-  const result = JSON.parse(await loadProbe()(stub.browser, BASE, { ...PARAMS, ...params, step })) as Result;
+  const result = JSON.parse(await loadProbe("fence-replay")(stub.browser, BASE, { ...PARAMS, ...params, step })) as Result;
   return { result, stub };
 }
 const checks = (result: Result) => result.failures.map((f) => f.check);
@@ -326,7 +317,7 @@ describe("fence-replay probe: reload", () => {
 
   it("needs the installed bundle's hash", async () => {
     const stub = stubBrowser({ goto: () => {} });
-    await expect(loadProbe()(stub.browser, BASE, { ...PARAMS, step: "reload", bundleHash: undefined })).rejects.toThrow("bundleHash");
+    await expect(loadProbe("fence-replay")(stub.browser, BASE, { ...PARAMS, step: "reload", bundleHash: undefined })).rejects.toThrow("bundleHash");
   });
 
   it("fails before reloading when the card was never settled", async () => {

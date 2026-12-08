@@ -3,9 +3,8 @@
 // scripted. It checks the probe's own logic (what counts as the card, the
 // source fallback, the DOM allowlist and a request after the fence appeared),
 // not BB, Chromium or the fence itself.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { loadProbe, runInPage } from "./probe-harness";
 
 const BASE = "http://127.0.0.1:41000";
 const DAEMON = "http://127.0.0.1:41001";
@@ -18,15 +17,6 @@ type Result = {
 };
 
 /** Compiles the probe like the runner does, with its waits shortened 50 times. */
-function loadProbe(): (browser: unknown, base: string, params: unknown) => Promise<string> {
-  let source = readFileSync(join(__dirname, "fence.js"), "utf8");
-  const sleep = "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));";
-  if (!source.includes(sleep)) throw new Error("the probe's sleep helper changed; update this test");
-  source = source.replace(sleep, "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms / 50));");
-  const at = source.lastIndexOf("\nJSON.stringify(");
-  const body = `${source.slice(0, at)}\nreturn JSON.stringify(${source.slice(at + "\nJSON.stringify(".length)}`;
-  return new Function("browser", "BASE", "PARAMS", `return (async () => {${body}\n})();`) as never;
-}
 
 const CARD =
   '<div data-gnx-fence="" data-gnx-fence-state="rendered"><section data-gnx-fence-view="core.card" class="rounded-lg"><header><h3 class="text-sm">Status</h3></header>' +
@@ -63,7 +53,7 @@ function stubBrowser(script: Script) {
       await new Promise((resolve) => setTimeout(resolve, 5));
     },
     evaluate: async (fn: (...args: unknown[]) => unknown, ...args: unknown[]) => {
-      const result = fn(...args) as { rendered: unknown[] };
+      const result = runInPage(fn, ...args) as { rendered: unknown[] };
       if (!seen && result.rendered.length > 0) {
         seen = true;
         setTimeout(() => (script.after ?? []).forEach(emit), 0);
@@ -76,7 +66,7 @@ function stubBrowser(script: Script) {
 
 async function run(script: Script) {
   const { browser, listeners } = stubBrowser(script);
-  const result = JSON.parse(await loadProbe()(browser, BASE, { path: "/projects/p/threads/t", quietMs: 500, timeoutMs: 300 })) as Result;
+  const result = JSON.parse(await loadProbe("fence")(browser, BASE, { path: "/projects/p/threads/t", quietMs: 500, timeoutMs: 300 })) as Result;
   return { result, listeners };
 }
 

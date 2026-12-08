@@ -1,9 +1,8 @@
 // The theme-sync sampler against a stub page and CDP session. It checks the probe's own logic: the
 // frame filter (only system "changed" frames on BB's socket), the positive control's mark, the
 // alternating read order, the skip while reads are out, and the early end after `mark`. Not BB.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { loadProbe as loadProbeFile, runInPage, SLEEP } from "./probe-harness";
 
 const BASE = "http://127.0.0.1:41000";
 const THEME = "plugin:theme-fixture-dawn:dawn";
@@ -25,16 +24,9 @@ type Result = {
 };
 
 /** Compiles the probe as the runner does (its last statement returned), with its fixed waits shortened 100 times. */
-function loadProbe(): (browser: unknown, base: string, params: unknown) => Promise<string> {
-  let source = readFileSync(join(__dirname, "theme-sync.js"), "utf8");
-  for (const [name, ms] of [["CONTROL_MS", 5000], ["SOCKET_MS", 15000], ["NAMED_MS", 30000]] as const) {
-    const line = `const ${name} = ${ms};`;
-    if (!source.includes(line)) throw new Error(`the probe's ${name} changed; update this test`);
-    source = source.replace(line, `const ${name} = ${ms / 100};`);
-  }
-  const at = source.lastIndexOf("\nJSON.stringify(");
-  const body = `${source.slice(0, at)}\nreturn JSON.stringify(${source.slice(at + "\nJSON.stringify(".length)}`;
-  return new Function("browser", "BASE", "PARAMS", `return (async () => {${body}\n})();`) as never;
+function loadProbe() {
+  const waits = [["CONTROL_MS", 5000], ["SOCKET_MS", 15000], ["NAMED_MS", 30000]] as const;
+  return loadProbeFile("theme-sync", { replace: waits.map(([name, ms]) => [`const ${name} = ${ms};`, `const ${name} = ${ms / 100};`] as const) });
 }
 
 interface Stage {
@@ -79,7 +71,7 @@ function stubBrowser(stage: Stage = {}) {
     throw new Error(`unexpected fetch ${url}`);
   };
   const page = {
-    evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => fn(arg),
+    evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => runInPage(fn, arg),
     goto: async (url: string) => {
       globals.location = { origin: new URL(url).origin };
       if (!networkOn) return;

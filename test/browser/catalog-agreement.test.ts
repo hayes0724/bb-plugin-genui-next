@@ -3,9 +3,9 @@
 // navigation and request is scripted. It checks the probe's own logic (the
 // manager's Active rows, what each fence shows, which requests count, and
 // whether the page was loaded again), not BB, Chromium or the fence itself.
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { loadProbe, runInPage } from "./probe-harness";
 
 const BASE = "http://127.0.0.1:41000";
 const HASH = "0123456789abcdef";
@@ -16,15 +16,6 @@ type Failure = { check: string; expected: unknown; actual: unknown };
 type Result = { pass: boolean; failures: Failure[]; rows?: Array<{ id: string; status: string }>; seen?: { fences: Array<{ state: string; views: string[] }> }; requestsAfterFences?: string[] };
 
 /** Compiles the probe like the runner does, with its waits shortened 50 times. */
-function loadProbe(): (browser: unknown, base: string, params: unknown) => Promise<string> {
-  let source = readFileSync(join(__dirname, "catalog-agreement.js"), "utf8");
-  const sleep = "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));";
-  if (!source.includes(sleep)) throw new Error("the probe's sleep helper changed; update this test");
-  source = source.replace(sleep, "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms / 50));");
-  const at = source.lastIndexOf("\nJSON.stringify(");
-  const body = `${source.slice(0, at)}\nreturn JSON.stringify(${source.slice(at + "\nJSON.stringify(".length)}`;
-  return new Function("browser", "BASE", "PARAMS", `return (async () => {${body}\n})();`) as never;
-}
 
 // ---- The page as the manager and the fences draw it. -------------------------
 const tabs = '<div role="tablist"><button role="tab">Overview</button><button role="tab">Generative UI</button></div>';
@@ -61,7 +52,7 @@ function stubBrowser(script: Script) {
       document.body.innerHTML = script.pages[path] ?? "";
     },
     evaluate: async (fn: (...args: unknown[]) => unknown, ...args: unknown[]) => {
-      const result = await fn(...args);
+      const result = await runInPage(fn, ...args);
       if (!fenceSeen && document.querySelector("[data-gnx-fence]") !== null) {
         fenceSeen = true;
         setTimeout(() => script.after?.forEach((url) => listeners.forEach((listener) => listener({ url: () => url }))), 0);
@@ -70,7 +61,7 @@ function stubBrowser(script: Script) {
     },
     waitForFunction: async (fn: () => unknown, { timeout }: { timeout: number }) => {
       const deadline = Date.now() + timeout / 50;
-      while (!fn()) {
+      while (!runInPage(fn)) {
         if (Date.now() > deadline) throw new Error("waiting failed: timeout");
         await new Promise((resolve) => setTimeout(resolve, 2));
       }
@@ -83,7 +74,7 @@ let stub: ReturnType<typeof stubBrowser> | null = null;
 /** One phase; a later call with `keep` reuses the page as the last phase left it. */
 async function run(params: Record<string, unknown>, script: Script, keep = false) {
   if (!keep || stub === null) stub = stubBrowser(script);
-  const result = JSON.parse(await loadProbe()(stub.browser, BASE, { bundleHash: HASH, timeoutMs: 500, quietMs: 200, ...params })) as Result;
+  const result = JSON.parse(await loadProbe("catalog-agreement")(stub.browser, BASE, { bundleHash: HASH, timeoutMs: 500, quietMs: 200, ...params })) as Result;
   return { result, page: stub.page, checks: result.failures.map((f) => f.check) };
 }
 afterEach(() => {

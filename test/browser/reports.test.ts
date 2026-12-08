@@ -4,9 +4,9 @@
 // own logic (what counts as the card, its source, a stand-in, a pressed
 // Button and its draft, the import's preview, and which requests count), not
 // BB, Chromium or the fence itself.
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { loadProbe, runInPage } from "./probe-harness";
 
 const BASE = "http://127.0.0.1:41000";
 const DAEMON = "http://127.0.0.1:41001";
@@ -24,15 +24,6 @@ type Result = {
 };
 
 /** Compiles the probe like the runner does, with its waits shortened 50 times. */
-function loadProbe(): (browser: unknown, base: string, params: unknown) => Promise<string> {
-  let source = readFileSync(join(__dirname, "reports.js"), "utf8");
-  const sleep = "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));";
-  if (!source.includes(sleep)) throw new Error("the probe's sleep helper changed; update this test");
-  source = source.replace(sleep, "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms / 50));");
-  const at = source.lastIndexOf("\nJSON.stringify(");
-  const body = `${source.slice(0, at)}\nreturn JSON.stringify(${source.slice(at + "\nJSON.stringify(".length)}`;
-  return new Function("browser", "BASE", "PARAMS", `return (async () => {${body}\n})();`) as never;
-}
 
 // ---- The page as the fence and the manager draw it. -------------------------
 const FIRST = ["failed", "invoice › applies a credit note to the right lines", "src/invoice.test.ts:33", "AssertionError: expected 120.5 to equal 118"];
@@ -116,14 +107,14 @@ function stubBrowser(script: Script) {
       await navigate();
     },
     evaluate: async (fn: (...args: unknown[]) => unknown, ...args: unknown[]) => {
-      const result = await fn(...args);
+      const result = await runInPage(fn, ...args);
       if (!fenceSeen && document.querySelector("[data-gnx-fence]") !== null) {
         fenceSeen = true;
         setTimeout(() => script.after?.forEach(emit), 0);
       }
       return result;
     },
-    waitForFunction: (fn: () => unknown, { timeout }: { timeout: number }) => waitFor(fn, timeout),
+    waitForFunction: (fn: () => unknown, { timeout }: { timeout: number }) => waitFor(() => runInPage(fn), timeout),
     waitForSelector: async (selector: string, { timeout }: { timeout: number }) => {
       const element = await waitFor(() => document.querySelector(selector), timeout);
       return {
@@ -143,7 +134,7 @@ function stubBrowser(script: Script) {
 async function run(params: Record<string, unknown>, script: Script) {
   const { page, browser } = stubBrowser(script);
   const result = JSON.parse(
-    await loadProbe()(browser, BASE, {
+    await loadProbe("reports")(browser, BASE, {
       bundleHash: HASH,
       timeoutMs: 2000,
       quietMs: 200,
