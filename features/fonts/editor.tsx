@@ -274,12 +274,20 @@ function Samples() {
 
 const faceLabel = (face: LibraryFace) => `${face.family} ${face.weight} ${face.style}`;
 
-function LibraryList({ library, onRemove }: { library: readonly LibraryFace[]; onRemove: (face: LibraryFace) => void }) {
+/** The id of a face's row in the library list, so an add that found the face already there can scroll to it. */
+const faceRowId = (id: string) => `gnx-font-face-${id}`;
+
+function LibraryList({ library, existing, onRemove }: { library: readonly LibraryFace[]; existing: string | null; onRemove: (face: LibraryFace) => void }) {
   if (library.length === 0) return <p className="text-sm text-muted-foreground">No fonts yet. Add one below.</p>;
   return (
     <ul aria-label="Font library" className="flex flex-col divide-y divide-border">
       {library.map((face) => (
-        <li key={face.id} className="flex items-center justify-between gap-2 py-1.5">
+        <li
+          key={face.id}
+          id={faceRowId(face.id)}
+          data-gnx-face-existing={face.id === existing ? "" : undefined}
+          className={cn("flex items-center justify-between gap-2 py-1.5", face.id === existing && "rounded-sm bg-muted")}
+        >
           <span className="flex flex-col">
             <span className="text-sm text-foreground">{face.family}</span>
             <span className="text-xs text-muted-foreground">
@@ -297,6 +305,13 @@ function LibraryList({ library, onRemove }: { library: readonly LibraryFace[]; o
 
 /** What the add form sends: a URL the server downloads, or a file the browser read. */
 export type AddInput = { family: string; weight: string; style: string } & ({ source: "url"; url: string } | { source: "file"; base64: string });
+
+/**
+ * The answer to an add: the face added, the face already in the library (a
+ * status, not an error: the library holds what was asked for), or why it
+ * could not be added.
+ */
+export type AddResult = { outcome: "added" } | { outcome: "exists"; text: string } | { outcome: "error"; text: string };
 
 type Source = "file" | "url";
 const SOURCES: ReadonlyArray<{ value: Source; label: string }> = [
@@ -323,7 +338,7 @@ async function base64Of(file: Blob): Promise<string> {
   return btoa(binary);
 }
 
-function AddFont({ onAdd }: { onAdd: (input: AddInput) => Promise<string | null> }) {
+function AddFont({ onAdd }: { onAdd: (input: AddInput) => Promise<AddResult> }) {
   const [source, setSource] = useState<Source>("file");
   const [url, setUrl] = useState("");
   const [file, setFile] = useState<File | null>(null);
@@ -334,7 +349,7 @@ function AddFont({ onAdd }: { onAdd: (input: AddInput) => Promise<string | null>
   const [weight, setWeight] = useState("400");
   const [style, setStyle] = useState<string>("normal");
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<{ kind: "error" | "status"; text: string } | null>(null);
+  const [message, setMessage] = useState<{ kind: "error"; text: string } | { kind: "status"; outcome: "added" | "exists"; text: string } | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const fileHintId = useId();
 
@@ -370,21 +385,23 @@ function AddFont({ onAdd }: { onAdd: (input: AddInput) => Promise<string | null>
     setMessage(null);
     const sent = source;
     const face = { family: family.trim(), weight: weight.trim(), style };
-    let error: string | null;
+    let result: AddResult;
     try {
-      error = await onAdd(sent === "file" ? { ...face, source: sent, base64: await base64Of(file!) } : { ...face, source: sent, url: url.trim() });
+      result = await onAdd(sent === "file" ? { ...face, source: sent, base64: await base64Of(file!) } : { ...face, source: sent, url: url.trim() });
     } catch {
-      error = "The file could not be read. Choose it again.";
+      result = { outcome: "error", text: "The file could not be read. Choose it again." };
     }
     setBusy(false);
-    if (error === null) {
-      // The family stays, and so does whether it was filled in from a file name.
-      if (sent === "file") setFile(null);
-      else setUrl("");
-      setMessage({ kind: "status", text: `Added ${face.family}.` });
-    } else {
-      setMessage({ kind: "error", text: error });
+    if (result.outcome === "error") {
+      setMessage({ kind: "error", text: result.text });
+      return;
     }
+    // Added, or already there: either way the library holds it, so the form
+    // clears as after an add. The family stays, and so does whether it was
+    // filled in from a file name.
+    if (sent === "file") setFile(null);
+    else setUrl("");
+    setMessage({ kind: "status", outcome: result.outcome, text: result.outcome === "added" ? `Added ${face.family}.` : result.text });
   };
 
   return (
@@ -475,7 +492,11 @@ function AddFont({ onAdd }: { onAdd: (input: AddInput) => Promise<string | null>
             {busy ? "Adding…" : "Add font"}
           </Button>
           {message === null ? null : (
-            <span role={message.kind === "error" ? "alert" : "status"} className={message.kind === "error" ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+            <span
+              role={message.kind === "error" ? "alert" : "status"}
+              data-gnx-add-outcome={message.kind === "status" ? message.outcome : undefined}
+              className={message.kind === "error" ? "text-xs text-destructive" : "text-xs text-muted-foreground"}
+            >
               {message.text}
             </span>
           )}
@@ -565,6 +586,8 @@ export function FontsEditor() {
   const [resets, setResets] = useState<Readonly<Record<string, number>>>({});
   const [loadError, setLoadError] = useState<string | null>(null);
   const [libraryError, setLibraryError] = useState<string | null>(null);
+  /** The face an add found already in the library: its row is highlighted and scrolled to. A new object per add, so the same face scrolls again. */
+  const [existing, setExisting] = useState<{ id: string } | null>(null);
   const orderRef = useRef(createSnapshotOrder());
   const shownRef = useRef<FontsSnapshot | null>(null);
   const connection = useRealtimeConnectionState();
@@ -598,6 +621,10 @@ export function FontsEditor() {
       live.current = false;
     };
   }, [read]);
+
+  useEffect(() => {
+    if (existing !== null) document.getElementById(faceRowId(existing.id))?.scrollIntoView?.({ block: "nearest" });
+  }, [existing]);
 
   useRealtime(FONTS_CHANGED_CHANNEL, (signal) => {
     if (orderRef.current.isNew(signal)) read();
@@ -687,6 +714,7 @@ export function FontsEditor() {
   const remove = (face: LibraryFace) => {
     const ticket = orderRef.current.send();
     setLibraryError(null);
+    setExisting(null);
     rpc.call("fonts.remove", { id: face.id }).then(
       (answer) => {
         if (live.current && ticket.admit(answer)) show(answer);
@@ -697,16 +725,24 @@ export function FontsEditor() {
     );
   };
 
-  const add = async (input: AddInput): Promise<string | null> => {
+  /**
+   * Adds a face to the library, and only to the library: no role is set from
+   * here (the add form is not a role's own control). A face already there
+   * is shown in its row, scrolled to and highlighted.
+   */
+  const add = async (input: AddInput): Promise<AddResult> => {
     const ticket = orderRef.current.send();
     const face = { family: input.family, weight: input.weight, style: input.style };
+    setExisting(null);
     try {
       const { outcome, face: added, ...answer } =
         input.source === "file" ? await rpc.call("fonts.addFromFile", { ...face, base64: input.base64 }) : await rpc.call("fonts.addFromUrl", { ...face, url: input.url });
       if (live.current && ticket.admit(answer)) show(answer);
-      return outcome === "exists" ? `${faceLabel(added)} is already in the library.` : null;
+      if (outcome === "added") return { outcome };
+      if (live.current) setExisting({ id: added.id });
+      return { outcome, text: `${faceLabel(added)} is already in the library.` };
     } catch (cause) {
-      return messageOf(cause, "Could not add the font.");
+      return { outcome: "error", text: messageOf(cause, "Could not add the font.") };
     }
   };
 
@@ -792,7 +828,7 @@ export function FontsEditor() {
 
       <section aria-label="Library" className="flex flex-col gap-3">
         <h3 className="text-sm font-medium text-foreground">Library</h3>
-        <LibraryList library={snapshot.library} onRemove={remove} />
+        <LibraryList library={snapshot.library} existing={existing?.id ?? null} onRemove={remove} />
         {libraryError === null ? null : (
           <p role="alert" className="text-xs text-destructive">
             {libraryError}
