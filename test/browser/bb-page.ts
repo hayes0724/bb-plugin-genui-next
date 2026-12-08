@@ -42,6 +42,26 @@ export const computed = (css: string, props: Record<string, string>, attribute =
 /** Appends a copy of the first match in another captured region to the first match of `into`. */
 export const from = (region: string, css: string, into: string): Edit => ({ kind: "from", region, css, into });
 
+/** The computed styles a capture records (dom-capture.js), and how an omitted one is implied. */
+const INHERITED = new Set(["font-family", "color"]);
+const INITIAL: Record<string, string> = { "background-color": "rgba(0, 0, 0, 0)", opacity: "1", padding: "0px", gap: "normal" };
+export type ComputedProp = "font-family" | "color" | "background-color" | "opacity" | "padding" | "gap";
+
+/**
+ * An element's computed style as captured (font-family is its first family): its own data-computed
+ * value, else an ancestor's for an inherited property, else the initial value. A computed() edit's
+ * value is the element's own, so it wins.
+ */
+export function computedOf(element: Element, prop: ComputedProp): string {
+  for (let el: Element | null = element; el !== null; el = el.parentElement) {
+    const own = el.getAttribute("data-computed");
+    const value = own === null ? undefined : (JSON.parse(own) as Record<string, string>)[prop];
+    if (value !== undefined) return value;
+    if (!INHERITED.has(prop)) return INITIAL[prop];
+  }
+  throw new Error(`computedOf: nothing above <${element.localName}> states ${prop}; is it inside a captured region?`);
+}
+
 const show = (edit: Edit) =>
   edit.kind === "from" ? `from(${JSON.stringify(edit.region)}, ${JSON.stringify(edit.css)})` : `${edit.kind}(${JSON.stringify(edit.css)})`;
 

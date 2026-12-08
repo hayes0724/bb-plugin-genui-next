@@ -331,10 +331,10 @@ try {
       await handles[trigger.i].click();
       const item = await page.waitForSelector('[role="menuitem"]', { timeout: 1500 }).catch(() => null);
       const items = item === null ? [] : await page.$$eval('[role="menuitem"]', (all) => all.map((m) => m.textContent?.trim() ?? ""));
-      if (items.some((t) => t.startsWith("Send later"))) {
+      if (items.some((t) => t.startsWith(BB.sendLaterItem.text))) {
         extra.sendMenu = { trigger, items };
         const handles2 = await page.$$('[role="menuitem"]');
-        for (const h of handles2) if ((await h.evaluate((m) => m.textContent?.trim() ?? "")).startsWith("Send later")) await h.click();
+        for (const h of handles2) if ((await h.evaluate((m) => m.textContent?.trim() ?? "")).startsWith(BB.sendLaterItem.text)) await h.click();
         opened = true;
         break;
       }

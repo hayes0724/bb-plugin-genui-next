@@ -26,6 +26,8 @@ const BB = Object.freeze({
   // The timeline: its rows, the running step's shining verb and BB's step icon, the unread divider.
   timelineRow: { css: "[data-timeline-row-id]", attr: "data-timeline-row-id", in: { "timeline.running": "some", "timeline.finished": "some", "timeline.unread": "some" } },
   // The running step's verb. One per running turn: a second match (the group header) is a wrong pick.
+  // A turn's folded steps, which a person opens once.
+  foldedSteps: { css: '[data-timeline-row-id] button[aria-expanded="false"]', in: { "timeline.running": "some" } },
   runningVerb: { css: "[data-timeline-row-id] .animate-shine", in: { "timeline.running": 1, "timeline.finished": 0 } },
   stepIcon: { css: "[data-icon]", attr: "data-icon", in: { "timeline.running": "some" } },
   shine: { css: ".animate-shine", in: { "timeline.running": "some", "timeline.finished": 0 } },
@@ -59,10 +61,22 @@ const BB = Object.freeze({
   approvalBanner: { css: 'section[data-testid="approval-banner"]', in: { "banner.approval": 1, "banner.child": 0 } },
   userQuestionBanner: { css: 'section[data-testid="user-question-banner"]', in: { "banner.userQuestion": 1, "banner.approval": 0 } },
   planReviewBanner: { css: 'section[data-testid="plan-review-banner"]', in: { "banner.planReview": 1, "banner.approval": 0 } },
-  composerMenuButton: { css: '[data-app-composer] button[aria-haspopup="menu"]', in: { "composer.text": "some", "send.menu": "some" } },
+  composerMenuButton: { css: '[data-app-composer] button[aria-haspopup="menu"]', in: { "composer.text": "some" } },
+  // A mention: the menu renders inside the composer with no ARIA roles, so its "Threads" heading is
+  // found by text; a picked thread becomes a chip the editor can't edit.
+  mentionHeading: { css: "[data-app-composer] *", text: "Threads", in: { "mention.at": "some", "mention.query": "some", "composer.text": 0 } },
+  mentionChip: { css: '[data-app-composer] [contenteditable="false"]', in: { "composer.chips": 1, "composer.text": 0 } },
+
+  // Menus and dialogs, which BB renders outside the composer.
+  menu: { css: '[role="menu"]', in: { "send.menu": 1, "menu.palette": 1 } },
+  sendLaterItem: { css: '[role="menu"] [role="menuitem"]', text: "Send later", in: { "send.menu": 1 } },
+  dialog: { css: '[role="dialog"]', in: { "dialog.sendLater": 1 } },
   followUpEditor: { css: "[data-follow-up-composer] [contenteditable]", in: { "composer.empty": 1, "composer.text": 1 } },
 
   // The terminal.
+  // The thread's right panel: its show or hide toggle and its toolbar of tabs.
+  rightPanelToggle: { css: 'button[aria-label$="right panel"]', in: { "terminal.open": 1 } },
+  panelToolbar: { css: '[role="toolbar"]', in: { "terminal.open": "some" } },
   terminalCanvas: { css: ".xterm canvas", in: { "terminal.open": "some" } },
 
   // BB's palette menu button.

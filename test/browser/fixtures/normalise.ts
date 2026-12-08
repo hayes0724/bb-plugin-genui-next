@@ -90,6 +90,15 @@ class Refusal extends Error {}
  * looks private and has no placeholder.
  */
 export function normaliseRegions(regions: ReadonlyArray<readonly [string, string]>, ctx: CaptureContext): Array<[string, string]> {
+  const normaliser = createNormaliser(ctx);
+  return regions.map(([region, html]) => [region, normaliser.region(region, html)]);
+}
+
+/**
+ * One capture's normaliser, its id numbering shared by every call: `region` normalises a region's
+ * outerHTML, `value` one string that goes with it (its route, an <html> attribute), named by `where`.
+ */
+export function createNormaliser(ctx: CaptureContext): { region: (name: string, html: string) => string; value: (where: string, text: string, attribute?: string) => string } {
   const { document } = new JSDOM("").window;
   const ids = new Map<string, string>();
   const counts = new Map<string, number>();
@@ -242,17 +251,27 @@ export function normaliseRegions(regions: ReadonlyArray<readonly [string, string
     }
   };
 
-  return regions.map(([region, html]) => {
-    const template = document.createElement("template");
-    template.innerHTML = html;
-    const nodes = [...template.content.childNodes].filter((node) => !(node.nodeType === node.TEXT_NODE && node.textContent!.trim() === ""));
-    if (nodes.length !== 1 || nodes[0].nodeType !== nodes[0].ELEMENT_NODE) {
-      throw new Error(`normaliseRegions: ${region}: a region is one root element, not ${nodes.length} nodes`);
-    }
-    const root = nodes[0] as Element;
-    walk(root, region, root.localName);
-    return [region, root.outerHTML];
-  });
+  return {
+    region: (region, html) => {
+      const template = document.createElement("template");
+      template.innerHTML = html;
+      const nodes = [...template.content.childNodes].filter((node) => !(node.nodeType === node.TEXT_NODE && node.textContent!.trim() === ""));
+      if (nodes.length !== 1 || nodes[0].nodeType !== nodes[0].ELEMENT_NODE) {
+        throw new Error(`normaliseRegions: ${region}: a region is one root element, not ${nodes.length} nodes`);
+      }
+      const root = nodes[0] as Element;
+      walk(root, region, root.localName);
+      return root.outerHTML;
+    },
+    value: (where, text, attribute) => {
+      try {
+        return string(text, { attribute: attribute ?? null, inTerminal: false });
+      } catch (error) {
+        if (error instanceof Refusal) throw new Error(`normaliseRegions: ${where}: ${error.message}`);
+        throw error;
+      }
+    },
+  };
 }
 
 /** A time of day in en-US's 12-hour form, as the capture's browser writes it. */

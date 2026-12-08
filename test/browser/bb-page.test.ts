@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { attr, bbPage, computed, from, later, remove, text } from "./bb-page.ts";
+import { attr, bbPage, computed, computedOf, from, later, remove, text } from "./bb-page.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "bb-page-"));
 writeFileSync(
@@ -62,6 +62,18 @@ describe("bbPage", () => {
     expect(document.body.innerHTML).toBe('<div id="t"><p class="reply">Done</p><span data-mark="check"></span></div>');
     page("timeline", [from("sidebar", '[data-row="thr_0002"]', "#t")]);
     expect(document.body.innerHTML).toBe('<div id="t"><p class="reply">Done</p><span data-mark="check"></span><a data-row="thr_0002">Two</a></div>');
+  });
+
+  it("P5: computedOf reads a captured style: the element's own, an ancestor's when inherited, else the initial value; an edit wins", () => {
+    page("timeline", [computed("#t", { "font-family": "Inter", color: "rgb(1, 1, 1)", gap: "4px" }), computed(".reply", { opacity: "0.5" })]);
+    const reply = document.querySelector(".reply")!;
+    expect(computedOf(reply, "font-family")).toBe("Inter");
+    expect(computedOf(reply, "opacity")).toBe("0.5");
+    expect(computedOf(reply, "gap")).toBe("normal");
+    expect(computedOf(reply, "padding")).toBe("0px");
+    expect(computedOf(document.querySelector("#t")!, "gap")).toBe("4px");
+    page("timeline", [computed(".reply", { color: "rgb(2, 2, 2)" })]);
+    expect(() => computedOf(document.querySelector("[data-mark]")!, "color")).toThrow("computedOf: nothing above <span> states color");
   });
 
   it("P4: an edit whose selector matches nothing throws, so a stale edit can't pass silently", () => {

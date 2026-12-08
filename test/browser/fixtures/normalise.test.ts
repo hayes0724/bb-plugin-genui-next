@@ -96,6 +96,11 @@ describe("normaliseRegions", () => {
     expect(one(html)).toBe('<div class="mx-auto animate-shine group/turn_k3m9x2pq7d"><svg data-icon="check" viewBox="0 0 24 24"><path stroke="currentColor"></path></svg><div style="position: absolute; transform: translateY(0px); height: 0px; width: 100%;">x</div></div>');
   });
 
+  it("keeps the captured computed styles: colours, a font alias of 16 hex, padding and gap numbers", () => {
+    const html = '<div data-computed="{&quot;font-family&quot;:&quot;gnx-font-0123456789abcdef&quot;,&quot;color&quot;:&quot;rgba(10, 20, 30, 0.5)&quot;,&quot;padding&quot;:&quot;4px 8px&quot;,&quot;gap&quot;:&quot;12px&quot;}"></div>';
+    expect(one(html)).toBe(html);
+  });
+
   it("is idempotent: a normalised capture, read as one taken at the fixed instant, comes back unchanged", () => {
     const regions: Array<[string, string]> = [
       ["a", '<div data-thread-id="thr_k3m9x2pq7d42" title="Dec 8, 2026, 7:28:30 PM"><label for="_r_1a_">n</label><input id="_r_1a_" type="date" value="2026-12-08"><span>box7</span></div>'],

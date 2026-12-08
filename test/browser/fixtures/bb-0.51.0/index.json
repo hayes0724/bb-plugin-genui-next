@@ -51,6 +51,11 @@
       "reason": "not captured yet",
       "what": "the same running turn, opened"
     },
+    "timeline.running.chat-on": {
+      "status": "gap",
+      "reason": "not captured yet",
+      "what": "the running turn with genui-next's chat restyle on, for the probes that read its markers"
+    },
     "timeline.finished": {
       "status": "gap",
       "reason": "not captured yet",
