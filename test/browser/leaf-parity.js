@@ -413,8 +413,8 @@ const pages = PARAMS.pages ?? {};
     },
     "chat.unreadMarker": (v) => againstBB("unread", UNREAD_DIVIDER, "overflow", v, "the unread divider"),
     "fonts.enabled": (v) => againstBB("thread", PARAGRAPH, "font-family", v, "a message's text"),
-    "fonts.sans": (v) => fontOf("thread", PARAGRAPH, v, "a message's text"),
-    "fonts.mono": (v) => fontOf("thread", INLINE_CODE, v, "inline code"),
+    "fonts.sans": (v) => fontOf("thread", PARAGRAPH, v, "a message's text", "sans"),
+    "fonts.mono": (v) => fontOf("thread", INLINE_CODE, v, "inline code", "mono"),
     "fonts.terminal": async (v) => {
       // xterm draws on a canvas: every font set on a 2D context is recorded from the next document
       // on, as test/browser/fonts.js records it (the same guard and list, so the two never stack).
@@ -464,7 +464,10 @@ const pages = PARAMS.pages ?? {};
       const stack = drawn.last === null ? null : drawn.last.slice(drawn.last.indexOf("px ") + 3).trim();
       const first = (list) => ((list ?? "").split(",")[0] ?? "").trim().replace(/^["']|["']$/g, "");
       if (v === null) holds("xterm draws with BB's terminal stack", stack !== null && first(stack) === first(drawn.bb), first(drawn.bb), drawn.last);
-      else holds(`xterm draws with ${v} first`, stack !== null && first(stack) === v, v, drawn.last);
+      else {
+        const resolution = await roleResolution("terminal");
+        holds(`xterm draws with ${v} first`, stack !== null && drawsFamily(first(stack), v, resolution), { family: v, resolution: resolutionSeen(resolution) }, drawn.last);
+      }
     },
     "genui.style.density": async (v) => {
       if (!(await open("thread", CARD))) return;
@@ -514,13 +517,43 @@ const pages = PARAMS.pages ?? {};
     },
   };
 
-  /** A role's family on its consumer: BB's own stack for null, else that family first. */
-  async function fontOf(key, selector, v, what) {
+  /**
+   * A role's resolution as genui-next serves it (fonts.get, read from the page as fonts.js reads it):
+   * { kind: "library", family, alias, faces }, { kind: "system", family } or { kind: "bb" }; null
+   * when it cannot be read.
+   */
+  async function roleResolution(role) {
+    return page.evaluate(async (name) => {
+      try {
+        const response = await fetch("/api/v1/plugins/genui-next/rpc/fonts.get", { method: "POST", headers: { "content-type": "application/json" }, body: "null" });
+        const body = await response.json();
+        return body.ok ? (body.result?.roles?.[name] ?? null) : null;
+      } catch {
+        return null;
+      }
+    }, role);
+  }
+  /**
+   * Whether `first`, the first family drawn, is family `v` for a role. A family with faces in the
+   * library is drawn under the alias its face set is declared as (features/fonts/compose.ts), so
+   * it holds only as that alias, when the role resolves to v (without ASCII case, as CSS matches
+   * a family). Any other family is drawn by its own name.
+   */
+  const lowerAscii = (text) => text.replace(/[A-Z]/g, (char) => char.toLowerCase());
+  const drawsFamily = (first, v, resolution) =>
+    resolution?.kind === "library" ? lowerAscii(resolution.family) === lowerAscii(v) && first === resolution.alias : first === v;
+  const resolutionSeen = (resolution) => (resolution?.kind === "library" ? { kind: "library", family: resolution.family, alias: resolution.alias } : resolution);
+
+  /** A role's family on its consumer: BB's own stack for null, else that family first (under its alias for a library family). */
+  async function fontOf(key, selector, v, what, role) {
     if (!(await open(key, selector))) return;
     const [read] = await readOn([{ selector, prop: "font-family" }], true);
     const first = read.value.split(",")[0].trim().replace(/^["']|["']$/g, "");
     if (v === null) holds(`${what} uses BB's own font`, read.value === read.bb, read.bb, read.value);
-    else holds(`${what} uses ${v}`, first === v, v, read.value);
+    else {
+      const resolution = await roleResolution(role);
+      holds(`${what} uses ${v}`, drawsFamily(first, v, resolution), { family: v, resolution: resolutionSeen(resolution) }, read.value);
+    }
   }
 
   if (STEP === "rows") {
