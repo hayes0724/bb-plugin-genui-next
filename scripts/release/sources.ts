@@ -8,7 +8,9 @@
 //                        advertise that is not on an approved prefix
 //   private-identity     rule 2: a deny-pattern hit in a path or a file
 //   unapproved-identity  rule 3: a person field or an e-mail address that is
-//                        not approved (under dist/, e-mails are notes)
+//                        not approved (under dist/, e-mails are notes); in a
+//                        binary, only its text-bearing metadata is swept
+//                        (metadata.ts)
 //   version-mismatch     rule 4: a version that is not the resolved one
 //   local-path           rule 6: an absolute local path, or a source map
 //                        entry outside the package
@@ -20,6 +22,7 @@ import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import semver from "semver";
 import type { Candidate, Finding } from "./candidate.ts";
+import { binaryMetadata } from "./metadata.ts";
 import { approvedUrl, denyHitsIn, isReservedDomain, isText, parseIdentity, Unreadable, views, type Policy } from "./policy.ts";
 
 export interface SourceOptions {
@@ -276,7 +279,7 @@ function identityRule(candidate: Candidate, policy: Policy, manifest: Record<str
   const distEmails = new Map<string, number>();
   for (const [file, bytes] of candidate.files) {
     const seen = new Set<string>();
-    for (const { text } of views(bytes)) {
+    for (const text of emailTexts(file, bytes, notes)) {
       for (const match of text.matchAll(EMAIL)) {
         const email = match[0];
         const domain = match[1]!;
@@ -294,6 +297,20 @@ function identityRule(candidate: Candidate, policy: Policy, manifest: Record<str
   }
   for (const [email, files] of distEmails) notes.push({ code: "dist-email", file: "dist", detail: `${email} in ${files} built file(s)` });
   return { findings, notes };
+}
+
+/**
+ * The text rule 3 sweeps for addresses: a text file whole, and of a binary
+ * only its text-bearing metadata (metadata.ts), never its payload. Random
+ * bytes in a video frame or a glyph outline can read as an address. Rule 2
+ * still reads every byte.
+ */
+function emailTexts(file: string, bytes: Buffer, notes: Note[]): string[] {
+  if (isText(bytes)) return [bytes.toString("utf8")];
+  const metadata = binaryMetadata(bytes);
+  if (metadata.format === null) notes.push({ code: "email-sweep", file, detail: "an unknown binary format: only its XMP packets were read for e-mail addresses" });
+  else if (metadata.stopped !== undefined) notes.push({ code: "email-sweep", file, detail: `${metadata.format}: read in part: ${metadata.stopped}` });
+  return metadata.texts;
 }
 
 // ---- Rule 4: versions -----------------------------------------------------------

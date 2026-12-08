@@ -3,7 +3,7 @@
 // reserved placeholder; addresses at unreserved domains and local paths are
 // assembled at runtime, so this file holds none for the check to find in the
 // repository's own tree.
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import { readCandidate, readDirectory, readTarball, type Candidate } from "./candidate.ts";
 import { makePolicy, readPatterns, Unreadable } from "./policy.ts";
 import { checkSources, specTarget, type SourceOptions } from "./sources.ts";
+import { box, com, exifApp1, ftyp, idat, iptcApp13, iTXt, jpeg, nameTable, png, sfnt, tEXt, tiffArtist, udtaComment, woff, woff2, xmpApp1, xmpPacket, xmpUuid, zTXt } from "./metadata.testing.ts";
 import { packFiles, tar } from "./tar.testing.ts";
 
 const FIXTURES = fileURLToPath(new URL("./fixtures/", import.meta.url));
@@ -205,6 +206,78 @@ describe("rule 3: identities", () => {
     const report = checkSources(mutated((f) => f.set("dist/app.js", Buffer.from(`/*! (c) ${unreserved("author")} */\n`))), POLICY, { tag: "v1.0.0" });
     expect(report.findings).toEqual([]);
     expect(report.notes).toContainEqual({ code: "dist-email", file: "dist", detail: `${unreserved("author")} in 1 built file(s)` });
+  });
+});
+
+describe("rule 3 in binaries: text-bearing metadata only, never payload", () => {
+  const tag = { tag: "v1.0.0" };
+  const address = unreserved("someone");
+  const found = (file: string) => [`unapproved-identity ${file}: an e-mail address not approved: ${address}`];
+  /** Payload bytes that read as an address in latin-1, between bytes no text holds. */
+  const payload = Buffer.concat([Buffer.from([0x13, 0x37, 0xff]), Buffer.from(` ${address} `, "latin1"), Buffer.from([0xfe, 0x00])]);
+  const scan = Buffer.alloc(16, 0x55);
+  const named = nameTable([{ platform: 3, text: "Face" }]);
+
+  it("ignores the Matrix rain's frame bytes that read as an address", () => {
+    // 4096 bytes of the Matrix theme's assets/rain.mp4 (CC0-1.0) mdat, from byte 557056, in an ftyp and an mdat box.
+    const rain = readFileSync(join(FIXTURES, "media", "rain-mdat.mp4"));
+    expect(rain.toString("latin1")).toContain(["7@b", "zl"].join("."));
+    expect(codes(mutated((f) => f.set("assets/rain.mp4", rain)))).toEqual([]);
+  });
+
+  it.each([
+    ["a PNG's image data", "assets/still.png", () => png([idat(payload)])],
+    ["a JPEG's scan", "assets/still.jpg", () => jpeg([], payload)],
+    ["an MP4's mdat", "assets/clip.mp4", () => Buffer.concat([ftyp(), box("mdat", payload)])],
+    ["an MP4 box outside udta and meta", "assets/clip.mp4", () => Buffer.concat([ftyp(), box("moov", box("trak", box("free", payload)))])],
+    ["a TTF's glyph table", "assets/face.ttf", () => sfnt([["glyf", payload], ["name", named]])],
+    ["a WOFF's glyph table", "assets/face.woff", () => woff([["glyf", payload], ["name", named]])],
+    ["a WOFF2's glyph table", "assets/face.woff2", () => woff2([["glyf", payload], ["name", named]])],
+  ])("ignores an address in %s", (_, file, make) => {
+    expect(codes(mutated((f) => f.set(file, make())))).toEqual([]);
+  });
+
+  it.each([
+    ["PNG tEXt", "assets/still.png", () => png([tEXt("Author", address), idat(scan)])],
+    ["PNG zTXt", "assets/still.png", () => png([zTXt("Author", address)])],
+    ["PNG iTXt", "assets/still.png", () => png([iTXt("Author", address, false)])],
+    ["compressed PNG iTXt", "assets/still.png", () => png([iTXt("XML:com.adobe.xmp", xmpPacket(address), true)])],
+    ["PNG eXIf", "assets/still.png", () => png([["eXIf", tiffArtist(address)]])],
+    ["a JPEG comment", "assets/still.jpg", () => jpeg([com(address)], scan)],
+    ["a JPEG's Exif Artist", "assets/still.jpg", () => jpeg([exifApp1(address)], scan)],
+    ["a JPEG's XMP", "assets/still.jpg", () => jpeg([xmpApp1(address)], scan)],
+    ["a JPEG's IPTC by-line", "assets/still.jpg", () => jpeg([iptcApp13(address)], scan)],
+    ["an MP4 user-data comment", "assets/clip.mp4", () => Buffer.concat([ftyp(), box("moov", udtaComment(address)), box("mdat", scan)])],
+    ["an MP4 XMP uuid box", "assets/clip.mp4", () => Buffer.concat([ftyp(), box("moov", xmpUuid(address))])],
+    ["a TTF name record (UTF-16BE)", "assets/face.ttf", () => sfnt([["name", nameTable([{ platform: 3, text: `(c) ${address}` }])]])],
+    ["a TTF name record (Mac)", "assets/face.ttf", () => sfnt([["name", nameTable([{ platform: 1, text: `(c) ${address}` }])]])],
+    ["a WOFF name table", "assets/face.woff", () => woff([["glyf", scan], ["name", nameTable([{ platform: 3, text: address }])]])],
+    ["WOFF extended metadata", "assets/face.woff", () => woff([["name", named]], `<metadata><vendor name="${address}"/></metadata>`)],
+    ["a WOFF2 name table", "assets/face.woff2", () => woff2([["glyf", scan], ["name", nameTable([{ platform: 3, text: address }])]])],
+    ["WOFF2 extended metadata", "assets/face.woff2", () => woff2([["name", named]], `<metadata><vendor name="${address}"/></metadata>`)],
+  ])("finds an unapproved address in %s", (_, file, make) => {
+    expect(codes(mutated((f) => f.set(file, make())))).toEqual(found(file));
+  });
+
+  it("reads only the XMP packets of an unknown binary, and notes it", () => {
+    const blob = Buffer.concat([Buffer.from("GIF89a"), payload, Buffer.from(xmpPacket(unreserved("creator")))]);
+    const report = checkSources(mutated((f) => f.set("assets/anim.gif", blob)), POLICY, tag);
+    expect(report.findings.map((f) => `${f.code} ${f.file}: ${f.detail}`)).toEqual([`unapproved-identity assets/anim.gif: an e-mail address not approved: ${unreserved("creator")}`]);
+    expect(report.notes).toContainEqual({ code: "email-sweep", file: "assets/anim.gif", detail: "an unknown binary format: only its XMP packets were read for e-mail addresses" });
+  });
+
+  it("keeps what it read of a truncated PNG, and notes that it stopped", () => {
+    const whole = png([tEXt("Author", address), idat(payload)]);
+    const cut = whole.subarray(0, whole.indexOf(payload) + 4);
+    const report = checkSources(mutated((f) => f.set("assets/still.png", cut)), POLICY, tag);
+    expect(report.findings.map((f) => `${f.code} ${f.file}: ${f.detail}`)).toEqual(found("assets/still.png"));
+    expect(report.notes).toContainEqual({ code: "email-sweep", file: "assets/still.png", detail: expect.stringMatching(/^PNG: read in part: /) });
+  });
+
+  it("still notes an address in a binary under dist/ rather than failing", () => {
+    const report = checkSources(mutated((f) => f.set("dist/still.png", png([tEXt("Author", address)]))), POLICY, tag);
+    expect(report.findings).toEqual([]);
+    expect(report.notes).toContainEqual({ code: "dist-email", file: "dist", detail: `${address} in 1 built file(s)` });
   });
 });
 
