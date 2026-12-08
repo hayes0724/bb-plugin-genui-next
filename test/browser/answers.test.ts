@@ -28,6 +28,10 @@ interface Model {
   threads: Array<[string, string]>;
   /** The labels BB's "@" list offers for a query (BB 0.51 searches only once there is text after "@"). */
   offers?: (query: string) => string[];
+  /** Mention chips already in the draft. */
+  pills?: string[];
+  /** The list shows only after this many of the probe's polls (BB's debounce and fetch). */
+  lateBy?: number;
 }
 
 /** A page whose message box, "@" list and card follow `model`; `typed` collects what the probe types. */
@@ -35,7 +39,7 @@ function stubBrowser(model: Model) {
   const typed: string[] = [];
   const waits: Array<{ timeout: number; arg: unknown }> = [];
   let text = "";
-  let pills: string[] = [];
+  let pills: string[] = [...(model.pills ?? [])];
   let staged = false;
   let options: string[] = [];
   const offers = model.offers ?? ((query: string) => (query === "" ? [] : model.threads.map(([, title]) => title).filter((title) => title.startsWith(query))));
@@ -47,25 +51,44 @@ function stubBrowser(model: Model) {
     const sidebar = model.threads
       .map(([id, title]) => `<span class="row"><a data-sidebar-thread-id="${id}" href="/projects/proj_p1/threads/${id}" aria-label="Open ${title}"></a><span><span class="bb-thread-title" title="${title}"><span>${title}</span></span></span></span>`)
       .join("");
-    const list = options.length === 0 ? "" : `<div role="listbox">${options.map((o) => `<div role="option">${o}</div>`).join("")}</div>`;
+    // BB 0.51's "@" menu (live diagnostic, 37.1 R7): inside the message box, above the editor, in groups
+    // under a heading; its rows carry no listbox or option role: an icon and the title.
+    const list = options.length === 0 ? "" : `<div class="stub-menu"><div>Threads</div>${options.map((o) => `<div class="stub-row"><svg></svg><span>${o}</span></div>`).join("")}</div>`;
     document.body.innerHTML =
       `<nav>${sidebar}</nav>` +
       `<section data-gnx-fence-view="core.card"><button data-gnx-fence-view="interactive.button" aria-pressed="${staged}" data-gnx-answer-state="${staged ? "staged" : "idle"}" aria-describedby="st">Deploy</button>` +
       `<button data-gnx-fence-view="interactive.button" aria-pressed="false" data-gnx-answer-state="idle" aria-describedby="st">Wait</button>` +
       `<p id="st" aria-live="polite" data-gnx-answer-status="">${staged ? "Added to your message" : ""}</p></section>` +
-      `<div data-app-composer=""><div contenteditable="true">${draft}</div></div>${list}`;
+      `<div data-app-composer="">${list}<div contenteditable="true">${draft}</div></div>`;
   };
+  let pending: string[] | null = null;
+  let late = 0;
   const refreshList = () => {
     const query = queryNow();
-    options = query === null ? [] : offers(query);
+    const next = query === null ? [] : offers(query);
+    if ((model.lateBy ?? 0) > 0 && next.length > 0) {
+      pending = next;
+      late = model.lateBy ?? 0;
+      options = [];
+    } else options = next;
+  };
+  const tick = () => {
+    if (pending === null) return;
+    late -= 1;
+    if (late <= 0) {
+      options = pending;
+      pending = null;
+      draw();
+    }
   };
   const handle = (el: Element) => ({
     evaluate: async (fn: (el: Element, ...args: unknown[]) => unknown, ...args: unknown[]) => fn(el, ...args),
     click: async () => {
-      if (el.getAttribute("role") === "option") {
+      const row = el.closest(".stub-row");
+      if (row !== null) {
         // BB replaces "@query" with the mention's chip.
         text = text.replace(/@\S*$/, "");
-        pills = [...pills, el.textContent ?? ""];
+        pills = [...pills, row.textContent ?? ""];
         options = [];
       } else if (el.textContent === "Deploy") staged = true;
       draw();
@@ -76,7 +99,12 @@ function stubBrowser(model: Model) {
     emulateMediaFeatures: async () => {},
     waitForFunction: async (fn: (arg: unknown) => unknown, opts: { timeout: number }, arg: unknown) => {
       waits.push({ timeout: opts.timeout, arg });
-      if (!fn(arg)) throw new Error("waitForFunction timed out");
+      // Polls like Puppeteer: the page may change between polls (a late list).
+      for (let poll = 0; poll < 5; poll += 1) {
+        if (fn(arg)) return;
+        tick();
+      }
+      throw new Error("waitForFunction timed out");
     },
     click: async () => {},
     evaluate: async (fn: (arg?: unknown) => unknown, arg?: unknown) => fn(arg),
@@ -185,6 +213,32 @@ describe("answers stage: the mention", () => {
     expect(checks(result)).toContain('BB\'s @ list offers the thread "Live check: tests report setup." for "@Live"');
     expect(draft().text).toBe("Before I decide:");
     expect(draft().pills).toEqual([]);
+  });
+
+  it("finds the row by its title in BB 0.51's menu, which has no option role, inside the message box", async () => {
+    const { result } = await stage({ threads: RUN_THREADS });
+    expect(document.querySelectorAll('[role="option"], [role="listbox"]').length).toBe(0);
+    expect(checks(result)).toEqual([]);
+    expect(result.seen.mentionOption).toBe("Live check: tests report setup.");
+  });
+
+  it("never takes a chip already in the draft for the menu's row", async () => {
+    const { result, draft } = await stage({ threads: RUN_THREADS, pills: ["Live check: tests report setup."] });
+    expect(checks(result)).toEqual([]);
+    expect(draft().pills).toEqual(["Live check: tests report setup.", "Live check: tests report setup."]);
+  });
+
+  it("never clicks a chip in the draft when the menu has no row for the thread", async () => {
+    const { result, draft } = await stage({ threads: RUN_THREADS, pills: ["Live check: tests report setup."], offers: (query) => (query === "" ? [] : ["Live notes.md"]) });
+    expect(result.pass).toBe(false);
+    expect(checks(result)).toContain('BB\'s @ list offers the thread "Live check: tests report setup." for "@Live"');
+    expect(draft().pills).toEqual(["Live check: tests report setup."]);
+  });
+
+  it("waits for a list that comes after the first poll (BB's debounce and search)", async () => {
+    const { result } = await stage({ threads: RUN_THREADS, lateBy: 2 });
+    expect(checks(result)).toEqual([]);
+    expect(result.seen.mentionOption).toBe("Live check: tests report setup.");
   });
 
   it("the old way, a bare '@', gets nothing from BB 0.51's list (the stub's model): the probe no longer types it", async () => {

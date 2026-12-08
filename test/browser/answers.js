@@ -20,8 +20,8 @@
 // - stage: types text into the thread's message box, adds a mention, clicks
 //   Deploy. The mention is another thread of the run, read from BB's sidebar:
 //   "@" and its title's leading word (BB searches only once there is text
-//   after "@"), then that thread's option (the one holding its title), picked
-//   with the mouse. With no such
+//   after "@"), then that thread's row in BB's menu (by its title: BB 0.51's
+//   rows have no option role), picked with the mouse. With no such
 //   thread, or no option for it within MENTION_WAIT_MS, the step fails. The draft
 //   must hold the text, the mention and, after a blank line, the answer. The
 //   button is pressed and
@@ -174,6 +174,23 @@ function mentionTarget(threads, current) {
   return null;
 }
 
+/**
+ * In the page (self-contained): marks BB's "@" row for a thread title with data-gnx-probe-mention and returns
+ * true, or false while there is none. The row is the outermost element in the message box, outside the
+ * editor (and so its chips), whose whole text is the title: BB 0.51's rows are an icon and the title, with
+ * no option role.
+ */
+function markMentionRow(title) {
+  const composer = document.querySelector("[data-app-composer]");
+  if (composer === null) return false;
+  for (const old of composer.querySelectorAll("[data-gnx-probe-mention]")) old.removeAttribute("data-gnx-probe-mention");
+  const hits = [...composer.querySelectorAll("*")].filter((el) => el.closest('[contenteditable="true"]') === null && (el.textContent ?? "").trim() === title);
+  const row = hits.find((el) => !hits.some((other) => other !== el && other.contains(el)));
+  if (row === undefined) return false;
+  row.setAttribute("data-gnx-probe-mention", "");
+  return true;
+}
+
 /** Requests from `since` on, other than the daemon's status poll. */
 const requestsSince = (since) =>
   requests.filter((r) => r.at >= since && kindOf(r.url) !== "daemon-status").map((r) => ({ url: r.url, type: r.type, kind: kindOf(r.url), atMs: r.at - since }));
@@ -213,17 +230,19 @@ try {
     if (expect("another thread of the run to mention, by its title", target !== null, "a sidebar thread other than the answer's", threads)) {
       const { query, title } = target;
       await page.keyboard.type(` @${query}`, { delay: 20 });
-      // The thread's own option: the list also offers files and folders, so the first may not be it.
-      await page
-        .waitForFunction((t) => [...document.querySelectorAll('[role="option"]')].some((o) => o.textContent.includes(t)), { timeout: MENTION_WAIT_MS }, title)
-        .catch(() => {});
-      for (const candidate of await page.$$('[role="option"]')) {
-        if (await candidate.evaluate((o, t) => o.textContent.includes(t), title)) {
-          option = candidate;
-          break;
-        }
-      }
-      const options = option === null ? await page.evaluate(() => [...document.querySelectorAll('[role="option"]')].map((o) => o.textContent)) : null;
+      // The thread's own row (the list also offers projects, files and folders). BB 0.51's "@" menu sits in
+      // the message box above the editor, and its rows carry no option role: the row is the outermost
+      // element there, outside the editor (and so outside its chips), whose text is the title.
+      const marked = await page.waitForFunction(markMentionRow, { timeout: MENTION_WAIT_MS }, title).then(() => true, () => false);
+      if (marked) option = (await page.$$("[data-gnx-probe-mention]"))[0] ?? null;
+      const options =
+        option === null
+          ? await page.evaluate(() => {
+              const composer = document.querySelector("[data-app-composer]");
+              const menu = composer === null ? null : [...composer.children].find((c) => c.querySelector('[contenteditable="true"]') === null);
+              return menu?.innerText ?? null;
+            })
+          : null;
       if (expect(`BB's @ list offers the thread "${title}" for "@${query}"`, option !== null, `its option within ${MENTION_WAIT_MS} ms`, options)) {
         extra.mentionOption = await option.evaluate((o) => o.textContent);
         await option.click();
