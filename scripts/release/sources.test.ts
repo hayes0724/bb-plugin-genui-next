@@ -181,6 +181,81 @@ describe("rule 2: deny patterns", () => {
   });
 });
 
+describe("rule 2: a package's preserved licence comment in a managed build's dist/", () => {
+  const managed: SourceOptions = { tag: "v1.0.0", as: "managed-build" };
+  const COMMENT = "(*! ws. MIT License. Private Person <someone@private.example.invalid> *)";
+  /** A minified bundle with esbuild's end-of-file licence block: one entry per source that kept a /*! comment. */
+  const bundle = (entries: ReadonlyArray<readonly [path: string, comment: string]>, code = "var a=1;") =>
+    Buffer.from(`${code}\n/*! Bundled license information:\n${entries.map(([path, comment]) => `\n${path}:\n  ${comment}\n`).join("")}*/\n//# sourceMappingURL=server.js.map\n`);
+  const map = (...sources: string[]) => Buffer.from(JSON.stringify({ version: 3, sources, mappings: "" }));
+  const built = (js: Buffer, sources: string[] | null, file = "dist/server.js") =>
+    mutated((f) => {
+      f.set(file, js);
+      if (sources !== null) f.set(`${file}.map`, map(...sources));
+    });
+  const report = (candidate: Candidate, options = managed) => checkSources(candidate, POLICY, options);
+  const lines = (r: ReturnType<typeof report>) => r.findings.map((f) => `${f.code} ${f.file}:${f.line ?? ""}: ${f.detail}`);
+  const WS = ["../node_modules/undici/lib/web/websocket/frame.js", "../features/own.ts"];
+
+  it("notes a deny hit in a node_modules package's licence comment, naming the package", () => {
+    const r = report(built(bundle([["undici/lib/web/websocket/frame.js", COMMENT]]), WS));
+    expect(lines(r)).toEqual([]);
+    expect(r.notes.filter((n) => n.code === "licence-comment")).toEqual([
+      { code: "licence-comment", file: "dist/server.js", detail: "undici (undici/lib/web/websocket/frame.js): Private Person, private.example.invalid in its preserved licence comment, built on the installing host" },
+    ]);
+  });
+
+  it("names a scoped package by its scope and name", () => {
+    const r = report(built(bundle([["@scope/pkg/lib/x.js", COMMENT]]), ["../node_modules/@scope/pkg/lib/x.js"]));
+    expect(lines(r)).toEqual([]);
+    expect(r.notes.find((n) => n.code === "licence-comment")?.detail).toMatch(/^@scope\/pkg \(@scope\/pkg\/lib\/x\.js\): /);
+  });
+
+  it.each([
+    ["packed", { tag: "v1.0.0", as: "packed" } as SourceOptions],
+    ["repo", { tag: "v1.0.0", as: "repo" } as SourceOptions],
+  ])("refuses the same comment when the candidate is %s: its dist/ ships", (_, options) => {
+    expect(lines(report(built(bundle([["undici/lib/web/websocket/frame.js", COMMENT]]), WS), options))).toEqual([
+      "private-identity dist/server.js:5: utf8: Private Person",
+      "private-identity dist/server.js:5: utf8: private.example.invalid",
+    ]);
+  });
+
+  it("refuses the same address outside the licence comment, at its own line", () => {
+    const r = report(built(bundle([["undici/lib/web/websocket/frame.js", COMMENT]], 'var a="someone@private.example.invalid";'), WS));
+    expect(lines(r)).toEqual(["private-identity dist/server.js:1: utf8: private.example.invalid"]);
+    expect(r.notes.some((n) => n.code === "licence-comment")).toBe(true);
+  });
+
+  it("refuses a licence comment whose source is the package's own code, not a node_modules package", () => {
+    expect(lines(report(built(bundle([["features/own.ts", COMMENT]]), WS)))).toEqual([
+      "private-identity dist/server.js:5: utf8: Private Person",
+      "private-identity dist/server.js:5: utf8: private.example.invalid",
+    ]);
+  });
+
+  it("refuses a licence comment when no source map says where it came from", () => {
+    expect(lines(report(built(bundle([["undici/lib/web/websocket/frame.js", COMMENT]]), null)))).toHaveLength(2);
+  });
+
+  it("refuses a licence block in a shipped file outside dist/", () => {
+    expect(lines(report(built(bundle([["undici/lib/web/websocket/frame.js", COMMENT]]), WS, "lib/vendor.js")))).toEqual([
+      "private-identity lib/vendor.js:5: utf8: Private Person",
+      "private-identity lib/vendor.js:5: utf8: private.example.invalid",
+    ]);
+  });
+
+  it("refuses an inline /*! comment in dist/: only the end-of-file block names its source", () => {
+    const inline = Buffer.from(`/*! ws. MIT License. Private Person */var a=1;\n//# sourceMappingURL=server.js.map\n`);
+    expect(lines(report(built(inline, WS)))).toEqual(["private-identity dist/server.js:1: utf8: Private Person"]);
+  });
+
+  it("excuses only the package's entry when the block also holds the package's own code", () => {
+    const r = report(built(bundle([["undici/lib/web/websocket/frame.js", COMMENT], ["features/own.ts", "(*! own. Private Person *)"]]), WS));
+    expect(lines(r)).toEqual(["private-identity dist/server.js:8: utf8: Private Person"]);
+  });
+});
+
 describe("rule 3: identities", () => {
   it.each([
     ["a string author", { author: "Someone Else <someone@example.com>" }, "author: Someone Else <someone@example.com>"],
