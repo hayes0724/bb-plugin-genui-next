@@ -25,7 +25,8 @@
 //
 // Controls by role, matched on their accessible name (aria-label,
 // aria-labelledby, a <label for>, or a wrapping <label>), exactly or as the
-// start of it (a switch's name runs on into its hint):
+// start of it (a switch's name runs on into its hint). Two controls that match
+// alike (both exactly, or, with none exact, both by prefix) fail the read:
 //   checkbox or switch  → true / false (aria-checked, or a native checkbox's checked)
 //   radiogroup          → the checked radio's value (by `choices`)
 //   slider              → a number (a range input's value)
@@ -123,9 +124,12 @@ function findControl({ label, choices }) {
   };
   const candidates = [...body.querySelectorAll('[role="checkbox"], [role="switch"], [role="radiogroup"], [role="slider"], [role="combobox"], input[type="checkbox"], input[type="range"], input[list]')];
   const named = candidates.map((element) => ({ element, name: nameOf(element) }));
-  const hit = named.find((entry) => entry.name === label) ?? named.find((entry) => entry.name.startsWith(label));
-  if (hit === undefined) return null;
-  const { element, name } = hit;
+  // Exact names first, else names that start with the label; more than one either way is refused, not guessed.
+  const exact = named.filter((entry) => entry.name === label);
+  const hits = exact.length > 0 ? exact : named.filter((entry) => entry.name.startsWith(label));
+  if (hits.length === 0) return null;
+  if (hits.length > 1) return { role: null, name: label, value: undefined, error: `${hits.length} controls named ${JSON.stringify(label)}: ${hits.map((entry) => JSON.stringify(entry.name)).join(", ")}` };
+  const { element, name } = hits[0];
   const role = roleOf(element);
   let value;
   if (role === "checkbox" || role === "switch") value = element.tagName === "INPUT" ? element.checked : element.getAttribute("aria-checked") === "true";

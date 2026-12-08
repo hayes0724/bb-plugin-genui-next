@@ -53,6 +53,8 @@ beforeEach(() => {
 });
 afterEach(async () => {
   cleanup();
+  // A hand-built page is not testing-library's to clean up.
+  document.body.innerHTML = "";
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   await Promise.all(hosts.splice(0).map((host) => host.harness.lifecycle.dispose()));
@@ -140,6 +142,27 @@ describe("the editors probe's read", () => {
     expect(result.pass).toBe(false);
     expect(result.value).toBeUndefined();
     expect(result.failures[0]!.check).toMatch(/the control named "No such setting" within 300 ms/);
+  });
+
+  it("refuses a name two controls match alike, by prefix or exactly, and prefers one exact match to prefixes", async () => {
+    // A hand-built view: the read needs only the tab, the view body and the controls.
+    const page = (controls: string) => {
+      document.body.innerHTML = `<div role="tablist"><button role="tab" aria-selected="true">Chat</button></div><div data-gnx-view="chat"><div data-gnx-view-body="">${controls}</div></div>`;
+      const host = {
+        goto: async () => {},
+        evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => fn(arg),
+      };
+      return { getPage: async () => host };
+    };
+    const check = (name: string, on: boolean) => `<button role="checkbox" aria-checked="${on}" aria-label="${name}"></button>`;
+    const prefix = await read(page(check("Shimmer on running steps", true) + check("Shimmer in banners", false)), { step: "read", path: "chat.shimmer", label: "Shimmer", timeoutMs: 300 });
+    expect(prefix.pass).toBe(false);
+    expect(prefix.value).toBeUndefined();
+    expect(prefix.failures[0]!.actual).toMatch(/^2 controls named "Shimmer": "Shimmer on running steps", "Shimmer in banners"$/);
+    const exact = await read(page(check("Shimmer", true) + check("Shimmer", false)), { step: "read", path: "chat.shimmer", label: "Shimmer", timeoutMs: 300 });
+    expect(exact.pass).toBe(false);
+    const one = await read(page(check("Shimmer", false) + check("Shimmer in banners", true)), { step: "read", path: "chat.shimmer", label: "Shimmer", timeoutMs: 300 });
+    expect({ pass: one.pass, value: one.value }).toEqual({ pass: true, value: false });
   });
 
   it("fails a radio group's label it cannot map back to a value", async () => {
