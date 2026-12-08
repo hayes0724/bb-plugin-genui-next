@@ -364,6 +364,39 @@ describe("the public catalog under docs/", () => {
     expect(uncredited.map((dir) => relative(root, dir))).toEqual([]);
   });
 
+  // Every catalog icon is either the project's own or credited beside the catalog with its upstream
+  // licence notice, quoted whole. Quotes are compared without their line breaks and "> ".
+  const quoted = (path: string) => readFileSync(join(root, path), "utf8").replace(/^> ?/gm, "").replace(/\s+/g, " ");
+  const LUCIDE_ISC = "Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2026 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2026. Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted, provided that the above copyright notice and this permission notice appear in all copies. THE SOFTWARE IS PROVIDED \"AS IS\" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.";
+  const LUCIDE_FEATHER_MIT = "Copyright (c) 2013-2026 Cole Bemis Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.";
+  const FEATHER_MIT = "Copyright (c) 2013-2023 Cole Bemis Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.";
+  const ICONS: Array<[icon: string, origin: "original" | { readme: string; names: string[]; notices: string[] }]> = [
+    ["genui-next.svg", "original"],
+    ["genui-theme-default.svg", { readme: "docs/icons/README.md", names: ["Lucide's \"sun\" icon", "lucide-static 0.575.0", "ISC License"], notices: [LUCIDE_ISC, LUCIDE_FEATHER_MIT] }],
+    ["theme-matrix.svg", { readme: "docs/screenshots/theme-matrix/README.md", names: ["Lucide's \"binary\" icon", "lucide 0.575.0", "ISC License"], notices: [LUCIDE_ISC] }],
+    ["theme-tokyo-night.svg", { readme: "docs/screenshots/theme-tokyo-night/README.md", names: ["Feather's \"moon\" icon", "feather-icons 4.29.2", "MIT License"], notices: [FEATHER_MIT] }],
+  ];
+
+  it("names every catalog icon in docs/icons/README.md, as the project's own or with where its credit is", () => {
+    const catalog = JSON.parse(readFileSync(join(root, "docs/marketplace.json"), "utf8")) as { plugins: Array<{ icon: { url?: string } }> };
+    const listed = catalog.plugins.flatMap((plugin) => (plugin.icon.url === undefined ? [] : [plugin.icon.url.replace(/^\.\/icons\//, "")]));
+    expect([...listed].sort()).toEqual(ICONS.map(([icon]) => icon).sort());
+    const rows = readFileSync(join(root, "docs/icons/README.md"), "utf8").split("\n");
+    for (const [icon, origin] of ICONS) {
+      const row = rows.find((line) => line.startsWith(`| \`${icon}\` |`));
+      expect(row, icon).toBeDefined();
+      // The project's own, or where its credit is (this README for an icon with no listing screenshots).
+      expect(row, icon).toContain(origin === "original" ? "Original" : origin.readme === "docs/icons/README.md" ? "below" : `\`${origin.readme.replace(/^docs\//, "../")}\``);
+    }
+  });
+
+  it.each(ICONS.filter((row): row is [string, Exclude<(typeof row)[1], "original">] => row[1] !== "original"))("credits %s beside the catalog, with its licence notice quoted whole", (icon, { readme, names, notices }) => {
+    const text = quoted(readme);
+    expect(text).toContain(`docs/icons/${icon}`);
+    for (const name of names) expect(text).toContain(name);
+    for (const notice of notices) expect(text).toContain(notice);
+  });
+
   it("lists each separate theme from its own repository at ^1.0.0, with its icon and two screenshots", () => {
     const catalog = JSON.parse(readFileSync(join(root, "docs/marketplace.json"), "utf8")) as { plugins: Array<{ id: string; icon: unknown; screenshots: unknown; source: unknown }> };
     for (const id of SEPARATE) {
