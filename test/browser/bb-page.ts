@@ -1,0 +1,101 @@
+// Pages from BB 0.51's captured DOM (fixtures/bb-0.51.0/): a test loads a region into its jsdom
+// document and runs the probe's own code over it. Variants are small named edits of the captured
+// page, never new markup; an edit whose selector matches nothing throws, so a stale edit can't pass.
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "bb-0.51.0");
+
+interface Region {
+  status: "capture" | "gap";
+  reason?: string;
+  root?: string;
+  route?: string;
+  state?: string;
+  /** The <html> element's attributes when the region was captured (its theme class, say). */
+  html?: Record<string, string>;
+}
+
+export type Edit =
+  | { kind: "remove"; css: string }
+  | { kind: "later"; css: string; ms: number }
+  | { kind: "text"; css: string; value: string }
+  | { kind: "attr"; css: string; name: string; value: string | null }
+  | { kind: "computed"; css: string; props: Record<string, string>; attribute: string }
+  | { kind: "from"; region: string; css: string; into: string };
+
+/** Removes every match. */
+export const remove = (css: string): Edit => ({ kind: "remove", css });
+/** Takes every match out and puts it back where it was after `ms` (a reply arriving late, say). */
+export const later = (css: string, ms: number): Edit => ({ kind: "later", css, ms });
+/** Sets every match's text. */
+export const text = (css: string, value: string): Edit => ({ kind: "text", css, value });
+/** Sets an attribute on every match, or removes it when the value is null. */
+export const attr = (css: string, name: string, value: string | null): Edit => ({ kind: "attr", css, name, value });
+/**
+ * States computed styles jsdom can't work out (it has no cascade), as JSON on every match, merged with
+ * what is there: data-computed for the element's own, data-computed-before for its ::before, and
+ * data-computed-bb for what BB's own styles give.
+ */
+export const computed = (css: string, props: Record<string, string>, attribute = "data-computed"): Edit => ({ kind: "computed", css, props, attribute });
+/** Appends a copy of the first match in another captured region to the first match of `into`. */
+export const from = (region: string, css: string, into: string): Edit => ({ kind: "from", region, css, into });
+
+const show = (edit: Edit) =>
+  edit.kind === "from" ? `from(${JSON.stringify(edit.region)}, ${JSON.stringify(edit.css)})` : `${edit.kind}(${JSON.stringify(edit.css)})`;
+
+/**
+ * Loads a captured region into the document's body, sets the <html> attributes it was captured with,
+ * applies the edits in order and returns the region's root. A region the index lists as a gap refuses.
+ */
+export function bbPage(region: string, edits: readonly Edit[] = [], { fixtures = FIXTURES, document: doc = document }: { fixtures?: string; document?: Document } = {}): Element {
+  const index = JSON.parse(readFileSync(join(fixtures, "index.json"), "utf8")) as { regions: Record<string, Region> };
+  const html = (name: string) => {
+    const entry = index.regions[name];
+    if (entry === undefined) throw new Error(`bbPage: ${name} is not in the fixture index`);
+    if (entry.status !== "capture") throw new Error(`bbPage: ${name} is not captured (${entry.reason ?? "no reason given"})`);
+    return { entry, markup: readFileSync(join(fixtures, `${name}.html`), "utf8") };
+  };
+  const { entry, markup } = html(region);
+  for (const name of doc.documentElement.getAttributeNames()) doc.documentElement.removeAttribute(name);
+  for (const [name, value] of Object.entries(entry.html ?? {})) doc.documentElement.setAttribute(name, value);
+  doc.body.innerHTML = markup;
+  const root = doc.body.firstElementChild!;
+
+  const all = (css: string, edit: Edit, scope: ParentNode = doc) => {
+    const found = [...scope.querySelectorAll(css)];
+    if (found.length === 0) throw new Error(`bbPage: ${region}: ${show(edit)} matches nothing`);
+    return found;
+  };
+  for (const edit of edits) {
+    if (edit.kind === "remove") for (const node of all(edit.css, edit)) node.remove();
+    else if (edit.kind === "text") for (const node of all(edit.css, edit)) node.textContent = edit.value;
+    else if (edit.kind === "attr") {
+      for (const node of all(edit.css, edit)) {
+        if (edit.value === null) node.removeAttribute(edit.name);
+        else node.setAttribute(edit.name, edit.value);
+      }
+    } else if (edit.kind === "computed") {
+      for (const node of all(edit.css, edit)) {
+        const before = node.hasAttribute(edit.attribute) ? (JSON.parse(node.getAttribute(edit.attribute)!) as Record<string, string>) : {};
+        node.setAttribute(edit.attribute, JSON.stringify({ ...before, ...edit.props }));
+      }
+    } else if (edit.kind === "later") {
+      for (const node of all(edit.css, edit)) {
+        const parent = node.parentNode!;
+        const next = node.nextSibling;
+        node.remove();
+        setTimeout(() => parent.insertBefore(node, next !== null && next.parentNode === parent ? next : null), edit.ms);
+      }
+    } else {
+      const source = doc.createElement("template");
+      source.innerHTML = html(edit.region).markup;
+      const [node] = all(edit.css, edit, source.content);
+      const into = doc.querySelector(edit.into);
+      if (into === null) throw new Error(`bbPage: ${region}: from(…, ${JSON.stringify(edit.into)}) matches nothing`);
+      into.append(doc.importNode(node, true));
+    }
+  }
+  return root;
+}
