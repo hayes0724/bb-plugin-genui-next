@@ -32,6 +32,12 @@ interface Model {
   pills?: string[];
   /** The list shows only after this many of the probe's polls (BB's debounce and fetch). */
   lateBy?: number;
+  /** A banner's text in the message box's banner stack (above the editor and its menu). */
+  banner?: string;
+  /** A notice in the banner stack that is not a banner section (any other item there). */
+  notice?: string;
+  /** false: a message box without BB 0.51's anchor (menu and editor straight in it, after the banners). */
+  anchor?: boolean;
 }
 
 /** A page whose message box, "@" list and card follow `model`; `typed` collects what the probe types. */
@@ -59,7 +65,9 @@ function stubBrowser(model: Model) {
       `<section data-gnx-fence-view="core.card"><button data-gnx-fence-view="interactive.button" aria-pressed="${staged}" data-gnx-answer-state="${staged ? "staged" : "idle"}" aria-describedby="st">Deploy</button>` +
       `<button data-gnx-fence-view="interactive.button" aria-pressed="false" data-gnx-answer-state="idle" aria-describedby="st">Wait</button>` +
       `<p id="st" aria-live="polite" data-gnx-answer-status="">${staged ? "Added to your message" : ""}</p></section>` +
-      `<div data-app-composer="">${list}<div contenteditable="true">${draft}</div></div>`;
+      // BB 0.51's message box: the banner stack first, then the anchor holding the menu and the editor.
+      `<div data-app-composer=""><div class="grid">${model.banner === undefined ? "" : `<section data-testid="stub-banner"><p>${model.banner}</p></section>`}${model.notice === undefined ? "" : `<div class="notice">${model.notice}</div>`}</div>` +
+      (model.anchor === false ? `${list}<div contenteditable="true">${draft}</div></div>` : `<div data-follow-up-composer-anchor="">${list}<div contenteditable="true">${draft}</div></div></div>`);
   };
   let pending: string[] | null = null;
   let late = 0;
@@ -239,6 +247,33 @@ describe("answers stage: the mention", () => {
     const { result } = await stage({ threads: RUN_THREADS, lateBy: 2 });
     expect(checks(result)).toEqual([]);
     expect(result.seen.mentionOption).toBe("Live check: tests report setup.");
+  });
+
+  it("never clicks a banner in the message box whose text is the title; the row is in the anchor", async () => {
+    const { result, draft } = await stage({ threads: RUN_THREADS, banner: "Live check: tests report setup." });
+    expect(checks(result)).toEqual([]);
+    expect(draft().pills).toEqual(["Live check: tests report setup."]);
+    expect(document.querySelector('section[data-testid="stub-banner"]')?.hasAttribute("data-gnx-probe-mention")).toBe(false);
+  });
+
+  it("searches only the anchor: any other item in the banner stack with the title is never clicked", async () => {
+    const { result, draft } = await stage({ threads: RUN_THREADS, notice: "Live check: tests report setup." });
+    expect(checks(result)).toEqual([]);
+    expect(draft().pills).toEqual(["Live check: tests report setup."]);
+  });
+
+  it("without the anchor, still never clicks a banner whose text is the title", async () => {
+    const { result, draft } = await stage({ threads: RUN_THREADS, banner: "Live check: tests report setup.", anchor: false });
+    expect(checks(result)).toEqual([]);
+    expect(draft().pills).toEqual(["Live check: tests report setup."]);
+  });
+
+  it("with no row for the thread, the failure names the menu's own text, not the banner stack's", async () => {
+    const { result } = await stage({ threads: RUN_THREADS, banner: "Update ready", offers: (query) => (query === "" ? [] : ["Live notes.md"]) });
+    const failure = result.failures.find((f) => f.check.startsWith("BB's @ list offers the thread"));
+    expect(String(failure?.actual)).toContain("Live notes.md");
+    expect(String(failure?.actual)).not.toContain("Update ready");
+    expect(String(failure?.actual)).not.toContain("Before I decide:");
   });
 
   it("the old way, a bare '@', gets nothing from BB 0.51's list (the stub's model): the probe no longer types it", async () => {

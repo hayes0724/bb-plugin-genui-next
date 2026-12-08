@@ -176,15 +176,23 @@ function mentionTarget(threads, current) {
 
 /**
  * In the page (self-contained): marks BB's "@" row for a thread title with data-gnx-probe-mention and returns
- * true, or false while there is none. The row is the outermost element in the message box, outside the
- * editor (and so its chips), whose whole text is the title: BB 0.51's rows are an icon and the title, with
- * no option role.
+ * true, or false while there is none. BB 0.51's message box holds its banner stack, then the anchor
+ * ([data-follow-up-composer-anchor]) with the "@" menu and the editor. The row is the outermost element in
+ * the anchor (the message box without its banners when there is none), outside the editor and so its chips,
+ * whose whole text is the title: the rows are an icon and the title, with no option role.
  */
 function markMentionRow(title) {
   const composer = document.querySelector("[data-app-composer]");
   if (composer === null) return false;
+  const root = composer.querySelector("[data-follow-up-composer-anchor]") ?? composer;
   for (const old of composer.querySelectorAll("[data-gnx-probe-mention]")) old.removeAttribute("data-gnx-probe-mention");
-  const hits = [...composer.querySelectorAll("*")].filter((el) => el.closest('[contenteditable="true"]') === null && (el.textContent ?? "").trim() === title);
+  const hits = [...root.querySelectorAll("*")].filter(
+    (el) =>
+      el.closest('[contenteditable="true"]') === null &&
+      el.closest('section[data-testid$="-banner"]') === null &&
+      el.querySelector('section[data-testid$="-banner"]') === null &&
+      (el.textContent ?? "").trim() === title,
+  );
   const row = hits.find((el) => !hits.some((other) => other !== el && other.contains(el)));
   if (row === undefined) return false;
   row.setAttribute("data-gnx-probe-mention", "");
@@ -238,9 +246,13 @@ try {
       const options =
         option === null
           ? await page.evaluate(() => {
+              // The menu's text: the anchor without the editor (banners sit outside the anchor).
               const composer = document.querySelector("[data-app-composer]");
-              const menu = composer === null ? null : [...composer.children].find((c) => c.querySelector('[contenteditable="true"]') === null);
-              return menu?.innerText ?? null;
+              const root = composer?.querySelector("[data-follow-up-composer-anchor]") ?? null;
+              if (root === null) return null;
+              const copy = root.cloneNode(true);
+              for (const editor of copy.querySelectorAll('[contenteditable="true"]')) editor.remove();
+              return copy.textContent.trim();
             })
           : null;
       if (expect(`BB's @ list offers the thread "${title}" for "@${query}"`, option !== null, `its option within ${MENTION_WAIT_MS} ms`, options)) {
