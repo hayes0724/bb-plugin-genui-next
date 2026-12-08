@@ -13,7 +13,8 @@ import { act, cleanup, fireEvent } from "@testing-library/react";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { createHash } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import plugin from "../../server";
@@ -303,6 +304,36 @@ describe("the editors probe's write, past the plain rows", () => {
   });
 });
 
+describe("the editors probe's write, at the edges", () => {
+  it("leaves a switch alone when it already shows the value", async () => {
+    const { browser, rpc } = await settingsPage({});
+    const row = (await rowsPromise).find((entry) => entry.path === "background.enabled")!;
+    const result = await run(browser, { ...readParams(row), step: "write", value: true, timeoutMs: 400 });
+    expect({ pass: result.pass, shown: result.value, failures: result.failures }).toEqual({ pass: true, shown: true, failures: [] });
+    expect((await valuesOf(rpc))["background.enabled"]).toBe(true);
+  });
+
+  it("reads a component whose library is off as on once it is turned on (its status names the library, not the component)", async () => {
+    const path = "genui.components.interactive/metric@1";
+    const { browser, rpc } = await settingsPage({ "genui.libraries": ["core"], [path]: false });
+    const result = await run(browser, { step: "write", path, component: "interactive/metric@1", value: true, timeoutMs: 4000 });
+    expect({ pass: result.pass, shown: result.value, status: (result as { status?: string }).status, failures: result.failures }).toEqual({ pass: true, shown: true, status: expect.stringMatching(/^Inactive · .* is off$/), failures: [] });
+    expect(await heldOf(rpc, path, true)).toBe(true);
+  });
+
+  it("narrows the batch to the component by Search: a row it hides drops out of the selection", async () => {
+    const { browser, rpc } = await settingsPage({});
+    // The Generative UI view open (a read there), then another row selected by hand.
+    const density = (await rowsPromise).find((entry) => entry.path === "genui.style.density")!;
+    expect((await run(browser, { ...readParams(density), timeoutMs: 4000 })).pass).toBe(true);
+    await act(async () => void (document.querySelector('[data-gnx-component="core/table@1"] button[role="checkbox"]') as HTMLElement).click());
+    const result = await run(browser, { step: "write", path: "genui.components.core/card@1", component: "core/card@1", value: false, timeoutMs: 4000 });
+    expect({ pass: result.pass, failures: result.failures }).toEqual({ pass: true, failures: [] });
+    expect(await heldOf(rpc, "genui.components.core/card@1", false)).toBe(false);
+    expect((await valuesOf(rpc))["genui.components.core/table@1"] ?? true).toBe(true);
+  });
+});
+
 describe("the editors probe's write fails", () => {
   const checks = (result: Read) => ({ pass: result.pass, checks: result.failures.map((failure) => failure.check) });
 
@@ -362,6 +393,31 @@ describe("the editors probe's write fails", () => {
       alerts: ["Couldn’t load the project list. Your selections are saved.Retry"],
     });
     expect(await heldOf(rpc, "genui.style.density", "compact")).toBe("compact");
+  });
+
+  it("on an upload when the library already holds an entry of its name, which neither stands in for it nor is made active", async () => {
+    const { browser, rpc } = await settingsPage({});
+    const dusk = { step: "upload", kind: "background", file: fixture("theme-fixture-dusk/assets/dusk.png"), timeoutMs: 400 };
+    expect((await run(browser, dusk)).pass).toBe(true);
+    const first = (await valuesOf(rpc))["background.media"];
+    const again = await run(browser, dusk);
+    expect({ ...checks(again), actual: again.failures[0]?.actual, used: again.used, entries: (again as { entries?: unknown }).entries }).toEqual({
+      pass: false,
+      checks: ['exactly one entry named "dusk" after the upload'],
+      actual: 2,
+      used: undefined,
+      entries: { before: 1, after: 2 },
+    });
+    // The second upload is the one in use (the editor's own), and the probe clicked neither.
+    expect((await valuesOf(rpc))["background.media"]).not.toBe(first);
+  });
+
+  it("on an upload the plugin rejects: no entry, and the view's alert says why", async () => {
+    const { browser } = await settingsPage({});
+    const file = join(mkdtempSync(join(tmpdir(), "editors-")), "notes.png");
+    writeFileSync(file, "not an image");
+    const result = await run(browser, { step: "upload", kind: "background", file, timeoutMs: 400 });
+    expect({ ...checks(result), alerts: result.alerts?.length }).toEqual({ pass: false, checks: ['the entry "notes" within 400 ms', "no alert in the view"], alerts: 1 });
   });
 
   it("on an upload whose entry never shows under the name given", async () => {

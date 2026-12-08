@@ -60,7 +60,9 @@
 // file input, as "Choose a video or image file" or "Choose a font file" does:
 //   kind "background" → the file, then "Use <name>" for its entry (`name`: the
 //                       entry the editor names it, the file's name without
-//                       its extension); done when that entry is in use
+//                       its extension); done when that entry is in use. The
+//                       upload must be the only entry of its name: one more
+//                       than before, and exactly one after
 //   kind "font"       → the file, `family`, `weight` and `style` in "Add a
 //                       font", then "Add font"; done at "Added <family>."
 // `file` is a path the browser can read (the runner's copy inside its run).
@@ -358,13 +360,21 @@ if (STEP === "write") {
   if (typeof file !== "string" || !file.startsWith("/")) throw new Error("upload needs PARAMS.file, an absolute path");
   if (kind === "background") {
     const name = PARAMS.name ?? file.slice(file.lastIndexOf("/") + 1).replace(/\.[^.]+$/, "");
-    if (await openView("Background") && (await chooseFile("Choose a video or image file", file))) {
-      const listed = await until(`the entry "${name}"`, (entry) => document.querySelector(`button[aria-label="Use ${entry}"]`) !== null, name);
-      if (listed !== null) {
-        await page.evaluate((entry) => document.querySelector(`button[aria-label="Use ${entry}"]`).click(), name);
-        const used = await until(`"${name}" in use`, (entry) => document.querySelector(`button[aria-label="Use ${entry}"]`)?.disabled === true, name);
-        out.name = name;
-        out.used = used !== null;
+    // The upload is the one new entry of its name: counted before and after, so an entry of that name
+    // already in the library can neither stand in for it nor be the one made active.
+    const entries = (entry) => document.querySelectorAll(`button[aria-label="Use ${entry}"]`).length;
+    if (await openView("Background")) {
+      const before = await page.evaluate(entries, name);
+      if (await chooseFile("Choose a video or image file", file)) {
+        const listed = await until(`the entry "${name}"`, (arg) => document.querySelectorAll(`button[aria-label="Use ${arg.name}"]`).length > arg.before, { name, before });
+        const after = listed === null ? before : await page.evaluate(entries, name);
+        out.entries = { before, after };
+        if (listed !== null && expect(`exactly one entry named "${name}" after the upload`, after === 1, 1, after)) {
+          await page.evaluate((entry) => document.querySelector(`button[aria-label="Use ${entry}"]`).click(), name);
+          const used = await until(`"${name}" in use`, (entry) => document.querySelector(`button[aria-label="Use ${entry}"]`)?.disabled === true, name);
+          out.name = name;
+          out.used = used !== null;
+        }
       }
     }
   } else if (kind === "font") {
