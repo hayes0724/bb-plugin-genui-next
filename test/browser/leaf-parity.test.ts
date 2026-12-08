@@ -5,7 +5,7 @@
 // path the registry does not have, or when a live row has no predicate.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { settingsInventory } from "../../features/contract/contract";
 import { LEAF_TITLES, valueLabel } from "../../features/genui/manager-model";
 import { STYLE_DEFAULTS, STYLE_LEAF_NAMES, STYLE_LEAVES, type StyleLeaf } from "../../features/genui/schema";
@@ -478,5 +478,58 @@ describe("the surface step", () => {
     await expect(run({ step: "surface", path: "genui.libraries", value: [], pages: PAGES }, stub.browser)).rejects.toThrow(/no live row for genui.libraries/);
     await expect(run({ step: "surface", path: "chat.nothing", value: true, pages: PAGES }, stub.browser)).rejects.toThrow(/no live row/);
     await expect(run({ step: "surface", path: "chat.approvalCard", value: true, pages: { thread: "/t" } }, stub.browser)).rejects.toThrow(/PARAMS.pages.approval/);
+  });
+});
+
+describe("the selection pill", () => {
+  /**
+   * A thread as BB lays it out: the person's question first, the agent's prose after. BB makes only an
+   * agent's message body selectable for its actions, so its pill opens only over a selection there.
+   * Each paragraph's box is its data-rect (x, y, width, height); the pill's box-shadow is restyled or BB's.
+   */
+  async function thread(restyled: boolean) {
+    document.head.innerHTML = '<style data-gnx-chat-style=""></style>';
+    document.body.innerHTML =
+      '<div data-message-column=""><div class="ml-auto"><div class="items-end"><div class="rounded-xl"><div data-markdown-preview=""><p data-rect="900,60,200,20">Fixture question: show the parts.</p></div></div></div></div></div>' +
+      '<div data-message-column=""><div data-markdown-preview=""><p data-prose="" data-rect="500,300,600,20">Fixture prose for the interface font, long enough to select a few words of it with the mouse.</p></div></div>';
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const [x, y, width, height] = (this.getAttribute("data-rect") ?? "0,0,0,0").split(",").map(Number) as [number, number, number, number];
+      return { left: x, top: y, x, y, width, height, right: x + width, bottom: y + height, toJSON: () => ({}) } as DOMRect;
+    });
+    const stub = stubBrowser();
+    restore = stub.restore;
+    const page = (await stub.browser.getPage()) as Record<string, unknown>;
+    let at = { x: 0, y: 0 };
+    let pressed: { x: number; y: number } | null = null;
+    const under = (point: { x: number; y: number }) =>
+      [...document.querySelectorAll("[data-rect]")].find((element) => {
+        const box = element.getBoundingClientRect();
+        return point.x >= box.left && point.x <= box.right && point.y >= box.top && point.y <= box.bottom;
+      }) ?? null;
+    page.mouse = {
+      move: async (x: number, y: number) => void (at = { x, y }),
+      down: async () => void (pressed = at),
+      up: async () => {
+        const from = pressed === null ? null : under(pressed);
+        pressed = null;
+        if (from?.hasAttribute("data-prose") !== true || at.x <= from.getBoundingClientRect().left) return;
+        document.body.insertAdjacentHTML("beforeend", `<div role="group" aria-label="Selection actions" data-computed='${JSON.stringify({ "box-shadow": restyled ? "rgba(0, 0, 0, 0.2) 0px 2px 8px" : "rgba(0, 0, 0, 0.1) 0px 1px 2px" })}' data-computed-bb='${JSON.stringify({ "box-shadow": "rgba(0, 0, 0, 0.1) 0px 1px 2px" })}'></div>`);
+      },
+    };
+    return stub;
+  }
+
+  it("is opened by dragging over the agent's prose, not the person's question, and read against BB's own", async () => {
+    let stub = await thread(true);
+    expect(await run({ step: "surface", path: "chat.selectionPill", value: true, pages: PAGES, timeoutMs: 300 }, stub.browser)).toMatchObject({ pass: true, holds: true });
+    stub.restore();
+    vi.restoreAllMocks();
+    stub = await thread(false);
+    expect(await run({ step: "surface", path: "chat.selectionPill", value: false, pages: PAGES, timeoutMs: 300 }, stub.browser)).toMatchObject({ pass: true, holds: true });
+    stub.restore();
+    vi.restoreAllMocks();
+    stub = await thread(false);
+    expect(await run({ step: "surface", path: "chat.selectionPill", value: true, pages: PAGES, timeoutMs: 300 }, stub.browser)).toMatchObject({ holds: false });
+    vi.restoreAllMocks();
   });
 });

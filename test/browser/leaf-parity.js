@@ -58,6 +58,8 @@ const ROOT_LAYER = "#root-compose-main-panel > .gnx-bg-layer";
 const TIMELINE_MEDIA = `${TIMELINE_LAYER} > video, ${TIMELINE_LAYER} > img`;
 const COLUMN = "#thread-detail-timeline-panel .thread-scrollbar > div > .mx-auto";
 const PARAGRAPH = "[data-message-column] [data-markdown-preview] p";
+/** A paragraph of an agent's message: BB's selection actions open only over an agent's message body, and a person's message column holds its box aligned to the end (.ml-auto), which an agent's never does. */
+const AGENT_PARAGRAPH = "[data-message-column]:not(:has(> .ml-auto)) [data-markdown-preview] p";
 const INLINE_CODE = "[data-message-column] [data-markdown-preview] p > code";
 const PROMPT_BOX = "[data-app-composer] form[data-promptbox]";
 const BANNER_STACK = "[data-app-composer] > div.grid";
@@ -349,12 +351,12 @@ const pages = PARAMS.pages ?? {};
     "chat.codeChips": (v) => againstBB("thread", INLINE_CODE, "box-shadow", v, "inline code"),
     "chat.messageActions": (v) => againstBB("thread", COPY_ACTION, "border-radius", v, "a message action"),
     "chat.selectionPill": async (v) => {
-      if (!(await open("thread", PARAGRAPH))) return;
-      // Select a paragraph with the mouse, as a person does; BB opens its pill over the selection.
+      if (!(await open("thread", AGENT_PARAGRAPH))) return;
+      // Select some of the agent's prose with the mouse, as a person does; BB opens its pill over the selection.
       const box = await page.evaluate((selector) => {
         const rect = document.querySelector(selector).getBoundingClientRect();
         return { x: rect.left + 2, y: rect.top + rect.height / 2, width: rect.width };
-      }, PARAGRAPH);
+      }, AGENT_PARAGRAPH);
       await page.mouse.move(box.x, box.y);
       await page.mouse.down();
       await page.mouse.move(box.x + Math.min(box.width - 4, 240), box.y, { steps: 8 });
