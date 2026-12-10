@@ -322,15 +322,15 @@ async function readTerminal(alias) {
 /** Opens the thread, its right panel and the terminal tab titled `title`. */
 async function openTerminalTab(title) {
   await page.goto(`${origin}${PARAMS.threadPath}`, { waitUntil: "networkidle2" });
-  await until("the thread's right panel control", () => [...document.querySelectorAll("button")].some((button) => (button.getAttribute("aria-label") ?? "").startsWith("Show right panel") || (button.getAttribute("aria-label") ?? "").startsWith("Hide right panel")));
-  await page.evaluate(() => [...document.querySelectorAll("button")].find((button) => (button.getAttribute("aria-label") ?? "").startsWith("Show right panel"))?.click());
-  const tab = await until("the terminal's tab", (title) => {
-    const label = [...document.querySelectorAll("[role=toolbar] span")].find((span) => span.children.length === 0 && span.textContent.trim() === title);
+  await until("the thread's right panel control", (toggle) => document.querySelector(toggle) !== null, BB.rightPanelToggle.css);
+  await page.evaluate((show) => document.querySelector(show)?.click(), BB.rightPanelShow.css);
+  const tab = await until("the terminal's tab", ({ name, toolbar }) => {
+    const label = [...document.querySelectorAll(`${toolbar} span`)].find((span) => span.children.length === 0 && span.textContent.trim() === name);
     const button = label?.closest("button");
     if (!button) return false;
     button.click();
     return true;
-  }, title);
+  }, { name: title, toolbar: BB.panelToolbar.css });
   if (!tab) return false;
   return (await until("the terminal", (canvas) => document.querySelector(canvas) !== null, BB.terminalCanvas.css)) === true;
 }

@@ -592,7 +592,7 @@ describe("the surface step", () => {
 
   it("the running step: the loader paints in BB's icon's place by its kind, bb shows BB's icon, and the shimmer is the band's animation", async () => {
     const running = (before: Record<string, string>, iconDisplay: string, verbAnimation = "none") =>
-      `<div data-gnx-chat-step="command"><span data-gnx-chat-icon="" data-computed-before='${JSON.stringify(before)}'><span data-icon="terminal" data-computed='${JSON.stringify({ display: iconDisplay })}'></span><span class="animate-shine" data-computed='${JSON.stringify({ "animation-name": verbAnimation })}'>Running</span></span></div>`;
+      `<div data-timeline-row-id="t:command:2"><div data-gnx-chat-step="command"><span data-gnx-chat-icon="" data-computed-before='${JSON.stringify(before)}'><span data-icon="terminal" data-computed='${JSON.stringify({ display: iconDisplay })}'></span><span class="animate-shine" data-computed='${JSON.stringify({ "animation-name": verbAnimation })}'>Running</span></span></div></div>`;
     const check = async (path: string, value: unknown, markup: string) => {
       document.head.innerHTML = '<style data-gnx-chat-style=""></style>';
       document.body.innerHTML = markup;
@@ -623,6 +623,10 @@ describe("the surface step", () => {
     expect(await check("chat.shimmer", false, running({}, "none", "gnx-chat-shimmer"))).toBe(false);
     expect(await check("chat.shimmer", false, running({}, "none", "shine"))).toBe(true);
     expect(await check("chat.shimmer", true, running({}, "none", "shine"))).toBe(false);
+    // BB's hidden "Working..." placeholder shines on every thread page, outside the timeline's rows:
+    // the verb read is the running row's, wherever the placeholder sits.
+    const placeholder = `<div class="animate-shine" data-computed='${JSON.stringify({ "animation-name": "shine" })}'>Working...</div>`;
+    expect(await check("chat.shimmer", true, placeholder + running({}, "none", "gnx-chat-shimmer"))).toBe(true);
   });
 
   it("a tool row's label is a chip unless plain, and chat.enabled needs the root mark as well as the prompt box", async () => {
@@ -683,6 +687,28 @@ describe("the surface step", () => {
     expect(await check(["12px sans-serif"], "Iosevka Term")).toBe(false);
     // Later in the stack it is only a fallback.
     expect(await check(['400 13px Menlo, "Iosevka Term", monospace'], "Iosevka Term")).toBe(false);
+  });
+
+  it("opens a closed right panel with its Show toggle, and leaves a Hide toggle beside it alone", async () => {
+    document.head.innerHTML = '<style data-gnx-fonts=""></style>';
+    document.body.innerHTML = '<div id="thread-detail-timeline-panel"></div><button aria-label="Hide right panel (Ctrl + J)"></button><button aria-label="Show right panel (Ctrl + J)"></button>';
+    const [hide, show] = [...document.querySelectorAll("button")];
+    const opened = document.createElement("div");
+    opened.innerHTML = '<div role="toolbar"><button><span>Terminal 1</span></button></div><div class="xterm"><canvas></canvas></div>';
+    show!.addEventListener("click", () => document.body.append(opened));
+    hide!.addEventListener("click", () => opened.remove());
+    document.documentElement.setAttribute("data-computed-bb", JSON.stringify({ "--font-terminal": "Menlo, monospace" }));
+    (window as unknown as { __gnxProbeCanvasFonts?: string[] }).__gnxProbeCanvasFonts = ["400 13px Menlo, monospace"];
+    const stub = stubBrowser();
+    restore = stub.restore;
+    try {
+      const result = await run({ step: "surface", path: "fonts.terminal", value: null, pages: PAGES, terminalTitle: "Terminal 1", timeoutMs: 200 }, stub.browser);
+      expect(result).toMatchObject({ pass: true, holds: true });
+    } finally {
+      stub.restore();
+      document.documentElement.removeAttribute("data-computed-bb");
+      delete (window as unknown as { __gnxProbeCanvasFonts?: string[] }).__gnxProbeCanvasFonts;
+    }
   });
 
   it("waits for the terminal's canvas after its tab: a tab with no terminal drawn yet is no terminal", async () => {

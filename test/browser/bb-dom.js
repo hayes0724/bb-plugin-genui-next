@@ -94,6 +94,8 @@ const BB = Object.freeze({
   // Its label is "Show right panel" or "Hide right panel" with the shortcut after it; with the panel
   // open the page has both, so a probe picks the one it needs by its label.
   rightPanelToggle: { css: 'button[aria-label*="right panel"]', in: { "terminal.open": 2 } },
+  // The toggle that opens it: a thread with the panel shut shows only this one.
+  rightPanelShow: { css: 'button[aria-label^="Show right panel"]', in: { "terminal.open": 1, "thread.column": 1, "timeline.finished": 1, "composer.empty": 0 } },
   panelToolbar: { css: '[role="toolbar"]', in: { "terminal.open": "some" } },
   terminalCanvas: { css: ".xterm canvas", in: { "terminal.open": "some" } },
 
