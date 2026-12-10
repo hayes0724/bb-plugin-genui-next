@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { attr, bbPage, computed, computedOf, from, later, remove, text } from "./bb-page.ts";
+import { attr, BB, bbPage, computed, computedOf, from, later, own, remove, replyPage, text } from "./bb-page.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "bb-page-"));
 writeFileSync(
@@ -102,5 +102,26 @@ describe("bbPage", () => {
     expect(() => page("sidebar", [computed(".gone", {})])).toThrow('bbPage: sidebar: computed(".gone") matches nothing');
     expect(() => page("sidebar", [from("timeline", ".gone", "nav")])).toThrow('bbPage: sidebar: from("timeline", ".gone") matches nothing');
     expect(() => page("sidebar", [from("timeline", ".reply", ".gone")])).toThrow('bbPage: sidebar: from(…, ".gone") matches nothing');
+    expect(() => page("sidebar", [own(".gone", "<p></p>")])).toThrow('bbPage: sidebar: own(".gone") matches nothing');
+  });
+
+  it("P8: replyPage is the captured thread page with genui-next's markup in the reply's fence mount, its captured fence gone", () => {
+    replyPage('<div data-gnx-fence="" data-gnx-x="">mine</div>');
+    expect(document.querySelectorAll("[data-gnx-fence]")).toHaveLength(1);
+    expect(document.querySelector(BB.fenceMount!.css)!.querySelector("[data-gnx-x]")!.textContent).toBe("mine");
+    expect(document.querySelector("[data-gnx-x]")!.closest(BB.messageColumn!.css)).not.toBe(null);
+  });
+
+  it("P9: each load is a fresh copy of the capture: one page's edits never reach the next load of its region", () => {
+    page("sidebar", [remove('a[data-row="thr_0002"]'), text('a[data-row="thr_0001"]', "Edited")]);
+    const root = page("sidebar");
+    expect([...root.querySelectorAll("a")].map((a) => a.textContent)).toEqual(["One", "Two"]);
+  });
+
+  it("P7: own appends genui-next's own markup to the first match, after what is captured there, and nowhere else", () => {
+    const root = page("sidebar", [own("a", '<span data-gnx-x="">mine</span>')]);
+    const [first, second] = [...root.querySelectorAll("a")];
+    expect(first!.innerHTML).toBe('One<span data-gnx-x="">mine</span>');
+    expect(second!.innerHTML).toBe("Two");
   });
 });

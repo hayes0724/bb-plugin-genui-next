@@ -19,6 +19,8 @@ const BB = Object.freeze({
   // wrapper, which the person's own message doesn't have.
   agentProse: { css: "[data-sidebar-swipe-selectable] [data-markdown-preview] p", in: { "message.prose": 11 } },
   scrollFooter: { css: "[data-scroll-footer]", in: { "thread.column": 1 } },
+  // Where BB mounts genui-next's fence in a reply: the code fence's placeholder holds the plugin's root.
+  fenceMount: { css: '[data-code-fence-placeholder] [data-bb-plugin="genui-next"]', in: { "thread.column": 1, "message.prose": 1, "timeline.unread": 0, "composer.empty": 0 } },
   userBubble: { css: "[data-message-column] > .ml-auto > .items-end > .rounded-xl", in: { "message.prose": "some" } },
   copyMessage: { css: '[data-message-column] button[aria-label="Copy message"]', in: { "message.prose": 3, "composer.empty": 0 } },
   messageActions: { css: '[data-message-column] button[aria-label="Message actions"]', in: { "message.prose": "some" } },

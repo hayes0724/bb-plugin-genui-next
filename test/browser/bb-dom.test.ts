@@ -50,12 +50,9 @@ const PENDING: Readonly<Record<string, string>> = {
   "leaf-parity.test.ts": HAND_DRAWN,
   "catalog-agreement.test.ts": HAND_DRAWN,
   "fence-replay.test.ts": HAND_DRAWN,
-  "fence-stream.test.ts": HAND_DRAWN,
-  "fence.test.ts": HAND_DRAWN,
   "reactive.test.ts": HAND_DRAWN,
   "reports.test.ts": HAND_DRAWN,
   "table-swap.test.ts": HAND_DRAWN,
-  "tests-report.test.ts": HAND_DRAWN,
   "theme-install.test.ts": HAND_DRAWN,
 };
 

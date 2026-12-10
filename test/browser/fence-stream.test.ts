@@ -6,6 +6,7 @@
 // not BB, the scripted agent or the fence itself.
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BB, replyPage } from "./bb-page";
 import { loadProbe, runInPage } from "./probe-harness";
 
 const BASE = "http://127.0.0.1:41000";
@@ -26,7 +27,8 @@ const sized = (h: number, w = 700) => `data-test-w="${w}" data-test-h="${h}"`;
 const placeholder = () => `<div data-gnx-fence-frame="" data-gnx-fence-status="streaming" ${sized(40)}><div data-gnx-fence="" data-gnx-fence-placeholder="" aria-busy="true"></div></div>`;
 const card = (status: string, lines: string[], h = 40 + 20 * lines.length) =>
   `<div data-gnx-fence-frame="" data-gnx-fence-status="${status}" ${sized(h)}><div data-gnx-fence="" data-gnx-fence-state="rendered"><h3>Stream check</h3>${lines.map((line) => `<p>${line}</p>`).join("")}</div></div>`;
-const thread = (...frames: string[]) => `<div data-message-column="">${frames.join("")}</div>`;
+/** A reply's fence frames, shown in a captured thread page where BB mounts a fence (replyPage). */
+const thread = (...frames: string[]) => frames.join("");
 const LINES = ["First line arrives.", "Second line arrives.", "Third line arrives.", MARKER];
 const recordOf = (code: string, heights: Array<[number, number]>) => JSON.stringify({ v: 1, at: 1, code, heights, state: {} });
 
@@ -47,7 +49,13 @@ function stubBrowser(script: Script) {
   let next = 0;
   const timers: ReturnType<typeof setTimeout>[] = [];
   const control: Page = {
-    show: (html) => void (document.body.innerHTML = html),
+    // The thread page loads once per navigation; then, as BB does while a fence streams, only the
+    // reply's fence mount changes.
+    show: (html) => {
+      const mount = document.querySelector(BB.fenceMount!.css);
+      if (mount === null) replyPage(html);
+      else mount.innerHTML = html;
+    },
     after: (ms, fn) => void timers.push(setTimeout(fn, ms)),
     write: (key, value) => localStorage.setItem(PREFIX + key, value),
     remove: (key) => localStorage.removeItem(PREFIX + key),
@@ -76,11 +84,36 @@ function stubBrowser(script: Script) {
 
 const PARAMS = { path: "/projects/p/threads/t", code: CODE, marker: MARKER, timeoutMs: 2000, quietMs: 10_000 };
 let stops: Array<() => void> = [];
+/** The clocks the stub, the probe and its watcher read: all fake, so time moves only when run() moves it. */
+const CLOCKS = ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance", "requestAnimationFrame", "cancelAnimationFrame"] as const;
+/** One animation frame of the fake clock: the watcher samples the fence on each. */
+const FRAME_MS = 16;
+/**
+ * Runs the probe on a fake clock, one animation frame at a time until it returns: the stub's frames
+ * and writes, the probe's polls and the watcher's samples come in the same order however loaded the
+ * host is, so no state is missed and nothing passes by timing.
+ */
 async function run(step: string, script: Script, extra: Record<string, unknown> = {}) {
-  const stub = stubBrowser(script);
-  stops.push(stub.stop);
-  const result = JSON.parse(await loadProbe("fence-stream")(stub.browser, BASE, { ...PARAMS, step, ...extra })) as Result;
-  return { result, stub };
+  vi.useFakeTimers({ toFake: [...CLOCKS] });
+  try {
+    const stub = stubBrowser(script);
+    stops.push(stub.stop);
+    // Its outcome is taken as it comes, so a probe that refuses its params rejects run(), not the loop.
+    let outcome: { value: string } | { error: unknown } | null = null;
+    loadProbe("fence-stream")(stub.browser, BASE, { ...PARAMS, step, ...extra }).then(
+      (value: string) => (outcome = { value }),
+      (error: unknown) => (outcome = { error }),
+    );
+    for (let frames = 0; outcome === null; frames += 1) {
+      if (frames > 100_000) throw new Error("the probe never returned on the fake clock");
+      await vi.advanceTimersByTimeAsync(FRAME_MS);
+    }
+    const done = outcome as { value: string } | { error: unknown };
+    if ("error" in done) throw done.error;
+    return { result: JSON.parse(done.value) as Result, stub };
+  } finally {
+    vi.useRealTimers();
+  }
 }
 const checks = (result: Result) => result.failures.map((f) => f.check);
 
@@ -93,7 +126,7 @@ interface Stream {
   /** Fence-record writes, at ms after navigation. */
   writes?: Array<[number, string, string | null]>;
 }
-/** Real ms between the stub stream's states: wide enough that a loaded host still samples each. */
+/** Fake-clock ms between the stub stream's states: several animation frames, so each is sampled. */
 const STEP = 80;
 /** When the default stream's record is written: 120 ms after its close. */
 const AFTER = STEP * 5 + 120;

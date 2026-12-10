@@ -1,6 +1,7 @@
 // Pages from BB 0.51's captured DOM (fixtures/bb-0.51.0/): a test loads a region into its jsdom
 // document and runs the probe's own code over it. Variants are small named edits of the captured
-// page, never new markup; an edit whose selector matches nothing throws, so a stale edit can't pass.
+// page, never new BB markup (genui-next's own goes in with own()); an edit whose selector matches
+// nothing throws, so a stale edit can't pass.
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,7 +27,8 @@ export type Edit =
   | { kind: "text"; css: string; value: string }
   | { kind: "attr"; css: string; name: string; value: string | null }
   | { kind: "computed"; css: string; props: Record<string, string>; attribute: string }
-  | { kind: "from"; region: string; css: string; into: string };
+  | { kind: "from"; region: string; css: string; into: string }
+  | { kind: "own"; css: string; markup: string };
 
 /** Removes every match. */
 export const remove = (css: string): Edit => ({ kind: "remove", css });
@@ -44,6 +46,11 @@ export const attr = (css: string, name: string, value: string | null): Edit => (
 export const computed = (css: string, props: Record<string, string>, attribute = "data-computed"): Edit => ({ kind: "computed", css, props, attribute });
 /** Appends a copy of the first match in another captured region to the first match of `into`. */
 export const from = (region: string, css: string, into: string): Edit => ({ kind: "from", region, css, into });
+/**
+ * Appends genui-next's own markup (a fence, a card) to the first match, after what is captured there:
+ * the one way a test adds markup, and never BB's (R2 holds the test's literals to that).
+ */
+export const own = (css: string, markup: string): Edit => ({ kind: "own", css, markup });
 
 /** The computed styles a capture records (the registry's COMPUTED), and how an omitted one is implied. */
 type Rule = { inherited?: true; initial?: string; only?: "::before" };
@@ -107,6 +114,24 @@ const show = (edit: Edit) =>
   edit.kind === "from" ? `from(${JSON.stringify(edit.region)}, ${JSON.stringify(edit.css)})` : `${edit.kind}(${JSON.stringify(edit.css)})`;
 
 /**
+ * Each fixture file, parsed once per document: a page is a copy of its template. Parsing a thread page
+ * takes ~70 ms and copying it ~25. A file is read once, so a test must not change a fixture file
+ * under a document that has loaded it.
+ */
+const parsed = new WeakMap<Document, Map<string, HTMLTemplateElement>>();
+function templateOf(doc: Document, file: string, markup: () => string): HTMLTemplateElement {
+  let byFile = parsed.get(doc);
+  if (byFile === undefined) parsed.set(doc, (byFile = new Map()));
+  let template = byFile.get(file);
+  if (template === undefined) {
+    template = doc.createElement("template");
+    template.innerHTML = markup();
+    byFile.set(file, template);
+  }
+  return template;
+}
+
+/**
  * Loads a captured region into the document's body, sets the <html> attributes it was captured with,
  * applies the edits in order and returns the region's root. A region the index lists as a gap refuses.
  */
@@ -116,13 +141,14 @@ export function bbPage(region: string, edits: readonly Edit[] = [], { fixtures =
     const entry = index.regions[name];
     if (entry === undefined) throw new Error(`bbPage: ${name} is not in the fixture index`);
     if (entry.status !== "capture") throw new Error(`bbPage: ${name} is not captured (${entry.reason ?? "no reason given"})`);
-    return { entry, markup: readFileSync(join(fixtures, fixtureFile(name)), "utf8") };
+    const file = join(fixtures, fixtureFile(name));
+    return { entry, template: templateOf(doc, file, () => readFileSync(file, "utf8")) };
   };
-  const { entry, markup } = html(region);
+  const { entry, template } = html(region);
   for (const name of doc.documentElement.getAttributeNames()) doc.documentElement.removeAttribute(name);
   for (const [name, value] of Object.entries(entry.html ?? {})) doc.documentElement.setAttribute(name, value);
   if (entry.htmlComputed !== undefined) doc.documentElement.setAttribute("data-computed", JSON.stringify(entry.htmlComputed));
-  doc.body.innerHTML = markup;
+  doc.body.replaceChildren(template.content.cloneNode(true));
   const root = doc.body.firstElementChild!;
 
   const all = (css: string, edit: Edit, scope: ParentNode = doc) => {
@@ -143,6 +169,8 @@ export function bbPage(region: string, edits: readonly Edit[] = [], { fixtures =
         const before = node.hasAttribute(edit.attribute) ? (JSON.parse(node.getAttribute(edit.attribute)!) as Record<string, string>) : {};
         node.setAttribute(edit.attribute, JSON.stringify({ ...before, ...edit.props }));
       }
+    } else if (edit.kind === "own") {
+      all(edit.css, edit)[0]!.insertAdjacentHTML("beforeend", edit.markup);
     } else if (edit.kind === "later") {
       for (const node of all(edit.css, edit)) {
         const parent = node.parentNode!;
@@ -154,7 +182,7 @@ export function bbPage(region: string, edits: readonly Edit[] = [], { fixtures =
     } else {
       const source = doc.createElement("template");
       const other = html(edit.region);
-      source.innerHTML = other.markup;
+      source.content.append(other.template.content.cloneNode(true));
       // Its <html> styles too, so the node keeps what it inherited in its own region.
       if (other.entry.htmlComputed !== undefined) source.content.firstElementChild?.setAttribute("data-computed", JSON.stringify({ ...other.entry.htmlComputed, ...JSON.parse(source.content.firstElementChild.getAttribute("data-computed") ?? "{}") }));
       const [node] = all(edit.css, edit, source.content);
@@ -166,3 +194,10 @@ export function bbPage(region: string, edits: readonly Edit[] = [], { fixtures =
   }
   return root;
 }
+
+/**
+ * A captured thread page (thread.column) whose reply holds genui-next's `markup` (its fences) where BB
+ * mounts a fence, in place of the captured one; `edits` then apply as bbPage's do. Returns the root.
+ */
+export const replyPage = (markup: string, edits: readonly Edit[] = []) =>
+  bbPage("thread.column", [remove("[data-gnx-fence-frame]"), own(BB.fenceMount!.css, markup), ...edits]);
