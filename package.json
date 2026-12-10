@@ -1,8 +1,18 @@
 {
   "name": "bb-plugin-genui-next",
   "version": "0.1.0",
+  "private": true,
+  "description": "UI customizations for BB: a muted looping video or still image behind every thread, a chat restyle, your own interface, code and terminal fonts, theme presets that set them all up, and generative UI components in agent replies. Requires BB 0.51 or later.",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hayes0724/bb-plugin-genui-next.git"
+  },
+  "homepage": "https://github.com/hayes0724/bb-plugin-genui-next#readme",
+  "bugs": {
+    "url": "https://github.com/hayes0724/bb-plugin-genui-next/issues"
+  },
   "browser": {
     "ci-info": false
   },
@@ -25,7 +35,7 @@
   },
   "bb": {
     "name": "GenUI Next",
-    "description": "UI customizations for BB: a muted looping video or still image behind the New thread screen and every thread, with more features to come.",
+    "description": "UI customizations for BB: a muted looping video or still image behind every thread, a chat restyle, your own interface, code and terminal fonts, theme presets that set them all up, and generative UI components in agent replies. Requires BB 0.51 or later.",
     "branding": {
       "icon": "./assets/icon.svg"
     },
