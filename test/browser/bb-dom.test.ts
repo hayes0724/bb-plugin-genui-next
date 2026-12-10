@@ -47,7 +47,6 @@ const texts = Object.values(BB).flatMap((entry) => (entry.text === undefined ? [
 const HAND_DRAWN = "draws BB's DOM by hand in its stub pages (moves to fixture pages)";
 const PENDING: Readonly<Record<string, string>> = {
   "chat.js": "approvalSample inserts its own copy of BB's approval card (moves to banner.approval)",
-  "answers.test.ts": HAND_DRAWN,
   "leaf-parity.test.ts": HAND_DRAWN,
   "catalog-agreement.test.ts": HAND_DRAWN,
   "fence-replay.test.ts": HAND_DRAWN,

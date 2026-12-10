@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 // The answers probe's stage step against a stub page: the DOM is jsdom, and a small model plays BB's
-// message box, its "@" list and the fence's buttons. It checks the probe's own logic (the mention it
-// asks for, and what it does when none is offered), not BB, Chromium or the fence.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+// message box, its "@" list and the fence's buttons. BB's parts are its captured 0.51 pages (bb-page):
+// the sidebar's rows, the "@" list's rows and the draft's chips are copies of captured ones under the
+// model's ids and titles. It checks the probe's own logic (the mention it asks for, and what it does
+// when none is offered), not BB, Chromium or the fence.
 import { beforeAll, describe, expect, it } from "vitest";
+import { BB, bbPage, from } from "./bb-page";
 import { loadProbe as loadProbeFile } from "./probe-harness";
 
 const BASE = "http://127.0.0.1:41000";
@@ -33,6 +34,28 @@ interface Model {
   anchor?: boolean;
 }
 
+/** Puts `to` for `from` in every text and attribute under `node`: a captured row becomes the model's. */
+function relabel(node: Element, from: string, to: string) {
+  for (const el of [node, ...node.querySelectorAll("*")]) {
+    for (const { name, value } of [...el.attributes]) if (value.includes(from)) el.setAttribute(name, value.split(from).join(to));
+    for (const child of el.childNodes) if (child.nodeType === child.TEXT_NODE && child.textContent!.includes(from)) child.textContent = child.textContent!.split(from).join(to);
+  }
+}
+
+/** Copies of `template`, one per item, relabelled by `label`, in its place. */
+function copies<T>(template: Element, items: T[], label: (copy: Element, item: T) => void) {
+  template.replaceWith(
+    ...items.map((item) => {
+      const copy = template.cloneNode(true) as Element;
+      label(copy, item);
+      return copy;
+    }),
+  );
+}
+
+/** The text of a captured node's first title or text: what a row offers or a chip names. */
+const named = (node: Element) => (node.getAttribute("title") ?? node.textContent ?? "").trim();
+
 /** A page whose message box, "@" list and card follow `model`; `typed` collects what the probe types. */
 function stubBrowser(model: Model) {
   const typed: string[] = [];
@@ -44,23 +67,65 @@ function stubBrowser(model: Model) {
   const offers = model.offers ?? ((query: string) => (query === "" ? [] : model.threads.map(([, title]) => title).filter((title) => title.startsWith(query))));
   const queryNow = () => /(?:^|\s)@(\S*)$/.exec(text)?.[1] ?? null;
   const draw = () => {
-    const draft = `${text}${pills.map((p) => `<span contenteditable="false">${p}</span>`).join("")}${staged ? "\n\nYes, deploy it" : ""}`;
-    // BB 0.51's thread-list row: the link is an empty overlay (its name is "Open <title>"), and the title is
-    // a sibling span carrying it as its `title`.
-    const sidebar = model.threads
-      .map(([id, title]) => `<span class="row"><a data-sidebar-thread-id="${id}" href="/projects/proj_p1/threads/${id}" aria-label="Open ${title}"></a><span><span class="bb-thread-title" title="${title}"><span>${title}</span></span></span></span>`)
-      .join("");
-    // BB 0.51's "@" menu (live diagnostic, 37.1 R7): inside the message box, above the editor, in groups
-    // under a heading; its rows carry no listbox or option role: an icon and the title.
-    const list = options.length === 0 ? "" : `<div class="stub-menu"><div>Threads</div>${options.map((o) => `<div class="stub-row"><svg></svg><span>${o}</span></div>`).join("")}</div>`;
-    document.body.innerHTML =
-      `<nav>${sidebar}</nav>` +
+    // BB 0.51's message box with its "@" list open, the thread list beside it, a captured chip to copy,
+    // and the banner stack's items the model asks for: an approval banner, or another item (a child
+    // thread's notice).
+    bbPage("mention.query", [
+      from("sidebar.threads", BB.sidebarSection!.css, "body"),
+      from("composer.chips", BB.mentionChip!.css, `${BB.composerEditor!.css} p`),
+      ...(model.banner === undefined ? [] : [from("banner.approval", BB.banner!.css, BB.bannerStack!.css)]),
+      ...(model.notice === undefined ? [] : [from("banner.child", BB.bannerCard!.css, BB.bannerStack!.css)]),
+    ]);
+    // The thread list: a captured row per model thread. Its link is an empty overlay whose name is
+    // "Open <title>"; the title is the sibling .bb-thread-title, carrying it as its `title` too.
+    const rows = [...document.querySelectorAll(BB.sidebarRowBox!.css)];
+    for (const extra of rows.slice(1)) extra.remove();
+    const captured = rows[0]!.querySelector(BB.sidebarRow!.css)!;
+    const [capturedId, capturedTitle] = [captured.getAttribute(BB.sidebarRow!.attr!)!, named(rows[0]!.querySelector(BB.sidebarTitle!.css)!)];
+    copies(rows[0]!, model.threads, (copy, [id, title]) => {
+      relabel(copy, capturedId, id);
+      relabel(copy, capturedTitle, title);
+    });
+    // The "@" list (live diagnostic, 37.1 R7): inside the message box's anchor, above the editor, rows
+    // under group headings with no listbox or option role. Its threads' rows are the model's offers;
+    // the projects group stays as captured. No offers: no list.
+    const menu = document.querySelector(BB.mentionMenu!.css)!;
+    if (options.length === 0) menu.remove();
+    else {
+      const row = menu.querySelector(BB.mentionRow!.css)!;
+      const was = named(row);
+      copies(row, options, (copy, option) => relabel(copy, was, option));
+    }
+    // The draft: the typed text, then the chips (copies of the captured one), then the answer once staged.
+    const paragraph = document.querySelector(`${BB.composerEditor!.css} p`)!;
+    const chip = document.querySelector(BB.mentionChip!.css)!;
+    const chipName = chip.textContent!.trim();
+    paragraph.replaceChildren(
+      text,
+      ...pills.map((pill) => {
+        const copy = chip.cloneNode(true) as Element;
+        relabel(copy, chipName, pill);
+        return copy;
+      }),
+      staged ? "\n\nYes, deploy it" : "",
+    );
+    // A banner whose whole text is the model's: neither it nor what holds it is the row.
+    if (model.banner !== undefined) document.querySelector(BB.banner!.css)!.textContent = model.banner;
+    if (model.notice !== undefined) {
+      const notice = [...document.querySelectorAll(BB.bannerCard!.css)].find((card) => !card.matches(BB.banner!.css))!;
+      notice.querySelector("button")!.textContent = model.notice;
+    }
+    if (model.anchor === false) {
+      const anchor = document.querySelector(BB.composerAnchor!.css)!;
+      anchor.replaceWith(...anchor.childNodes);
+    }
+    // genui-next's own card, its two answers and their status line.
+    document.body.insertAdjacentHTML(
+      "beforeend",
       `<section data-gnx-fence-view="core.card"><button data-gnx-fence-view="interactive.button" aria-pressed="${staged}" data-gnx-answer-state="${staged ? "staged" : "idle"}" aria-describedby="st">Deploy</button>` +
-      `<button data-gnx-fence-view="interactive.button" aria-pressed="false" data-gnx-answer-state="idle" aria-describedby="st">Wait</button>` +
-      `<p id="st" aria-live="polite" data-gnx-answer-status="">${staged ? "Added to your message" : ""}</p></section>` +
-      // BB 0.51's message box: the banner stack first, then the anchor holding the menu and the editor.
-      `<div data-app-composer=""><div class="grid">${model.banner === undefined ? "" : `<section data-testid="stub-banner"><p>${model.banner}</p></section>`}${model.notice === undefined ? "" : `<div class="notice">${model.notice}</div>`}</div>` +
-      (model.anchor === false ? `${list}<div contenteditable="true">${draft}</div></div>` : `<div data-follow-up-composer-anchor="">${list}<div contenteditable="true">${draft}</div></div></div>`);
+        `<button data-gnx-fence-view="interactive.button" aria-pressed="false" data-gnx-answer-state="idle" aria-describedby="st">Wait</button>` +
+        `<p id="st" aria-live="polite" data-gnx-answer-status="">${staged ? "Added to your message" : ""}</p></section>`,
+    );
   };
   let pending: string[] | null = null;
   let late = 0;
@@ -85,7 +150,7 @@ function stubBrowser(model: Model) {
   const handle = (el: Element) => ({
     evaluate: async (fn: (el: Element, ...args: unknown[]) => unknown, ...args: unknown[]) => fn(el, ...args),
     click: async () => {
-      const row = el.closest(".stub-row");
+      const row = el.closest(BB.mentionRow!.css);
       if (row !== null) {
         // BB replaces "@query" with the mention's chip.
         text = text.replace(/@\S*$/, "");
@@ -197,7 +262,7 @@ describe("answers stage: the mention", () => {
     const { result } = await stage({ threads: RUN_THREADS });
     expect(result.seen.mentionTitle).toBe("Live check: tests report setup.");
     // Nothing of the title is the link's own text in BB's row (the run's first failure: every title read "").
-    expect([...document.querySelectorAll("a[data-sidebar-thread-id]")].every((a) => a.textContent === "")).toBe(true);
+    expect([...document.querySelectorAll(BB.sidebarRow!.css)].every((a) => a.textContent === "")).toBe(true);
   });
 
   it("picks the option holding the thread's title, not BB's first option (files and folders come first)", async () => {
@@ -246,7 +311,8 @@ describe("answers stage: the mention", () => {
     const { result, draft } = await stage({ threads: RUN_THREADS, banner: "Live check: tests report setup." });
     expect(checks(result)).toEqual([]);
     expect(draft().pills).toEqual(["Live check: tests report setup."]);
-    expect(document.querySelector('section[data-testid="stub-banner"]')?.hasAttribute("data-gnx-probe-mention")).toBe(false);
+    expect(document.querySelector(BB.banner!.css)?.querySelector("[data-gnx-probe-mention]") ?? null).toBe(null);
+    expect(document.querySelector(BB.banner!.css)?.hasAttribute("data-gnx-probe-mention")).toBe(false);
   });
 
   it("searches only the anchor: any other item in the banner stack with the title is never clicked", async () => {

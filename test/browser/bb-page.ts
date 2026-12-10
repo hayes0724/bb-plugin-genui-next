@@ -47,7 +47,15 @@ export const from = (region: string, css: string, into: string): Edit => ({ kind
 
 /** The computed styles a capture records (the registry's COMPUTED), and how an omitted one is implied. */
 type Rule = { inherited?: true; initial?: string; only?: "::before" };
-export const COMPUTED = new Function(`${readFileSync(join(dirname(fileURLToPath(import.meta.url)), "bb-dom.js"), "utf8")}\nreturn COMPUTED;`)() as Readonly<Record<string, Rule>>;
+/** A registry entry as a test reads it: its selector, and the attribute it names, if any. */
+type Entry = { css: string; attr?: string };
+const REGISTRY = new Function(`${readFileSync(join(dirname(fileURLToPath(import.meta.url)), "bb-dom.js"), "utf8")}\nreturn { BB, COMPUTED };`)() as {
+  BB: Readonly<Record<string, Entry>>;
+  COMPUTED: Readonly<Record<string, Rule>>;
+};
+/** The registry's selectors (bb-dom.js), for a test's edits and reads of a fixture page. */
+export const BB = REGISTRY.BB;
+export const COMPUTED = REGISTRY.COMPUTED;
 
 const stated = (el: Element, attribute: string, prop: string): string | undefined => {
   const own = el.getAttribute(attribute);

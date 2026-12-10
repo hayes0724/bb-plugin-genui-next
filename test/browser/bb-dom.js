@@ -53,6 +53,9 @@ const BB = Object.freeze({
   // The row's title: the link itself is an empty overlay; this sibling carries the title whole as its title.
   sidebarTitle: { css: ".bb-thread-title", in: { "sidebar.threads": 4, "composer.empty": 0 } },
   sidebarRowOf: { css: (id) => `a[data-sidebar-thread-id="${id}"]`, sample: "thr_0001", in: { "sidebar.threads": 1 } },
+  // The thread list, and one whole row (its link, title and controls): test pages copy a captured row.
+  sidebarSection: { css: "[data-sidebar-sticky-section]", in: { "sidebar.threads": 1, "composer.empty": 0 } },
+  sidebarRowBox: { css: "[data-sidebar-rename-row]", in: { "sidebar.threads": 4, "composer.empty": 0 } },
 
   // The composer.
   composer: { css: "[data-app-composer]", in: { "composer.empty": 1, newThread: 1 } },
@@ -82,6 +85,9 @@ const BB = Object.freeze({
   // found by text; a picked thread becomes a chip the editor can't edit.
   mentionHeading: { css: "[data-app-composer] *", text: "Threads", in: { "mention.at": "some", "mention.query": "some", "composer.text": 0 } },
   mentionChip: { css: '[data-app-composer] [contenteditable="false"]', in: { "composer.chips": 1, "composer.text": 0 } },
+  // The menu itself, and its rows: a button titled with what it offers (threads, then projects).
+  mentionMenu: { css: "[data-promptbox-typeahead-menu]", in: { "mention.at": 1, "mention.query": 1, "composer.empty": 0 } },
+  mentionRow: { css: "[data-promptbox-typeahead-menu] button[title]", in: { "mention.at": 3, "mention.query": 2, "composer.empty": 0 } },
 
   // Menus and dialogs, which BB renders outside the composer.
   menu: { css: '[role="menu"]', in: { "send.menu": 1, "menu.palette": 1 } },
