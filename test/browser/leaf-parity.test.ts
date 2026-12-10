@@ -327,6 +327,36 @@ describe("the surface step", () => {
     expect(got).toEqual(table.map(([, , holds]) => holds));
   });
 
+  it("the loader opens a folded summary that shines over its steps, and reads the running step that shows after the click", async () => {
+    // As a page first shows the turn: the summary alone, its own header shining, no steps until it is opened.
+    const drive = { "background-image": "linear-gradient(red 0px, red 0px)", "animation-name": "gnx-chat-px-a, gnx-chat-px-b" };
+    const bbOwn = { "background-image": "none", "animation-name": "none" };
+    const folded = async (value: unknown, before: Record<string, string>, display: string) => {
+      document.head.innerHTML = '<style data-gnx-chat-style=""></style>';
+      document.body.innerHTML = runningGroup([]).replace(' data-gnx-probe-opened=""', "");
+      let clicks = 0;
+      document.querySelector('button[data-gnx-chat-step="summary"]')!.addEventListener("click", () => {
+        clicks += 1;
+        // BB opens it after a render; a second click would fold it again.
+        setTimeout(() => {
+          if (clicks === 1) document.querySelector("[data-timeline-row-list]")!.innerHTML = finishedStep(pad("8px", "8px")) + runningStep(pad("8px", "8px"), before, display);
+        }, 60);
+      });
+      const stub = stubBrowser();
+      restore = stub.restore;
+      try {
+        const result = await run({ step: "surface", path: "chat.loader", value, pages: PAGES, timeoutMs: 500 }, stub.browser);
+        return [result.holds, clicks];
+      } finally {
+        stub.restore();
+      }
+    };
+    expect(await folded("drive", drive, "none")).toEqual([true, 1]);
+    expect(await folded("bb", drive, "none")).toEqual([false, 1]);
+    expect(await folded("bb", bbOwn, "inline-block")).toEqual([true, 1]);
+    expect(await folded("drive", bbOwn, "inline-block")).toEqual([false, 1]);
+  });
+
   it("the unread marker reads BB's divider by its divider:<id> key, as a live run recorded it", async () => {
     // BB 0.51 keys the window item `divider:thread-unread-divider`; the first unread row after it is a step.
     const divider = (now: string, bb: string) =>
