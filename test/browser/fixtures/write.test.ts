@@ -81,6 +81,30 @@ describe("writeFixtures", () => {
     });
   });
 
+  it("W4: a region the index marks context keeps the mark through a write; I3 doesn't ask an entry to read it", () => {
+    const t = setup([capture("settings.view", "<nav>x</nav>", "http://127.0.0.1:41234/settings/plugins/genui-next")], {
+      "settings.view": { status: "capture", root: "x", what: "the settings page", context: "only genui-next's own markup is read there" },
+    });
+    expect(writeFixtures({ raw: t.raw, fixtures: t.fixtures })).toEqual({ captured: ["settings.view"], gaps: [] });
+    expect(t.index().regions["settings.view"]).toMatchObject({ status: "capture", context: "only genui-next's own markup is read there", route: "/settings/plugins/genui-next" });
+  });
+
+  it("W5: a region the index marks pending stays a gap with its reason and no file, though the capture found it", () => {
+    const t = setup(
+      [capture("timeline.running.open", "<nav>x</nav>", "http://127.0.0.1:41234/projects/proj_4h7k2m9q3x88")],
+      { "timeline.running.open": { status: "gap", what: "the turn, opened", pending: "the open click picked a message's menu, not a step" } },
+      { "timeline.running.open.html": "<div></div>" },
+    );
+    expect(writeFixtures({ raw: t.raw, fixtures: t.fixtures })).toEqual({ captured: [], gaps: ["timeline.running.open"] });
+    expect(existsSync(join(t.fixtures, "timeline.running.open.html"))).toBe(false);
+    expect(t.index().regions["timeline.running.open"]).toEqual({
+      status: "gap",
+      what: "the turn, opened",
+      pending: "the open click picked a message's menu, not a step",
+      reason: "pending a recapture: the open click picked a message's menu, not a step",
+    });
+  });
+
   it("W3: a region the index doesn't name, or anything the normaliser refuses, writes nothing at all", () => {
     const unknown = setup([capture("nowhere", "<nav></nav>", "http://127.0.0.1:41234/")], { newThread: { status: "gap", reason: "not captured yet" } });
     expect(() => writeFixtures({ raw: unknown.raw, fixtures: unknown.fixtures })).toThrow("writeFixtures: nowhere is not in the fixture index");

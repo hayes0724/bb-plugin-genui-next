@@ -2,94 +2,574 @@
   "bb": "0.51.0",
   "regions": {
     "sidebar.threads": {
-      "status": "gap",
-      "reason": "not captured yet",
-      "what": "the project's thread list, three rows, one a child thread's"
+      "status": "capture",
+      "what": "the project's thread list, three rows, one a child thread's",
+      "root": "around a[data-sidebar-thread-id]",
+      "route": "/projects/proj_0001/threads/thr_0001",
+      "state": "the project's threads in the sidebar",
+      "html": {
+        "lang": "en",
+        "class": "bb-app-shell-root",
+        "style": "--bb-frame-rail-padding: 12px; --bb-frame-rail-control-size: 24px; --bb-frame-window-lip: 8px; --bb-frame-card-radius: 8px; --bb-frame-footer-inset: 7px; --bb-title-bar-control-size: 28px; --bb-title-bar-sidebar-toggle-gap: 5px; --bb-title-bar-trailing-edge-gap: 9px;",
+        "data-bb-code-theme-dark": "pierre-dark",
+        "data-bb-code-theme-light": "pierre-light"
+      },
+      "htmlComputed": {
+        "font-family": "Inter Variable",
+        "font-size": "16px",
+        "color": "rgb(0, 0, 0)",
+        "accent-color": "auto",
+        "--background": "oklch(100% 0 0)",
+        "--foreground": "oklch(32.11% 0 0)",
+        "--canvas": "oklch(100% 0 0)",
+        "--component": "",
+        "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--font-terminal": "\"JetBrainsMono Nerd Font Mono\", \"MesloLGS NF\", \"Symbols Nerd Font Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--gnx-chat-phase-650": "",
+        "--gnx-chat-phase-950": "",
+        "--gnx-chat-phase-1400": ""
+      },
+      "viewport": {
+        "width": 1400,
+        "height": 900
+      }
     },
     "composer.empty": {
-      "status": "gap",
-      "reason": "not captured yet",
-      "what": "the follow-up composer, empty"
+      "status": "capture",
+      "what": "the follow-up composer, empty",
+      "root": "[data-app-composer]",
+      "route": "/projects/proj_0001/threads/thr_0003",
+      "state": "the thread's message box, empty",
+      "html": {
+        "lang": "en",
+        "class": "bb-app-shell-root",
+        "style": "--bb-frame-rail-padding: 12px; --bb-frame-rail-control-size: 24px; --bb-frame-window-lip: 8px; --bb-frame-card-radius: 8px; --bb-frame-footer-inset: 7px; --bb-title-bar-control-size: 28px; --bb-title-bar-sidebar-toggle-gap: 5px; --bb-title-bar-trailing-edge-gap: 9px;",
+        "data-bb-code-theme-dark": "pierre-dark",
+        "data-bb-code-theme-light": "pierre-light"
+      },
+      "htmlComputed": {
+        "font-family": "Inter Variable",
+        "font-size": "16px",
+        "color": "rgb(0, 0, 0)",
+        "accent-color": "auto",
+        "--background": "oklch(100% 0 0)",
+        "--foreground": "oklch(32.11% 0 0)",
+        "--canvas": "oklch(100% 0 0)",
+        "--component": "",
+        "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--font-terminal": "\"JetBrainsMono Nerd Font Mono\", \"MesloLGS NF\", \"Symbols Nerd Font Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--gnx-chat-phase-650": "",
+        "--gnx-chat-phase-950": "",
+        "--gnx-chat-phase-1400": ""
+      },
+      "viewport": {
+        "width": 1400,
+        "height": 900
+      }
     },
     "composer.text": {
-      "status": "gap",
-      "reason": "not captured yet",
-      "what": "the follow-up composer with text"
+      "status": "capture",
+      "what": "the follow-up composer with text",
+      "root": "[data-app-composer]",
+      "route": "/projects/proj_0001/threads/thr_0003",
+      "state": "the message box holding a draft",
+      "html": {
+        "lang": "en",
+        "class": "bb-app-shell-root",
+        "style": "--bb-frame-rail-padding: 12px; --bb-frame-rail-control-size: 24px; --bb-frame-window-lip: 8px; --bb-frame-card-radius: 8px; --bb-frame-footer-inset: 7px; --bb-title-bar-control-size: 28px; --bb-title-bar-sidebar-toggle-gap: 5px; --bb-title-bar-trailing-edge-gap: 9px;",
+        "data-bb-code-theme-dark": "pierre-dark",
+        "data-bb-code-theme-light": "pierre-light"
+      },
+      "htmlComputed": {
+        "font-family": "Inter Variable",
+        "font-size": "16px",
+        "color": "rgb(0, 0, 0)",
+        "accent-color": "auto",
+        "--background": "oklch(100% 0 0)",
+        "--foreground": "oklch(32.11% 0 0)",
+        "--canvas": "oklch(100% 0 0)",
+        "--component": "",
+        "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--font-terminal": "\"JetBrainsMono Nerd Font Mono\", \"MesloLGS NF\", \"Symbols Nerd Font Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--gnx-chat-phase-650": "",
+        "--gnx-chat-phase-950": "",
+        "--gnx-chat-phase-1400": ""
+      },
+      "viewport": {
+        "width": 1400,
+        "height": 900
+      }
     },
     "composer.chips": {
-      "status": "gap",
-      "reason": "not captured yet",
-      "what": "a draft holding a mention chip"
+      "status": "capture",
+      "what": "a draft holding a mention chip",
+      "root": "[data-app-composer]",
+      "route": "/projects/proj_0001/threads/thr_0003",
+      "state": "a draft holding a thread mention chip",
+      "html": {
+        "lang": "en",
+        "class": "bb-app-shell-root",
+        "style": "--bb-frame-rail-padding: 12px; --bb-frame-rail-control-size: 24px; --bb-frame-window-lip: 8px; --bb-frame-card-radius: 8px; --bb-frame-footer-inset: 7px; --bb-title-bar-control-size: 28px; --bb-title-bar-sidebar-toggle-gap: 5px; --bb-title-bar-trailing-edge-gap: 9px;",
+        "data-bb-code-theme-dark": "pierre-dark",
+        "data-bb-code-theme-light": "pierre-light"
+      },
+      "htmlComputed": {
+        "font-family": "Inter Variable",
+        "font-size": "16px",
+        "color": "rgb(0, 0, 0)",
+        "accent-color": "auto",
+        "--background": "oklch(100% 0 0)",
+        "--foreground": "oklch(32.11% 0 0)",
+        "--canvas": "oklch(100% 0 0)",
+        "--component": "",
+        "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--font-terminal": "\"JetBrainsMono Nerd Font Mono\", \"MesloLGS NF\", \"Symbols Nerd Font Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--gnx-chat-phase-650": "",
+        "--gnx-chat-phase-950": "",
+        "--gnx-chat-phase-1400": ""
+      },
+      "viewport": {
+        "width": 1400,
+        "height": 900
+      }
     },
     "mention.at": {
-      "status": "gap",
-      "reason": "not captured yet",
-      "what": "the mention menu after \"@\", rooted at [data-app-composer]"
+      "status": "capture",
+      "what": "the mention menu after \"@\", rooted at [data-app-composer]",
+      "root": "[data-app-composer]",
+      "route": "/projects/proj_0001/threads/thr_0003",
+      "state": "the mention menu after @ and one letter",
+      "html": {
+        "lang": "en",
+        "class": "bb-app-shell-root",
+        "style": "--bb-frame-rail-padding: 12px; --bb-frame-rail-control-size: 24px; --bb-frame-window-lip: 8px; --bb-frame-card-radius: 8px; --bb-frame-footer-inset: 7px; --bb-title-bar-control-size: 28px; --bb-title-bar-sidebar-toggle-gap: 5px; --bb-title-bar-trailing-edge-gap: 9px;",
+        "data-bb-code-theme-dark": "pierre-dark",
+        "data-bb-code-theme-light": "pierre-light"
+      },
+      "htmlComputed": {
+        "font-family": "Inter Variable",
+        "font-size": "16px",
+        "color": "rgb(0, 0, 0)",
+        "accent-color": "auto",
+        "--background": "oklch(100% 0 0)",
+        "--foreground": "oklch(32.11% 0 0)",
+        "--canvas": "oklch(100% 0 0)",
+        "--component": "",
+        "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--font-terminal": "\"JetBrainsMono Nerd Font Mono\", \"MesloLGS NF\", \"Symbols Nerd Font Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--gnx-chat-phase-650": "",
+        "--gnx-chat-phase-950": "",
+        "--gnx-chat-phase-1400": ""
+      },
+      "viewport": {
+        "width": 1400,
+        "height": 900
+      }
     },
     "mention.query": {
-      "status": "gap",
-      "reason": "not captured yet",
-      "what": "the mention menu after \"@<title prefix>\""
+      "status": "capture",
+      "what": "the mention menu after \"@<title prefix>\"",
+      "root": "[data-app-composer]",
+      "route": "/projects/proj_0001/threads/thr_0003",
+      "state": "the mention menu after @ and a thread title's first word",
+      "html": {
+        "lang": "en",
+        "class": "bb-app-shell-root",
+        "style": "--bb-frame-rail-padding: 12px; --bb-frame-rail-control-size: 24px; --bb-frame-window-lip: 8px; --bb-frame-card-radius: 8px; --bb-frame-footer-inset: 7px; --bb-title-bar-control-size: 28px; --bb-title-bar-sidebar-toggle-gap: 5px; --bb-title-bar-trailing-edge-gap: 9px;",
+        "data-bb-code-theme-dark": "pierre-dark",
+        "data-bb-code-theme-light": "pierre-light"
+      },
+      "htmlComputed": {
+        "font-family": "Inter Variable",
+        "font-size": "16px",
+        "color": "rgb(0, 0, 0)",
+        "accent-color": "auto",
+        "--background": "oklch(100% 0 0)",
+        "--foreground": "oklch(32.11% 0 0)",
+        "--canvas": "oklch(100% 0 0)",
+        "--component": "",
+        "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--font-terminal": "\"JetBrainsMono Nerd Font Mono\", \"MesloLGS NF\", \"Symbols Nerd Font Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--gnx-chat-phase-650": "",
+        "--gnx-chat-phase-950": "",
+        "--gnx-chat-phase-1400": ""
+      },
+      "viewport": {
+        "width": 1400,
+        "height": 900
+      }
     },
     "send.menu": {
-      "status": "gap",
-      "reason": "not captured yet",
-      "what": "the send menu open"
+      "status": "capture",
+      "what": "the send menu open",
+      "root": "[role=\"menu\"]",
+      "route": "/projects/proj_0001/threads/thr_0003",
+      "state": "the message box's send menu open",
+      "html": {
+        "lang": "en",
+        "class": "bb-app-shell-root",
+        "style": "--bb-frame-rail-padding: 12px; --bb-frame-rail-control-size: 24px; --bb-frame-window-lip: 8px; --bb-frame-card-radius: 8px; --bb-frame-footer-inset: 7px; --bb-title-bar-control-size: 28px; --bb-title-bar-sidebar-toggle-gap: 5px; --bb-title-bar-trailing-edge-gap: 9px;",
+        "data-bb-code-theme-dark": "pierre-dark",
+        "data-bb-code-theme-light": "pierre-light"
+      },
+      "htmlComputed": {
+        "font-family": "Inter Variable",
+        "font-size": "16px",
+        "color": "rgb(0, 0, 0)",
+        "accent-color": "auto",
+        "--background": "oklch(100% 0 0)",
+        "--foreground": "oklch(32.11% 0 0)",
+        "--canvas": "oklch(100% 0 0)",
+        "--component": "",
+        "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--font-terminal": "\"JetBrainsMono Nerd Font Mono\", \"MesloLGS NF\", \"Symbols Nerd Font Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--gnx-chat-phase-650": "",
+        "--gnx-chat-phase-950": "",
+        "--gnx-chat-phase-1400": ""
+      },
+      "viewport": {
+        "width": 1400,
+        "height": 900
+      }
     },
     "dialog.sendLater": {
-      "status": "gap",
-      "reason": "not captured yet",
-      "what": "the Send later dialog"
+      "status": "capture",
+      "what": "the Send later dialog",
+      "root": "[role=\"dialog\"]",
+      "route": "/projects/proj_0001/threads/thr_0003",
+      "state": "the Send later dialog open (closed again without sending)",
+      "html": {
+        "lang": "en",
+        "class": "bb-app-shell-root",
+        "style": "--bb-frame-rail-padding: 12px; --bb-frame-rail-control-size: 24px; --bb-frame-window-lip: 8px; --bb-frame-card-radius: 8px; --bb-frame-footer-inset: 7px; --bb-title-bar-control-size: 28px; --bb-title-bar-sidebar-toggle-gap: 5px; --bb-title-bar-trailing-edge-gap: 9px;",
+        "data-bb-code-theme-dark": "pierre-dark",
+        "data-bb-code-theme-light": "pierre-light"
+      },
+      "htmlComputed": {
+        "font-family": "Inter Variable",
+        "font-size": "16px",
+        "color": "rgb(0, 0, 0)",
+        "accent-color": "auto",
+        "--background": "oklch(100% 0 0)",
+        "--foreground": "oklch(32.11% 0 0)",
+        "--canvas": "oklch(100% 0 0)",
+        "--component": "",
+        "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--font-terminal": "\"JetBrainsMono Nerd Font Mono\", \"MesloLGS NF\", \"Symbols Nerd Font Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--gnx-chat-phase-650": "",
+        "--gnx-chat-phase-950": "",
+        "--gnx-chat-phase-1400": ""
+      },
+      "viewport": {
+        "width": 1400,
+        "height": 900
+      }
     },
     "timeline.running": {
-      "status": "gap",
-      "reason": "not captured yet",
-      "what": "a running turn, folded: a finished step and a running step"
+      "status": "capture",
+      "what": "a running turn, folded: a finished step and a running step",
+      "root": "[id=\"thread-detail-timeline-panel\"]",
+      "route": "/projects/proj_0001/threads/thr_0001",
+      "state": "a running turn, its steps folded",
+      "html": {
+        "lang": "en",
+        "class": "bb-app-shell-root",
+        "style": "--bb-frame-rail-padding: 12px; --bb-frame-rail-control-size: 24px; --bb-frame-window-lip: 8px; --bb-frame-card-radius: 8px; --bb-frame-footer-inset: 7px; --bb-title-bar-control-size: 28px; --bb-title-bar-sidebar-toggle-gap: 5px; --bb-title-bar-trailing-edge-gap: 9px;",
+        "data-bb-code-theme-dark": "pierre-dark",
+        "data-bb-code-theme-light": "pierre-light"
+      },
+      "htmlComputed": {
+        "font-family": "Inter Variable",
+        "font-size": "16px",
+        "color": "rgb(0, 0, 0)",
+        "accent-color": "auto",
+        "--background": "oklch(100% 0 0)",
+        "--foreground": "oklch(32.11% 0 0)",
+        "--canvas": "oklch(100% 0 0)",
+        "--component": "",
+        "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--font-terminal": "\"JetBrainsMono Nerd Font Mono\", \"MesloLGS NF\", \"Symbols Nerd Font Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--gnx-chat-phase-650": "",
+        "--gnx-chat-phase-950": "",
+        "--gnx-chat-phase-1400": ""
+      },
+      "viewport": {
+        "width": 1400,
+        "height": 900
+      }
     },
     "timeline.running.open": {
       "status": "gap",
-      "reason": "not captured yet",
-      "what": "the same running turn, opened"
+      "what": "the same running turn, opened",
+      "pending": "the first capture opened a message's menu, not a step (foldedSteps matched Message actions)",
+      "reason": "pending a recapture: the first capture opened a message's menu, not a step (foldedSteps matched Message actions)"
     },
     "timeline.running.chat-on": {
-      "status": "gap",
-      "reason": "not captured yet",
-      "what": "the running turn with genui-next's chat restyle on, for the probes that read its markers"
+      "status": "capture",
+      "what": "the running turn with genui-next's chat restyle on, for the probes that read its markers",
+      "root": "[id=\"thread-detail-timeline-panel\"]",
+      "route": "/projects/proj_0001/threads/thr_0001",
+      "state": "a running turn with the chat restyle on",
+      "html": {
+        "lang": "en",
+        "class": "bb-app-shell-root",
+        "style": "--bb-frame-rail-padding: 12px; --bb-frame-rail-control-size: 24px; --bb-frame-window-lip: 8px; --bb-frame-card-radius: 8px; --bb-frame-footer-inset: 7px; --bb-title-bar-control-size: 28px; --bb-title-bar-sidebar-toggle-gap: 5px; --bb-title-bar-trailing-edge-gap: 9px;",
+        "data-bb-code-theme-dark": "pierre-dark",
+        "data-bb-code-theme-light": "pierre-light",
+        "data-gnx-chat": "promptBar mergedBanners approvalCard userBubbles codeChips messageActions selectionPill workRows treeLines monoLabels toolChips loader shimmer unreadMarker",
+        "data-gnx-chat-tool-chips": "surface",
+        "data-gnx-chat-loader": "drive"
+      },
+      "htmlComputed": {
+        "font-family": "Inter Variable",
+        "font-size": "16px",
+        "color": "rgb(0, 0, 0)",
+        "accent-color": "auto",
+        "--background": "oklch(100% 0 0)",
+        "--foreground": "oklch(32.11% 0 0)",
+        "--canvas": "oklch(100% 0 0)",
+        "--component": "",
+        "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--font-terminal": "\"JetBrainsMono Nerd Font Mono\", \"MesloLGS NF\", \"Symbols Nerd Font Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--gnx-chat-phase-650": "",
+        "--gnx-chat-phase-950": "",
+        "--gnx-chat-phase-1400": ""
+      },
+      "viewport": {
+        "width": 1400,
+        "height": 900
+      }
     },
     "timeline.finished": {
-      "status": "gap",
-      "reason": "not captured yet",
-      "what": "a finished turn, collapsed and expanded"
+      "status": "capture",
+      "what": "a finished turn, collapsed and expanded",
+      "root": "[id=\"thread-detail-timeline-panel\"]",
+      "route": "/projects/proj_0001/threads/thr_0003",
+      "state": "a finished turn, its steps folded",
+      "html": {
+        "lang": "en",
+        "class": "bb-app-shell-root",
+        "style": "--bb-frame-rail-padding: 12px; --bb-frame-rail-control-size: 24px; --bb-frame-window-lip: 8px; --bb-frame-card-radius: 8px; --bb-frame-footer-inset: 7px; --bb-title-bar-control-size: 28px; --bb-title-bar-sidebar-toggle-gap: 5px; --bb-title-bar-trailing-edge-gap: 9px;",
+        "data-bb-code-theme-dark": "pierre-dark",
+        "data-bb-code-theme-light": "pierre-light"
+      },
+      "htmlComputed": {
+        "font-family": "Inter Variable",
+        "font-size": "16px",
+        "color": "rgb(0, 0, 0)",
+        "accent-color": "auto",
+        "--background": "oklch(100% 0 0)",
+        "--foreground": "oklch(32.11% 0 0)",
+        "--canvas": "oklch(100% 0 0)",
+        "--component": "",
+        "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--font-terminal": "\"JetBrainsMono Nerd Font Mono\", \"MesloLGS NF\", \"Symbols Nerd Font Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--gnx-chat-phase-650": "",
+        "--gnx-chat-phase-950": "",
+        "--gnx-chat-phase-1400": ""
+      },
+      "viewport": {
+        "width": 1400,
+        "height": 900
+      }
     },
     "timeline.unread": {
-      "status": "gap",
-      "reason": "not captured yet",
-      "what": "the unread divider and the first unread step after it"
+      "status": "capture",
+      "what": "the unread divider and the first unread step after it",
+      "root": "[id=\"thread-detail-timeline-panel\"]",
+      "route": "/projects/proj_0001/threads/thr_0005",
+      "state": "a thread with an unread step",
+      "html": {
+        "lang": "en",
+        "class": "bb-app-shell-root",
+        "style": "--bb-frame-rail-padding: 12px; --bb-frame-rail-control-size: 24px; --bb-frame-window-lip: 8px; --bb-frame-card-radius: 8px; --bb-frame-footer-inset: 7px; --bb-title-bar-control-size: 28px; --bb-title-bar-sidebar-toggle-gap: 5px; --bb-title-bar-trailing-edge-gap: 9px;",
+        "data-bb-code-theme-dark": "pierre-dark",
+        "data-bb-code-theme-light": "pierre-light"
+      },
+      "htmlComputed": {
+        "font-family": "Inter Variable",
+        "font-size": "16px",
+        "color": "rgb(0, 0, 0)",
+        "accent-color": "auto",
+        "--background": "oklch(100% 0 0)",
+        "--foreground": "oklch(32.11% 0 0)",
+        "--canvas": "oklch(100% 0 0)",
+        "--component": "",
+        "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--font-terminal": "\"JetBrainsMono Nerd Font Mono\", \"MesloLGS NF\", \"Symbols Nerd Font Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--gnx-chat-phase-650": "",
+        "--gnx-chat-phase-950": "",
+        "--gnx-chat-phase-1400": ""
+      },
+      "viewport": {
+        "width": 1400,
+        "height": 900
+      }
     },
     "thread.column": {
-      "status": "gap",
-      "reason": "not captured yet",
-      "what": "the reading column with genui-next's background layer"
+      "status": "capture",
+      "what": "the reading column with genui-next's background layer",
+      "root": "[id=\"thread-detail-timeline-panel\"]",
+      "route": "/projects/proj_0001/threads/thr_0003",
+      "state": "a finished thread's reading column",
+      "html": {
+        "lang": "en",
+        "class": "bb-app-shell-root",
+        "style": "--bb-frame-rail-padding: 12px; --bb-frame-rail-control-size: 24px; --bb-frame-window-lip: 8px; --bb-frame-card-radius: 8px; --bb-frame-footer-inset: 7px; --bb-title-bar-control-size: 28px; --bb-title-bar-sidebar-toggle-gap: 5px; --bb-title-bar-trailing-edge-gap: 9px;",
+        "data-bb-code-theme-dark": "pierre-dark",
+        "data-bb-code-theme-light": "pierre-light"
+      },
+      "htmlComputed": {
+        "font-family": "Inter Variable",
+        "font-size": "16px",
+        "color": "rgb(0, 0, 0)",
+        "accent-color": "auto",
+        "--background": "oklch(100% 0 0)",
+        "--foreground": "oklch(32.11% 0 0)",
+        "--canvas": "oklch(100% 0 0)",
+        "--component": "",
+        "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--font-terminal": "\"JetBrainsMono Nerd Font Mono\", \"MesloLGS NF\", \"Symbols Nerd Font Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--gnx-chat-phase-650": "",
+        "--gnx-chat-phase-950": "",
+        "--gnx-chat-phase-1400": ""
+      },
+      "viewport": {
+        "width": 1400,
+        "height": 900
+      }
     },
     "message.prose": {
-      "status": "gap",
-      "reason": "not captured yet",
-      "what": "agent prose, inline code, a code block, the user bubble, message actions, fence views"
+      "status": "capture",
+      "what": "agent prose, inline code, a code block, the user bubble, message actions, fence views",
+      "root": "[id=\"thread-detail-timeline-panel\"]",
+      "route": "/projects/proj_0001/threads/thr_0003",
+      "state": "an agent reply of prose, inline code and a code block, and the user's message",
+      "html": {
+        "lang": "en",
+        "class": "bb-app-shell-root",
+        "style": "--bb-frame-rail-padding: 12px; --bb-frame-rail-control-size: 24px; --bb-frame-window-lip: 8px; --bb-frame-card-radius: 8px; --bb-frame-footer-inset: 7px; --bb-title-bar-control-size: 28px; --bb-title-bar-sidebar-toggle-gap: 5px; --bb-title-bar-trailing-edge-gap: 9px;",
+        "data-bb-code-theme-dark": "pierre-dark",
+        "data-bb-code-theme-light": "pierre-light"
+      },
+      "htmlComputed": {
+        "font-family": "Inter Variable",
+        "font-size": "16px",
+        "color": "rgb(0, 0, 0)",
+        "accent-color": "auto",
+        "--background": "oklch(100% 0 0)",
+        "--foreground": "oklch(32.11% 0 0)",
+        "--canvas": "oklch(100% 0 0)",
+        "--component": "",
+        "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--font-terminal": "\"JetBrainsMono Nerd Font Mono\", \"MesloLGS NF\", \"Symbols Nerd Font Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--gnx-chat-phase-650": "",
+        "--gnx-chat-phase-950": "",
+        "--gnx-chat-phase-1400": ""
+      },
+      "viewport": {
+        "width": 1400,
+        "height": 900
+      }
     },
     "selection.pill": {
-      "status": "gap",
-      "reason": "not captured yet",
-      "what": "the Selection actions pill after a selection over agent prose"
+      "status": "capture",
+      "what": "the Selection actions pill after a selection over agent prose",
+      "root": "[role=\"group\"][aria-label=\"Selection actions\"]",
+      "route": "/projects/proj_0001/threads/thr_0003",
+      "state": "the Selection actions pill after a mouse selection over agent prose",
+      "html": {
+        "lang": "en",
+        "class": "bb-app-shell-root",
+        "style": "--bb-frame-rail-padding: 12px; --bb-frame-rail-control-size: 24px; --bb-frame-window-lip: 8px; --bb-frame-card-radius: 8px; --bb-frame-footer-inset: 7px; --bb-title-bar-control-size: 28px; --bb-title-bar-sidebar-toggle-gap: 5px; --bb-title-bar-trailing-edge-gap: 9px;",
+        "data-bb-code-theme-dark": "pierre-dark",
+        "data-bb-code-theme-light": "pierre-light"
+      },
+      "htmlComputed": {
+        "font-family": "Inter Variable",
+        "font-size": "16px",
+        "color": "rgb(0, 0, 0)",
+        "accent-color": "auto",
+        "--background": "oklch(100% 0 0)",
+        "--foreground": "oklch(32.11% 0 0)",
+        "--canvas": "oklch(100% 0 0)",
+        "--component": "",
+        "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--font-terminal": "\"JetBrainsMono Nerd Font Mono\", \"MesloLGS NF\", \"Symbols Nerd Font Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--gnx-chat-phase-650": "",
+        "--gnx-chat-phase-950": "",
+        "--gnx-chat-phase-1400": ""
+      },
+      "viewport": {
+        "width": 1400,
+        "height": 900
+      }
     },
     "banner.approval": {
-      "status": "gap",
-      "reason": "not captured yet",
-      "what": "the approval card in the banner stack"
+      "status": "capture",
+      "what": "the approval card in the banner stack",
+      "root": "[data-app-composer]",
+      "route": "/projects/proj_0001/threads/thr_0006",
+      "state": "an approval card in the banner stack",
+      "html": {
+        "lang": "en",
+        "class": "bb-app-shell-root",
+        "style": "--bb-frame-rail-padding: 12px; --bb-frame-rail-control-size: 24px; --bb-frame-window-lip: 8px; --bb-frame-card-radius: 8px; --bb-frame-footer-inset: 7px; --bb-title-bar-control-size: 28px; --bb-title-bar-sidebar-toggle-gap: 5px; --bb-title-bar-trailing-edge-gap: 9px;",
+        "data-bb-code-theme-dark": "pierre-dark",
+        "data-bb-code-theme-light": "pierre-light"
+      },
+      "htmlComputed": {
+        "font-family": "Inter Variable",
+        "font-size": "16px",
+        "color": "rgb(0, 0, 0)",
+        "accent-color": "auto",
+        "--background": "oklch(100% 0 0)",
+        "--foreground": "oklch(32.11% 0 0)",
+        "--canvas": "oklch(100% 0 0)",
+        "--component": "",
+        "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--font-terminal": "\"JetBrainsMono Nerd Font Mono\", \"MesloLGS NF\", \"Symbols Nerd Font Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--gnx-chat-phase-650": "",
+        "--gnx-chat-phase-950": "",
+        "--gnx-chat-phase-1400": ""
+      },
+      "viewport": {
+        "width": 1400,
+        "height": 900
+      }
     },
     "banner.child": {
-      "status": "gap",
-      "reason": "not captured yet",
-      "what": "a running child thread's banner"
+      "status": "capture",
+      "what": "a running child thread's banner",
+      "root": "[data-app-composer]",
+      "route": "/projects/proj_0001/threads/thr_0001",
+      "state": "a running child thread's banner",
+      "html": {
+        "lang": "en",
+        "class": "bb-app-shell-root",
+        "style": "--bb-frame-rail-padding: 12px; --bb-frame-rail-control-size: 24px; --bb-frame-window-lip: 8px; --bb-frame-card-radius: 8px; --bb-frame-footer-inset: 7px; --bb-title-bar-control-size: 28px; --bb-title-bar-sidebar-toggle-gap: 5px; --bb-title-bar-trailing-edge-gap: 9px;",
+        "data-bb-code-theme-dark": "pierre-dark",
+        "data-bb-code-theme-light": "pierre-light"
+      },
+      "htmlComputed": {
+        "font-family": "Inter Variable",
+        "font-size": "16px",
+        "color": "rgb(0, 0, 0)",
+        "accent-color": "auto",
+        "--background": "oklch(100% 0 0)",
+        "--foreground": "oklch(32.11% 0 0)",
+        "--canvas": "oklch(100% 0 0)",
+        "--component": "",
+        "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--font-terminal": "\"JetBrainsMono Nerd Font Mono\", \"MesloLGS NF\", \"Symbols Nerd Font Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--gnx-chat-phase-650": "",
+        "--gnx-chat-phase-950": "",
+        "--gnx-chat-phase-1400": ""
+      },
+      "viewport": {
+        "width": 1400,
+        "height": 900
+      }
     },
     "banner.userQuestion": {
       "status": "gap",
@@ -102,29 +582,170 @@
       "what": "a plan review card in the banner stack"
     },
     "terminal.open": {
-      "status": "gap",
-      "reason": "not captured yet",
-      "what": "the right-panel toggle and the terminal's toolbar tab"
+      "status": "capture",
+      "what": "the right-panel toggle and the terminal's toolbar tab",
+      "root": "around button[aria-label*=\"right panel\"], .xterm canvas",
+      "route": "/projects/proj_0001/threads/thr_0007",
+      "state": "the right panel open on the thread's terminal tab",
+      "html": {
+        "lang": "en",
+        "class": "bb-app-shell-root",
+        "style": "--bb-frame-rail-padding: 12px; --bb-frame-rail-control-size: 24px; --bb-frame-window-lip: 8px; --bb-frame-card-radius: 8px; --bb-frame-footer-inset: 7px; --bb-title-bar-control-size: 28px; --bb-title-bar-sidebar-toggle-gap: 5px; --bb-title-bar-trailing-edge-gap: 9px;",
+        "data-bb-code-theme-dark": "pierre-dark",
+        "data-bb-code-theme-light": "pierre-light"
+      },
+      "htmlComputed": {
+        "font-family": "Inter Variable",
+        "font-size": "16px",
+        "color": "rgb(0, 0, 0)",
+        "accent-color": "auto",
+        "--background": "oklch(100% 0 0)",
+        "--foreground": "oklch(32.11% 0 0)",
+        "--canvas": "oklch(100% 0 0)",
+        "--component": "",
+        "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--font-terminal": "\"JetBrainsMono Nerd Font Mono\", \"MesloLGS NF\", \"Symbols Nerd Font Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--gnx-chat-phase-650": "",
+        "--gnx-chat-phase-950": "",
+        "--gnx-chat-phase-1400": ""
+      },
+      "viewport": {
+        "width": 1400,
+        "height": 900
+      }
     },
     "newThread": {
-      "status": "gap",
-      "reason": "not captured yet",
-      "what": "the New thread page"
+      "status": "capture",
+      "what": "the New thread page",
+      "root": "[id=\"root-compose-main-panel\"]",
+      "route": "/",
+      "state": "the project's New thread page",
+      "html": {
+        "lang": "en",
+        "class": "bb-app-shell-root",
+        "style": "--bb-frame-rail-padding: 12px; --bb-frame-rail-control-size: 24px; --bb-frame-window-lip: 8px; --bb-frame-card-radius: 8px; --bb-frame-footer-inset: 7px; --bb-title-bar-control-size: 28px; --bb-title-bar-sidebar-toggle-gap: 5px; --bb-title-bar-trailing-edge-gap: 9px;",
+        "data-bb-code-theme-dark": "pierre-dark",
+        "data-bb-code-theme-light": "pierre-light"
+      },
+      "htmlComputed": {
+        "font-family": "Inter Variable",
+        "font-size": "16px",
+        "color": "rgb(0, 0, 0)",
+        "accent-color": "auto",
+        "--background": "oklch(100% 0 0)",
+        "--foreground": "oklch(32.11% 0 0)",
+        "--canvas": "oklch(100% 0 0)",
+        "--component": "",
+        "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--font-terminal": "\"JetBrainsMono Nerd Font Mono\", \"MesloLGS NF\", \"Symbols Nerd Font Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--gnx-chat-phase-650": "",
+        "--gnx-chat-phase-950": "",
+        "--gnx-chat-phase-1400": ""
+      },
+      "viewport": {
+        "width": 1400,
+        "height": 900
+      }
     },
     "settings.view": {
-      "status": "gap",
-      "reason": "not captured yet",
-      "what": "genui-next's settings view inside BB's plugin settings page"
+      "status": "capture",
+      "what": "genui-next's settings view inside BB's plugin settings page",
+      "context": "genui-next's own settings view: probes read only genui-next's markup there, no BB hook",
+      "root": "main",
+      "route": "/settings/plugins/genui-next",
+      "state": "genui-next's settings page inside BB's settings",
+      "html": {
+        "lang": "en",
+        "class": "bb-app-shell-root",
+        "style": "--bb-frame-rail-padding: 12px; --bb-frame-rail-control-size: 24px; --bb-frame-window-lip: 8px; --bb-frame-card-radius: 8px; --bb-frame-footer-inset: 7px; --bb-title-bar-control-size: 28px; --bb-title-bar-sidebar-toggle-gap: 5px; --bb-title-bar-trailing-edge-gap: 9px;",
+        "data-bb-code-theme-dark": "pierre-dark",
+        "data-bb-code-theme-light": "pierre-light"
+      },
+      "htmlComputed": {
+        "font-family": "Inter Variable",
+        "font-size": "16px",
+        "color": "rgb(0, 0, 0)",
+        "accent-color": "auto",
+        "--background": "oklch(100% 0 0)",
+        "--foreground": "oklch(32.11% 0 0)",
+        "--canvas": "oklch(100% 0 0)",
+        "--component": "",
+        "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--font-terminal": "\"JetBrainsMono Nerd Font Mono\", \"MesloLGS NF\", \"Symbols Nerd Font Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--gnx-chat-phase-650": "",
+        "--gnx-chat-phase-950": "",
+        "--gnx-chat-phase-1400": ""
+      },
+      "viewport": {
+        "width": 1400,
+        "height": 900
+      }
     },
     "settings.appearance": {
-      "status": "gap",
-      "reason": "not captured yet",
-      "what": "BB's Appearance settings page, with its Palette button"
+      "status": "capture",
+      "what": "BB's Appearance settings page, with its Palette button",
+      "root": "main",
+      "route": "/settings/appearance",
+      "state": "BB's Appearance settings page",
+      "html": {
+        "lang": "en",
+        "class": "bb-app-shell-root",
+        "style": "--bb-frame-rail-padding: 12px; --bb-frame-rail-control-size: 24px; --bb-frame-window-lip: 8px; --bb-frame-card-radius: 8px; --bb-frame-footer-inset: 7px; --bb-title-bar-control-size: 28px; --bb-title-bar-sidebar-toggle-gap: 5px; --bb-title-bar-trailing-edge-gap: 9px;",
+        "data-bb-code-theme-dark": "pierre-dark",
+        "data-bb-code-theme-light": "pierre-light"
+      },
+      "htmlComputed": {
+        "font-family": "Inter Variable",
+        "font-size": "16px",
+        "color": "rgb(0, 0, 0)",
+        "accent-color": "auto",
+        "--background": "oklch(100% 0 0)",
+        "--foreground": "oklch(32.11% 0 0)",
+        "--canvas": "oklch(100% 0 0)",
+        "--component": "",
+        "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--font-terminal": "\"JetBrainsMono Nerd Font Mono\", \"MesloLGS NF\", \"Symbols Nerd Font Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--gnx-chat-phase-650": "",
+        "--gnx-chat-phase-950": "",
+        "--gnx-chat-phase-1400": ""
+      },
+      "viewport": {
+        "width": 1400,
+        "height": 900
+      }
     },
     "menu.palette": {
-      "status": "gap",
-      "reason": "not captured yet",
-      "what": "BB's Palette menu, open"
+      "status": "capture",
+      "what": "BB's Palette menu, open",
+      "root": "[role=\"menu\"]",
+      "route": "/settings/appearance",
+      "state": "BB's Palette menu open",
+      "html": {
+        "lang": "en",
+        "class": "bb-app-shell-root",
+        "style": "--bb-frame-rail-padding: 12px; --bb-frame-rail-control-size: 24px; --bb-frame-window-lip: 8px; --bb-frame-card-radius: 8px; --bb-frame-footer-inset: 7px; --bb-title-bar-control-size: 28px; --bb-title-bar-sidebar-toggle-gap: 5px; --bb-title-bar-trailing-edge-gap: 9px;",
+        "data-bb-code-theme-dark": "pierre-dark",
+        "data-bb-code-theme-light": "pierre-light"
+      },
+      "htmlComputed": {
+        "font-family": "Inter Variable",
+        "font-size": "16px",
+        "color": "rgb(0, 0, 0)",
+        "accent-color": "auto",
+        "--background": "oklch(100% 0 0)",
+        "--foreground": "oklch(32.11% 0 0)",
+        "--canvas": "oklch(100% 0 0)",
+        "--component": "",
+        "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--font-terminal": "\"JetBrainsMono Nerd Font Mono\", \"MesloLGS NF\", \"Symbols Nerd Font Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--gnx-chat-phase-650": "",
+        "--gnx-chat-phase-950": "",
+        "--gnx-chat-phase-1400": ""
+      },
+      "viewport": {
+        "width": 1400,
+        "height": 900
+      }
     }
   }
 }

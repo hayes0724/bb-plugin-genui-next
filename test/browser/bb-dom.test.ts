@@ -11,7 +11,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { callbackLeaks, type Entry, handMarkup, HOOKS, hookFindings, regionMismatch, styleReads } from "./bb-dom-scan";
+import { callbackLeaks, type Entry, handMarkup, HOOKS, hookFindings, regionMismatch, styleReads, unreadRegions } from "./bb-dom-scan";
 import { loadProbe } from "./probe-harness";
 
 const HERE = __dirname;
@@ -23,7 +23,7 @@ const TESTS = readdirSync(HERE).filter((f) => /\.test\.tsx?$/.test(f) && f !== "
 
 const BB = new Function(`${read(join(HERE, "bb-dom.js"))}\nreturn BB;`)() as Record<string, Entry>;
 const COMPUTED = new Function(`${read(join(HERE, "bb-dom.js"))}\nreturn COMPUTED;`)() as Record<string, { inherited?: true; initial?: string; only?: string }>;
-type Region = { status: "capture" | "gap"; reason?: string; what: string; root?: string };
+type Region = { status: "capture" | "gap"; reason?: string; what: string; root?: string; context?: string; pending?: string };
 const INDEX = JSON.parse(read(join(FIXTURES, "index.json"))) as { bb: string; regions: Record<string, Region> };
 
 /** genui-next's own labels, exactly as probes select them, each with the source that renders it. */
@@ -77,10 +77,8 @@ describe("the fixture index and the registry", () => {
     }
   });
 
-  it("I3: every captured region is read by some entry", () => {
-    const used = new Set(Object.values(BB).flatMap((entry) => Object.keys(entry.in)));
-    const unused = Object.entries(INDEX.regions).filter(([name, r]) => r.status === "capture" && !used.has(name)).map(([name]) => name);
-    expect(unused).toEqual([]);
+  it("I3: every captured region is read by some entry, except one the index marks context", () => {
+    expect(unreadRegions(INDEX.regions, BB)).toEqual([]);
   });
 
   it("I4: every entry must match somewhere, since jsdom reads a selector it half-parses as no match", () => {
@@ -157,6 +155,17 @@ describe("R: the probes name BB's DOM only through the registry", () => {
 });
 
 describe("the scanners", () => {
+  it("I3 skips a captured region marked context, and still fails an ordinary one no entry reads and nothing else", () => {
+    const entries = { a: { css: "nav", in: { read: 1 } } } as unknown as Record<string, Entry>;
+    const regions = {
+      read: { status: "capture" },
+      settings: { status: "capture", context: "only genui-next's own markup is read there" },
+      forgotten: { status: "capture" },
+      missing: { status: "gap", reason: "not captured yet" },
+    };
+    expect(unreadRegions(regions, entries)).toEqual(["forgotten"]);
+  });
+
   it("C reads the computed styles a probe names: by property, by getPropertyValue, directly or through a variable", () => {
     const source = [
       "const style = getComputedStyle(el);",

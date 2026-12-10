@@ -33,6 +33,8 @@ const BODY = String.raw`(?:[23456789abcdefghijkmnpqrstuvwxyz]{10}|(?=[a-z0-9]*[0
 const ID = new RegExp(String.raw`\b(${ID_PREFIXES.join("|")})_${BODY}\b`, "g");
 const ID_LIKE = new RegExp(String.raw`\b([a-z]{2,10})_${BODY}\b`, "g");
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g;
+// The editor's suggestion decorations (the "@" menu's): id_ and a random 32-bit number.
+const DECORATION_ID = /\bid_[0-9]{1,10}\b/g;
 // React 19.2's client useId: _r_<base 32>_, also inside Radix's radix-_r_<n>_.
 const REACT_ID = /_r_[0-9a-v]+_/g;
 
@@ -48,9 +50,12 @@ const names = (list: string[]) => [...list, ...list.map((name) => name.slice(0, 
 // time alone. Newer ICU puts a narrow no-break space before AM/PM; the separator is kept as found.
 const EN_US = new RegExp(
   String.raw`\b(?:(${names(WEEKDAYS)}), )?(${names(MONTHS)}) (\d{1,2})(?:, (\d{4}))?(?:( at |, )(\d{1,2}):(\d{2})(?::(\d{2}))?([  ])(AM|PM))?\b` +
-    String.raw`|\b(\d{1,2}):(\d{2})(?::(\d{2}))?([  ])(AM|PM)\b`,
+    // A time alone; one after a numeric date has moved with it (EN_US_NUMERIC).
+    String.raw`|(?<!\d{1,2}\/\d{1,2}\/\d{4}, )(?<![:\d])\b(\d{1,2}):(\d{2})(?::(\d{2}))?([  ])(AM|PM)\b`,
   "g",
 );
+// en-US numeric, a <time>'s default title: "12/8/2026[, 7:28[:30] PM]". Its time moves with its date.
+const EN_US_NUMERIC = /\b(\d{1,2})\/(\d{1,2})\/(\d{4})(?:, (\d{1,2}):(\d{2})(?::(\d{2}))?([ \u202f])(AM|PM))?\b/g;
 const RELATIVE_SHORT = /^(\s*)\d+(s|m|h|d|w|mo|y)(\s*)$/;
 const RELATIVE_LONG = /^(\s*)\d+ (second|minute|hour|day|week|month|year)s? ago(\s*)$/;
 
@@ -65,6 +70,11 @@ const LONG_RUN = /[A-Za-z0-9+/_-]{32,}={0,2}/g;
 const mixed = (run: string) => /[a-z]/.test(run) && /[A-Z]/.test(run) && /[0-9]/.test(run);
 const HEX_RUN = /[0-9a-f]{32,}/g;
 const commitSegment = (text: string, at: number, length: number) => length === 40 && text[at - 1] === "/" && (at + length === text.length || text[at + length] === "/");
+// A data: URL's payload (an image of BB's, whose rights aren't ours to commit, and kilobytes of it in
+// every mask-image): it ends at its url()'s closing quote and bracket, JSON-escaped or not, or at the
+// value's end. Its media type and parameters stay, so a probe still sees a data: image of that type.
+const DATA_URL = /(data:[\w.+-]+\/[\w.+-]+(?:;[\w.+=-]+)*,).*?(?=\\?["']\)|\)|$)/g;
+
 /** An attribute that holds a digest, by its exact name (data- aside). */
 const DIGEST_ATTRIBUTES = new Set(["sha", "sha1", "sha256", "sha384", "sha512", "hash", "digest", "integrity", "commit", "revision", "checksum", "etag"]);
 const IPV4 = /(?<![\d.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\d.])/g;
@@ -143,6 +153,14 @@ export function createNormaliser(ctx: CaptureContext): { region: (name: string, 
       const at = Date.UTC(Number(y), Number(m) - 1, Number(d));
       return Number.isNaN(at) ? whole : new Date(at + dayShift).toISOString().slice(0, 10);
     });
+    out = out.replace(EN_US_NUMERIC, (whole, m: string, d: string, y: string, hh?: string, mm?: string, ss?: string, space?: string, ampm?: string) => {
+      const time = hh === undefined ? 0 : ((Number(hh) % 12) + (ampm === "PM" ? 12 : 0)) * 3_600_000 + Number(mm) * 60_000 + Number(ss ?? 0) * 1000;
+      const at = Date.UTC(Number(y), Number(m) - 1, Number(d)) + time + (hh === undefined ? dayShift : shift);
+      if (Number.isNaN(at)) return whole;
+      const moved = new Date(at);
+      const date = `${moved.getUTCMonth() + 1}/${moved.getUTCDate()}/${moved.getUTCFullYear()}`;
+      return hh === undefined ? date : `${date}, ${clock(((at % DAY) + DAY) % DAY, ss !== undefined, space!)}`;
+    });
     out = out.replace(EN_US, (whole, ...g: Array<string | undefined>) => {
       const [weekday, month, day, year, sep, hh, mm, ss, space, ampm, thh, tmm, tss, tspace, tampm] = g as Array<string | undefined>;
       if (month === undefined) {
@@ -182,6 +200,7 @@ export function createNormaliser(ctx: CaptureContext): { region: (name: string, 
     if (opts.attribute === "style") {
       out = out.replace(TRANSLATE, (_whole, fn: string, args: string) => `${fn}(${args.replace(/-?\d*\.?\d+/g, "0")})`).replace(LAYOUT_LENGTH, "$1$2$30px");
     }
+    out = out.replace(DATA_URL, "$1<data>");
     for (const [from, to] of paths) out = out.split(from).join(to);
     out = out.split(ctx.origin).join(ORIGIN).split(authority).join(new URL(ORIGIN).host);
 
@@ -195,7 +214,7 @@ export function createNormaliser(ctx: CaptureContext): { region: (name: string, 
     if (!isClass) {
       const isInputValue = opts.attribute === "value" || opts.attribute === "min" || opts.attribute === "max";
       out = shiftTimes(out, { relative: opts.attribute === null, timeOfDay: isInputValue });
-      out = out.replace(UUID, (whole) => idFor("uuid", whole)).replace(REACT_ID, (whole) => idFor("react", whole));
+      out = out.replace(UUID, (whole) => idFor("uuid", whole)).replace(REACT_ID, (whole) => idFor("react", whole)).replace(DECORATION_ID, (whole) => idFor("id", whole));
       out = out.replace(ID, (whole, prefix: string) => idFor(prefix, whole));
       for (const [, prefix] of out.matchAll(ID_LIKE)) if (!ID_PREFIXES.includes(prefix)) throw new Refusal(`an id of an unknown prefix ${prefix}_`);
     }

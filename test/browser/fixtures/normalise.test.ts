@@ -42,6 +42,14 @@ describe("normaliseRegions", () => {
     expect(one('<div data-state="turn_started">run_requests</div>')).toBe('<div data-state="turn_started">run_requests</div>');
   });
 
+  it("N1b: the editor's suggestion decoration ids (id_ and a random number) become id_0001, ..., the same id the same", () => {
+    expect(one('<p><span data-decoration-id="id_1221144134">@L</span><span data-decoration-id="id_42">x</span><i data-for="id_1221144134"></i></p>')).toBe(
+      '<p><span data-decoration-id="id_0001">@L</span><span data-decoration-id="id_0002">x</span><i data-for="id_0001"></i></p>',
+    );
+    // Only a whole token: a word ending in "id" is no id.
+    expect(one('<div data-x="grid_12">valid_7</div>')).toBe('<div data-x="grid_12">valid_7</div>');
+  });
+
   it("N2: React's generated ids map by first appearance, inside radix- ids too, so id and for/aria pairs still link", () => {
     const html = '<div><label for="_r_1a_">Name</label><input id="_r_1a_"><button aria-controls="radix-_r_7_">o</button><div id="radix-_r_7_" aria-labelledby="_r_1a_"></div></div>';
     expect(one(html)).toBe('<div><label for="_r_0_">Name</label><input id="_r_0_"><button aria-controls="radix-_r_1_">o</button><div id="radix-_r_1_" aria-labelledby="_r_0_"></div></div>');
@@ -51,6 +59,11 @@ describe("normaliseRegions", () => {
     const html = '<ul><li><time datetime="2026-12-08T19:28:30.000Z" title="Dec 8, 2026, 7:28:30 PM">2m</time></li><li><span>3 hours ago</span><span>just now</span><span>5h</span></li></ul>';
     expect(one(html)).toBe('<ul><li><time datetime="2026-01-01T08:58:30.000Z" title="Jan 1, 2026, 8:58:30 AM">1m</time></li><li><span>1 hour ago</span><span>just now</span><span>1h</span></li></ul>');
     expect(FIXED_INSTANT).toBe("2026-01-01T09:00:00.000Z");
+  });
+
+  it("N3b: en-US numeric dates (a time element's default title) move with their time, across a day and a year too", () => {
+    const html = '<p><time title="12/8/2026, 7:28:30 PM">a</time><time title="12/7/2026, 11:59 PM">b</time><span title="12/8/2026">c</span></p>';
+    expect(one(html)).toBe('<p><time title="1/1/2026, 8:58:30 AM">a</time><time title="12/31/2025, 1:29 PM">b</time><span title="1/1/2026">c</span></p>');
   });
 
   it("N4: the Send later dialog's date and time inputs and its '<date> at <time>' text keep their relations, a year ahead still a year ahead", () => {
@@ -94,6 +107,14 @@ describe("normaliseRegions", () => {
   it("N8: SVG path data and virtualiser layout numbers go; the svg, its attributes and class lists stay verbatim", () => {
     const html = '<div class="mx-auto animate-shine group/turn_k3m9x2pq7d"><svg data-icon="check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7" stroke="currentColor"></path></svg><div style="position: absolute; transform: translateY(1234.5px); height: 812px; width: 100%;">x</div></div>';
     expect(one(html)).toBe('<div class="mx-auto animate-shine group/turn_k3m9x2pq7d"><svg data-icon="check" viewBox="0 0 24 24"><path stroke="currentColor"></path></svg><div style="position: absolute; transform: translateY(0px); height: 0px; width: 100%;">x</div></div>');
+  });
+
+  it("N9: a data: URL's payload goes, its media type and the url() around it stay, in computed styles and attributes alike", () => {
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAIAAAAACCAYAAACQRtQYAAAACGFjVEwAAAAeAAAAAFad6fMAAAAaZmNUTAAAAAAAAACAAAAAAgAAAAAAAAAAAAEAHgAAHd4J";
+    const computed = (mask: string) => `<div data-computed="${JSON.stringify({ "mask-image": mask, opacity: "0.5" }).replaceAll('"', "&quot;")}"></div>`;
+    expect(one(computed(`url("data:image/png;base64,${png}")`))).toBe(computed('url("data:image/png;base64,<data>")'));
+    expect(one(computed(`url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'><rect width='1' height='1'/></svg>")`))).toBe(computed('url("data:image/svg+xml;utf8,<data>")'));
+    expect(one(`<img src="data:image/png;base64,${png}">`)).toBe('<img src="data:image/png;base64,<data>">');
   });
 
   it("keeps the captured computed styles: colours, a font alias of 16 hex, padding and gap numbers", () => {

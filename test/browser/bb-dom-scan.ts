@@ -287,6 +287,17 @@ export function callbackLeaks(source: string): string[] {
 export type Count = number | "some";
 export type Entry = { css: string | ((value: string) => string); sample?: string; text?: string; attr?: string; id?: string; in: Record<string, Count> };
 
+/** A fixture index region: captured or a gap; `context` marks one no entry needs to read, with why. */
+export type IndexRegion = { status: string; context?: string };
+
+/** I3: the captured regions no entry reads, except those the index marks context. */
+export function unreadRegions(regions: Record<string, IndexRegion>, entries: Record<string, Entry>): string[] {
+  const used = new Set(Object.values(entries).flatMap((entry) => Object.keys(entry.in)));
+  return Object.entries(regions)
+    .filter(([name, region]) => region.status === "capture" && region.context === undefined && !used.has(name))
+    .map(([name]) => name);
+}
+
 /**
  * S: an entry against one captured region's HTML. Returns null when it matches the declared number
  * of times, else what is wrong: the count it found and the first match's opening tag, or that jsdom

@@ -4,7 +4,9 @@
 // machine's paths and names and when the capture ran, and one <region>.json per region captured, as
 // test/browser/dom-capture.js returns it. Each region is normalised (normalise.ts) and written as
 // <region>.html beside index.json, its index entry updated; a region whose root wasn't found becomes
-// a gap naming its route. All of it is normalised first, so a refusal writes nothing.
+// a gap naming its route. An index entry's `context` (a region no registry entry needs to read, I3) is
+// kept; one marked `pending` (its capture known wrong until a recapture) stays a gap with that reason
+// and no file, whatever was captured. All of it is normalised first, so a refusal writes nothing.
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -25,7 +27,7 @@ interface Raw {
   viewport: { width: number; height: number } | null;
 }
 
-type Entry = Record<string, unknown> & { status: "capture" | "gap"; what?: string };
+type Entry = Record<string, unknown> & { status: "capture" | "gap"; what?: string; context?: string; pending?: string };
 
 export function writeFixtures({ raw, fixtures = FIXTURES }: { raw: string; fixtures?: string }): { captured: string[]; gaps: string[] } {
   const ctx = JSON.parse(readFileSync(join(raw, "context.json"), "utf8")) as CaptureContext;
@@ -49,11 +51,16 @@ export function writeFixtures({ raw, fixtures = FIXTURES }: { raw: string; fixtu
     const root = "css" in capture.root ? capture.root.css : `around ${capture.root.around.join(", ")}`;
     const route = normaliser.value(`${name} (its route)`, new URL(capture.url).pathname, "href");
     const what = before.what === undefined ? {} : { what: before.what };
-    if (capture.found && capture.html !== null) {
+    if (before.pending !== undefined) {
+      files.set(name, null);
+      index.regions[name] = { status: "gap", ...what, pending: before.pending, reason: `pending a recapture: ${before.pending}` };
+      gaps.push(name);
+    } else if (capture.found && capture.html !== null) {
       files.set(name, normaliser.region(name, capture.html));
       const html = Object.fromEntries(Object.entries(capture.htmlAttributes).map(([key, value]) => [key, normaliser.value(`${name} (<html ${key}>)`, value, key)]));
       const computed = capture.htmlComputed === undefined ? {} : { htmlComputed: Object.fromEntries(Object.entries(capture.htmlComputed).map(([key, value]) => [key, normaliser.value(`${name} (<html> ${key})`, value, "data-computed")])) };
-      index.regions[name] = { status: "capture", ...what, root, route, state: capture.state, html, ...computed, viewport: capture.viewport };
+      const context = before.context === undefined ? {} : { context: before.context };
+      index.regions[name] = { status: "capture", ...what, ...context, root, route, state: capture.state, html, ...computed, viewport: capture.viewport };
       captured.push(name);
     } else {
       files.set(name, null);

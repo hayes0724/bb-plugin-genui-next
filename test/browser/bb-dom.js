@@ -8,7 +8,7 @@
 // An entry whose css is a function takes a value (an id); resolve it before it crosses.
 const BB = Object.freeze({
   // The thread page: its timeline panel, scroller and reading column.
-  timelinePanel: { css: '[id="thread-detail-timeline-panel"]', in: { "thread.column": 1, "timeline.running": 1, "timeline.unread": 1 } },
+  timelinePanel: { css: '[id="thread-detail-timeline-panel"]', in: { "thread.column": 1, "timeline.running": 1, "timeline.running.chat-on": 1, "timeline.unread": 1 } },
   threadScroller: { css: ".thread-scrollbar", in: { "thread.column": 1 } },
   messageColumn: { css: "[data-message-column]", in: { "message.prose": "some" } },
   readingColumn: { css: ".thread-scrollbar > div > .mx-auto", in: { "thread.column": 1 } },
@@ -28,15 +28,23 @@ const BB = Object.freeze({
 
   // The timeline: its rows, the running step's shining verb and BB's step icon, the unread divider.
   timelineRow: { css: "[data-timeline-row-id]", attr: "data-timeline-row-id", in: { "timeline.running": "some", "timeline.finished": "some", "timeline.unread": "some" } },
-  // The running step's verb. One per running turn: a second match (the group header) is a wrong pick.
-  // A turn's folded steps, which a person opens once.
-  foldedSteps: { css: '[data-timeline-row-id] button[aria-expanded="false"]', in: { "timeline.running": "some" } },
-  runningVerb: { css: "[data-timeline-row-id] .animate-shine", in: { "timeline.running": 1, "timeline.finished": 0 } },
+  // A row's folded disclosure: a button with text and no aria-label (a message's "Message actions" menu
+  // button is also aria-expanded, but labelled). The environment row ("Provisioned thread") is one too,
+  // first in a running thread, so a turn's own steps are these inside its bundle (rowListBundle).
+  foldedSteps: { css: '[data-timeline-row-id] button[aria-expanded="false"]:not([aria-label])', in: { "timeline.running": 3, "timeline.unread": 1, "timeline.finished": 0, "message.prose": 0 } },
+  // The running verb: a running bundle shines twice, its header ("Running 2 commands") first and then
+  // its running step, so the first match is the header, not the step.
+  runningVerb: { css: "[data-timeline-row-id] .animate-shine", in: { "timeline.running": 2, "timeline.finished": 0 } },
   stepIcon: { css: "[data-icon]", attr: "data-icon", in: { "timeline.running": "some" } },
-  shine: { css: ".animate-shine", in: { "timeline.running": "some", "timeline.finished": 0 } },
+  // Every thread page holds a hidden "Working..." placeholder that shines (height and opacity 0), so a
+  // shine is no sign of a running turn: a finished one has it too.
+  shine: { css: ".animate-shine", in: { "timeline.running": "some", "timeline.finished": 1 } },
   rowListTop: { css: '[data-timeline-row-list="top-level"]', in: { "timeline.running": "some" } },
+  // Pending a recapture: BB renders it only inside an opened step's details, and the first capture's
+  // timeline.running.open clicked a message's menu instead (see the index's pending reason).
   rowListNested: { css: '[data-timeline-row-list="nested"]', in: { "timeline.running.open": "some" } },
-  rowListBundle: { css: '[data-timeline-row-list="bundle"]', in: { "timeline.finished": "some" } },
+  // A running turn's steps, bundled; a finished turn folds them into its summary row.
+  rowListBundle: { css: '[data-timeline-row-list="bundle"]', in: { "timeline.running": 1, "timeline.finished": 0 } },
   unreadDivider: { css: '[data-timeline-window-key^="divider:"]', attr: "data-timeline-window-key", in: { "timeline.unread": 1, "timeline.running": 0 } },
 
   // The sidebar's thread rows: the link is an overlay, its title is in a sibling span.
@@ -78,8 +86,9 @@ const BB = Object.freeze({
 
   // The terminal.
   // The thread's right panel: its show or hide toggle and its toolbar of tabs.
-  // Its label is "Show right panel" or "Hide right panel" with the shortcut after it.
-  rightPanelToggle: { css: 'button[aria-label*="right panel"]', in: { "terminal.open": 1 } },
+  // Its label is "Show right panel" or "Hide right panel" with the shortcut after it; with the panel
+  // open the page has both, so a probe picks the one it needs by its label.
+  rightPanelToggle: { css: 'button[aria-label*="right panel"]', in: { "terminal.open": 2 } },
   panelToolbar: { css: '[role="toolbar"]', in: { "terminal.open": "some" } },
   terminalCanvas: { css: ".xterm canvas", in: { "terminal.open": "some" } },
 

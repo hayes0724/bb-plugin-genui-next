@@ -186,4 +186,9 @@ describe("dom-capture", () => {
     expect(out.calls.filter((call: string) => call.startsWith("$ "))).toEqual([`$ ${BB.agentProse.css}`]);
     expect(out.calls.indexOf("mouse down")).toBeLessThan(out.calls.indexOf("mouse up"));
   });
+
+  it("D9: the turn is opened at a folded step inside its running bundle, not at the environment row or a message's menu", async () => {
+    const out = await run({}, { path: "/t", regions: ["timeline.running.open"] }, true);
+    expect(out.calls.filter((call: string) => call.startsWith("click "))).toEqual([`click ${BB.rowListBundle.css} ${BB.foldedSteps.css}`]);
+  });
 });

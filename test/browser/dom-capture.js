@@ -125,10 +125,11 @@ const REGIONS = {
   "timeline.running": { css: BB.timelinePanel.css, state: "a running turn, its steps folded", make: () => page.waitForSelector(BB.runningVerb.css, { timeout: TIMEOUT }) },
   "timeline.running.open": {
     css: BB.timelinePanel.css,
-    state: "a running turn, its folded steps opened once",
+    state: "a running turn, its first folded step opened",
     make: async () => {
       await page.waitForSelector(BB.runningVerb.css, { timeout: TIMEOUT });
-      await page.click(BB.foldedSteps.css);
+      // A step of the turn's own: the first folded one in its bundle (the environment row is folded too).
+      await page.click(`${BB.rowListBundle.css} ${BB.foldedSteps.css}`);
       await sleep(500);
     },
   },
