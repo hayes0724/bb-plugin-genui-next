@@ -11,7 +11,7 @@
 //   const PARAMS = {
 //     path: "/projects/<P>/threads/<T>",   // the page every region here is captured on
 //     regions: ["composer.empty", ...],      // names from REGIONS below
-//     mention: { query: "Live", title: "Live check leaf parity" },  // mention.query and composer.chips
+//     mention: { query: "Live", title: "Live check leaf parity" },  // mention.at (its first letter), mention.query, composer.chips
 //     terminalTitle: "<the terminal's tab title>",                   // terminal.open
 //     timeoutMs: 15000,                      // per wait (optional)
 //   };
@@ -50,10 +50,17 @@ const clickText = async (css, text) => {
   return false;
 };
 
-/** Types into the thread's message box, as a person does: a click, then keys. */
+/**
+ * Types into the thread's message box, as a person does: a click, then keys. BB keeps a thread's
+ * unsent draft across a reload, so whatever an earlier region left there is selected and deleted first.
+ */
 const typeDraft = async (text) => {
   await page.waitForSelector(BB.composerEditor.css, { timeout: TIMEOUT });
   await page.click(BB.composerEditor.css);
+  await page.keyboard.down("Control");
+  await page.keyboard.press("a");
+  await page.keyboard.up("Control");
+  await page.keyboard.press("Backspace");
   await page.keyboard.type(text, { delay: 15 });
 };
 
@@ -69,7 +76,10 @@ const openSendMenu = async () => {
   throw new Error(`no menu of ${BB.composerMenuButton.css} holds ${BB.sendLaterItem.text}`);
 };
 
-/** The mention menu after "@" and a query, its "Threads" heading shown (BB debounces and loads paths first). */
+/**
+ * The mention menu after "@" and a query, its "Threads" heading shown. BB searches only once there is
+ * text after the "@" (a bare "@" opens nothing), after a short debounce.
+ */
 const openMention = async (query) => {
   await typeDraft(`@${query}`);
   await waitText(BB.mentionHeading.css, BB.mentionHeading.text);
@@ -83,7 +93,7 @@ const REGIONS = {
   "sidebar.threads": { around: [BB.sidebarRow.css], state: "the project's threads in the sidebar" },
   "composer.empty": { css: BB.composer.css, state: "the thread's message box, empty" },
   "composer.text": { css: BB.composer.css, state: "the message box holding a draft", make: () => typeDraft(DRAFT) },
-  "mention.at": { css: BB.composer.css, state: "the mention menu after @", make: () => openMention("") },
+  "mention.at": { css: BB.composer.css, state: "the mention menu after @ and one letter", make: () => openMention(PARAMS.mention.query.slice(0, 1)) },
   "mention.query": { css: BB.composer.css, state: "the mention menu after @ and a thread title's first word", make: () => openMention(PARAMS.mention.query) },
   "composer.chips": {
     css: BB.composer.css,
@@ -131,8 +141,9 @@ const REGIONS = {
     css: BB.selectionActions.css,
     state: "the Selection actions pill after a mouse selection over agent prose",
     make: async () => {
-      await page.waitForSelector(BB.markdownParagraph.css, { timeout: TIMEOUT });
-      const box = await (await page.$(BB.markdownParagraph.css)).boundingBox();
+      // BB tracks a selection only inside an agent reply; the person's own message has no pill.
+      await page.waitForSelector(BB.agentProse.css, { timeout: TIMEOUT });
+      const box = await (await page.$(BB.agentProse.css)).boundingBox();
       await page.mouse.move(box.x + 2, box.y + box.height / 2);
       await page.mouse.down();
       await page.mouse.move(box.x + box.width - 2, box.y + box.height / 2, { steps: 8 });

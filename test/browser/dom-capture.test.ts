@@ -4,12 +4,20 @@
 // a failure naming why. The pages here carry no BB markup: the capture itself is what reads BB's DOM.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COMPUTED, computedOf } from "./bb-page.ts";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { loadProbe, runInPage } from "./probe-harness.ts";
 
 const BASE = "http://bb.test";
+const BB = new Function(`${readFileSync(join(dirname(fileURLToPath(import.meta.url)), "bb-dom.js"), "utf8")}\nreturn BB;`)() as Record<string, { css: string }>;
 const probe = loadProbe("dom-capture");
 
-function stubPage(pages: Record<string, string>) {
+/**
+ * A stub page. `lenient` stands in for BB's own page, which these tests don't build: every wait and
+ * click succeeds, and each step is recorded, so the steps a state takes can be checked in order.
+ */
+function stubPage(pages: Record<string, string>, lenient = false) {
   const calls: string[] = [];
   let url = "about:blank";
   const fail = (what: string) => Promise.reject(new Error(`Waiting for ${what} failed: timeout`));
@@ -21,19 +29,27 @@ function stubPage(pages: Record<string, string>) {
     },
     url: () => url,
     viewport: () => ({ width: 1400, height: 900 }),
-    waitForSelector: async (css: string) => document.querySelector(css) ?? fail(css),
-    waitForFunction: async (fn: (...args: unknown[]) => unknown, _options: unknown, ...args: unknown[]) => (runInPage(fn, ...args) ? true : fail("a function")),
+    waitForSelector: async (css: string) => (lenient ? true : (document.querySelector(css) ?? fail(css))),
+    waitForFunction: async (fn: (...args: unknown[]) => unknown, _options: unknown, ...args: unknown[]) => (lenient || runInPage(fn, ...args) ? true : fail("a function")),
     click: async (css: string) => {
       calls.push(`click ${css}`);
-      if (document.querySelector(css) === null) throw new Error(`No element found for selector: ${css}`);
+      if (!lenient && document.querySelector(css) === null) throw new Error(`No element found for selector: ${css}`);
     },
-    $: async () => null,
+    $: async (css: string) => {
+      calls.push(`$ ${css}`);
+      return lenient ? { boundingBox: async () => ({ x: 10, y: 20, width: 200, height: 16 }) } : null;
+    },
     $$: async () => [],
     $$eval: async () => [],
     evaluate: async (fn: (...args: unknown[]) => unknown, ...args: unknown[]) => runInPage(fn, ...args),
     evaluateHandle: async () => ({ asElement: () => null }),
-    keyboard: { type: async (text: string) => void calls.push(`type ${text}`), press: async (key: string) => void calls.push(`press ${key}`) },
-    mouse: { move: async () => {}, down: async () => {}, up: async () => {} },
+    keyboard: {
+      type: async (text: string) => void calls.push(`type ${text}`),
+      press: async (key: string) => void calls.push(`press ${key}`),
+      down: async (key: string) => void calls.push(`down ${key}`),
+      up: async (key: string) => void calls.push(`up ${key}`),
+    },
+    mouse: { move: async () => {}, down: async () => void calls.push("mouse down"), up: async () => void calls.push("mouse up") },
   };
   return { calls, browser: { getPage: async () => page } };
 }
@@ -66,8 +82,8 @@ beforeEach(() => {
   vi.spyOn(window, "getComputedStyle").mockImplementation((el: Element, pseudo?: string | null) => ({ getPropertyValue: (prop: string) => want(el, prop, pseudo ?? undefined) }) as CSSStyleDeclaration);
 });
 
-const run = async (pages: Record<string, string>, params: Record<string, unknown>) => {
-  const stub = stubPage(pages);
+const run = async (pages: Record<string, string>, params: Record<string, unknown>, lenient = false) => {
+  const stub = stubPage(pages, lenient);
   return { ...JSON.parse(await probe(stub.browser, BASE, { timeoutMs: 50, ...params })), calls: stub.calls };
 };
 
@@ -145,5 +161,29 @@ describe("dom-capture", () => {
     const out = await run({ "/s": "<main></main>" }, { path: "/s", regions: ["settings.view", "settings.view"] });
     expect(out.calls.filter((call: string) => call.startsWith("goto"))).toEqual([`goto ${BASE}/s`, `goto ${BASE}/s`]);
     expect(out.captures).toHaveLength(2);
+  });
+
+  it("D6: a draft BB kept from an earlier region is cleared before typing, since the page reload keeps it", async () => {
+    const out = await run({}, { path: "/t", regions: ["composer.text", "send.menu"] }, true);
+    const typed = out.calls.filter((call: string) => !call.startsWith("goto") && !call.startsWith("$"));
+    const clear = [`click ${BB.composerEditor.css}`, "down Control", "press a", "up Control", "press Backspace"];
+    expect(typed.slice(0, 6)).toEqual([...clear, "type Fixture draft for the DOM capture."]);
+    expect(typed.filter((call: string) => call === "press Backspace")).toHaveLength(2);
+  });
+
+  it("D7: the mention menu is opened with text after @ (a bare @ searches nothing), on a cleared draft", async () => {
+    const out = await run({}, { path: "/t", regions: ["mention.at", "mention.query"], mention: { query: "Live", title: "Live check leaf parity" } }, true);
+    const typed = out.calls.filter((call: string) => call.startsWith("type "));
+    expect(typed).toEqual(["type @L", "type @Live"]);
+    for (const at of out.calls.flatMap((call: string, i: number) => (call.startsWith("type ") ? [i] : []))) expect(out.calls[at - 1]).toBe("press Backspace");
+    // The stub builds no markup, so only the roots fail: every state was made.
+    expect(out.failures.map((f: { check: string }) => f.check)).toEqual(["mention.at: its root", "mention.query: its root"]);
+  });
+
+  it("D8: the selection is made over an agent reply's prose, which BB tracks, not the person's own message", async () => {
+    const out = await run({}, { path: "/t", regions: ["selection.pill"] }, true);
+    expect(out.calls).toContain(`$ ${BB.agentProse.css}`);
+    expect(out.calls.filter((call: string) => call.startsWith("$ "))).toEqual([`$ ${BB.agentProse.css}`]);
+    expect(out.calls.indexOf("mouse down")).toBeLessThan(out.calls.indexOf("mouse up"));
   });
 });

@@ -15,6 +15,9 @@ const BB = Object.freeze({
   footerColumn: { css: "[data-scroll-footer] > .bg-background > .mx-auto", in: { "thread.column": 1 } },
   markdownParagraph: { css: "[data-markdown-preview] p", in: { "message.prose": "some" } },
   markdownPreview: { css: "[data-markdown-preview]", in: { "message.prose": "some" } },
+  // An agent reply's prose: BB tracks a text selection (the Selection actions pill) only inside this
+  // wrapper, which the person's own message doesn't have.
+  agentProse: { css: "[data-sidebar-swipe-selectable] [data-markdown-preview] p", in: { "message.prose": "some" } },
   scrollFooter: { css: "[data-scroll-footer]", in: { "thread.column": 1 } },
   userBubble: { css: "[data-message-column] > .ml-auto > .items-end > .rounded-xl", in: { "message.prose": "some" } },
   messageActions: { css: '[data-message-column] button[aria-label="Message actions"]', in: { "message.prose": "some" } },
@@ -75,7 +78,8 @@ const BB = Object.freeze({
 
   // The terminal.
   // The thread's right panel: its show or hide toggle and its toolbar of tabs.
-  rightPanelToggle: { css: 'button[aria-label$="right panel"]', in: { "terminal.open": 1 } },
+  // Its label is "Show right panel" or "Hide right panel" with the shortcut after it.
+  rightPanelToggle: { css: 'button[aria-label*="right panel"]', in: { "terminal.open": 1 } },
   panelToolbar: { css: '[role="toolbar"]', in: { "terminal.open": "some" } },
   terminalCanvas: { css: ".xterm canvas", in: { "terminal.open": "some" } },
 
