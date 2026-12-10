@@ -13,6 +13,7 @@ import { detailSection } from "../app";
 import { openAppearanceStore } from "../appearance/server";
 import { SETTINGS_SECTION_ID } from "../shell/app";
 import { commitStep } from "../theme-sync/commit";
+import { existingFaceText } from "./editor";
 import { addFontBytes } from "./library";
 import { FONTS_CHANGED_CHANNEL, fontsSettings, type FontsSnapshot } from "./model";
 import { woff2 } from "./test-helpers";
@@ -632,10 +633,16 @@ describe("the Fonts view", () => {
         await submit();
       }
 
+      it("names the face as the Designer set it: family, then weight (a range with an en dash) and style in parentheses, no full stop", () => {
+        const face = (weight: string, style: "normal" | "italic") => ({ family: "Inter", weight, style });
+        expect(existingFaceText(face("100 900", "normal"))).toBe("Inter (100–900, normal) is already available");
+        expect(existingFaceText(face("400", "italic"))).toBe("Inter (400, italic) is already available");
+      });
+
       it("says so in a polite status, not an alert, and adds nothing", async () => {
         const { host, before } = await seeded();
         await addDuplicate();
-        const status = await within(form()).findByText("Inter 100 900 normal is already in the library.");
+        const status = await within(form()).findByText("Inter (100–900, normal) is already available");
         expect(status.getAttribute("role")).toBe("status");
         expect(status.getAttribute("data-gnx-add-outcome")).toBe("exists");
         expect(status.className).toContain("text-muted-foreground");
@@ -647,7 +654,7 @@ describe("the Fonts view", () => {
       it("clears the form as after an add: the file goes, the family stays", async () => {
         await seeded();
         await addDuplicate();
-        await within(form()).findByText("Inter 100 900 normal is already in the library.");
+        await within(form()).findByText("Inter (100–900, normal) is already available");
         expect(within(form()).getByText("WOFF2, WOFF, TTF or OTF, up to 8 MB, or drop it here")).toBeTruthy();
         expect(within(form()).getByRole("button", { name: "Choose a font file" })).toBeTruthy();
         expect(familyInput().value).toBe("Inter");
@@ -656,7 +663,7 @@ describe("the Fonts view", () => {
       it("scrolls to the existing face's row and highlights it, and only it", async () => {
         await seeded();
         await addDuplicate();
-        await within(form()).findByText("Inter 100 900 normal is already in the library.");
+        await within(form()).findByText("Inter (100–900, normal) is already available");
         const inter = row("Inter 100 900 normal");
         await waitFor(() => expect(highlighted()).toEqual([inter]));
         expect(scrolled).toEqual([inter]);
@@ -667,7 +674,7 @@ describe("the Fonts view", () => {
       it("scrolls to the row again when the same face is added again", async () => {
         await seeded();
         await addDuplicate();
-        await within(form()).findByText("Inter 100 900 normal is already in the library.");
+        await within(form()).findByText("Inter (100–900, normal) is already available");
         await waitFor(() => expect(scrolled).toHaveLength(1));
         await addDuplicate();
         await waitFor(() => expect(scrolled).toHaveLength(2));
@@ -706,7 +713,7 @@ describe("the Fonts view", () => {
           fireEvent.change(within(form()).getByLabelText("Weight"), { target: { value: "100 900" } });
         });
         await submit();
-        const status = await within(form()).findByText("Inter 100 900 normal is already in the library.");
+        const status = await within(form()).findByText("Inter (100–900, normal) is already available");
         expect([status.getAttribute("role"), status.getAttribute("data-gnx-add-outcome")]).toEqual(["status", "exists"]);
         expect(within(form()).getByLabelText<HTMLInputElement>(/Font file URL/).value).toBe("");
         expect(familyInput().value).toBe("Inter");
@@ -719,7 +726,7 @@ describe("the Fonts view", () => {
       it("assigns the face to no role: the add form is not a role's own control", async () => {
         const { host, before, calls } = await seeded();
         await addDuplicate();
-        await within(form()).findByText("Inter 100 900 normal is already in the library.");
+        await within(form()).findByText("Inter (100–900, normal) is already available");
         expect(calls.map((entry) => entry.method).filter((method) => method !== "fonts.get")).toEqual(["fonts.addFromFile"]);
         expect(await stored(host)).toEqual(before.settings);
       });

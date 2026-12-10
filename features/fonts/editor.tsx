@@ -274,6 +274,15 @@ function Samples() {
 
 const faceLabel = (face: LibraryFace) => `${face.family} ${face.weight} ${face.style}`;
 
+/**
+ * What an add says when the library already holds the face, in the
+ * Designer's words: "Inter (100–900, normal) is already available". The
+ * weight is the stored one, a range with an en dash.
+ */
+export function existingFaceText(face: Pick<LibraryFace, "family" | "weight" | "style">): string {
+  return `${face.family} (${face.weight.replace(" ", "–")}, ${face.style}) is already available`;
+}
+
 /** The id of a face's row in the library list, so an add that found the face already there can scroll to it. */
 const faceRowId = (id: string) => `gnx-font-face-${id}`;
 
@@ -740,7 +749,7 @@ export function FontsEditor() {
       if (live.current && ticket.admit(answer)) show(answer);
       if (outcome === "added") return { outcome };
       if (live.current) setExisting({ id: added.id });
-      return { outcome, text: `${faceLabel(added)} is already in the library.` };
+      return { outcome, text: existingFaceText(added) };
     } catch (cause) {
       return { outcome: "error", text: messageOf(cause, "Could not add the font.") };
     }
