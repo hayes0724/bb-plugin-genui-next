@@ -2,9 +2,9 @@
 
 GenUI Next customizes how BB looks. It installs as one plugin with one settings
 page (Settings → Installed plugins → GenUI Next) and one command,
-`bb genui-next`.
+`bb genui-next`. It requires BB 0.51 or later.
 
-## What it does today
+## What it does
 
 **Background.** A muted, looping video or a still image plays behind the New
 thread screen and behind every thread. The text you read stays on a solid
@@ -27,15 +27,41 @@ bb genui-next background set opacity 0.6
 bb genui-next background disable
 ```
 
-## Coming next
+**Chat.** A restyle of BB's chat, one part at a time: a raised prompt bar,
+softer user bubbles, code chips, tool steps with chips and loaders, a clearer
+"New messages" marker, and more. Each part is on or off on its own, and a few
+have a choice of looks.
 
-- **Chat restyle**: BB's chat with a raised prompt bar, softer bubbles, tool
-  chips and loaders, each part switchable.
-- **Fonts**: a font library and the font used for text, code, and the terminal.
-- **Theme presets**: a colour theme can bring its own background, fonts and
-  settings, applied when you switch to it.
-- **Generative UI**: replies can include cards, tables, charts, and small
-  interactive forms.
+```
+bb genui-next chat enable
+bb genui-next chat set toolChips outline
+```
+
+**Fonts.** Pick the font for the interface, for code and for the terminal,
+each on its own: a font your device has, or a WOFF2, WOFF, TTF or OTF file you
+add by URL or from a file. Added fonts are kept on your BB server.
+
+```
+bb genui-next fonts set sans Inter
+bb genui-next fonts add <url> --family "My Font"
+```
+
+**Themes.** A theme plugin can bring a preset that sets up the background,
+chat, fonts and generative UI for its palette. GenUI Next follows the palette
+you pick in BB's Appearance settings, applies the preset on top of your own
+settings, and keeps your changes as your edits to that theme. The Theme view
+on the settings page shows where each setting comes from and resets it to the
+theme's value. Tokyo Night and Matrix are themes made for it.
+
+**Generative UI.** Agents can draw components in their replies: cards,
+stacks, text and tables, sliders and metrics, packs you import, and components
+you compose yourself. Buttons in a card can stage an answer in the thread's
+draft for you to send. Agents get it only in the projects you choose.
+
+```
+bb genui-next genui enable --project <project id>
+bb genui-next genui component list
+```
 
 ## Configure
 

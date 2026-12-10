@@ -1,12 +1,13 @@
 # features/genui
 
-The generative UI feature. Today it holds the component pack format, the
+The generative UI feature. It holds the component pack format, the
 revisioned catalog, the resolver of the app-wide active set and their
-persistence through the appearance store. Everything but `persist.ts` and
-`service.ts` is pure and shared by the server and the app bundle, with no UI
-and no UI-language dependency. It has no RPC, CLI or UI yet and is not
-registered in `features/server.ts` or `features/app.ts`; the catalog table is
-started with the appearance store.
+persistence through the appearance store; the renderer that draws
+`openui-lang` fences in replies; the agent tools and instructions; Button
+answers; the `bb genui-next genui` commands; and the Generative UI settings
+view. It is registered in `features/server.ts` and `features/app.ts` like
+every other feature. The sections below start with the pack format and the
+catalog, which the rest builds on.
 
 ## Packs and contracts
 
@@ -420,8 +421,8 @@ installed but off.
 GenUI may add at most 400,000 raw bytes of JS to the shell: `dist/app.js`
 plus every chunk. The paired build measures that. Rerun it whenever a pack
 is added or grows, and before you merge anything that may change the
-bundle. Run it on a BB host, through the host's load gate, with Node 22.18
-or later (plain `node` runs the first step's TypeScript):
+bundle. Run it with Node 22.18 or later (plain `node` runs the first step's
+TypeScript):
 
 ```
 npm run paired-build

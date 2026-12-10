@@ -8,7 +8,7 @@
     {
       "id": "genui-next",
       "displayName": "GenUI Next",
-      "description": "UI customizations for BB: a muted looping video or still image behind the New thread screen and every thread, with more features to come.",
+      "description": "UI customizations for BB: a muted looping video or still image behind the New thread screen and every thread, a chat restyle, your own interface, code and terminal fonts, theme presets that set them all up, and generative UI components in agent replies. Requires BB 0.51 or later.",
       "icon": {
         "url": "./icons/genui-next.svg"
       },
