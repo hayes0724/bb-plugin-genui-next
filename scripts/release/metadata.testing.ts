@@ -185,17 +185,17 @@ const base128 = (n: number) => {
 
 /**
  * WOFF 2: one Brotli stream; known tags by index, others written out. glyf
- * and loca take the null transform (version 3), unless `transformedGlyf`:
+ * and loca take the null transformation (version 3), unless `transformedGlyf`:
  * then glyf is version 0, its data stands for the transformed table, and its
- * original length is written as larger, as a real transform's is.
+ * original length is written as larger, as a real transformation's is.
  */
 export function woff2(tables: Tables, metadata?: string, transformedGlyf = false): Buffer {
   const records = tables.map(([tag, data]) => {
     const index = WOFF2_TAGS.indexOf(tag);
     const transformed = transformedGlyf && tag === "glyf";
-    const transform = tag === "glyf" || tag === "loca" ? (transformed ? 0 : 3) : 0;
+    const transformVersion = tag === "glyf" || tag === "loca" ? (transformed ? 0 : 3) : 0;
     const lengths = transformed ? [base128(data.length + 1000), base128(data.length)] : [base128(data.length)];
-    return Buffer.concat([Buffer.from([(index === -1 ? 63 : index) | (transform << 6)]), index === -1 ? latin1(tag) : Buffer.alloc(0), ...lengths]);
+    return Buffer.concat([Buffer.from([(index === -1 ? 63 : index) | (transformVersion << 6)]), index === -1 ? latin1(tag) : Buffer.alloc(0), ...lengths]);
   });
   const stream = brotliCompressSync(Buffer.concat(tables.map(([, data]) => data)));
   const dirEnd = 48 + records.reduce((sum, r) => sum + r.length, 0);
