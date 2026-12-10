@@ -71,7 +71,7 @@ const requests = [];
 const onRequest = (request) => requests.push({ at: Date.now(), url: request.url(), type: request.resourceType() });
 
 /** What the page shows of the reactive fence. Runs in the page: self-contained. */
-const report = () => {
+const report = (messageColumn) => {
   const TAGS = new Set(["DIV", "SECTION", "HEADER", "H3", "P", "SPAN", "UL", "LI", "LABEL", "INPUT"]);
   const INPUT = new Set(["type", "min", "max", "step", "value", "inputmode", "disabled"]);
   const allowedAttribute = (element, name) =>
@@ -87,7 +87,7 @@ const report = () => {
   const field = fence.querySelector('input[type="text"]');
   const metric = fence.querySelector('[data-gnx-fence-view="interactive.metric"]');
   return {
-    inMessage: fence.closest("[data-message-column]") !== null,
+    inMessage: fence.closest(messageColumn) !== null,
     label: range?.labels?.[0]?.textContent ?? null,
     fieldName: field?.getAttribute("aria-label") ?? null,
     range: range?.value ?? null,
@@ -103,7 +103,7 @@ const report = () => {
 async function until(want, timeoutMs = STEP_MS) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const seen = await page.evaluate(report);
+    const seen = await page.evaluate(report, BB.messageColumn.css);
     if (seen !== null && Object.entries(want).every(([key, value]) => seen[key] === value)) return seen;
     if (Date.now() > deadline) return seen;
     await sleep(100);

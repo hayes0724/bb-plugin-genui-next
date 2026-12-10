@@ -341,13 +341,13 @@ try {
     expect("the fence store asked storage and was refused", refused > 0, ">= 1", refused);
   } else {
     await page.goto(`${origin}${PATH}`, { waitUntil: "networkidle2" });
-    const center = await page.evaluate(() => {
-      const box = document.querySelector(".thread-scrollbar")?.getBoundingClientRect();
+    const center = await page.evaluate((scroller) => {
+      const box = document.querySelector(scroller)?.getBoundingClientRect();
       return box ? { x: box.left + box.width / 2, y: box.top + box.height / 2 } : null;
-    });
-    if (!expect("the thread's scroller is found", center !== null, ".thread-scrollbar", null)) throw new Error("no scroller");
+    }, BB.threadScroller.css);
+    if (!expect("the thread's scroller is found", center !== null, BB.threadScroller.css, null)) throw new Error("no scroller");
     await page.mouse.move(center.x, center.y);
-    const top = () => page.evaluate(() => Math.round(document.querySelector(".thread-scrollbar")?.scrollTop ?? -1));
+    const top = () => page.evaluate((scroller) => Math.round(document.querySelector(scroller)?.scrollTop ?? -1), BB.threadScroller.css);
     const wheelUntil = async (deltaY, done) => {
       for (let i = 0; i < 60; i += 1) {
         await page.mouse.wheel({ deltaY });

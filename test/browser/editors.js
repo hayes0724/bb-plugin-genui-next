@@ -255,9 +255,16 @@ function setLabelled({ scope, label, value }) {
 
 /** Sets the file input labelled `label` to `file` through the page's own upload, as a file chooser does. */
 async function chooseFile(label, file) {
-  const shown = await until(`the ${label} input`, (name) => document.querySelector(`input[type="file"][aria-label="${name}"]`) !== null, label);
+  // genui-next's own file inputs, found by their label in code: "Choose a video or image file" (Background)
+  // or "Choose a font file" (Fonts).
+  const shown = await until(`the ${label} input`, (name) => [...document.querySelectorAll('input[type="file"]')].some((field) => field.getAttribute("aria-label") === name), label);
   if (shown === null) return false;
-  const input = await page.$(`input[type="file"][aria-label="${label}"]`);
+  // The input marked with the probe's own attribute, so the handle is taken by it.
+  await page.evaluate((name) => {
+    for (const field of document.querySelectorAll('input[type="file"]')) field.toggleAttribute("data-gnx-probe-file", field.getAttribute("aria-label") === name);
+  }, label);
+  const input = await page.$("[data-gnx-probe-file]");
+  if (input === null) return false;
   await input.uploadFile(file);
   return true;
 }

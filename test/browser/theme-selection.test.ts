@@ -5,9 +5,8 @@
 // matched, event or poll, a hover as writing, a Retry as folding), not BB,
 // the engine or Chromium. Deadlines are real time, so those cases use small
 // real values.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { loadProbe, runInPage } from "./probe-harness";
 
 type Failure = { check: string; actual?: unknown };
 type Result = { pass: boolean; failures: Failure[]; [key: string]: unknown };
@@ -17,19 +16,10 @@ type Status = { identity: string | null; phase: string; reason?: string; path?: 
 const BASE = location.origin;
 
 /** Compiles the probe like the runner does, with its sleeps shortened 50 times. */
-function loadProbe(): (browser: unknown, base: string, params: unknown) => Promise<string> {
-  let source = readFileSync(join(__dirname, "theme-selection.js"), "utf8");
-  const sleep = "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));";
-  if (!source.includes(sleep)) throw new Error("the probe's sleep helper changed; update this test");
-  source = source.replace(sleep, "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms / 50));");
-  const at = source.lastIndexOf("\nJSON.stringify(");
-  const body = `${source.slice(0, at)}\nreturn JSON.stringify(${source.slice(at + "\nJSON.stringify(".length)}`;
-  return new Function("browser", "BASE", "PARAMS", `return (async () => {${body}\n})();`) as never;
-}
 
 /** Element handles over jsdom elements, as puppeteer's page.$$ gives them. */
 const handle = (element: Element) => ({
-  evaluate: async (fn: (element: Element) => unknown) => fn(element),
+  evaluate: async (fn: (element: Element) => unknown) => runInPage(fn, element),
   hover: async () => element.dispatchEvent(new Event("pointerenter")),
   click: async () => (element as HTMLElement).click(),
 });
@@ -44,7 +34,7 @@ function stubBrowser(onGoto: (url: string) => void = () => {}) {
     reload: async () => {},
     // A real click: BB's menu button opens on pointer down, which a DOM click() does not send.
     click: async (selector: string) => document.querySelector(selector)!.dispatchEvent(new Event("pointerdown")),
-    evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => fn(arg),
+    evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => runInPage(fn, arg),
     $$: async (selector: string) => [...document.querySelectorAll(selector)].map(handle),
     keyboard: { press: async (key: string) => document.dispatchEvent(new KeyboardEvent("keydown", { key })) },
   };
@@ -66,7 +56,7 @@ function stubRpc(handlers: { status: () => Status; update?: (input: Record<strin
 
 const run = async (params: Record<string, unknown>, onGoto?: (url: string) => void) => {
   const { browser, visited } = stubBrowser(onGoto);
-  return { result: JSON.parse(await loadProbe()(browser, BASE, params)) as Result, visited };
+  return { result: JSON.parse(await loadProbe("theme-selection")(browser, BASE, params)) as Result, visited };
 };
 
 afterEach(() => {
@@ -174,7 +164,7 @@ describe("theme-selection await", () => {
     stubRpc({ status: () => status({ leaves: { "background.glass": glass } }), update: (input) => (glass = { value: input.glass, source: "edit" }) });
     for (const params of [{ step: "status" }, { step: "edit", path: "background.glass", value: 0.45 }]) {
       const { browser, visited } = stubBrowser();
-      const result = JSON.parse(await loadProbe()(browser, "http://bb.test", params)) as Result;
+      const result = JSON.parse(await loadProbe("theme-selection")(browser, "http://bb.test", params)) as Result;
       expect(visited).toEqual(["http://bb.test/settings/plugins/genui-next"]);
       expect(result.failures).toEqual([]);
     }
@@ -220,7 +210,7 @@ describe("theme-selection await", () => {
     const since = Date.now();
     stubRpc({ status: selecting(since, 0, 0) });
     const { browser, visited } = stubBrowser();
-    const result = JSON.parse(await loadProbe()(browser, "http://bb.test", { step: "await", since, expect: want, timeoutMs: 100 })) as Result;
+    const result = JSON.parse(await loadProbe("theme-selection")(browser, "http://bb.test", { step: "await", since, expect: want, timeoutMs: 100 })) as Result;
     expect(visited).toEqual(["http://bb.test/settings/plugins/genui-next"]);
     expect(result.failures).toEqual([]);
   });

@@ -74,7 +74,7 @@ const collect = () =>
 const typingPhase = PHASE === "typing";
 await page.goto(BASE + PATH);
 await page.waitForSelector(
-  typingPhase ? "[data-app-composer]" : "[id=\"thread-detail-timeline-panel\"] .thread-scrollbar",
+  typingPhase ? BB.composer.css : `${BB.timelinePanel.css} ${BB.threadScroller.css}`,
   { timeout: TIMEOUT_MS },
 );
 // A deadline, not a fixed wait: on a busy host the plugin can mount late. A
@@ -112,7 +112,7 @@ await instrument();
 let workload = {};
 if (typingPhase) {
   // Typing in the New thread composer; cleared afterwards so no draft is left.
-  await page.evaluate(() => document.querySelector("[data-app-composer] [contenteditable]").focus());
+  await page.evaluate((editable) => document.querySelector(editable).focus(), BB.composerEditable.css);
   const sentence = "The quick brown fox jumps over the lazy dog while the city glows behind it. ";
   const until = Date.now() + PHASE_MS;
   let typed = 0;
@@ -122,11 +122,11 @@ if (typingPhase) {
   }
   workload = { charactersTyped: typed };
 } else {
-  const box = await page.evaluate(() => {
-    const area = document.querySelector("[id=\"thread-detail-timeline-panel\"] .thread-scrollbar");
+  const box = await page.evaluate((scroller) => {
+    const area = document.querySelector(scroller);
     const rect = area.getBoundingClientRect();
     return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, scrollHeight: area.scrollHeight };
-  });
+  }, `${BB.timelinePanel.css} ${BB.threadScroller.css}`);
   await page.mouse.move(box.x, box.y);
   const until = Date.now() + PHASE_MS;
   let direction = -1;
@@ -140,12 +140,12 @@ if (typingPhase) {
 }
 const frames = await collect();
 if (typingPhase) {
-  await page.evaluate(() => {
-    const editor = document.querySelector("[data-app-composer] [contenteditable]");
+  await page.evaluate((editable) => {
+    const editor = document.querySelector(editable);
     editor.focus();
     document.execCommand("selectAll");
     document.execCommand("delete");
-  });
+  }, BB.composerEditable.css);
 }
 
 const profile = (await cdp.send("Profiler.stop")).profile;

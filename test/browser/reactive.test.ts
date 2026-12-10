@@ -4,9 +4,8 @@
 // requests. It checks the probe's own logic (its steps, the DOM allowlist, a
 // request while the slider changes, a value lost on reload), not BB,
 // Chromium or the fence itself.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { loadProbe, runInPage } from "./probe-harness";
 
 const BASE = "http://127.0.0.1:41000";
 const DAEMON = "http://127.0.0.1:41001";
@@ -14,15 +13,6 @@ const DAEMON = "http://127.0.0.1:41001";
 type Result = { pass: boolean; failures: Array<{ check: string }>; steps: Record<string, unknown>; requests: { duringChanges: Array<{ kind: string }>; realtimeDuringChanges: number } };
 
 /** Compiles the probe like the runner does, with its waits shortened 50 times. */
-function loadProbe(): (browser: unknown, base: string, params: unknown) => Promise<string> {
-  let source = readFileSync(join(__dirname, "reactive.js"), "utf8");
-  const sleep = "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));";
-  if (!source.includes(sleep)) throw new Error("the probe's sleep helper changed; update this test");
-  source = source.replace(sleep, "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms / 50));");
-  const at = source.lastIndexOf("\nJSON.stringify(");
-  const body = `${source.slice(0, at)}\nreturn JSON.stringify(${source.slice(at + "\nJSON.stringify(".length)}`;
-  return new Function("browser", "BASE", "PARAMS", `return (async () => {${body}\n})();`) as never;
-}
 
 interface Model {
   /** The Metric's text for a value. */
@@ -72,7 +62,7 @@ function stubBrowser(model: Model) {
       emit(`${BASE}/projects/p/threads/t`);
       draw();
     },
-    evaluate: async (fn: () => unknown) => fn(),
+    evaluate: async (fn: (...args: unknown[]) => unknown, ...args: unknown[]) => runInPage(fn, ...args),
     focus: async (selector: string) => void (focused = selector.includes("range") ? "range" : "field"),
     click: async (selector: string) => void (focused = selector.includes("range") ? "range" : "field"),
     keyboard: {
@@ -97,7 +87,7 @@ function stubBrowser(model: Model) {
 
 async function run(model: Model = {}) {
   const { browser, listeners } = stubBrowser(model);
-  const result = JSON.parse(await loadProbe()(browser, BASE, { path: "/projects/p/threads/t", timeoutMs: 300, settleMs: 50, stepMs: 200 })) as Result;
+  const result = JSON.parse(await loadProbe("reactive")(browser, BASE, { path: "/projects/p/threads/t", timeoutMs: 300, settleMs: 50, stepMs: 200 })) as Result;
   return { result, listeners };
 }
 
@@ -149,7 +139,7 @@ describe("reactive probe", () => {
     const { browser } = stubBrowser({});
     const page = await browser.getPage();
     page.goto = async () => void (document.body.innerHTML = "<div data-message-column=\"\"></div>");
-    const result = JSON.parse(await loadProbe()(browser, BASE, { path: "/projects/p/threads/t", timeoutMs: 100, settleMs: 10, stepMs: 100 })) as Result;
+    const result = JSON.parse(await loadProbe("reactive")(browser, BASE, { path: "/projects/p/threads/t", timeoutMs: 100, settleMs: 10, stepMs: 100 })) as Result;
     expect(result.pass).toBe(false);
     expect(checks(result)[0]).toMatch(/^rendered: /);
   });

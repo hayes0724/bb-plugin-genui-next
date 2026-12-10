@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
+import { loadProbe as loadProbeFile } from "./probe-harness";
 
 const BASE = "http://127.0.0.1:41000";
 const CURRENT = "thr_answer1";
@@ -12,16 +13,8 @@ const PATH = `/projects/proj_p1/threads/${CURRENT}`;
 
 type Result = { pass: boolean; failures: Array<{ check: string; expected: unknown; actual: unknown }>; seen: { mentionQuery?: string | null; mentionTitle?: string | null; mentionOption?: string; before?: { draft: string; pills: number }; after?: { draft: string; pills: number } } };
 
-/** Compiles the probe like the runner does, with its waits shortened 50 times. */
-function loadProbe(): (browser: unknown, base: string, params: unknown) => Promise<string> {
-  let source = readFileSync(join(__dirname, "answers.js"), "utf8");
-  const sleep = "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));";
-  if (!source.includes(sleep)) throw new Error("the probe's sleep helper changed; update this test");
-  source = source.replace(sleep, "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms / 50));");
-  const at = source.lastIndexOf("\nJSON.stringify(");
-  const body = `${source.slice(0, at)}\nreturn JSON.stringify(${source.slice(at + "\nJSON.stringify(".length)}`;
-  return new Function("browser", "BASE", "PARAMS", `return (async () => {${body}\n})();`) as never;
-}
+/** Compiles the probe like the runner does (bb-dom.js first), with its waits shortened 50 times. */
+const loadProbe = () => loadProbeFile("answers");
 
 interface Model {
   /** The sidebar's threads, as [id, title]. */
@@ -195,7 +188,7 @@ describe("answers stage: the mention", () => {
     expect(result.pass).toBe(false);
     expect(checks(result)).toContain('BB\'s @ list offers the thread "Live check: tests report setup." for "@Live"');
     // The wait for the thread's option, by its title, lasts MENTION_WAIT_MS.
-    expect(waits.find((w) => w.arg === "Live check: tests report setup.")?.timeout).toBeGreaterThanOrEqual(5000);
+    expect(waits.find((w) => (w.arg as { title?: string } | null)?.title === "Live check: tests report setup.")?.timeout).toBeGreaterThanOrEqual(5000);
     expect(draft().text).toBe("Before I decide:");
     expect(draft().pills).toEqual([]);
   });

@@ -22,20 +22,13 @@ import { settingsInventory } from "../../features/contract/contract";
 import { openAppearanceStore } from "../../features/appearance/server";
 import { presetAssets, presetSections, settingsGroups } from "../../features/settings";
 import { SETTINGS_SECTION_ID } from "../../features/shell/app";
+import { loadProbe as loadProbeFile } from "./probe-harness";
 
 type Row = { path: string; elsewhere?: string; label?: string; choices?: { value: string; label: string }[]; component?: string; valuePath?: string; defaultValue: unknown; sample: unknown; setup?: string[][] };
 type Read = { pass: boolean; failures: { check: string; actual?: unknown }[]; value?: unknown; role?: string; name?: string; alerts?: string[]; used?: boolean; added?: boolean | "exists" };
 
-/** Compiles a probe like the runner does, with its waits shortened 50 times. */
-function loadProbe(file: string): (browser: unknown, base: string, params: unknown) => Promise<string> {
-  let source = readFileSync(join(__dirname, file), "utf8");
-  const sleep = "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));";
-  if (!source.includes(sleep)) throw new Error(`${file}'s sleep helper changed; update this test`);
-  source = source.replace(sleep, "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms / 50));");
-  const at = source.lastIndexOf("\nJSON.stringify(");
-  const body = `${source.slice(0, at)}\nreturn JSON.stringify(${source.slice(at + "\nJSON.stringify(".length)}`;
-  return new Function("browser", "BASE", "PARAMS", `return (async () => {${body}\n})();`) as never;
-}
+/** Compiles a probe like the runner does (bb-dom.js first), with its waits shortened 50 times. */
+const loadProbe = (file: string) => loadProbeFile(file.replace(/\.js$/, ""));
 
 const inventory = settingsInventory(settingsGroups, presetAssets, presetSections);
 const leafOf = (path: string) => inventory.leaves.find((leaf) => leaf.path === path);
@@ -319,6 +312,18 @@ describe("the editors probe's write, past the plain rows", () => {
     const media = (await valuesOf(rpc))["background.media"];
     const { library } = (await rpc["background.get"]!(null)) as { library: { id: string; name: string; size: number }[] };
     expect(library.filter((entry) => entry.id === media).map(({ name, size }) => ({ name, size }))).toEqual([{ name: "dusk", size: statSync(fixture("theme-fixture-dusk/assets/dusk.png")).size }]);
+  });
+
+  it("sets the file input by its own label: another file input earlier on the page is left alone", async () => {
+    const { browser } = await settingsPage({});
+    const decoy = document.createElement("input");
+    decoy.type = "file";
+    decoy.setAttribute("aria-label", "Another file");
+    document.body.prepend(decoy);
+    const result = await run(browser, { step: "upload", kind: "background", file: fixture("theme-fixture-dusk/assets/dusk.png"), timeoutMs: 4000 });
+    expect({ pass: result.pass, used: result.used, failures: result.failures }).toEqual({ pass: true, used: true, failures: [] });
+    expect(decoy.files?.length ?? 0).toBe(0);
+    decoy.remove();
   });
 
   it("adds a font file and the plugin lists it", async () => {

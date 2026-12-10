@@ -54,30 +54,31 @@ const expect = (check, ok, expected, actual) => {
   return ok;
 };
 
-// BB 0.51 hooks, as the features' surface tables (features/*/settings.fixture.ts) and
-// features/chat/markers.ts match them.
-const TIMELINE_LAYER = "#thread-detail-timeline-panel > .gnx-bg-layer";
-const ROOT_LAYER = "#root-compose-main-panel > .gnx-bg-layer";
+// BB 0.51's DOM through the registry (bb-dom.js), as the features' surface tables
+// (features/*/settings.fixture.ts) and features/chat/markers.ts match it; genui-next's own hooks are
+// data-gnx-* and .gnx-*.
+const TIMELINE_LAYER = `${BB.timelinePanel.css} > .gnx-bg-layer`;
+const ROOT_LAYER = `${BB.newThreadPanel.css} > .gnx-bg-layer`;
 const TIMELINE_MEDIA = `${TIMELINE_LAYER} > video, ${TIMELINE_LAYER} > img`;
-const COLUMN = "#thread-detail-timeline-panel .thread-scrollbar > div > .mx-auto";
-const PARAGRAPH = "[data-message-column] [data-markdown-preview] p";
-/** A paragraph of an agent's message: BB's selection actions open only over an agent's message body, and a person's message column holds its box aligned to the end (.ml-auto), which an agent's never does. */
-const AGENT_PARAGRAPH = "[data-message-column]:not(:has(> .ml-auto)) [data-markdown-preview] p";
-const INLINE_CODE = "[data-message-column] [data-markdown-preview] p > code";
-const PROMPT_BOX = "[data-app-composer] form[data-promptbox]";
-const BANNER_STACK = "[data-app-composer] > div.grid";
-const APPROVAL_CARD = `${BANNER_STACK} > section[data-testid="approval-banner"]`;
-const USER_BUBBLE = "[data-message-column] > .ml-auto > .items-end > .rounded-xl";
-const COPY_ACTION = '[data-message-column] button[aria-label="Copy message"]';
-const SELECTION_PILL = '[role="group"][aria-label="Selection actions"]';
+const COLUMN = `${BB.timelinePanel.css} ${BB.readingColumn.css}`;
+const PARAGRAPH = `${BB.messageColumn.css} ${BB.markdownParagraph.css}`;
+/** A paragraph of an agent's message: BB's selection actions open only over an agent's message body. */
+const AGENT_PARAGRAPH = BB.agentProse.css;
+const INLINE_CODE = `${PARAGRAPH} > code`;
+const PROMPT_BOX = BB.promptForm.css;
+const BANNER_STACK = BB.bannerStack.css;
+const APPROVAL_CARD = `${BANNER_STACK} > ${BB.approvalBanner.css}`;
+const USER_BUBBLE = BB.userBubble.css;
+const COPY_ACTION = BB.copyMessage.css;
+const SELECTION_PILL = BB.selectionActions.css;
 /** BB's unread divider: its own window item, keyed `divider:<id>` (BB 0.51: divider:thread-unread-divider), as the plugin's markers find it. */
-const UNREAD_DIVIDER = '[data-timeline-window-key^="divider:"]';
+const UNREAD_DIVIDER = BB.unreadDivider.css;
 /**
  * A finished step's header and its detail label, and a summary's step list: marked while any work part shows.
  * A step is finished when its own header does not shine: BB 0.51 folds a turn's steps under a summary that
  * shines while any of them runs, so a finished step can sit inside a running row.
  */
-const DONE_STEP = '[data-gnx-chat-step]:not([data-gnx-chat-step="summary"]):not(:has(.animate-shine))';
+const DONE_STEP = `[data-gnx-chat-step]:not([data-gnx-chat-step="summary"]):not(:has(${BB.shine.css}))`;
 /** A summary's header: BB folds a turn's steps under it, and the steps show once it is opened. */
 const SUMMARY_STEP = 'button[data-gnx-chat-step="summary"]';
 const STEP_LABEL = "[data-gnx-chat-label]";
@@ -85,9 +86,9 @@ const STEP_LABEL = "[data-gnx-chat-label]";
 const CODE_LABEL = '[data-gnx-chat-label="code"]';
 const STEP_TREE = "[data-gnx-chat-tree]";
 /** BB's running shimmer on a running step's verb (its own class), and that row's icon. */
-const RUNNING_VERB = ".animate-shine";
+const RUNNING_VERB = BB.shine.css;
 /** A running step's own verb, not a summary's that shines over it: the loader replaces that step's icon. */
-const RUNNING_STEP_VERB = '[data-gnx-chat-step]:not([data-gnx-chat-step="summary"]) .animate-shine';
+const RUNNING_STEP_VERB = `[data-gnx-chat-step]:not([data-gnx-chat-step="summary"]) ${BB.shine.css}`;
 const CARD = '[data-gnx-fence-view="core.card"]';
 const SLIDER = '[data-gnx-fence-view="interactive.slider"] input[type="range"]';
 /** The slider's row (its range and exact field), the view's one div: spaced by the shared density's gap. */
@@ -294,18 +295,18 @@ const pages = PARAMS.pages ?? {};
 
   const SURFACES = {
     "background.enabled": async (v) => {
-      if (!(await open("thread", "#thread-detail-timeline-panel"))) return;
+      if (!(await open("thread", BB.timelinePanel.css))) return;
       await sleep(1000);
       const [layer] = await readOn([{ selector: TIMELINE_LAYER, present: true }]);
       holds("the thread's background layer", layer.value === v, v, layer.value);
     },
     "background.scope": async (v) => {
-      if (await open("thread", "#thread-detail-timeline-panel")) {
+      if (await open("thread", BB.timelinePanel.css)) {
         await sleep(1000);
         const [layer] = await readOn([{ selector: TIMELINE_LAYER, present: true }]);
         holds("a thread's layer shows only for scope all", layer.value === (v === "all"), v === "all", layer.value);
       }
-      if (await open("newThread", "#root-compose-main-panel")) {
+      if (await open("newThread", BB.newThreadPanel.css)) {
         const [layer] = await readOn([{ selector: ROOT_LAYER, present: true }]);
         holds("New thread's layer shows for either scope", layer.value === true, true, layer.value);
       }
@@ -390,15 +391,15 @@ const pages = PARAMS.pages ?? {};
     },
     "chat.loader": async (v) => {
       if (!(await openRunning(RUNNING_STEP_VERB))) return;
-      const icon = await page.evaluate((verb) => {
+      const icon = await page.evaluate(({ verb, iconCss }) => {
         // The running step's icon holder: the span with its icon and title, which holds the verb.
         let holder = document.querySelector(verb);
-        while (holder !== null && holder.querySelector(":scope > [data-icon]") === null) holder = holder.parentElement;
-        const glyph = holder?.querySelector(":scope > [data-icon]");
+        while (holder !== null && holder.querySelector(`:scope > ${iconCss}`) === null) holder = holder.parentElement;
+        const glyph = holder?.querySelector(`:scope > ${iconCss}`);
         if (!glyph) return null;
         const before = getComputedStyle(holder, "::before");
         return { iconDisplay: getComputedStyle(glyph).display, paint: before.getPropertyValue("background-image"), animation: before.getPropertyValue("animation-name") };
-      }, RUNNING_STEP_VERB);
+      }, { verb: RUNNING_STEP_VERB, iconCss: BB.stepIcon.css });
       if (!expect("the running step's icon", icon !== null, "found", null)) return;
       if (v === "bb") {
         holds("BB's icon shows, nothing painted before it", icon.iconDisplay !== "none" && (icon.paint === "none" || icon.paint === ""), { iconDisplay: "not none", paint: "none" }, icon);
@@ -445,18 +446,18 @@ const pages = PARAMS.pages ?? {};
       const title = PARAMS.terminalTitle;
       if (typeof title !== "string") throw new Error("fonts.terminal needs PARAMS.terminalTitle");
       // The thread, its right panel, then the terminal's tab in the panel's toolbar (fonts.js openTerminalTab).
-      if (!(await open("terminal", "#thread-detail-timeline-panel"))) return;
+      if (!(await open("terminal", BB.timelinePanel.css))) return;
       const panel = await until("the thread's right panel control", () => {
         const buttons = [...document.querySelectorAll("button")].filter((button) => /^(Show|Hide) right panel/.test(button.getAttribute("aria-label") ?? ""));
         buttons.find((button) => (button.getAttribute("aria-label") ?? "").startsWith("Show right panel"))?.click();
         return buttons.length > 0;
       });
       if (panel === null) return;
-      const tab = await until(`the terminal's tab ${title}`, (name) => {
-        const label = [...document.querySelectorAll("[role=toolbar] span")].find((span) => span.children.length === 0 && span.textContent.trim() === name);
+      const tab = await until(`the terminal's tab ${title}`, ({ name, toolbar, canvas }) => {
+        const label = [...document.querySelectorAll(`${toolbar} span`)].find((span) => span.children.length === 0 && span.textContent.trim() === name);
         label?.closest("button")?.click();
-        return label !== undefined && document.querySelector(".xterm canvas") !== null;
-      }, title);
+        return label !== undefined && document.querySelector(canvas) !== null;
+      }, { name: title, toolbar: BB.panelToolbar.css, canvas: BB.terminalCanvas.css });
       if (tab === null) return;
       await sleep(1500);
       const drawn = await page.evaluate(() => {
@@ -470,10 +471,10 @@ const pages = PARAMS.pages ?? {};
       });
       const stack = drawn.last === null ? null : drawn.last.slice(drawn.last.indexOf("px ") + 3).trim();
       const first = (list) => ((list ?? "").split(",")[0] ?? "").trim().replace(/^["']|["']$/g, "");
-      if (v === null) holds("xterm draws with BB's terminal stack", stack !== null && first(stack) === first(drawn.bb), first(drawn.bb), drawn.last);
+      if (v === null) holds("the terminal draws with BB's terminal stack", stack !== null && first(stack) === first(drawn.bb), first(drawn.bb), drawn.last);
       else {
         const resolution = await roleResolution("terminal");
-        holds(`xterm draws with ${v} first`, stack !== null && drawsFamily(first(stack), v, resolution), { family: v, resolution: resolutionSeen(resolution) }, drawn.last);
+        holds(`the terminal draws with ${v} first`, stack !== null && drawsFamily(first(stack), v, resolution), { family: v, resolution: resolutionSeen(resolution) }, drawn.last);
       }
     },
     "genui.style.density": async (v) => {

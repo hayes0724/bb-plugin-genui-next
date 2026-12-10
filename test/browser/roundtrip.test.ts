@@ -2,9 +2,8 @@
 // The roundtrip probe's `enabled` step against a stub page: the DOM is jsdom,
 // CDP and request events are scripted. It checks the probe's own logic (which
 // media count as the positive control), not BB or Chromium.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { loadProbe, runInPage } from "./probe-harness";
 
 const MEDIA_ID = "a".repeat(24);
 const BUNDLE = "http://bb.test/api/v1/plugin-app-assets/0123456789abcdef/app.js";
@@ -15,15 +14,6 @@ type Result = { pass: boolean; failures: Failure[] };
 type Video = { readyState: number; paused: boolean; times: number[]; frames: number[] };
 
 /** Compiles the probe like the runner does, with its waits shortened 50 times. */
-function loadProbe(): (browser: unknown, base: string, params: unknown) => Promise<string> {
-  let source = readFileSync(join(__dirname, "roundtrip.js"), "utf8");
-  const sleep = "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));";
-  if (!source.includes(sleep)) throw new Error("the probe's sleep helper changed; update this test");
-  source = source.replace(sleep, "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms / 50));");
-  const at = source.lastIndexOf("\nJSON.stringify(");
-  const body = `${source.slice(0, at)}\nreturn JSON.stringify(${source.slice(at + "\nJSON.stringify(".length)}`;
-  return new Function("browser", "BASE", "PARAMS", `return (async () => {${body}\n})();`) as never;
-}
 
 /** A New thread panel the plugin has decorated, holding `media` in its layer. */
 function decoratedPage(media: HTMLElement) {
@@ -83,7 +73,7 @@ function stubBrowser() {
   };
   window.addEventListener("focus", onFocus);
   const page = {
-    evaluate: async (fn: (arg: unknown) => unknown, arg?: unknown) => fn(arg),
+    evaluate: async (fn: (arg: unknown) => unknown, arg?: unknown) => runInPage(fn, arg),
     emulateFocusedPage: async () => {},
     on: (_: string, handler: never) => requestHandlers.add(handler),
     off: (_: string, handler: never) => requestHandlers.delete(handler),
@@ -112,7 +102,7 @@ async function runEnabled(media: HTMLElement, mediaKind: string | undefined): Pr
   const { browser, dispose } = stubBrowser();
   try {
     const params = { step: "enabled", path: "/", mediaId: MEDIA_ID, mediaKind, timeoutMs: 300 };
-    return JSON.parse(await loadProbe()(browser, "http://bb.test", params)) as Result;
+    return JSON.parse(await loadProbe("roundtrip")(browser, "http://bb.test", params)) as Result;
   } finally {
     dispose();
     undecorate();

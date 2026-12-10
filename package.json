@@ -16,7 +16,8 @@
     "fixture-assets": "GNX_WRITE_FIXTURES=1 vitest run themes/fixtures/assets.test.ts",
     "theme-template": "GNX_WRITE_TEMPLATE=1 vitest run themes/shared/template-copy.test.ts && vitest run themes/theme-default/template.test.ts themes/fixtures/author.test.ts",
     "catalog": "vitest run scripts/catalog",
-    "catalog:staging": "vitest run scripts/catalog/staging.test.ts -t \"writes the staging catalog\""
+    "catalog:staging": "vitest run scripts/catalog/staging.test.ts -t \"writes the staging catalog\"",
+    "bb-dom-fixtures": "node test/browser/fixtures/write.ts"
   },
   "engines": {
     "bb": ">=0.51",

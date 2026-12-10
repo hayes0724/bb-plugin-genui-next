@@ -7,9 +7,8 @@
 // the probe sleeps, and the page changes on that clock. So every read lands at
 // a known time, and load cannot move one across a gate. Only a navigation that
 // never answers waits for real, for its timeout.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { loadProbe as loadProbeFile, runInPage, SLEEP } from "./probe-harness";
 
 type Failure = { check: string };
 type Result = { pass: boolean; failures: Failure[]; timings?: Record<string, number | null> };
@@ -44,16 +43,9 @@ class VirtualDate extends Date {
 }
 
 /** Compiles the probe like the runner does, with Date and its sleeps on the virtual clock. */
-function loadProbe(): (browser: unknown, base: string, params: unknown) => Promise<string> {
-  let source = readFileSync(join(__dirname, "theme-install.js"), "utf8");
-  const sleep = "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));";
-  if (!source.includes(sleep)) throw new Error("the probe's sleep helper changed; update this test");
-  source = source.replace(sleep, "const sleep = (ms) => VIRTUAL_SLEEP(ms);");
-  const at = source.lastIndexOf("\nJSON.stringify(");
-  const body = `${source.slice(0, at)}\nreturn JSON.stringify(${source.slice(at + "\nJSON.stringify(".length)}`;
+function loadProbe() {
   // `Date` shadows the global inside the probe only.
-  const compiled = new Function("browser", "BASE", "PARAMS", "Date", "VIRTUAL_SLEEP", `return (async () => {${body}\n})();`);
-  return (browser, base, params) => compiled(browser, base, params, VirtualDate, virtualSleep);
+  return loadProbeFile("theme-install", { replace: [[SLEEP, "const sleep = (ms) => VIRTUAL_SLEEP(ms);"]], globals: { Date: VirtualDate, VIRTUAL_SLEEP: virtualSleep } });
 }
 
 /** A page whose goto runs `onGoto` (the app rendering after a delay), never answers when it returns "hang" and rejects when it returns "reject", and whose evaluate runs in jsdom. */
@@ -68,7 +60,7 @@ function stubBrowser(onGoto: (url: string) => void | "hang" | "reject") {
     },
     evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => {
       applyDue();
-      return fn(arg);
+      return runInPage(fn, arg);
     },
   };
   return { browser: { getPage: async () => page }, visited };

@@ -101,14 +101,14 @@ const onRequest = (request) =>
   });
 
 /** The summary's fence as the page shows it. Runs in the page: self-contained. */
-const report = () => {
+const report = ({ composer, scroller: scrollerCss }) => {
   const fences = [...document.querySelectorAll("[data-gnx-fence]")];
   const fence = fences.find((f) => f.textContent.includes("CustomTestsSummaryV1") || f.querySelector('[data-gnx-fence-view="interactive.button"]') !== null) ?? fences.at(-1) ?? null;
-  const editor = document.querySelector('[data-app-composer] [contenteditable="true"]');
+  const editor = document.querySelector(composer);
   const draft = editor === null ? null : editor.innerText.replace(/ /g, " ").replace(/\n+$/, "");
   if (fence === null) return { fence: null, draft };
   // Where the summary's top is in the thread's scroller, for the screenshot.
-  const scroller = document.querySelector(".thread-scrollbar");
+  const scroller = document.querySelector(scrollerCss);
   const place =
     scroller === null
       ? null
@@ -133,7 +133,7 @@ const report = () => {
     place,
   };
 };
-const seen = () => page.evaluate(report);
+const seen = () => page.evaluate(report, { composer: BB.composerEditor.css, scroller: BB.threadScroller.css });
 
 /** Polls until `test` holds for what the page shows, or the deadline (a failure); the last view. */
 async function until(what, test) {
@@ -160,10 +160,10 @@ const TOP_SLACK = 40;
  * TOP_SLACK), or as near as the thread lets it come (the thread at its end); the last view.
  */
 async function summaryToTop() {
-  const center = await page.evaluate(() => {
-    const box = document.querySelector(".thread-scrollbar")?.getBoundingClientRect();
+  const center = await page.evaluate((scroller) => {
+    const box = document.querySelector(scroller)?.getBoundingClientRect();
     return box ? { x: box.left + box.width / 2, y: box.top + box.height / 2 } : null;
-  });
+  }, BB.threadScroller.css);
   let now = await seen();
   if (center === null || now.place == null) return now;
   await page.mouse.move(center.x, center.y);

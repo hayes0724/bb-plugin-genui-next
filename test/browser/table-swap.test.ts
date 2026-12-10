@@ -4,9 +4,9 @@
 // are scripted. It checks the probe's own logic (the same frame, the same
 // accessible table, the kept draft, and which requests count), not BB,
 // Chromium or the fence itself.
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { loadProbe, runInPage } from "./probe-harness";
 
 const BASE = "http://127.0.0.1:41000";
 const HASH = "0123456789abcdef";
@@ -15,15 +15,6 @@ type Failure = { check: string };
 type Result = { pass: boolean; failures: Failure[]; table: unknown; requests: { total: number; byKind: Record<string, string[]> } | null; [key: string]: unknown };
 
 /** Compiles the probe like the runner does, with its waits shortened 50 times. */
-function loadProbe(): (browser: unknown, base: string, params: unknown) => Promise<string> {
-  let source = readFileSync(join(__dirname, "table-swap.js"), "utf8");
-  const sleep = "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));";
-  if (!source.includes(sleep)) throw new Error("the probe's sleep helper changed; update this test");
-  source = source.replace(sleep, "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms / 50));");
-  const at = source.lastIndexOf("\nJSON.stringify(");
-  const body = `${source.slice(0, at)}\nreturn JSON.stringify(${source.slice(at + "\nJSON.stringify(".length)}`;
-  return new Function("browser", "BASE", "PARAMS", `return (async () => {${body}\n})();`) as never;
-}
 
 // ---- The fence, as the two views draw it. -----------------------------------
 const COLUMNS = ["Check", "Result", "Time"];
@@ -74,7 +65,7 @@ function stubBrowser(onGoto: () => void) {
       onGoto();
       await new Promise((resolve) => setTimeout(resolve, 2));
     },
-    evaluate: async (fn: (...args: unknown[]) => unknown, ...args: unknown[]) => fn(...args),
+    evaluate: async (fn: (...args: unknown[]) => unknown, ...args: unknown[]) => runInPage(fn, ...args),
     $: async (selector: string) => document.querySelector(selector),
     accessibility: { snapshot: async ({ root }: { root: Element }) => ax(root) },
     focus: async (selector: string) => (document.querySelector(selector) as HTMLElement).focus(),
@@ -89,7 +80,7 @@ function stubBrowser(onGoto: () => void) {
 
 const PARAMS = { path: "/projects/p/threads/t", bundleHash: HASH, timeoutMs: 300, settleMs: 50 };
 const run = async (browser: unknown, step: string, expectView: string, extra: Record<string, unknown> = {}) =>
-  JSON.parse(await loadProbe()(browser, BASE, { ...PARAMS, step, expect: expectView, ...extra })) as Result;
+  JSON.parse(await loadProbe("table-swap")(browser, BASE, { ...PARAMS, step, expect: expectView, ...extra })) as Result;
 const checks = (result: Result) => result.failures.map((f) => f.check);
 /** The resources the page loaded, as its PerformanceObserver would have recorded them. */
 const loaded = (...urls: string[]) => (window as unknown as { __gnxTableSwap: { urls: string[] } }).__gnxTableSwap.urls.push(...urls);

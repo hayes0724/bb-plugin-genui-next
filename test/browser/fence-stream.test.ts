@@ -4,9 +4,9 @@
 // and page errors are scripted. It checks the probe's own logic (what counts
 // as streaming, growing, closed and settled once, and which writes count),
 // not BB, the scripted agent or the fence itself.
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { loadProbe, runInPage } from "./probe-harness";
 
 const BASE = "http://127.0.0.1:41000";
 const PREFIX = "gnx.fence.v1:";
@@ -20,15 +20,6 @@ type Failure = { check: string };
 type Result = { pass: boolean; failures: Failure[]; [key: string]: unknown };
 
 /** Compiles the probe like the runner does, with its waits shortened 50 times. */
-function loadProbe(): (browser: unknown, base: string, params: unknown) => Promise<string> {
-  let source = readFileSync(join(__dirname, "fence-stream.js"), "utf8");
-  const sleep = "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));";
-  if (!source.includes(sleep)) throw new Error("the probe's sleep helper changed; update this test");
-  source = source.replace(sleep, "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms / 50));");
-  const at = source.lastIndexOf("\nJSON.stringify(");
-  const body = `${source.slice(0, at)}\nreturn JSON.stringify(${source.slice(at + "\nJSON.stringify(".length)}`;
-  return new Function("browser", "BASE", "PARAMS", `return (async () => {${body}\n})();`) as never;
-}
 
 // ---- Frames as the fence draws them, sized for the stubbed layout. ----------
 const sized = (h: number, w = 700) => `data-test-w="${w}" data-test-h="${h}"`;
@@ -72,7 +63,7 @@ function stubBrowser(script: Script) {
       script(control);
       await new Promise((resolve) => setTimeout(resolve, 5));
     },
-    evaluate: async (fn: string | ((...args: unknown[]) => unknown), ...args: unknown[]) => (typeof fn === "string" ? (0, eval)(fn) : fn(...args)),
+    evaluate: async (fn: string | ((...args: unknown[]) => unknown), ...args: unknown[]) => runInPage(fn, ...args),
     evaluateOnNewDocument: async (source: string) => {
       const identifier = String(++next);
       beforeLoad.set(identifier, source);
@@ -88,7 +79,7 @@ let stops: Array<() => void> = [];
 async function run(step: string, script: Script, extra: Record<string, unknown> = {}) {
   const stub = stubBrowser(script);
   stops.push(stub.stop);
-  const result = JSON.parse(await loadProbe()(stub.browser, BASE, { ...PARAMS, step, ...extra })) as Result;
+  const result = JSON.parse(await loadProbe("fence-stream")(stub.browser, BASE, { ...PARAMS, step, ...extra })) as Result;
   return { result, stub };
 }
 const checks = (result: Result) => result.failures.map((f) => f.check);

@@ -183,7 +183,7 @@ async function until(what, fn, arg = null, ms = TIMEOUT_MS) {
 
 /** Opens the Theme view, then BB's Appearance page through its link; true when the Palette button shows. */
 async function openAppearance() {
-  const here = await page.evaluate(() => document.querySelector('button[aria-label="Palette"]') !== null).catch(() => false);
+  const here = await page.evaluate((palette) => document.querySelector(palette) !== null, BB.paletteButton.css).catch(() => false);
   if (here) return true;
   await page.goto(new URL(VIEW_PATH, BASE).href);
   const href = await until("the Theme view's Change in Appearance link", () =>
@@ -192,12 +192,12 @@ async function openAppearance() {
   if (href === null) return false;
   out.appearanceHref = href;
   await page.goto(new URL(href, BASE).href);
-  return (await until("BB's Palette button", () => document.querySelector('button[aria-label="Palette"]') !== null)) !== null;
+  return (await until("BB's Palette button", (palette) => document.querySelector(palette) !== null, BB.paletteButton.css)) !== null;
 }
 
 /** Opens the Palette menu with a real click (BB's menu opens on pointer down); the names of its items, or null. */
 async function openPalette() {
-  await page.click('button[aria-label="Palette"]');
+  await page.click(BB.paletteButton.css);
   return until("the Palette menu", () => {
     const items = [...document.querySelectorAll('[role="menuitem"]')];
     return items.length === 0 ? null : items.map((item) => item.textContent.trim());

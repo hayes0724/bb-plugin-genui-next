@@ -1,10 +1,10 @@
 // Live check of the chat restyle, for `bb browser-automation`.
 //
 //   bb browser-automation run <session> --timeout 110s --json \
-//     --script "const THREAD_ID = 'thr_…'; $(cat test/browser/chat.js)"
+//     --script "const THREAD_ID = 'thr_…'; $(cat test/browser/bb-dom.js test/browser/chat.js)"
 //
 //   bb browser-automation run <session> --timeout 110s --json \
-//     --script "const TIMING = 1; const LABEL = 'chat on'; $(cat test/browser/chat.js)"
+//     --script "const TIMING = 1; const LABEL = 'chat on'; $(cat test/browser/bb-dom.js test/browser/chat.js)"
 //
 // Without TIMING, on THREAD_ID it reports:
 //   - hooks: the count of each BB hook styles.ts and markers.ts rely on, so a BB
@@ -44,14 +44,49 @@ const ORIGIN = BASE;
 if (typeof PROJECT !== "string") throw new Error("Prefix the script with const PROJECT = <project id>;");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const page = await browser.getPage("main");
+/** BB's hooks the report reads in the page (where BB does not exist), and the ones it counts. */
+const CHAT_DOM = Object.freeze({
+  panel: BB.timelinePanel.css,
+  messageColumn: BB.messageColumn.css,
+  readingColumn: BB.readingColumn.css,
+  markdownParagraph: BB.markdownParagraph.css,
+  promptForm: BB.promptForm.css,
+  emptyPrompt: BB.emptyPrompt.css,
+  bannerCard: BB.bannerCard.css,
+  banner: BB.banner.css,
+  userBubble: BB.userBubble.css,
+  hooks: [
+    BB.composer.css,
+    BB.promptbox.css,
+    BB.promptboxSubmit.css,
+    BB.promptboxActionRow.css,
+    BB.followUpComposer.css,
+    BB.rowListTop.css,
+    BB.rowListNested.css,
+    BB.rowListBundle.css,
+    BB.timelineRow.css,
+    BB.messageColumn.css,
+    BB.markdownPreview.css,
+    BB.scrollFooter.css,
+    BB.shine.css,
+    BB.unreadDivider.css,
+    BB.bannerCard.css,
+    BB.approvalBanner.css,
+    BB.userQuestionBanner.css,
+    BB.planReviewBanner.css,
+    BB.userBubble.css,
+    BB.messageActions.css,
+    BB.selectionActions.css,
+  ],
+});
 
 /**
  * Puts a copy of BB 0.51's approval card in the banner stack, Tabs through its
  * controls and removes it. Only this page's DOM changes; the buttons do nothing.
  */
 async function approvalSample() {
-  const added = await page.evaluate(() => {
-    const stack = document.querySelector("[data-app-composer] > div.grid");
+  const added = await page.evaluate((stackCss) => {
+    const stack = document.querySelector(stackCss);
     if (!stack) return false;
     stack.insertAdjacentHTML(
       "beforeend",
@@ -68,7 +103,7 @@ async function approvalSample() {
       </section>`,
     );
     return true;
-  });
+  }, BB.bannerStack.css);
   if (!added) return null;
   await sleep(300);
   await page.evaluate(() => document.querySelector("[data-gnx-probe] button").focus());
@@ -107,7 +142,7 @@ if (typeof TIMING === "undefined" || !TIMING) {
   if (typeof THREAD_ID !== "string") throw new Error("Prefix the script with: const THREAD_ID = 'thr_…';");
   await page.goto(`${ORIGIN}/projects/${PROJECT}/threads/${THREAD_ID}`, { waitUntil: "networkidle2" });
   await sleep(3500);
-  const report = await page.evaluate(() => {
+  const report = await page.evaluate((dom) => {
     const count = (selector) => document.querySelectorAll(selector).length;
     const rgba = (color) => {
       const canvas = document.createElement("canvas");
@@ -152,7 +187,7 @@ if (typeof TIMING === "undefined" || !TIMING) {
      * ::before: its colour with its opacity composited over the prompt box.
      */
     const promptHint = (box) => {
-      const paragraph = box?.querySelector(".ProseMirror p.is-editor-empty:first-child");
+      const paragraph = box?.querySelector(dom.emptyPrompt);
       if (!paragraph) return null;
       const style = getComputedStyle(paragraph, "::before");
       const [r, g, b, a] = rgba(style.color);
@@ -162,12 +197,12 @@ if (typeof TIMING === "undefined" || !TIMING) {
       const ink = [r, g, b].map((v, i) => Math.round(v * alpha + backdrop[i] * (1 - alpha)));
       return { content: style.content.slice(0, 40), color: style.color, opacity: style.opacity, contrast: ratio(ink, backdrop) };
     };
-    const panel = document.querySelector('[id="thread-detail-timeline-panel"]');
+    const panel = document.querySelector(dom.panel);
     const markers = {};
     for (const name of ["code", "banners", "prompt", "approval", "user", "actions", "selection", "pending", "pending-below", "nested", "bundle", "unread-work", "streaming", "stop", "log"]) {
       markers[name] = count(`[data-gnx-chat-${name}]`);
     }
-    const codeOutsideMessages = [...document.querySelectorAll("[data-gnx-chat-code]")].filter((element) => element.closest("[data-message-column]") === null).length;
+    const codeOutsideMessages = [...document.querySelectorAll("[data-gnx-chat-code]")].filter((element) => element.closest(dom.messageColumn) === null).length;
     const root = Object.fromEntries(
       document.documentElement
         .getAttributeNames()
@@ -177,29 +212,7 @@ if (typeof TIMING === "undefined" || !TIMING) {
     return {
       visible: document.visibilityState,
       root,
-      hooks: {
-        "[data-app-composer]": count("[data-app-composer]"),
-        "form[data-promptbox]": count("form[data-promptbox]"),
-        "[data-promptbox-submit-action]": count("[data-promptbox-submit-action]"),
-        "[data-promptbox-action-row]": count("[data-promptbox-action-row]"),
-        "[data-follow-up-composer]": count("[data-follow-up-composer]"),
-        '[data-timeline-row-list="top-level"]': count('[data-timeline-row-list="top-level"]'),
-        '[data-timeline-row-list="nested"]': count('[data-timeline-row-list="nested"]'),
-        '[data-timeline-row-list="bundle"]': count('[data-timeline-row-list="bundle"]'),
-        "[data-timeline-row-id]": count("[data-timeline-row-id]"),
-        "[data-message-column]": count("[data-message-column]"),
-        "[data-markdown-preview]": count("[data-markdown-preview]"),
-        "[data-scroll-footer]": count("[data-scroll-footer]"),
-        ".animate-shine": count(".animate-shine"),
-        '[data-timeline-window-key^="divider:"]': count('[data-timeline-window-key^="divider:"]'),
-        "[data-app-composer] > div.grid > section[aria-label]": count("[data-app-composer] > div.grid > section[aria-label]"),
-        'section[data-testid="approval-banner"]': count('section[data-testid="approval-banner"]'),
-        'section[data-testid="user-question-banner"]': count('section[data-testid="user-question-banner"]'),
-        'section[data-testid="plan-review-banner"]': count('section[data-testid="plan-review-banner"]'),
-        "[data-message-column] > .ml-auto > .items-end > .rounded-xl": count("[data-message-column] > .ml-auto > .items-end > .rounded-xl"),
-        '[data-message-column] button[aria-label="Message actions"]': count('[data-message-column] button[aria-label="Message actions"]'),
-        '[role="group"][aria-label="Selection actions"]': count('[role="group"][aria-label="Selection actions"]'),
-      },
+      hooks: Object.fromEntries(dom.hooks.map((selector) => [selector, count(selector)])),
       teardown: {
         chatAttributes: [document.documentElement, ...document.querySelectorAll("*")].filter((element) =>
           element.getAttributeNames().some((name) => name.startsWith("data-gnx-chat")),
@@ -209,18 +222,15 @@ if (typeof TIMING === "undefined" || !TIMING) {
       markers,
       codeOutsideMessages,
       surfaces: {
-        column: surface(panel?.querySelector(".thread-scrollbar > div > .mx-auto"), "[data-markdown-preview] p"),
-        promptBar: surface(panel?.querySelector("[data-app-composer] form[data-promptbox]"), "[contenteditable], textarea"),
-        promptHint: promptHint(panel?.querySelector("[data-app-composer] form[data-promptbox]")),
-        bannerCard: surface(panel?.querySelector("[data-app-composer] > div.grid > section[aria-label]"), "span, p, button"),
-        userBubble: surface(
-          [...(panel?.querySelectorAll("[data-message-column] > .ml-auto > .items-end > .rounded-xl") ?? [])].at(-1) ?? null,
-          "[data-markdown-preview] p",
-        ),
-        approvalCard: surface(panel?.querySelector('[data-app-composer] > div.grid > section[data-testid$="-banner"]'), "h3, p, span"),
+        column: surface(panel?.querySelector(dom.readingColumn), dom.markdownParagraph),
+        promptBar: surface(panel?.querySelector(dom.promptForm), "[contenteditable], textarea"),
+        promptHint: promptHint(panel?.querySelector(dom.promptForm)),
+        bannerCard: surface(panel?.querySelector(dom.bannerCard), "span, p, button"),
+        userBubble: surface([...(panel?.querySelectorAll(dom.userBubble) ?? [])].at(-1) ?? null, dom.markdownParagraph),
+        approvalCard: surface(panel?.querySelector(dom.banner), "h3, p, span"),
       },
     };
-  });
+  }, CHAT_DOM);
   report.pass =
     report.codeOutsideMessages === 0 &&
     report.surfaces.column !== null &&
@@ -242,20 +252,20 @@ if (typeof TIMING === "undefined" || !TIMING) {
   async function lastRowOf(thread) {
     await page.goto(`${ORIGIN}/projects/${PROJECT}/threads/${thread}`, { waitUntil: "networkidle2" });
     await sleep(2500);
-    return page.evaluate((thread) => {
-      const rows = [...document.querySelectorAll(`[data-timeline-row-id^="${thread}:"]`)];
-      return rows.at(-1)?.getAttribute("data-timeline-row-id") ?? null;
-    }, thread);
+    return page.evaluate((thread, rowAttr) => {
+      const rows = [...document.querySelectorAll(`[${rowAttr}^="${thread}:"]`)];
+      return rows.at(-1)?.getAttribute(rowAttr) ?? null;
+    }, thread, BB.timelineRow.attr);
   }
 
   /** Clicks the sidebar row for `thread` and times it until `lastRow` is in the DOM, plus two frames. */
   function switchTo(thread, lastRow) {
     return page.evaluate(
-      (thread, lastRow) =>
+      (thread, lastRow, dom) =>
         new Promise((resolve, reject) => {
-          const link = document.querySelector(`a[data-sidebar-thread-id="${thread}"]`);
+          const link = document.querySelector(`a[${dom.sidebarAttr}="${thread}"]`);
           if (!link) return reject(new Error(`No sidebar row for ${thread}`));
-          const selector = `[data-timeline-row-id="${CSS.escape(lastRow)}"]`;
+          const selector = `[${dom.rowAttr}="${CSS.escape(lastRow)}"]`;
           const start = performance.now();
           let done = false;
           const finish = () => {
@@ -279,6 +289,7 @@ if (typeof TIMING === "undefined" || !TIMING) {
         }),
       thread,
       lastRow,
+      { sidebarAttr: BB.sidebarRow.attr, rowAttr: BB.timelineRow.attr },
     );
   }
 

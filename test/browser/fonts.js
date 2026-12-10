@@ -332,7 +332,7 @@ async function openTerminalTab(title) {
     return true;
   }, title);
   if (!tab) return false;
-  return (await until("the terminal", () => document.querySelector(".xterm canvas") !== null)) === true;
+  return (await until("the terminal", (canvas) => document.querySelector(canvas) !== null, BB.terminalCanvas.css)) === true;
 }
 
 try {

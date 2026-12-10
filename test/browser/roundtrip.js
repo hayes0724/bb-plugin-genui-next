@@ -58,18 +58,18 @@ const expect = (check, ok, expected, actual) => {
   if (!ok) failures.push({ check, expected, actual });
   return ok;
 };
-const surface = PATH === "/" ? "[id=\"root-compose-main-panel\"]" : "[id=\"thread-detail-timeline-panel\"]";
+const surface = PATH === "/" ? BB.newThreadPanel.css : BB.timelinePanel.css;
 // BB surfaces compared by computed style. The route's required hooks must all
 // render before the baseline is taken, so a missing hook cannot drop out of
 // both captures unnoticed.
 const HOOKS = {
   html: "html",
   body: "body",
-  newThreadPanel: "[id=\"root-compose-main-panel\"]:not([data-roundtrip-probe])",
-  threadPanel: "[id=\"thread-detail-timeline-panel\"]",
-  readingColumn: "[id=\"thread-detail-timeline-panel\"] .thread-scrollbar > div > .mx-auto",
-  footerColumn: "[id=\"thread-detail-timeline-panel\"] [data-scroll-footer] > .bg-background > .mx-auto",
-  composer: "[data-app-composer]",
+  newThreadPanel: `${BB.newThreadPanel.css}:not([data-roundtrip-probe])`,
+  threadPanel: BB.timelinePanel.css,
+  readingColumn: `${BB.timelinePanel.css} ${BB.readingColumn.css}`,
+  footerColumn: `${BB.timelinePanel.css} ${BB.footerColumn.css}`,
+  composer: BB.composer.css,
 };
 const REQUIRED_HOOKS = PATH === "/"
   ? ["html", "body", "newThreadPanel", "composer"]
@@ -227,9 +227,9 @@ const pluginListenerCount = listenerReport.window.plugin.length + listenerReport
 // ---- MutationObserver: does a new panel get decorated? ----------------------------
 // Every New thread panel gets a layer (only the first timeline panel does), so
 // an added New thread panel is the probe on any route.
-const observer = await page.evaluate(async () => {
+const observer = await page.evaluate(async (panelId) => {
   const stray = document.createElement("div");
-  stray.id = "root-compose-main-panel";
+  stray.id = panelId;
   stray.setAttribute("data-roundtrip-probe", "");
   document.body.append(stray);
   const started = performance.now();
@@ -239,7 +239,7 @@ const observer = await page.evaluate(async () => {
   const decorated = stray.querySelector(".gnx-bg-layer") !== null;
   stray.remove();
   return { strayPanelDecorated: decorated };
-});
+}, BB.newThreadPanel.id);
 
 // ---- Focus refetch: does a window focus reach the plugin's server? -----------------
 // The overlay refetches on focus at most every 2 s; wait that out first.

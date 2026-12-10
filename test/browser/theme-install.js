@@ -110,10 +110,10 @@ if (STEP === "visible") {
   const navigation = await navigate(BASE + path, deadline - Date.now());
   timings.navigated = Date.now() - since;
   const read = () =>
-    page.evaluate(async () => {
+    page.evaluate(async (panel) => {
       const root = document.documentElement;
       const mode = root.classList.contains("dark") ? "dark" : "light";
-      const layer = document.querySelector('[id="thread-detail-timeline-panel"] .gnx-bg-layer');
+      const layer = document.querySelector(`${panel} .gnx-bg-layer`);
       const media = layer?.querySelector("img, video") ?? null;
       const loaded = media !== null && (media.tagName === "VIDEO" ? media.readyState >= 2 : media.complete && media.naturalWidth > 0);
       // As a person sees it: loaded is not enough. Once per element and source, decode an image, then
@@ -135,7 +135,7 @@ if (STEP === "visible") {
         painted = mark.painted;
       }
       return { mode, canvas: getComputedStyle(root).getPropertyValue("--canvas").trim(), layer: layer !== null, media: media === null ? null : media.tagName.toLowerCase(), loaded, painted, shows: painted };
-    });
+    }, BB.timelinePanel.css);
   let last = null;
   if (expect("visible: the thread page loads", navigation.loaded, BASE + path, navigation.why ?? null)) {
     while (Date.now() <= deadline) {

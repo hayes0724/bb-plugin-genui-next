@@ -79,11 +79,11 @@ const kindOf = (url) => {
 const requests = [];
 const onRequest = (request) => requests.push({ at: Date.now(), url: request.url(), type: request.resourceType() });
 
-const EDITOR = '[data-app-composer] [contenteditable="true"]';
+const EDITOR = BB.composerEditor.css;
 
 /** What the page shows of the card and the message box. Runs in the page: self-contained. */
-const report = () => {
-  const editor = document.querySelector('[data-app-composer] [contenteditable="true"]');
+const report = (editorCss) => {
+  const editor = document.querySelector(editorCss);
   const buttons = [...document.querySelectorAll('[data-gnx-fence-view="interactive.button"]')].map((b) => ({
     label: b.textContent?.trim() ?? "",
     text: b.textContent,
@@ -116,7 +116,7 @@ const report = () => {
     pills: editor === null ? 0 : editor.querySelectorAll('[contenteditable="false"]').length,
   };
 };
-const seen = () => page.evaluate(report);
+const seen = () => page.evaluate(report, EDITOR);
 const button = (label) => seen().then((s) => s.buttons.find((b) => b.label === label));
 
 async function until(what, test) {
@@ -174,6 +174,9 @@ function mentionTarget(threads, current) {
   return null;
 }
 
+/** BB's message box, its anchor holding the "@" menu, and a banner card: passed into the page (bb-dom.js). */
+const MENTION_DOM = { composer: BB.composer.css, anchor: BB.composerAnchor.css, banner: BB.banner.css };
+
 /**
  * In the page (self-contained): marks BB's "@" row for a thread title with data-gnx-probe-mention and returns
  * true, or false while there is none. BB 0.51's message box holds its banner stack, then the anchor
@@ -181,16 +184,16 @@ function mentionTarget(threads, current) {
  * the anchor (the message box without its banners when there is none), outside the editor and so its chips,
  * whose whole text is the title: the rows are an icon and the title, with no option role.
  */
-function markMentionRow(title) {
-  const composer = document.querySelector("[data-app-composer]");
+function markMentionRow({ title, dom }) {
+  const composer = document.querySelector(dom.composer);
   if (composer === null) return false;
-  const root = composer.querySelector("[data-follow-up-composer-anchor]") ?? composer;
+  const root = composer.querySelector(dom.anchor) ?? composer;
   for (const old of composer.querySelectorAll("[data-gnx-probe-mention]")) old.removeAttribute("data-gnx-probe-mention");
   const hits = [...root.querySelectorAll("*")].filter(
     (el) =>
       el.closest('[contenteditable="true"]') === null &&
-      el.closest('section[data-testid$="-banner"]') === null &&
-      el.querySelector('section[data-testid$="-banner"]') === null &&
+      el.closest(dom.banner) === null &&
+      el.querySelector(dom.banner) === null &&
       (el.textContent ?? "").trim() === title,
   );
   const row = hits.find((el) => !hits.some((other) => other !== el && other.contains(el)));
@@ -225,11 +228,13 @@ try {
     const current = PATH.split("/").pop();
     // BB's sidebar row: the link (data-sidebar-thread-id) is an empty overlay; the title is the row's
     // .bb-thread-title, which carries it whole as its `title`.
-    const threads = await page.evaluate(() =>
-      [...document.querySelectorAll("a[data-sidebar-thread-id]")].map((a) => {
-        const span = a.parentElement?.querySelector(".bb-thread-title") ?? null;
-        return { id: a.getAttribute("data-sidebar-thread-id"), title: (span?.getAttribute("title") || span?.textContent || "").trim() };
-      }),
+    const threads = await page.evaluate(
+      ({ row, attr, title }) =>
+        [...document.querySelectorAll(row)].map((a) => {
+          const span = a.parentElement?.querySelector(title) ?? null;
+          return { id: a.getAttribute(attr), title: (span?.getAttribute("title") || span?.textContent || "").trim() };
+        }),
+      { row: BB.sidebarRow.css, attr: BB.sidebarRow.attr, title: BB.sidebarTitle.css },
     );
     const target = mentionTarget(threads, current);
     extra.mentionQuery = target?.query ?? null;
@@ -241,19 +246,19 @@ try {
       // The thread's own row (the list also offers projects, files and folders). BB 0.51's "@" menu sits in
       // the message box above the editor, and its rows carry no option role: the row is the outermost
       // element there, outside the editor (and so outside its chips), whose text is the title.
-      const marked = await page.waitForFunction(markMentionRow, { timeout: MENTION_WAIT_MS }, title).then(() => true, () => false);
+      const marked = await page.waitForFunction(markMentionRow, { timeout: MENTION_WAIT_MS }, { title, dom: MENTION_DOM }).then(() => true, () => false);
       if (marked) option = (await page.$$("[data-gnx-probe-mention]"))[0] ?? null;
       const options =
         option === null
-          ? await page.evaluate(() => {
+          ? await page.evaluate((dom) => {
               // The menu's text: the anchor without the editor (banners sit outside the anchor).
-              const composer = document.querySelector("[data-app-composer]");
-              const root = composer?.querySelector("[data-follow-up-composer-anchor]") ?? null;
+              const composer = document.querySelector(dom.composer);
+              const root = composer?.querySelector(dom.anchor) ?? null;
               if (root === null) return null;
               const copy = root.cloneNode(true);
               for (const editor of copy.querySelectorAll('[contenteditable="true"]')) editor.remove();
               return copy.textContent.trim();
-            })
+            }, MENTION_DOM)
           : null;
       if (expect(`BB's @ list offers the thread "${title}" for "@${query}"`, option !== null, `its option within ${MENTION_WAIT_MS} ms`, options)) {
         extra.mentionOption = await option.evaluate((o) => o.textContent);
@@ -323,18 +328,18 @@ try {
     extra.before = before;
     expect("the card is not folded before the send", before.buttons.every((b) => !b.disabled), false, before.buttons.map((b) => b.disabled));
     // BB's own send menu: a menu trigger in the message box whose items include Send later.
-    const triggers = await page.$$eval('[data-app-composer] button[aria-haspopup="menu"]', (buttons) => buttons.map((b, i) => ({ i, label: b.getAttribute("aria-label"), text: b.textContent?.trim() ?? "" })));
+    const triggers = await page.$$eval(BB.composerMenuButton.css, (buttons) => buttons.map((b, i) => ({ i, label: b.getAttribute("aria-label"), text: b.textContent?.trim() ?? "" })));
     extra.triggers = triggers;
     let opened = false;
     for (const trigger of triggers) {
-      const handles = await page.$$('[data-app-composer] button[aria-haspopup="menu"]');
+      const handles = await page.$$(BB.composerMenuButton.css);
       await handles[trigger.i].click();
       const item = await page.waitForSelector('[role="menuitem"]', { timeout: 1500 }).catch(() => null);
       const items = item === null ? [] : await page.$$eval('[role="menuitem"]', (all) => all.map((m) => m.textContent?.trim() ?? ""));
-      if (items.some((t) => t.startsWith("Send later"))) {
+      if (items.some((t) => t.startsWith(BB.sendLaterItem.text))) {
         extra.sendMenu = { trigger, items };
         const handles2 = await page.$$('[role="menuitem"]');
-        for (const h of handles2) if ((await h.evaluate((m) => m.textContent?.trim() ?? "")).startsWith("Send later")) await h.click();
+        for (const h of handles2) if ((await h.evaluate((m) => m.textContent?.trim() ?? "")).startsWith(BB.sendLaterItem.text)) await h.click();
         opened = true;
         break;
       }

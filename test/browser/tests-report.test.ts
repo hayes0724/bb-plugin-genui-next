@@ -3,9 +3,9 @@
 // events are scripted. It checks the probe's own logic (which cards count, a
 // table's columns, rows, first row and caption, a reason card, and a request
 // after the blocks showed), not BB, Chromium or the fence itself.
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { loadProbe, runInPage } from "./probe-harness";
 
 const BASE = "http://127.0.0.1:41000";
 const DAEMON = "http://127.0.0.1:41001";
@@ -13,15 +13,6 @@ const DAEMON = "http://127.0.0.1:41001";
 type Result = { pass: boolean; failures: Array<{ check: string }>; requests: { afterBlocks: Array<{ kind: string }>; realtimeAfterBlocks: number } };
 
 /** Compiles the probe like the runner does, with its waits shortened 50 times. */
-function loadProbe(): (browser: unknown, base: string, params: unknown) => Promise<string> {
-  let source = readFileSync(join(__dirname, "tests-report.js"), "utf8");
-  const sleep = "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));";
-  if (!source.includes(sleep)) throw new Error("the probe's sleep helper changed; update this test");
-  source = source.replace(sleep, "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms / 50));");
-  const at = source.lastIndexOf("\nJSON.stringify(");
-  const body = `${source.slice(0, at)}\nreturn JSON.stringify(${source.slice(at + "\nJSON.stringify(".length)}`;
-  return new Function("browser", "BASE", "PARAMS", `return (async () => {${body}\n})();`) as never;
-}
 
 const FIRST = ["failed", "invoice › applies a credit note to the right lines", "src/invoice.test.ts:33", "AssertionError: expected 120.5 to equal 118"];
 const STORAGE = "Source: thread storage reports/vitest.json";
@@ -54,8 +45,8 @@ function stubBrowser(html: string, after: string[]) {
       document.body.innerHTML = html;
       await new Promise((resolve) => setTimeout(resolve, 5));
     },
-    evaluate: async (fn: () => { blocks: unknown[] }) => {
-      const result = fn();
+    evaluate: async (fn: (...args: unknown[]) => { blocks: unknown[] }, ...args: unknown[]) => {
+      const result = runInPage(fn, ...args);
       if (!seen && result.blocks.length >= 3) {
         seen = true;
         setTimeout(() => after.forEach(emit), 0);
@@ -68,7 +59,7 @@ function stubBrowser(html: string, after: string[]) {
 
 async function run(html: string, after: string[] = []) {
   const params = { path: "/projects/p/threads/t", tables: [STORAGE, WORKSPACE], reasons: [{ source: ESCAPE, text: OUTSIDE }], quietMs: 500, timeoutMs: 300 };
-  return JSON.parse(await loadProbe()(stubBrowser(html, after), BASE, params)) as Result;
+  return JSON.parse(await loadProbe("tests-report")(stubBrowser(html, after), BASE, params)) as Result;
 }
 const checks = (result: Result) => result.failures.map((f) => f.check);
 
