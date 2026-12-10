@@ -11,6 +11,7 @@ import { LEAF_TITLES, valueLabel } from "../../features/genui/manager-model";
 import { STYLE_DEFAULTS, STYLE_LEAF_NAMES, STYLE_LEAVES, type StyleLeaf } from "../../features/genui/schema";
 import { presetAssets, presetSections, settingsGroups } from "../../features/settings";
 import { attr, BB, bbOwnOf, bbPage, COMPUTED, computed, computedOf, type Edit, from, later, remove } from "./bb-page";
+import { TERMINAL_TAB as TERMINAL, terminalPage as openTerminal } from "./bb-terminal";
 import { loadProbe as loadProbeFile, onFakeClock, runInPage } from "./probe-harness";
 
 type Row = {
@@ -240,7 +241,6 @@ const RUNNING = '[data-gnx-chat-work="command"][data-gnx-chat-running]';
 const header = (row: string) => `${row} [data-gnx-chat-step]`;
 const HOLDER = `${RUNNING} [data-gnx-chat-icon]`;
 const GLYPH = `${HOLDER} > ${BB.stepIcon!.css}`;
-const TERMINAL = "bash";
 
 /** BB's prompt box, with the chat restyle's shadow when `restyled`. */
 function promptPage(restyled: boolean, edits: Edit[] = []) {
@@ -296,22 +296,10 @@ function newThreadPage(edits: Edit[] = []) {
   sheets("background");
   bbPage("newThread", edits);
 }
-/**
- * The thread's right panel open on its terminal tab, as captured; its toggles work as BB's do: Hide
- * (inside the panel) shuts it, taking out the panel with its toolbar and terminal, and Show opens it.
- * `shut` starts it shut; `hideFirst` puts Show after the panel, so Hide comes first in the page.
- */
-function terminalPage(edits: Edit[] = [], { shut = false, hideFirst = false } = {}) {
+/** The thread's right panel open on its terminal tab, its toggles working as BB's (bb-terminal.ts). */
+function terminalPage(edits: Edit[] = [], options: Parameters<typeof openTerminal>[1] = {}) {
   sheets("fonts");
-  bbPage("terminal.open", edits);
-  const panel = document.querySelector(BB.secondaryPanel!.css)!;
-  const [parent, next] = [panel.parentElement!, panel.nextSibling];
-  const show = document.querySelector<HTMLElement>(BB.rightPanelShow!.css)!;
-  show.addEventListener("click", () => panel.isConnected || parent.insertBefore(panel, next));
-  panel.querySelector<HTMLElement>(BB.rightPanelToggle!.css)!.addEventListener("click", () => panel.remove());
-  if (shut) panel.remove();
-  if (hideFirst) panel.after(show);
-  return panel;
+  return openTerminal(edits, options);
 }
 /** BB's own terminal stack, as captured, drawn by xterm. */
 const bbTerminalFont = () => `400 13px ${computedOf(document.documentElement, "--font-terminal")}`;
