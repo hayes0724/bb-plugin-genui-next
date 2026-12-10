@@ -6,6 +6,7 @@
 // BB, Chromium or the fence itself.
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { attr, BB, type Edit, replyPage, text } from "./bb-page";
 import { loadProbe, runInPage } from "./probe-harness";
 
 const BASE = "http://127.0.0.1:41000";
@@ -50,17 +51,29 @@ function card({ counts = [4, 32, 2], rows = 38, first = FIRST, label = "Ask for 
 }
 const source = (note: string) =>
   `<div data-gnx-fence="" data-gnx-fence-state="source"><ul role="status" data-gnx-fence-notes=""><li>${note}</li></ul><pre><code>root = CustomTestsSummaryV1("Tests", 4, 32, 2, [table, source], "${ANSWER}")</code></pre></div>`;
-const composer = (draft = "") => `<div data-app-composer=""><div contenteditable="true">${draft}</div></div>`;
-const thread = (fence: string, draft = "") => `<div class="thread-scrollbar" data-message-column="">${fence}</div>${composer(draft)}`;
+/**
+ * A page a navigation or click shows: genui-next's settings markup as it is, or a function that
+ * draws a captured BB page (thread).
+ */
+type Shown = string | (() => void);
+const show = (page: Shown) => (typeof page === "string" ? void (document.body.innerHTML = page) : page());
+/**
+ * The thread: the reply's fence in a captured thread page where BB mounts one (replyPage), with
+ * `draft` in BB's message box, and `edits` after.
+ */
+const thread =
+  (fence: string, draft = "", edits: Edit[] = []): Shown =>
+  () =>
+    void replyPage(fence, [...(draft === "" ? [] : [text(BB.composerEditor!.css, draft)]), ...edits]);
 
 // ---- The stub browser. ------------------------------------------------------
 interface Script {
   /** What a navigation (goto or reload) shows. */
-  html: string;
+  html: Shown;
   /** Requests the page makes once the probe has seen a fence. */
   after?: string[];
   /** What a click on the Button shows. */
-  click?: string;
+  click?: Shown;
   /** The import: what choosing the file shows, what Add library shows, and the manager's components. */
   upload?: string;
   add?: string;
@@ -84,7 +97,7 @@ function stubBrowser(script: Script) {
   };
   const navigate = async () => {
     fenceSeen = false;
-    document.body.innerHTML = script.html;
+    show(script.html);
   };
   const page = {
     navigations: [] as string[],
@@ -119,7 +132,7 @@ function stubBrowser(script: Script) {
       const element = await waitFor(() => document.querySelector(selector), timeout);
       return {
         click: async () => {
-          if (script.click !== undefined) document.body.innerHTML = script.click;
+          if (script.click !== undefined) show(script.click);
           else (element as HTMLElement).click();
         },
         uploadFile: async () => {
@@ -164,7 +177,7 @@ const SCROLLER_TOP = 48;
 const startLayout = () => ({ scrollTop: 1400, clientHeight: 600, scrollHeight: 2000, summaryAt: 1200, stuck: false, wheels: [] as number[] });
 /** At the thread's end, the summary's top 200 px above the view: the probe must wheel up to it. */
 let layout = startLayout();
-const isScroller = (el: Element) => el.classList.contains("thread-scrollbar");
+const isScroller = (el: Element) => el.matches(BB.threadScroller!.css);
 /** The summary's fence, drawn or as its source; another reply's fence is not it. */
 const isSummary = (el: Element) => el.hasAttribute("data-gnx-fence") && (el.textContent!.includes("CustomTestsSummaryV1") || el.querySelector('[data-gnx-fence-view="interactive.button"]') !== null);
 beforeAll(() => {
@@ -290,10 +303,10 @@ describe("reports probe: open and reload", () => {
   it("wheels the thread, after its checks in open, look and reload, until the summary's top is at the top of the view; not in stage", async () => {
     // Another reply's fence first: the summary is the one placed, not the first fence.
     const other = '<div data-gnx-fence="" data-gnx-fence-state="source"><pre>root = CoreTextV1("x")</pre></div>';
-    const page = thread(card()).replace('data-message-column="">', `data-message-column="">${other}`);
+    const page = thread(`${other}${card()}`);
     for (const phase of ["open", "reload", "look"]) {
       layout = startLayout();
-      if (phase === "look") document.body.innerHTML = page;
+      if (phase === "look") show(page);
       const { checks, result } = await run({ phase, path: THREAD, expect: CARD }, { html: phase === "look" ? "" : page });
       expect(checks).toEqual([]);
       expect(layout.wheels.length).toBeGreaterThan(0);
@@ -303,7 +316,7 @@ describe("reports probe: open and reload", () => {
       expect(offset).toBeLessThanOrEqual(40);
     }
     layout = startLayout();
-    document.body.innerHTML = thread(card());
+    show(thread(card()));
     const staged = thread(card({ pressed: true, status: "Added to your message" }), ANSWER);
     expect((await run({ phase: "stage", path: THREAD, answer: ANSWER }, { html: "", click: staged })).checks).toEqual([]);
     expect(layout.wheels).toEqual([]);
@@ -318,7 +331,7 @@ describe("reports probe: open and reload", () => {
     const stuck = await run({ phase: "open", path: THREAD, expect: CARD }, { html: thread(card()) });
     expect(stuck.checks).toEqual(["the summary's top is at the top of the view"]);
     layout = startLayout();
-    const bare = await run({ phase: "open", path: THREAD, expect: CARD }, { html: thread(card()).replace('class="thread-scrollbar" ', "") });
+    const bare = await run({ phase: "open", path: THREAD, expect: CARD }, { html: thread(card(), "", [attr(BB.threadScroller!.css, "class", null)]) });
     expect(bare.checks).toEqual(["the summary's top is at the top of the view"]);
   });
 
@@ -360,10 +373,10 @@ describe("reports probe: open and reload", () => {
 
 describe("reports probe: stage and look", () => {
   it("clicks the Button: pressed, the answer in the message box and the status", async () => {
-    document.body.innerHTML = thread(card());
+    show(thread(card()));
     const staged = thread(card({ pressed: true, status: "Added to your message" }), ANSWER);
     expect((await run({ phase: "stage", path: THREAD, answer: ANSWER }, { html: "", click: staged })).checks).toEqual([]);
-    document.body.innerHTML = thread(card());
+    show(thread(card()));
     const unpressed = thread(card({ pressed: false }), ANSWER);
     expect((await run({ phase: "stage", path: THREAD, answer: ANSWER, timeoutMs: 300 }, { html: "", click: unpressed })).checks).toEqual([
       "waited for the Button pressed and its answer in the message box",
@@ -373,7 +386,7 @@ describe("reports probe: stage and look", () => {
   });
 
   it("passes on the source with its note, and fails on another note", async () => {
-    document.body.innerHTML = thread(source("CustomTestsSummaryV1 is turned off."));
+    show(thread(source("CustomTestsSummaryV1 is turned off.")));
     const look = (note: string) =>
       run(
         {
@@ -385,13 +398,13 @@ describe("reports probe: stage and look", () => {
         { html: "" },
       );
     expect((await look("is turned off.")).checks).toEqual([]);
-    document.body.innerHTML = thread(source("CustomTestsSummaryV1 is turned off."));
+    show(thread(source("CustomTestsSummaryV1 is turned off.")));
     expect((await look("is no longer installed.")).checks).toEqual(["waited for the change", "the source's note"]);
   });
 
   it("passes on a stand-in where the table was, and fails when the table is still drawn", async () => {
     const standIn = "ReportsTestTableV1 is turned off.";
-    document.body.innerHTML = thread(card({ standIn }));
+    show(thread(card({ standIn })));
     const look = () =>
       run(
         {
@@ -403,7 +416,7 @@ describe("reports probe: stage and look", () => {
         { html: "" },
       );
     expect((await look()).checks).toEqual([]);
-    document.body.innerHTML = thread(card());
+    show(thread(card()));
     expect((await look()).checks).toEqual(["waited for the change", "the stand-ins"]);
   });
 });
