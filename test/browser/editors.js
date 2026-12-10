@@ -36,13 +36,40 @@
 //                         "Component" select set to `component`: its value, or null
 //                         when it inherits (its first, empty choice)
 //
-// Returns { probe: "editors", step, pass, failures, value, role, name }. A
-// write step (the same lookup, then the change as a person makes it) can be
-// added beside read: openView and findControl are written for both.
+// Returns { probe: "editors", step, pass, failures, value, role, name }.
+//
+// write (PARAMS: the read's, plus `value`) finds the same control the same way
+// and changes it as a person does, then reads it back until it shows `value`:
+//   checkbox or switch  → clicked when it shows the other state
+//   radiogroup          → the radio whose label is `value`'s label in `choices`
+//   slider              → set and committed as the range input's own input event
+//   combobox            → the family typed (null clears it) and committed with Enter
+//   a component's style → the component chosen, then the leaf's select set
+//                         (null is its first, empty choice: inherit)
+//   genui.components.<id> → in the Components section, the row selected, then
+//                         "Turn on selected" or "Turn off selected" and the
+//                         confirmation panel's button, when the panel says the
+//                         batch changes this one component (`value` is true or false);
+//                         read back from the row's status ("Inactive · turned
+//                         off" is false, any other status true)
+// It reports what the control shows after the change, and the page's alerts.
+// It does not wait for the save: an editor may save after a debounce, so the
+// caller reads the plugin's value (appearance.get) until it holds.
+//
+// upload (PARAMS: { step: "upload", kind, file, ... }) uses the view's own
+// file input, as "Choose a video or image file" or "Choose a font file" does:
+//   kind "background" → the file, then "Use <name>" for its entry (`name`: the
+//                       entry the editor names it, the file's name without
+//                       its extension); done when that entry is in use. The
+//                       upload must be the only entry of its name: one more
+//                       than before, and exactly one after
+//   kind "font"       → the file, `family`, `weight` and `style` in "Add a
+//                       font", then "Add font"; done at "Added <family>."
+// `file` is a path the browser can read (the runner's copy inside its run).
 if (typeof BASE !== "string" || !/^https?:\/\//.test(BASE)) throw new Error("Prefix the script with const BASE = <BB server URL>;");
 if (typeof PARAMS !== "object" || PARAMS === null || typeof PARAMS.step !== "string") throw new Error("Prefix the script with const PARAMS = { step, ... };");
 const STEP = PARAMS.step;
-if (!["read"].includes(STEP)) throw new Error(`PARAMS.step must be read, not ${STEP}`);
+if (!["read", "write", "upload"].includes(STEP)) throw new Error(`PARAMS.step must be read, write or upload, not ${STEP}`);
 const TIMEOUT_MS = PARAMS.timeoutMs ?? 20000;
 const SETTINGS_PATH = PARAMS.path_ ?? "/settings/plugins/genui-next";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -98,7 +125,7 @@ async function openView(tab) {
  * In the page: the control in the open view whose accessible name is `label` (or starts with it),
  * as { role, name, value }, or null. `choices` maps a radio's shown label to its value.
  */
-function findControl({ label, choices }) {
+function findControl({ label, choices, mark = false }) {
   const body = document.querySelector("[data-gnx-view-body]");
   if (body === null) return null;
   const text = (element) => (element?.textContent ?? "").replace(/\s+/g, " ").trim();
@@ -131,6 +158,11 @@ function findControl({ label, choices }) {
   if (hits.length > 1) return { role: null, name: label, value: undefined, error: `${hits.length} controls named ${JSON.stringify(label)}: ${hits.map((entry) => JSON.stringify(entry.name)).join(", ")}` };
   const { element, name } = hits[0];
   const role = roleOf(element);
+  // A write acts on the control it found: marked for the next call, one at a time.
+  if (mark) {
+    for (const old of document.querySelectorAll("[data-gnx-probe-target]")) old.removeAttribute("data-gnx-probe-target");
+    element.setAttribute("data-gnx-probe-target", "");
+  }
   let value;
   if (role === "checkbox" || role === "switch") value = element.tagName === "INPUT" ? element.checked : element.getAttribute("aria-checked") === "true";
   else if (role === "radiogroup") {
@@ -155,7 +187,234 @@ function findComponentSelect({ label }) {
   return select === undefined || select === null ? null : { role: "combobox-select", name: label, value: select.value };
 }
 
-if (STEP === "read") {
+/** Chooses `component` in the Style section's Component select, as a person does; false when it never shows. */
+async function chooseComponent(component) {
+  const chooser = await until("the Style section's Component select", () => {
+    const style = document.querySelector("[data-gnx-style]");
+    const select = style === null ? null : [...style.querySelectorAll("label")].find((element) => element.firstChild?.textContent?.trim() === "Component")?.querySelector("select");
+    if (select === undefined || select === null) return false;
+    select.setAttribute("data-gnx-probe-chooser", "");
+    return true;
+  });
+  if (chooser === null) return false;
+  await page.select("select[data-gnx-probe-chooser]", component);
+  return true;
+}
+
+/**
+ * In the page: the change a person makes on the marked control, toward `value`. A range input and a
+ * text input are set through the element's own value setter and their input event (as typing or
+ * dragging does), a family committed with Enter; a switch or a radio is clicked.
+ */
+function changeControl({ role, value, choices }) {
+  const element = document.querySelector("[data-gnx-probe-target]");
+  if (element === null) return "the control is gone";
+  const text = (node) => (node?.textContent ?? "").replace(/\s+/g, " ").trim();
+  const setValue = (input, next) => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value").set.call(input, next);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  if (role === "checkbox" || role === "switch") {
+    const on = element.tagName === "INPUT" ? element.checked : element.getAttribute("aria-checked") === "true";
+    if (on !== value) element.click();
+    return null;
+  }
+  if (role === "radiogroup") {
+    const label = (choices ?? []).find((choice) => choice.value === value)?.label;
+    if (label === undefined) return `no choice for ${JSON.stringify(value)}`;
+    const radio = [...element.querySelectorAll('[role="radio"]')].find((entry) => text(entry).replace(/ · (Theme|Default)$/, "") === label);
+    if (radio === undefined) return `no radio labelled ${JSON.stringify(label)}`;
+    radio.click();
+    return null;
+  }
+  if (role === "slider") {
+    setValue(element, String(value));
+    element.dispatchEvent(new Event("change", { bubbles: true }));
+    return null;
+  }
+  if (role === "combobox") {
+    element.focus();
+    setValue(element, value === null ? "" : String(value));
+    element.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    return null;
+  }
+  return `no way to change a ${role}`;
+}
+
+/** In the page: the open view's alerts, as text. */
+const alertsNow = () => [...document.querySelectorAll('[role="alert"]')].map((element) => element.textContent.replace(/\s+/g, " ").trim()).filter((text) => text !== "");
+
+/** In the page: sets a form field (by its wrapping label's first text) through its own setter and event. */
+function setLabelled({ scope, label, value }) {
+  const field = [...document.querySelectorAll(`${scope} label`)].find((element) => element.firstChild?.textContent?.trim() === label)?.querySelector("input, select");
+  if (field === undefined || field === null) return false;
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value").set.call(field, value);
+  field.dispatchEvent(new Event(field.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+  return true;
+}
+
+/** Sets the file input labelled `label` to `file` through the page's own upload, as a file chooser does. */
+async function chooseFile(label, file) {
+  const shown = await until(`the ${label} input`, (name) => document.querySelector(`input[type="file"][aria-label="${name}"]`) !== null, label);
+  if (shown === null) return false;
+  const input = await page.$(`input[type="file"][aria-label="${label}"]`);
+  await input.uploadFile(file);
+  return true;
+}
+
+if (STEP === "write") {
+  const { path, label, choices, component, value } = PARAMS;
+  if (typeof path !== "string") throw new Error("write needs PARAMS.path");
+  if (!Object.hasOwn(PARAMS, "value")) throw new Error("write needs PARAMS.value");
+  const tab = tabOf(path);
+  if (tab === null) throw new Error(`no settings tab for ${path}`);
+  if (await openView(tab)) {
+    if (path.startsWith("genui.components.")) {
+      // The Components section: the row selected, the batch action, then the confirmation panel's button.
+      if (typeof component !== "string" || typeof value !== "boolean") throw new Error("a component's on/off needs PARAMS.component and a boolean PARAMS.value");
+      const verb = value ? "Turn on" : "Turn off";
+      const row = `[data-gnx-component="${component}"]`;
+      await page.evaluate(setLabelled, { scope: "[data-gnx-components]", label: "Search", value: component });
+      if ((await until(`the ${component} row`, (sel) => document.querySelector(sel) !== null, row)) !== null) {
+        // The selection outlasts a write: the row is checked only when it is not already.
+        await page.evaluate((sel) => {
+          const box = document.querySelector(`${sel} button[role="checkbox"]`);
+          if (box.getAttribute("aria-checked") !== "true") box.click();
+        }, row);
+        const asked = await page.evaluate((name) => {
+          const button = [...document.querySelectorAll("[data-gnx-components] button")].find((element) => element.textContent.trim() === `${name} selected`);
+          button?.click();
+          return button !== undefined;
+        }, verb);
+        expect(`the "${verb} selected" action`, asked, true, asked);
+        // The panel names how many components the batch changes: this one alone, or the write fails.
+        const title = asked ? await until("the confirmation panel", () => document.querySelector("[data-gnx-manager-panel]")?.getAttribute("aria-label") ?? false) : null;
+        const alone = title !== null && expect("the batch changes this component alone", title === `${verb} 1 component`, `${verb} 1 component`, title);
+        const confirmed = alone && (await until("the confirmation panel's button", (name) => {
+          const button = [...document.querySelectorAll("[data-gnx-manager-panel] button")].find((element) => element.textContent.trim().startsWith(name));
+          button?.click();
+          return button !== undefined;
+        }, verb)) !== null;
+        if (confirmed) {
+          await until("the confirmation panel closed", () => document.querySelector("[data-gnx-manager-panel]") === null);
+          // Read back from the row's status: "Inactive · turned off" is this component off, anything else on.
+          const off = "Inactive · turned off";
+          const status = () => page.evaluate((sel) => document.querySelector(`${sel} [data-gnx-status]`)?.textContent.trim() ?? null, row);
+          const started = Date.now();
+          let shown = await status();
+          while ((shown === off) === value && Date.now() - started < TIMEOUT_MS) {
+            await sleep(150);
+            shown = await status();
+          }
+          out.value = shown === null ? undefined : shown !== off;
+          out.status = shown;
+          expect("the row shows the value written", out.value === value, value, shown);
+        }
+      }
+      await page.evaluate(setLabelled, { scope: "[data-gnx-components]", label: "Search", value: "" });
+    } else if (path.startsWith("genui.componentStyle.")) {
+      if (typeof label !== "string" || typeof component !== "string") throw new Error("a component's style needs PARAMS.label and PARAMS.component");
+      if (await chooseComponent(component)) {
+        const shown = await until(`the ${label} select for ${component}`, (name) => {
+          const style = document.querySelector("[data-gnx-style]");
+          const select = [...(style?.querySelectorAll("label") ?? [])].find((element) => element.querySelector("select") !== null && element.querySelector("span")?.textContent.trim() === name)?.querySelector("select");
+          if (select === undefined || select === null) return false;
+          select.setAttribute("data-gnx-probe-target", "");
+          return true;
+        }, label);
+        if (shown !== null) {
+          await page.select("select[data-gnx-probe-target]", value === null ? "" : String(value));
+          // Read back, from here: the select is the store's answer, so it shows the old value until the write lands.
+          const valueOf = (found) => (found === null ? undefined : found.value === "" ? null : found.value);
+          const started = Date.now();
+          let now = valueOf(await page.evaluate(findComponentSelect, { label }));
+          while (now !== (value ?? null) && Date.now() - started < TIMEOUT_MS) {
+            await sleep(150);
+            now = valueOf(await page.evaluate(findComponentSelect, { label }));
+          }
+          out.value = now;
+          expect("the select shows the value written", now === (value ?? null), value ?? null, now ?? null);
+        }
+      }
+    } else {
+      if (typeof label !== "string") throw new Error("write needs PARAMS.label");
+      const found = await until(`the control named ${JSON.stringify(label)}`, findControl, { label, choices: choices ?? null, mark: true });
+      if (found !== null && expect("one control has the name", found.error === undefined, "one control", found.error)) {
+        out.role = found.role;
+        out.name = found.name;
+        const problem = await page.evaluate(changeControl, { role: found.role, value, choices: choices ?? null });
+        if (expect("the control could be changed", problem === null, "changed", problem)) {
+          // Read back, from here: the control must come to show the value (a number to within rounding).
+          const same = (a, b) => (typeof a === "number" && typeof b === "number" ? Math.abs(a - b) < 1e-9 : a === b);
+          const started = Date.now();
+          let now = await page.evaluate(findControl, { label, choices: choices ?? null });
+          while (!same(now?.value, value) && Date.now() - started < TIMEOUT_MS) {
+            await sleep(150);
+            now = await page.evaluate(findControl, { label, choices: choices ?? null });
+          }
+          out.value = now?.value;
+          expect("the control shows the value written", same(out.value, value), value, out.value ?? null);
+        }
+      }
+    }
+    const alerts = await page.evaluate(alertsNow);
+    out.alerts = alerts;
+    expect("no alert in the view", alerts.length === 0, [], alerts);
+  }
+} else if (STEP === "upload") {
+  const { kind, file } = PARAMS;
+  if (typeof file !== "string" || !file.startsWith("/")) throw new Error("upload needs PARAMS.file, an absolute path");
+  /** A font upload's "already in the library" answer for its exact face, once there is one. */
+  let exists = null;
+  if (kind === "background") {
+    const name = PARAMS.name ?? file.slice(file.lastIndexOf("/") + 1).replace(/\.[^.]+$/, "");
+    // The upload is the one new entry of its name: counted before and after, so an entry of that name
+    // already in the library can neither stand in for it nor be the one made active.
+    const entries = (entry) => document.querySelectorAll(`button[aria-label="Use ${entry}"]`).length;
+    if (await openView("Background")) {
+      const before = await page.evaluate(entries, name);
+      if (await chooseFile("Choose a video or image file", file)) {
+        const listed = await until(`the entry "${name}"`, (arg) => document.querySelectorAll(`button[aria-label="Use ${arg.name}"]`).length > arg.before, { name, before });
+        const after = listed === null ? before : await page.evaluate(entries, name);
+        out.entries = { before, after };
+        if (listed !== null && expect(`exactly one entry named "${name}" after the upload`, after === 1, 1, after)) {
+          await page.evaluate((entry) => document.querySelector(`button[aria-label="Use ${entry}"]`).click(), name);
+          const used = await until(`"${name}" in use`, (entry) => document.querySelector(`button[aria-label="Use ${entry}"]`)?.disabled === true, name);
+          out.name = name;
+          out.used = used !== null;
+        }
+      }
+    }
+  } else if (kind === "font") {
+    const { family, weight, style } = PARAMS;
+    if (typeof family !== "string" || typeof weight !== "string" || typeof style !== "string") throw new Error("a font upload needs PARAMS.family, weight and style");
+    const form = 'form[aria-label="Add a font"]';
+    if (await openView("Fonts") && (await chooseFile("Choose a font file", file))) {
+      for (const [field, value] of [["Family", family], ["Weight", weight], ["Style", style]]) {
+        const set = await page.evaluate(setLabelled, { scope: form, label: field, value });
+        expect(`the ${field} field`, set, true, set);
+      }
+      await page.evaluate((sel) => [...document.querySelectorAll(`${sel} button[type="submit"]`)].find((button) => button.textContent.trim() === "Add font")?.click(), form);
+      // The library may already hold this exact face (a theme's install promotes its faces): the
+      // editor then says so, by the face's family, weight and style, and that is the one other answer
+      // taken. The runner checks the face it names against the file's bytes.
+      exists = `${family} ${weight} ${style} is already in the library.`;
+      const answered = await until(`"Added ${family}." or "${exists}"`, (arg) => {
+        const said = [...document.querySelectorAll(`${arg.form} [role="status"], ${arg.form} [role="alert"]`)].map((element) => element.textContent.trim());
+        return said.includes(`Added ${arg.family}.`) ? "added" : said.includes(arg.exists) ? "exists" : null;
+      }, { form, family, exists });
+      out.family = family;
+      out.added = answered === "added" ? true : answered === "exists" ? "exists" : false;
+    }
+  } else {
+    throw new Error(`PARAMS.kind must be background or font, not ${kind}`);
+  }
+  const alerts = await page.evaluate(alertsNow);
+  out.alerts = alerts;
+  // An "exists" answer is the editor's own alert for that face, and only that alert is let through.
+  const unexpected = out.added === "exists" ? alerts.filter((text) => text !== exists) : alerts;
+  expect("no alert in the view", unexpected.length === 0, [], unexpected);
+} else if (STEP === "read") {
   const { path, label, choices, component } = PARAMS;
   if (typeof path !== "string" || typeof label !== "string") throw new Error("read needs PARAMS.path and PARAMS.label");
   const tab = tabOf(path);
@@ -165,15 +424,7 @@ if (STEP === "read") {
     if (path.startsWith("genui.componentStyle.")) {
       if (typeof component !== "string") throw new Error("a component's style needs PARAMS.component");
       // The Style section's component chooser is a native select: choose the component, as a person does.
-      const chooser = await until("the Style section's Component select", () => {
-        const style = document.querySelector("[data-gnx-style]");
-        const select = style === null ? null : [...style.querySelectorAll("label")].find((element) => element.firstChild?.textContent?.trim() === "Component")?.querySelector("select");
-        if (select === undefined || select === null) return false;
-        select.setAttribute("data-gnx-probe-chooser", "");
-        return true;
-      });
-      if (chooser !== null) {
-        await page.select("select[data-gnx-probe-chooser]", component);
+      if (await chooseComponent(component)) {
         found = await until(`the ${label} select for ${component}`, findComponentSelect, { label });
         if (found !== null) found = { ...found, value: found.value === "" ? null : found.value };
       }
