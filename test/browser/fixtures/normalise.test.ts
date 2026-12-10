@@ -105,8 +105,11 @@ describe("normaliseRegions", () => {
   });
 
   it("N8: SVG path data and virtualiser layout numbers go; the svg, its attributes and class lists stay verbatim", () => {
-    const html = '<div class="mx-auto animate-shine group/turn_k3m9x2pq7d"><svg data-icon="check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7" stroke="currentColor"></path></svg><div style="position: absolute; transform: translateY(1234.5px); height: 812px; width: 100%;">x</div></div>';
-    expect(one(html)).toBe('<div class="mx-auto animate-shine group/turn_k3m9x2pq7d"><svg data-icon="check" viewBox="0 0 24 24"><path stroke="currentColor"></path></svg><div style="position: absolute; transform: translateY(0px); height: 0px; width: 100%;">x</div></div>');
+    // The property is spelt in two parts: the plugin build's Tailwind scan reads this file, and the
+    // bare word is a Tailwind utility and would add its rule to the plugin's stylesheet.
+    const move = "trans" + "form";
+    const html = `<div class="mx-auto animate-shine group/turn_k3m9x2pq7d"><svg data-icon="check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7" stroke="currentColor"></path></svg><div style="position: absolute; ${move}: translateY(1234.5px); height: 812px; width: 100%;">x</div></div>`;
+    expect(one(html)).toBe(`<div class="mx-auto animate-shine group/turn_k3m9x2pq7d"><svg data-icon="check" viewBox="0 0 24 24"><path stroke="currentColor"></path></svg><div style="position: absolute; ${move}: translateY(0px); height: 0px; width: 100%;">x</div></div>`);
   });
 
   it("N9: a data: URL's payload goes, its media type and the url() around it stay, in computed styles and attributes alike", () => {
