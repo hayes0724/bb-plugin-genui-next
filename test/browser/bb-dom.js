@@ -17,7 +17,7 @@ const BB = Object.freeze({
   markdownPreview: { css: "[data-markdown-preview]", in: { "message.prose": "some" } },
   // An agent reply's prose: BB tracks a text selection (the Selection actions pill) only inside this
   // wrapper, which the person's own message doesn't have.
-  agentProse: { css: "[data-sidebar-swipe-selectable] [data-markdown-preview] p", in: { "message.prose": "some" } },
+  agentProse: { css: "[data-sidebar-swipe-selectable] [data-markdown-preview] p", in: { "message.prose": 11 } },
   scrollFooter: { css: "[data-scroll-footer]", in: { "thread.column": 1 } },
   userBubble: { css: "[data-message-column] > .ml-auto > .items-end > .rounded-xl", in: { "message.prose": "some" } },
   messageActions: { css: '[data-message-column] button[aria-label="Message actions"]', in: { "message.prose": "some" } },
