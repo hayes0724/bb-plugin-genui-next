@@ -270,6 +270,78 @@ describe("the surface step", () => {
     expect(stub.visits).toEqual(["http://bb.test/r"]);
   });
 
+  /**
+   * BB 0.51's running turn as a live run showed it: one summary, "Running 2 commands", whose own
+   * header shines, opened over a finished step and the running one. The summary's row carries the
+   * running mark, so both steps sit inside a running row; only the running step's header shines.
+   * A step's `now` and `bb` are its padding-left with the plugin's sheets on and off.
+   */
+  const runningGroup = (steps: string[]) =>
+    `<div data-timeline-row-id="t:summary:1" data-gnx-chat-work="summary" data-gnx-chat-running=""><div><div class="group/timeline-row"><button data-gnx-chat-step="summary" data-gnx-probe-opened=""><span><span data-gnx-chat-icon=""><span title="Running 2 commands"><span class="animate-shine">Running</span><span>2 commands</span></span></span></span></button></div><div><div><div><div data-timeline-row-list="" data-gnx-chat-tree="">${steps.join("")}</div></div></div></div></div></div>`;
+  const pad = (now: string, bb: string) => `data-computed='${JSON.stringify({ "padding-left": now })}' data-computed-bb='${JSON.stringify({ "padding-left": bb })}'`;
+  const finishedStep = (padding: string) =>
+    `<div data-timeline-row-id="t:command:1" data-gnx-chat-work="command"><div><div class="group/timeline-row"><button data-gnx-chat-step="command" ${padding}><span><span><span data-icon="Terminal"></span><span title="Ran npm test"><span>Ran</span><span data-gnx-chat-label="code">npm test</span></span></span></span></button></div></div></div>`;
+  const runningStep = (padding: string, before: Record<string, string> = {}, iconDisplay = "inline-block") =>
+    `<div data-timeline-row-id="t:command:2" data-gnx-chat-work="command" data-gnx-chat-running=""><div><div class="group/timeline-row"><button data-gnx-chat-step="command" ${padding}><span><span data-gnx-chat-icon="" data-computed-before='${JSON.stringify(before)}'><span data-icon="Terminal" data-computed='${JSON.stringify({ display: iconDisplay })}'></span><span title="Running npm run build"><span class="animate-shine">Running</span><span data-gnx-chat-label="code">npm run build</span></span></span></span></button></div></div></div>`;
+  const checkOn = async (path: string, value: unknown, markup: string) => {
+    document.head.innerHTML = '<style data-gnx-chat-style=""></style>';
+    document.body.innerHTML = markup;
+    const stub = stubBrowser();
+    restore = stub.restore;
+    try {
+      return (await run({ step: "surface", path, value, pages: PAGES, timeoutMs: 200 }, stub.browser)).holds;
+    } finally {
+      stub.restore();
+    }
+  };
+
+  it("workRows reads a finished step inside a running summary, and never the running step", async () => {
+    const restyled = pad("4px", "8px");
+    const bbs = pad("8px", "8px");
+    // As shown: the finished step first. Then the running one first, which must be passed over.
+    const table: [boolean, string, boolean][] = [
+      [true, runningGroup([finishedStep(restyled), runningStep(bbs)]), true],
+      [false, runningGroup([finishedStep(restyled), runningStep(bbs)]), false],
+      [false, runningGroup([finishedStep(bbs), runningStep(restyled)]), true],
+      [true, runningGroup([finishedStep(bbs), runningStep(restyled)]), false],
+      [true, runningGroup([runningStep(bbs), finishedStep(restyled)]), true],
+      [false, runningGroup([runningStep(restyled), finishedStep(bbs)]), true],
+    ];
+    const got = [];
+    for (const [value, markup] of table) got.push(await checkOn("chat.workRows", value, markup));
+    expect(got).toEqual(table.map(([, , holds]) => holds));
+  });
+
+  it("the loader reads the running step's own icon, not the shining summary over it", async () => {
+    const drive = { "background-image": "linear-gradient(red 0px, red 0px)", "animation-name": "gnx-chat-px-a, gnx-chat-px-b" };
+    const bbOwn = { "background-image": "none", "animation-name": "none" };
+    const step = (before: Record<string, string>, display: string) => runningGroup([finishedStep(pad("8px", "8px")), runningStep(pad("8px", "8px"), before, display)]);
+    const table: [unknown, string, boolean][] = [
+      ["drive", step(drive, "none"), true],
+      ["bb", step(drive, "none"), false],
+      ["bb", step(bbOwn, "inline-block"), true],
+      ["drive", step(bbOwn, "inline-block"), false],
+    ];
+    const got = [];
+    for (const [value, markup] of table) got.push(await checkOn("chat.loader", value, markup));
+    expect(got).toEqual(table.map(([, , holds]) => holds));
+  });
+
+  it("the unread marker reads BB's divider by its divider:<id> key, as a live run recorded it", async () => {
+    // BB 0.51 keys the window item `divider:thread-unread-divider`; the first unread row after it is a step.
+    const divider = (now: string, bb: string) =>
+      `<div id="thread-detail-timeline-panel"><div data-timeline-window-key="divider:thread-unread-divider" data-computed='${JSON.stringify({ overflow: now })}' data-computed-bb='${JSON.stringify({ overflow: bb })}'></div>${finishedStep(pad("8px", "8px"))}</div>`;
+    const table: [boolean, string, boolean][] = [
+      [true, divider("hidden", "visible"), true],
+      [false, divider("hidden", "visible"), false],
+      [false, divider("visible", "visible"), true],
+      [true, divider("visible", "visible"), false],
+    ];
+    const got = [];
+    for (const [value, markup] of table) got.push(await checkOn("chat.unreadMarker", value, markup));
+    expect(got).toEqual(table.map(([, , holds]) => holds));
+  });
+
   it("reads an exact value where one maps to one result: the right value holds, a near or wrong one fails", async () => {
     const computed = (values: Record<string, string>, attribute = "data-computed") => `${attribute}='${JSON.stringify(values)}'`;
     const sheet = '<style data-gnx-background=""></style>';

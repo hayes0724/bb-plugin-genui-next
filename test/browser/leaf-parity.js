@@ -67,9 +67,14 @@ const APPROVAL_CARD = `${BANNER_STACK} > section[data-testid="approval-banner"]`
 const USER_BUBBLE = "[data-message-column] > .ml-auto > .items-end > .rounded-xl";
 const COPY_ACTION = '[data-message-column] button[aria-label="Copy message"]';
 const SELECTION_PILL = '[role="group"][aria-label="Selection actions"]';
-const UNREAD_DIVIDER = '[data-timeline-window-key="divider:unread"]';
-/** A finished step's header and its detail label, and a summary's step list: marked while any work part shows. */
-const DONE_STEP = '[data-gnx-chat-step]:not([data-gnx-chat-step="summary"]):not([data-gnx-chat-running] [data-gnx-chat-step])';
+/** BB's unread divider: its own window item, keyed `divider:<id>` (BB 0.51: divider:thread-unread-divider), as the plugin's markers find it. */
+const UNREAD_DIVIDER = '[data-timeline-window-key^="divider:"]';
+/**
+ * A finished step's header and its detail label, and a summary's step list: marked while any work part shows.
+ * A step is finished when its own header does not shine: BB 0.51 folds a turn's steps under a summary that
+ * shines while any of them runs, so a finished step can sit inside a running row.
+ */
+const DONE_STEP = '[data-gnx-chat-step]:not([data-gnx-chat-step="summary"]):not(:has(.animate-shine))';
 /** A summary's header: BB folds a turn's steps under it, and the steps show once it is opened. */
 const SUMMARY_STEP = 'button[data-gnx-chat-step="summary"]';
 const STEP_LABEL = "[data-gnx-chat-label]";
@@ -78,6 +83,8 @@ const CODE_LABEL = '[data-gnx-chat-label="code"]';
 const STEP_TREE = "[data-gnx-chat-tree]";
 /** BB's running shimmer on a running step's verb (its own class), and that row's icon. */
 const RUNNING_VERB = ".animate-shine";
+/** A running step's own verb, not a summary's that shines over it: the loader replaces that step's icon. */
+const RUNNING_STEP_VERB = '[data-gnx-chat-step]:not([data-gnx-chat-step="summary"]) .animate-shine';
 const CARD = '[data-gnx-fence-view="core.card"]';
 const SLIDER = '[data-gnx-fence-view="interactive.slider"] input[type="range"]';
 
@@ -375,7 +382,7 @@ const pages = PARAMS.pages ?? {};
       holds(`a step's label is ${v === "plain" ? "BB's own" : `a ${v} chip`}`, differs === (v !== "plain"), { look: v, bb: read.map((entry) => entry.bb) }, read.map((entry) => entry.value));
     },
     "chat.loader": async (v) => {
-      if (!(await openRunning(RUNNING_VERB))) return;
+      if (!(await openRunning(RUNNING_STEP_VERB))) return;
       const icon = await page.evaluate((verb) => {
         // The running step's icon holder: the span with its icon and title, which holds the verb.
         let holder = document.querySelector(verb);
@@ -384,7 +391,7 @@ const pages = PARAMS.pages ?? {};
         if (!glyph) return null;
         const before = getComputedStyle(holder, "::before");
         return { iconDisplay: getComputedStyle(glyph).display, paint: before.getPropertyValue("background-image"), animation: before.getPropertyValue("animation-name") };
-      }, RUNNING_VERB);
+      }, RUNNING_STEP_VERB);
       if (!expect("the running step's icon", icon !== null, "found", null)) return;
       if (v === "bb") {
         holds("BB's icon shows, nothing painted before it", icon.iconDisplay !== "none" && (icon.paint === "none" || icon.paint === ""), { iconDisplay: "not none", paint: "none" }, icon);
