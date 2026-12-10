@@ -17,10 +17,14 @@
 //   yes = InteractiveButtonV1("Deploy", "Yes, deploy it")
 //   no = InteractiveButtonV1("Wait")
 //
-// - stage: types text into the thread's message box, tries to add a mention
-//   (picked with the mouse, only when BB's "@" list offers an option), clicks
-//   Deploy. The draft must hold the text, any mention added and, after a
-//   blank line, the answer. The button is pressed and
+// - stage: types text into the thread's message box, adds a mention, clicks
+//   Deploy. The mention is another thread of the run, read from BB's sidebar:
+//   "@" and its title's leading word (BB searches only once there is text
+//   after "@"), then that thread's row in BB's menu (by its title: BB 0.51's
+//   rows have no option role), picked with the mouse. With no such
+//   thread, or no option for it within MENTION_WAIT_MS, the step fails. The draft
+//   must hold the text, the mention and, after a blank line, the answer. The
+//   button is pressed and
 //   the status says so. Nothing is requested from the click until 1.5 s
 //   after it, other than the daemon's status poll.
 // - edit: types a line after the answer, then switches to Wait and withdraws
@@ -46,6 +50,8 @@ const MODE = PARAMS.mode ?? "light";
 if (MODE !== "light" && MODE !== "dark") throw new Error(`mode must be light or dark, not ${MODE}`);
 const TIMEOUT_MS = PARAMS.timeoutMs ?? 25000;
 const QUIET_MS = 1500;
+// BB's "@" list: its search waits 120 ms after the last key, then asks the server.
+const MENTION_WAIT_MS = 5000;
 const TYPED = "Before I decide:";
 const ANSWER = "Yes, deploy it";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -154,6 +160,45 @@ async function caretAtEnd() {
   }, EDITOR);
 }
 
+/**
+ * The thread to mention: the first sidebar thread other than the answer's own, with its title and the
+ * query to type after "@", its title's leading word, so BB's "@" list has text to search (it searches
+ * nothing for a bare "@"); null when there is none. A word, because a space ends BB's query.
+ */
+function mentionTarget(threads, current) {
+  for (const { id, title } of threads) {
+    if (id === current) continue;
+    const query = /^[\p{L}\p{N}]+/u.exec(title.trim())?.[0] ?? "";
+    if (query !== "") return { id, title: title.trim(), query };
+  }
+  return null;
+}
+
+/**
+ * In the page (self-contained): marks BB's "@" row for a thread title with data-gnx-probe-mention and returns
+ * true, or false while there is none. BB 0.51's message box holds its banner stack, then the anchor
+ * ([data-follow-up-composer-anchor]) with the "@" menu and the editor. The row is the outermost element in
+ * the anchor (the message box without its banners when there is none), outside the editor and so its chips,
+ * whose whole text is the title: the rows are an icon and the title, with no option role.
+ */
+function markMentionRow(title) {
+  const composer = document.querySelector("[data-app-composer]");
+  if (composer === null) return false;
+  const root = composer.querySelector("[data-follow-up-composer-anchor]") ?? composer;
+  for (const old of composer.querySelectorAll("[data-gnx-probe-mention]")) old.removeAttribute("data-gnx-probe-mention");
+  const hits = [...root.querySelectorAll("*")].filter(
+    (el) =>
+      el.closest('[contenteditable="true"]') === null &&
+      el.closest('section[data-testid$="-banner"]') === null &&
+      el.querySelector('section[data-testid$="-banner"]') === null &&
+      (el.textContent ?? "").trim() === title,
+  );
+  const row = hits.find((el) => !hits.some((other) => other !== el && other.contains(el)));
+  if (row === undefined) return false;
+  row.setAttribute("data-gnx-probe-mention", "");
+  return true;
+}
+
 /** Requests from `since` on, other than the daemon's status poll. */
 const requestsSince = (since) =>
   requests.filter((r) => r.at >= since && kindOf(r.url) !== "daemon-status").map((r) => ({ url: r.url, type: r.type, kind: kindOf(r.url), atMs: r.at - since }));
@@ -176,16 +221,48 @@ try {
     await until("the card's buttons", (s) => s.buttons.length === 2 && s.buttons.every((b) => !b.disabled));
     await caretAtEnd();
     await page.keyboard.type(TYPED, { delay: 20 });
-    // A mention, picked with the mouse from BB's own list, when it offers one.
-    await page.keyboard.type(" @", { delay: 20 });
-    const option = await page.waitForSelector('[role="option"]', { timeout: 3000 }).catch(() => null);
-    if (option !== null) {
-      extra.mentionOption = await option.evaluate((o) => o.textContent);
-      await option.click();
-      await sleep(300);
-    } else {
-      await page.keyboard.press("Backspace");
-      await page.keyboard.press("Backspace");
+    // A mention: another thread of the run, by its title's leading word, picked with the mouse from BB's list.
+    const current = PATH.split("/").pop();
+    // BB's sidebar row: the link (data-sidebar-thread-id) is an empty overlay; the title is the row's
+    // .bb-thread-title, which carries it whole as its `title`.
+    const threads = await page.evaluate(() =>
+      [...document.querySelectorAll("a[data-sidebar-thread-id]")].map((a) => {
+        const span = a.parentElement?.querySelector(".bb-thread-title") ?? null;
+        return { id: a.getAttribute("data-sidebar-thread-id"), title: (span?.getAttribute("title") || span?.textContent || "").trim() };
+      }),
+    );
+    const target = mentionTarget(threads, current);
+    extra.mentionQuery = target?.query ?? null;
+    extra.mentionTitle = target?.title ?? null;
+    let option = null;
+    if (expect("another thread of the run to mention, by its title", target !== null, "a sidebar thread other than the answer's", threads)) {
+      const { query, title } = target;
+      await page.keyboard.type(` @${query}`, { delay: 20 });
+      // The thread's own row (the list also offers projects, files and folders). BB 0.51's "@" menu sits in
+      // the message box above the editor, and its rows carry no option role: the row is the outermost
+      // element there, outside the editor (and so outside its chips), whose text is the title.
+      const marked = await page.waitForFunction(markMentionRow, { timeout: MENTION_WAIT_MS }, title).then(() => true, () => false);
+      if (marked) option = (await page.$$("[data-gnx-probe-mention]"))[0] ?? null;
+      const options =
+        option === null
+          ? await page.evaluate(() => {
+              // The menu's text: the anchor without the editor (banners sit outside the anchor).
+              const composer = document.querySelector("[data-app-composer]");
+              const root = composer?.querySelector("[data-follow-up-composer-anchor]") ?? null;
+              if (root === null) return null;
+              const copy = root.cloneNode(true);
+              for (const editor of copy.querySelectorAll('[contenteditable="true"]')) editor.remove();
+              return copy.textContent.trim();
+            })
+          : null;
+      if (expect(`BB's @ list offers the thread "${title}" for "@${query}"`, option !== null, `its option within ${MENTION_WAIT_MS} ms`, options)) {
+        extra.mentionOption = await option.evaluate((o) => o.textContent);
+        await option.click();
+        await sleep(300);
+      } else {
+        // " @" and the query, typed back out: the rest of the step still runs on the person's text.
+        for (let i = 0; i < query.length + 2; i += 1) await page.keyboard.press("Backspace");
+      }
     }
     const before = await seen();
     extra.before = before;
