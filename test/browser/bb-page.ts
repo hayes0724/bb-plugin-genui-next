@@ -4,8 +4,9 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { FIXTURES, fixtureFile } from "./fixtures/files.ts";
 
-export const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "bb-0.51.0");
+export { FIXTURES };
 
 interface Region {
   /** <html>'s inherited computed styles when the region was captured. */
@@ -107,7 +108,7 @@ export function bbPage(region: string, edits: readonly Edit[] = [], { fixtures =
     const entry = index.regions[name];
     if (entry === undefined) throw new Error(`bbPage: ${name} is not in the fixture index`);
     if (entry.status !== "capture") throw new Error(`bbPage: ${name} is not captured (${entry.reason ?? "no reason given"})`);
-    return { entry, markup: readFileSync(join(fixtures, `${name}.html`), "utf8") };
+    return { entry, markup: readFileSync(join(fixtures, fixtureFile(name)), "utf8") };
   };
   const { entry, markup } = html(region);
   for (const name of doc.documentElement.getAttributeNames()) doc.documentElement.removeAttribute(name);

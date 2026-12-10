@@ -59,8 +59,8 @@ describe("writeFixtures", () => {
       { "sidebar.threads": { status: "gap", reason: "not captured yet", what: "the thread list" }, "terminal.open": { status: "gap", reason: "not captured yet", what: "the terminal" } },
     );
     expect(writeFixtures({ raw: t.raw, fixtures: t.fixtures })).toEqual({ captured: ["sidebar.threads", "terminal.open"], gaps: [] });
-    expect(readFileSync(join(t.fixtures, "sidebar.threads.html"), "utf8")).toBe('<nav><a data-sidebar-thread-id="thr_0001">One</a></nav>');
-    expect(readFileSync(join(t.fixtures, "terminal.open.html"), "utf8")).toBe("<div><span>&lt;host-home&gt;/x</span></div>");
+    expect(readFileSync(join(t.fixtures, "sidebar.threads.html.snap"), "utf8")).toBe('<nav><a data-sidebar-thread-id="thr_0001">One</a></nav>');
+    expect(readFileSync(join(t.fixtures, "terminal.open.html.snap"), "utf8")).toBe("<div><span>&lt;host-home&gt;/x</span></div>");
     expect(t.index().regions).toEqual({
       "sidebar.threads": { status: "capture", what: "the thread list", root: "nav", route: "/projects/proj_0001/threads/thr_0001", state: "sidebar.threads's state", html: { class: "light", lang: "en", "data-thread": "thr_0001" }, viewport: { width: 1400, height: 900 } },
       "terminal.open": { status: "capture", what: "the terminal", root: "around a, b", route: "/projects/proj_0001", state: "terminal.open's state", html: { class: "light", lang: "en" }, htmlComputed: { color: "rgb(0, 0, 0)", "--font-mono": "<host-home>/fonts" }, viewport: { width: 1400, height: 900 } },
@@ -71,10 +71,10 @@ describe("writeFixtures", () => {
     const t = setup(
       [capture("banner.child", null, "http://127.0.0.1:41234/projects/proj_4h7k2m9q3x88")],
       { "banner.child": { status: "capture", root: "x", what: "a child's banner" }, newThread: { status: "gap", reason: "not captured yet", what: "New thread" } },
-      { "banner.child.html": "<div></div>" },
+      { "banner.child.html.snap": "<div></div>" },
     );
     expect(writeFixtures({ raw: t.raw, fixtures: t.fixtures })).toEqual({ captured: [], gaps: ["banner.child"] });
-    expect(existsSync(join(t.fixtures, "banner.child.html"))).toBe(false);
+    expect(existsSync(join(t.fixtures, "banner.child.html.snap"))).toBe(false);
     expect(t.index().regions).toEqual({
       "banner.child": { status: "gap", what: "a child's banner", reason: "its root (nav) was not found at /projects/proj_0001" },
       newThread: { status: "gap", reason: "not captured yet", what: "New thread" },
@@ -93,10 +93,10 @@ describe("writeFixtures", () => {
     const t = setup(
       [capture("timeline.running.open", "<nav>x</nav>", "http://127.0.0.1:41234/projects/proj_4h7k2m9q3x88")],
       { "timeline.running.open": { status: "gap", what: "the turn, opened", pending: "the open click picked a message's menu, not a step" } },
-      { "timeline.running.open.html": "<div></div>" },
+      { "timeline.running.open.html.snap": "<div></div>" },
     );
     expect(writeFixtures({ raw: t.raw, fixtures: t.fixtures })).toEqual({ captured: [], gaps: ["timeline.running.open"] });
-    expect(existsSync(join(t.fixtures, "timeline.running.open.html"))).toBe(false);
+    expect(existsSync(join(t.fixtures, "timeline.running.open.html.snap"))).toBe(false);
     expect(t.index().regions["timeline.running.open"]).toEqual({
       status: "gap",
       what: "the turn, opened",
@@ -114,7 +114,7 @@ describe("writeFixtures", () => {
       { newThread: { status: "gap", reason: "not captured yet" }, "sidebar.threads": { status: "gap", reason: "not captured yet" } },
     );
     expect(() => writeFixtures({ raw: refused.raw, fixtures: refused.fixtures })).toThrow("normaliseRegions: sidebar.threads nav (text): the host name");
-    expect(existsSync(join(refused.fixtures, "newThread.html"))).toBe(false);
+    expect(existsSync(join(refused.fixtures, "newThread.html.snap"))).toBe(false);
     expect(readFileSync(join(unknown.fixtures, "index.json"), "utf8")).toBe(before);
     expect(refused.index().regions.newThread).toEqual({ status: "gap", reason: "not captured yet" });
   });

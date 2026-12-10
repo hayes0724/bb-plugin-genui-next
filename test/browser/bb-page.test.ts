@@ -19,8 +19,8 @@ writeFileSync(
     },
   }),
 );
-writeFileSync(join(dir, "sidebar.html"), '<nav><a data-row="thr_0001">One</a><a data-row="thr_0002">Two</a></nav>');
-writeFileSync(join(dir, "timeline.html"), '<div id="t"><p class="reply">Done</p><span data-mark="check"></span></div>');
+writeFileSync(join(dir, "sidebar.html.snap"), '<nav><a data-row="thr_0001">One</a><a data-row="thr_0002">Two</a></nav>');
+writeFileSync(join(dir, "timeline.html.snap"), '<div id="t"><p class="reply">Done</p><span data-mark="check"></span></div>');
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 afterEach(() => {
   vi.useRealTimers();

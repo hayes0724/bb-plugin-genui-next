@@ -3,16 +3,18 @@
 // The raw directory is what the runner's DOM capture writes (never committed): context.json, the
 // machine's paths and names and when the capture ran, and one <region>.json per region captured, as
 // test/browser/dom-capture.js returns it. Each region is normalised (normalise.ts) and written as
-// <region>.html beside index.json, its index entry updated; a region whose root wasn't found becomes
-// a gap naming its route. An index entry's `context` (a region no registry entry needs to read, I3) is
-// kept; one marked `pending` (its capture known wrong until a recapture) stays a gap with that reason
-// and no file, whatever was captured. All of it is normalised first, so a refusal writes nothing.
+// <region>.html.snap (files.ts) beside index.json, its index entry updated; a region whose root
+// wasn't found becomes a gap naming its route. An index entry's `context` (a region no registry entry
+// needs to read, I3) is kept; one marked `pending` (its capture known wrong until a recapture) stays a
+// gap with that reason and no file, whatever was captured. All of it is normalised first, so a
+// refusal writes nothing.
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { FIXTURES, fixtureFile } from "./files.ts";
 import { createNormaliser, type CaptureContext } from "./normalise.ts";
 
-export const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "bb-0.51.0");
+export { FIXTURES };
 
 interface Raw {
   region: string;
@@ -70,7 +72,7 @@ export function writeFixtures({ raw, fixtures = FIXTURES }: { raw: string; fixtu
   }
 
   for (const [name, html] of files) {
-    const file = join(fixtures, `${name}.html`);
+    const file = join(fixtures, fixtureFile(name));
     if (html !== null) writeFileSync(file, html);
     else if (existsSync(file)) rmSync(file);
   }

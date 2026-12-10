@@ -12,6 +12,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { callbackLeaks, type Entry, handMarkup, HOOKS, hookFindings, regionMismatch, styleReads, unreadRegions } from "./bb-dom-scan";
+import { fixtureFile } from "./fixtures/files";
 import { loadProbe } from "./probe-harness";
 
 const HERE = __dirname;
@@ -61,8 +62,8 @@ const PENDING: Readonly<Record<string, string>> = {
 
 describe("the fixture index and the registry", () => {
   it("I1: names each region once, with a status, and a file for each captured one and none else", () => {
-    const files = existsSync(FIXTURES) ? readdirSync(FIXTURES).filter((f) => f.endsWith(".html")) : [];
-    const captured = Object.entries(INDEX.regions).filter(([, r]) => r.status === "capture").map(([name]) => `${name}.html`);
+    const files = existsSync(FIXTURES) ? readdirSync(FIXTURES).filter((f) => f !== "index.json") : [];
+    const captured = Object.entries(INDEX.regions).filter(([, r]) => r.status === "capture").map(([name]) => fixtureFile(name));
     expect(files.sort()).toEqual(captured.sort());
     for (const [name, region] of Object.entries(INDEX.regions)) {
       expect(["capture", "gap"], name).toContain(region.status);
@@ -101,7 +102,7 @@ describe("S: each registry entry against BB 0.51's captured DOM", () => {
     expect(Array.isArray(unpinned)).toBe(true);
   });
   it.skipIf(captured.length === 0).each(captured.map((c) => [`${c.name} in ${c.region}`, c] as const))("%s", (_label, { entry, region, count }) => {
-    expect(regionMismatch(read(join(FIXTURES, `${region}.html`)), entry, count)).toBeNull();
+    expect(regionMismatch(read(join(FIXTURES, fixtureFile(region))), entry, count)).toBeNull();
   });
 
   it("matches a count, some, none, a function entry at its sample and label text, and reports a selector jsdom refuses", () => {
@@ -248,7 +249,7 @@ describe("the scanners", () => {
   });
 
   it("R1's hooks each name something BB 0.51 renders (checked against the fixtures once captured)", () => {
-    const html = Object.entries(INDEX.regions).filter(([, r]) => r.status === "capture").map(([name]) => read(join(FIXTURES, `${name}.html`))).join("\n");
+    const html = Object.entries(INDEX.regions).filter(([, r]) => r.status === "capture").map(([name]) => read(join(FIXTURES, fixtureFile(name)))).join("\n");
     if (html === "") return;
     expect(HOOKS.filter((hook) => !html.includes(hook.replace(/^\./, "")))).toEqual([]);
   });
