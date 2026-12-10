@@ -131,11 +131,35 @@ function templateOf(doc: Document, file: string, markup: () => string): HTMLTemp
   return template;
 }
 
+/** Each page element's counterpart in BB's own capture of the page: see bbPage's `bbOwn`. */
+const twins = new WeakMap<Element, Element>();
+/**
+ * The element as BB's own capture of the same page has it (outside the document), when the page was
+ * loaded with `bbOwn`; null for markup an edit added, and on a page loaded without one.
+ */
+export const bbOwnOf = (element: Element): Element | null => twins.get(element) ?? null;
+
+/** A copy of a region's capture outside the document, its root carrying what it inherited from <html>. */
+function copyOf(doc: Document, entry: Region, template: HTMLTemplateElement): DocumentFragment {
+  const source = doc.createElement("template");
+  source.content.append(template.content.cloneNode(true));
+  const root = source.content.firstElementChild;
+  if (entry.htmlComputed !== undefined && root !== null) root.setAttribute("data-computed", JSON.stringify({ ...entry.htmlComputed, ...JSON.parse(root.getAttribute("data-computed") ?? "{}") }));
+  return source.content;
+}
+
 /**
  * Loads a captured region into the document's body, sets the <html> attributes it was captured with,
  * applies the edits in order and returns the region's root. A region the index lists as a gap refuses.
+ * `bbOwn` names BB's own capture of the same page (`timeline.running` for `timeline.running.chat-on`,
+ * captured with genui-next's restyle off): each captured element is paired with the one in the same
+ * place there, for bbOwnOf, before the edits. The two must have the same elements in the same order.
  */
-export function bbPage(region: string, edits: readonly Edit[] = [], { fixtures = FIXTURES, document: doc = document }: { fixtures?: string; document?: Document } = {}): Element {
+export function bbPage(
+  region: string,
+  edits: readonly Edit[] = [],
+  { fixtures = FIXTURES, document: doc = document, bbOwn }: { fixtures?: string; document?: Document; bbOwn?: string } = {},
+): Element {
   const index = JSON.parse(readFileSync(join(fixtures, "index.json"), "utf8")) as { regions: Record<string, Region> };
   const html = (name: string) => {
     const entry = index.regions[name];
@@ -150,6 +174,16 @@ export function bbPage(region: string, edits: readonly Edit[] = [], { fixtures =
   if (entry.htmlComputed !== undefined) doc.documentElement.setAttribute("data-computed", JSON.stringify(entry.htmlComputed));
   doc.body.replaceChildren(template.content.cloneNode(true));
   const root = doc.body.firstElementChild!;
+  if (bbOwn !== undefined) {
+    const twin = html(bbOwn);
+    const mine = [...doc.body.querySelectorAll("*")];
+    const theirs = [...copyOf(doc, twin.entry, twin.template).querySelectorAll("*")];
+    const tag = (el: Element | undefined) => (el === undefined ? "nothing" : `<${el.localName}>`);
+    for (let i = 0; i < Math.max(mine.length, theirs.length); i += 1) {
+      if (mine[i]?.localName !== theirs[i]?.localName) throw new Error(`bbPage: ${region} and its twin ${bbOwn} differ at element ${i}: ${tag(mine[i])} and ${tag(theirs[i])}`);
+    }
+    mine.forEach((el, i) => twins.set(el, theirs[i]!));
+  }
 
   const all = (css: string, edit: Edit, scope: ParentNode = doc) => {
     const found = [...scope.querySelectorAll(css)];
@@ -180,12 +214,9 @@ export function bbPage(region: string, edits: readonly Edit[] = [], { fixtures =
         setTimeout(() => parent.insertBefore(node, next !== null && next.parentNode === parent ? next : null), edit.ms);
       }
     } else {
-      const source = doc.createElement("template");
       const other = html(edit.region);
-      source.content.append(other.template.content.cloneNode(true));
       // Its <html> styles too, so the node keeps what it inherited in its own region.
-      if (other.entry.htmlComputed !== undefined) source.content.firstElementChild?.setAttribute("data-computed", JSON.stringify({ ...other.entry.htmlComputed, ...JSON.parse(source.content.firstElementChild.getAttribute("data-computed") ?? "{}") }));
-      const [node] = all(edit.css, edit, source.content);
+      const [node] = all(edit.css, edit, copyOf(doc, other.entry, other.template));
       materialise(node);
       const into = doc.querySelector(edit.into);
       if (into === null) throw new Error(`bbPage: ${region}: from(…, ${JSON.stringify(edit.into)}) matches nothing`);
