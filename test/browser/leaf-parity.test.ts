@@ -267,7 +267,8 @@ const loaderAsBB = () => {
 };
 /**
  * The running turn as a page first shows it: the summary's steps folded away until a click on it
- * opens them after a render (a second click would fold them again). Counts the clicks.
+ * opens them after a render (a second click would fold them again). Counts the clicks. The render
+ * takes longer than one of the probe's 150 ms polls, so a probe that clicks on every poll clicks twice.
  */
 function foldedTurn(prepare = () => {}) {
   runningTurn([], prepare);
@@ -277,7 +278,7 @@ function foldedTurn(prepare = () => {}) {
   let clicks = 0;
   document.querySelector('button[data-gnx-chat-step="summary"]')!.addEventListener("click", () => {
     clicks += 1;
-    setTimeout(() => clicks === 1 && tree.append(...steps), 60);
+    setTimeout(() => clicks === 1 && tree.append(...steps), 400);
   });
   return () => clicks;
 }
@@ -428,7 +429,7 @@ describe("the surface step", () => {
 
   it("opens a folded summary once to reach a finished step, as a person does", async () => {
     const clicks = foldedTurn();
-    const { result, visits } = await surface("chat.workRows", true, { timeoutMs: 500 });
+    const { result, visits } = await surface("chat.workRows", true, { timeoutMs: 1000 });
     expect(result).toMatchObject({ pass: true, holds: true });
     expect(clicks()).toBe(1);
     expect(visits).toEqual(["http://bb.test/r"]);
@@ -474,7 +475,7 @@ describe("the surface step", () => {
   it("the loader opens a folded summary that shines over its steps, and reads the running step that shows after the click", async () => {
     const folded = async (value: unknown, prepare: () => void) => {
       const clicks = foldedTurn(prepare);
-      return [await holds("chat.loader", value, { timeoutMs: 500 }), clicks()];
+      return [await holds("chat.loader", value, { timeoutMs: 1000 }), clicks()];
     };
     expect(await folded("drive", () => {})).toEqual([true, 1]);
     expect(await folded("bb", () => {})).toEqual([false, 1]);
@@ -665,15 +666,17 @@ describe("the surface step", () => {
   });
 
   it("a tool row's label is a chip unless plain, and chat.enabled needs the root mark as well as the prompt box", async () => {
-    // The captured labels are surface chips.
-    const chips = async (value: string, own: boolean) => {
-      runningTurn([], () => own && asBB("[data-gnx-chat-label]", ["box-shadow", "background-color"]));
+    // The captured labels are surface chips; an outline chip differs from BB's label by its ring alone.
+    const chips = async (value: string, own: string[]) => {
+      runningTurn([], () => own.length > 0 && asBB("[data-gnx-chat-label]", own));
       return holds("chat.toolChips", value);
     };
-    expect(await chips("surface", false)).toBe(true);
-    expect(await chips("plain", false)).toBe(false);
-    expect(await chips("plain", true)).toBe(true);
-    expect(await chips("outline", true)).toBe(false);
+    expect(await chips("surface", [])).toBe(true);
+    expect(await chips("plain", [])).toBe(false);
+    expect(await chips("outline", ["background-color"])).toBe(true);
+    expect(await chips("plain", ["background-color"])).toBe(false);
+    expect(await chips("plain", ["box-shadow", "background-color"])).toBe(true);
+    expect(await chips("outline", ["box-shadow", "background-color"])).toBe(false);
     const enabled = async (value: boolean, rootMark: boolean) => {
       promptPage(true, rootMark ? [attr(":root", "data-gnx-chat", "promptBar")] : []);
       return holds("chat.enabled", value);
