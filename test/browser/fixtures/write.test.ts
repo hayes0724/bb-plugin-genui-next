@@ -7,9 +7,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { writeFixtures } from "./write.ts";
 
 const CONTEXT = {
-  runRoot: "/srv/runs/r-17",
-  home: "/srv/runs/r-17/home",
-  hostHome: "/home/dev",
+  runRoot: "/tmp/runs/r-17",
+  home: "/tmp/runs/r-17/home",
+  hostHome: "/tmp/home/dev",
   hostName: "box7",
   userName: "dev",
   origin: "http://127.0.0.1:41234",
@@ -54,7 +54,7 @@ describe("writeFixtures", () => {
         capture("sidebar.threads", '<nav><a data-sidebar-thread-id="thr_k3m9x2pq7d42">One</a></nav>', "http://127.0.0.1:41234/projects/proj_4h7k2m9q3x88/threads/thr_k3m9x2pq7d42", {
           htmlAttributes: { class: "light", lang: "en", "data-thread": "thr_k3m9x2pq7d42" },
         }),
-        capture("terminal.open", '<div><span>/home/dev/x</span></div>', "http://127.0.0.1:41234/projects/proj_4h7k2m9q3x88", { root: { around: ["a", "b"] }, htmlComputed: { color: "rgb(0, 0, 0)", "--font-mono": "/home/dev/fonts" } }),
+        capture("terminal.open", '<div><span>/tmp/home/dev/x</span></div>', "http://127.0.0.1:41234/projects/proj_4h7k2m9q3x88", { root: { around: ["a", "b"] }, htmlComputed: { color: "rgb(0, 0, 0)", "--font-mono": "/tmp/home/dev/fonts" } }),
       ],
       { "sidebar.threads": { status: "gap", reason: "not captured yet", what: "the thread list" }, "terminal.open": { status: "gap", reason: "not captured yet", what: "the terminal" } },
     );

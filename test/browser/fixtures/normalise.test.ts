@@ -4,9 +4,9 @@ import { describe, expect, it } from "vitest";
 import { FIXED_INSTANT, normaliseRegions, type CaptureContext } from "./normalise.ts";
 
 const CTX: CaptureContext = {
-  runRoot: "/srv/runs/r-17",
-  home: "/srv/runs/r-17/home",
-  hostHome: "/home/dev",
+  runRoot: "/tmp/runs/r-17",
+  home: "/tmp/runs/r-17/home",
+  hostHome: "/tmp/home/dev",
   hostName: "box7",
   userName: "dev",
   origin: "http://127.0.0.1:41234",
@@ -72,9 +72,9 @@ describe("normaliseRegions", () => {
   });
 
   it("N5: the run, its home, the host's home and the instance origin become placeholders, the longest first", () => {
-    const html = '<div title="/srv/runs/r-17/home/.bb/env/a.txt"><a href="http://127.0.0.1:41234/threads/x">t</a><span>/home/dev/notes.md</span><span>ws://127.0.0.1:41234/live</span><span>/srv/runs/r-17/out</span></div>';
+    const html = '<div title="/tmp/runs/r-17/home/.bb/env/a.txt"><a href="http://127.0.0.1:41234/threads/x">t</a><span>/tmp/home/dev/notes.md</span><span>ws://127.0.0.1:41234/live</span><span>/tmp/runs/r-17/out</span></div>';
     // The run inside the home, not the home inside the run: still the longest first.
-    expect(one("<p>/srv/w/run-2/x /srv/w/y</p>", { ...CTX, home: "/srv/w", runRoot: "/srv/w/run-2" })).toBe("<p>&lt;run&gt;/x &lt;home&gt;/y</p>");
+    expect(one("<p>/tmp/w/run-2/x /tmp/w/y</p>", { ...CTX, home: "/tmp/w", runRoot: "/tmp/w/run-2" })).toBe("<p>&lt;run&gt;/x &lt;home&gt;/y</p>");
     expect(one(html)).toBe('<div title="<home>/.bb/env/a.txt"><a href="http://bb.test/threads/x">t</a><span>&lt;host-home&gt;/notes.md</span><span>ws://bb.test/live</span><span>&lt;run&gt;/out</span></div>');
   });
 
@@ -125,7 +125,7 @@ describe("normaliseRegions", () => {
   it("is idempotent: a normalised capture, read as one taken at the fixed instant, comes back unchanged", () => {
     const regions: Array<[string, string]> = [
       ["a", '<div data-thread-id="thr_k3m9x2pq7d42" title="Dec 8, 2026, 7:28:30 PM"><label for="_r_1a_">n</label><input id="_r_1a_" type="date" value="2026-12-08"><span>box7</span></div>'],
-      ["b", '<div class="xterm"><div class="xterm-accessibility">dev@box7:~$</div><span>/home/dev/x</span><time datetime="2026-12-08T19:28:30.000Z">2m</time></div>'],
+      ["b", '<div class="xterm"><div class="xterm-accessibility">dev@box7:~$</div><span>/tmp/home/dev/x</span><time datetime="2026-12-08T19:28:30.000Z">2m</time></div>'],
     ];
     const once = normaliseRegions(regions, CTX);
     expect(normaliseRegions(once, { ...CTX, capturedAt: FIXED_INSTANT })).toEqual(once);
