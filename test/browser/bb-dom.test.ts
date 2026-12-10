@@ -44,10 +44,8 @@ const ownLabels = OWN_LABELS.flatMap((own) => own.values);
 const texts = Object.values(BB).flatMap((entry) => (entry.text === undefined ? [] : [entry.text]));
 
 /** Files that build BB markup by hand today (R2). Step 4 of the design moves each to fixture pages. */
-const HAND_DRAWN = "draws BB's DOM by hand in its stub pages (moves to fixture pages)";
 const PENDING: Readonly<Record<string, string>> = {
-  "chat.js": "approvalSample inserts its own copy of BB's approval card (moves to banner.approval)",
-  "leaf-parity.test.ts": HAND_DRAWN,
+  "chat.js": "approvalSample inserts its own copy of BB's approval card (moves to banner.approval once test files are out of the build's Tailwind scan: its classes make CSS in dist today)",
 };
 
 describe("the fixture index and the registry", () => {

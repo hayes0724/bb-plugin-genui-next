@@ -105,6 +105,8 @@ const BB = Object.freeze({
   rightPanelToggle: { css: 'button[aria-label*="right panel"]', in: { "terminal.open": 2 } },
   // The toggle that opens it: a thread with the panel shut shows only this one.
   rightPanelShow: { css: 'button[aria-label^="Show right panel"]', in: { "terminal.open": 1, "thread.column": 1, "timeline.finished": 1, "composer.empty": 0 } },
+  // The open panel itself, which holds the Hide toggle, the toolbar and the terminal; a shut panel has none.
+  secondaryPanel: { css: '[id="thread-detail-secondary-panel"]', in: { "terminal.open": 1, "thread.column": 0 } },
   panelToolbar: { css: '[role="toolbar"]', in: { "terminal.open": "some" } },
   terminalCanvas: { css: ".xterm canvas", in: { "terminal.open": "some" } },
 
