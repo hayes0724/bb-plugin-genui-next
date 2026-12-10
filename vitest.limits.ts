@@ -105,6 +105,7 @@ export const INTEGRATION_FILES: readonly string[] = [
   "scripts/release/reproducible.test.ts",
   "scripts/release/cli.test.ts",
   "themes/shared/template-pack.test.ts",
+  "test/browser/editors.test.tsx",
 ];
 
 /**
