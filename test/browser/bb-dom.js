@@ -41,9 +41,10 @@ const BB = Object.freeze({
   // shine is no sign of a running turn: a finished one has it too.
   shine: { css: ".animate-shine", in: { "timeline.running": "some", "timeline.finished": 1 } },
   rowListTop: { css: '[data-timeline-row-list="top-level"]', in: { "timeline.running": "some" } },
-  // Pending a recapture: BB renders it only inside an opened step's details, and the first capture's
-  // timeline.running.open clicked a message's menu instead (see the index's pending reason).
-  rowListNested: { css: '[data-timeline-row-list="nested"]', in: { "timeline.running.open": "some" } },
+  // A delegated step's own rows, inside its opened details. An opened command step shows only its
+  // command (timeline.running.open), so none is captured yet: timeline.delegation.open needs a turn
+  // that delegates.
+  rowListNested: { css: '[data-timeline-row-list="nested"]', in: { "timeline.delegation.open": "some", "timeline.running.open": 0 } },
   // A running turn's steps, bundled; a finished turn folds them into its summary row.
   rowListBundle: { css: '[data-timeline-row-list="bundle"]', in: { "timeline.running": 1, "timeline.finished": 0 } },
   unreadDivider: { css: '[data-timeline-window-key^="divider:"]', attr: "data-timeline-window-key", in: { "timeline.unread": 1, "timeline.running": 0 } },
