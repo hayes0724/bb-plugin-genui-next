@@ -461,7 +461,7 @@ describe("the surface step", () => {
     const sheet = '<style data-gnx-background=""></style>';
     const timeline = (layer: string) => `<div id="thread-detail-timeline-panel">${layer}<div class="thread-scrollbar"><div><div class="mx-auto" ${computed({ "backdrop-filter": "blur(8px)" })} ${computed({ "backdrop-filter": "none" }, "data-computed-bb")}></div></div></div></div>`;
     const root = (mask: string) => `<div id="root-compose-main-panel"><div class="gnx-bg-layer" ${computed({ "mask-image": mask })}></div></div>`;
-    const card = `<div data-gnx-fence-view="core.card" ${computed({ "padding-top": "8px", "border-top-left-radius": "10px", "box-shadow": "rgba(0, 0, 0, 0.1) 0px 4px 6px", "border-top-color": "rgb(1, 2, 3)" })}></div><div data-gnx-fence-view="interactive.slider"><input type="range" ${computed({ "accent-color": "rgb(9, 9, 9)" })}></div>`;
+    const card = `<div data-gnx-fence-view="core.card" ${computed({ "padding-top": "8px", "border-top-left-radius": "10px", "box-shadow": "rgba(0, 0, 0, 0.1) 0px 4px 6px", "border-top-color": "rgb(1, 2, 3)" })}></div><div data-gnx-fence-view="interactive.slider"><label>Level</label><div ${computed({ "column-gap": "4px" })}><input type="range" ${computed({ "accent-color": "rgb(9, 9, 9)" })}></div></div>`;
     const vars = { "--radius": "6px", "--border": "rgb(1, 2, 3)", "--primary": "rgb(9, 9, 9)", "--foreground": "rgb(0, 0, 0)" };
     const pages: [string, string, [unknown, boolean][]][] = [
       ["background.enabled", timeline('<div class="gnx-bg-layer"></div>'), [[true, true], [false, false]]],
@@ -498,8 +498,8 @@ describe("the surface step", () => {
   it("the card's other style leaves: a flat card has no shadow, no border is transparent, the theme's radius is BB's, a neutral accent is the foreground", async () => {
     const stated = (values: Record<string, string>) => `data-computed='${JSON.stringify(values)}'`;
     const vars = { "--radius": "6px", "--border": "rgb(1, 2, 3)", "--primary": "rgb(9, 9, 9)", "--foreground": "rgb(0, 0, 0)" };
-    const check = async (path: string, value: unknown, card: Record<string, string>, accent = "rgb(0, 0, 0)") => {
-      document.body.innerHTML = `<div data-gnx-fence-view="core.card" ${stated(card)}></div><div data-gnx-fence-view="interactive.slider"><input type="range" ${stated({ "accent-color": accent })}></div>`;
+    const check = async (path: string, value: unknown, card: Record<string, string>, accent = "rgb(0, 0, 0)", gap = "16px") => {
+      document.body.innerHTML = `<div data-gnx-fence-view="core.card" ${stated(card)}></div><div data-gnx-fence-view="interactive.slider"><label>Level</label><div ${stated({ "column-gap": gap })}><input type="range" ${stated({ "accent-color": accent })}></div></div>`;
       const stub = stubBrowser(vars);
       restore = stub.restore;
       const result = await run({ step: "surface", path, value, pages: PAGES, timeoutMs: 200 }, stub.browser);
@@ -521,6 +521,38 @@ describe("the surface step", () => {
     expect(await check("genui.style.density", "roomy", { "padding-top": "20px" })).toBe(true);
     expect(await check("genui.style.density", "roomy", { "padding-top": "19px" })).toBe(false);
     expect(await check("genui.componentStyle.<id>", null, { "padding-top": "12px" })).toBe(true);
+  });
+
+  it("density: the slider's row shows the shared value and the Card its own, so an override on the Card is read on both sides", async () => {
+    const stated = (values: Record<string, string>) => `data-computed='${JSON.stringify(values)}'`;
+    // A div inside the label comes first in the document: only the view's own div child is the row.
+    const fence = (pad: string, gap: string | null) =>
+      `<div data-gnx-fence-view="core.card" ${stated({ "padding-top": pad })}></div><div data-gnx-fence-view="interactive.slider"><label><div ${stated({ "column-gap": "0px" })}>Level</div></label>${gap === null ? "" : `<div ${stated({ "column-gap": gap })}><input type="range"></div>`}</div>`;
+    const check = async (value: string, pad: string, gap: string | null, cardDensity?: string) => {
+      document.body.innerHTML = fence(pad, gap);
+      const stub = stubBrowser();
+      restore = stub.restore;
+      const result = await run({ step: "surface", path: "genui.style.density", value, pages: PAGES, timeoutMs: 200, ...(cardDensity === undefined ? {} : { cardDensity }) }, stub.browser);
+      stub.restore();
+      return result;
+    };
+    // No override: both follow the shared value (comfortable: p-3 and gap-2 at 16px).
+    expect((await check("comfortable", "12px", "8px")).holds).toBe(true);
+    // A Card showing roomy over a compact shared density (Paper): it holds only when the Card's override is named.
+    expect((await check("compact", "20px", "4px", "roomy")).holds).toBe(true);
+    const unnamed = await check("compact", "20px", "4px");
+    expect(unnamed.holds).toBe(false);
+    expect(unnamed.readings!.map((r) => [r.check, r.ok])).toEqual([["the card's padding (the shared density)", false], ["the slider row's gap (the shared density)", true]]);
+    // The slider row is the shared side: a slider that took the Card's roomy, or no shared density at all, fails.
+    const sliderRoomy = await check("compact", "20px", "16px", "roomy");
+    expect(sliderRoomy.readings!.map((r) => [r.check, r.ok])).toEqual([["the card's padding (its own roomy)", true], ["the slider row's gap (the shared density)", false]]);
+    expect((await check("compact", "8px", "8px")).holds).toBe(false);
+    // An override that is not the one shown fails, and so does one that is no density.
+    expect((await check("compact", "20px", "4px", "comfortable")).holds).toBe(false);
+    await expect(check("compact", "20px", "4px", "huge")).rejects.toThrow(/PARAMS.cardDensity must be one of compact, comfortable, roomy/);
+    // A fence with no slider row: nothing is read and the step fails.
+    const noRow = await check("compact", "8px", null);
+    expect(noRow).toMatchObject({ pass: false, holds: false, readings: [] });
   });
 
   it("glass 0 is BB's own column, and the video pauses on blur exactly when pauseOnBlur is on", async () => {
