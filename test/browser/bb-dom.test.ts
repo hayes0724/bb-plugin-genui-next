@@ -48,9 +48,6 @@ const HAND_DRAWN = "draws BB's DOM by hand in its stub pages (moves to fixture p
 const PENDING: Readonly<Record<string, string>> = {
   "chat.js": "approvalSample inserts its own copy of BB's approval card (moves to banner.approval)",
   "leaf-parity.test.ts": HAND_DRAWN,
-  "catalog-agreement.test.ts": HAND_DRAWN,
-  "fence-replay.test.ts": HAND_DRAWN,
-  "reactive.test.ts": HAND_DRAWN,
   "reports.test.ts": HAND_DRAWN,
   "table-swap.test.ts": HAND_DRAWN,
   "theme-install.test.ts": HAND_DRAWN,

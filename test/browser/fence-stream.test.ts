@@ -7,7 +7,7 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BB, replyPage } from "./bb-page";
-import { loadProbe, runInPage } from "./probe-harness";
+import { loadProbe, onFakeClock, runInPage } from "./probe-harness";
 
 const BASE = "http://127.0.0.1:41000";
 const PREFIX = "gnx.fence.v1:";
@@ -84,36 +84,15 @@ function stubBrowser(script: Script) {
 
 const PARAMS = { path: "/projects/p/threads/t", code: CODE, marker: MARKER, timeoutMs: 2000, quietMs: 10_000 };
 let stops: Array<() => void> = [];
-/** The clocks the stub, the probe and its watcher read: all fake, so time moves only when run() moves it. */
-const CLOCKS = ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance", "requestAnimationFrame", "cancelAnimationFrame"] as const;
-/** One animation frame of the fake clock: the watcher samples the fence on each. */
-const FRAME_MS = 16;
 /**
- * Runs the probe on a fake clock, one animation frame at a time until it returns: the stub's frames
- * and writes, the probe's polls and the watcher's samples come in the same order however loaded the
- * host is, so no state is missed and nothing passes by timing.
+ * Runs the probe on a fake clock (onFakeClock): the stub's frames and writes, the probe's polls and
+ * the watcher's samples come in the same order however loaded the host is, so no state is missed.
  */
 async function run(step: string, script: Script, extra: Record<string, unknown> = {}) {
-  vi.useFakeTimers({ toFake: [...CLOCKS] });
-  try {
-    const stub = stubBrowser(script);
-    stops.push(stub.stop);
-    // Its outcome is taken as it comes, so a probe that refuses its params rejects run(), not the loop.
-    let outcome: { value: string } | { error: unknown } | null = null;
-    loadProbe("fence-stream")(stub.browser, BASE, { ...PARAMS, step, ...extra }).then(
-      (value: string) => (outcome = { value }),
-      (error: unknown) => (outcome = { error }),
-    );
-    for (let frames = 0; outcome === null; frames += 1) {
-      if (frames > 100_000) throw new Error("the probe never returned on the fake clock");
-      await vi.advanceTimersByTimeAsync(FRAME_MS);
-    }
-    const done = outcome as { value: string } | { error: unknown };
-    if ("error" in done) throw done.error;
-    return { result: JSON.parse(done.value) as Result, stub };
-  } finally {
-    vi.useRealTimers();
-  }
+  const stub = stubBrowser(script);
+  stops.push(stub.stop);
+  const result = JSON.parse(await onFakeClock(() => loadProbe("fence-stream")(stub.browser, BASE, { ...PARAMS, step, ...extra }))) as Result;
+  return { result, stub };
 }
 const checks = (result: Result) => result.failures.map((f) => f.check);
 

@@ -5,6 +5,7 @@
 // request while the slider changes, a value lost on reload), not BB,
 // Chromium or the fence itself.
 import { afterEach, describe, expect, it } from "vitest";
+import { BB, replyPage } from "./bb-page";
 import { loadProbe, runInPage } from "./probe-harness";
 
 const BASE = "http://127.0.0.1:41000";
@@ -37,13 +38,18 @@ function stubBrowser(model: Model) {
   let announced = "";
   let draft: string | null = null;
   let focused: "range" | "field" | null = null;
-  const draw = () => {
-    document.body.innerHTML =
-      `<div data-message-column=""><div data-gnx-fence="" data-gnx-fence-state="rendered"><section data-gnx-fence-view="core.card"><header><h3>Volume</h3></header>` +
+  // The reply's fence in a captured thread page (replyPage), loaded on a navigation or reload; a
+  // change in between redraws only the fence, where BB mounts it.
+  const draw = (load = false) => {
+    const fence =
+      `<div data-gnx-fence="" data-gnx-fence-state="rendered"><section data-gnx-fence-view="core.card"><header><h3>Volume</h3></header>` +
       `<div data-gnx-fence-view="interactive.slider"><label for="r">Level</label><div><input id="r" type="range" min="0" max="100" step="5" value="${value}">` +
       `<input type="text" inputmode="decimal" aria-label="Level, exact value" value="${draft ?? value}"></div></div>` +
       `<div data-gnx-fence-view="interactive.metric"><span>Doubled</span><span>${metric(value)}</span></div>${model.extra ?? ""}</section>` +
-      `<div role="status" aria-live="polite" data-gnx-fence-announce="">${announced}</div></div></div>`;
+      `<div role="status" aria-live="polite" data-gnx-fence-announce="">${announced}</div></div>`;
+    const mount = load ? null : document.querySelector(BB.fenceMount!.css);
+    if (mount === null) replyPage(fence);
+    else mount.innerHTML = fence;
   };
   const set = (next: number) => {
     value = next;
@@ -54,13 +60,13 @@ function stubBrowser(model: Model) {
   const page = {
     on: (event: string, listener: (request: unknown) => void) => event === "request" && listeners.add(listener),
     off: (event: string, listener: (request: unknown) => void) => event === "request" && listeners.delete(listener),
-    goto: async () => draw(),
+    goto: async () => draw(true),
     reload: async () => {
       value = kept;
       announced = "";
       draft = null;
       emit(`${BASE}/projects/p/threads/t`);
-      draw();
+      draw(true);
     },
     evaluate: async (fn: (...args: unknown[]) => unknown, ...args: unknown[]) => runInPage(fn, ...args),
     focus: async (selector: string) => void (focused = selector.includes("range") ? "range" : "field"),
@@ -138,7 +144,7 @@ describe("reactive probe", () => {
   it("fails when no reactive fence renders", async () => {
     const { browser } = stubBrowser({});
     const page = await browser.getPage();
-    page.goto = async () => void (document.body.innerHTML = "<div data-message-column=\"\"></div>");
+    page.goto = async () => void replyPage("");
     const result = JSON.parse(await loadProbe("reactive")(browser, BASE, { path: "/projects/p/threads/t", timeoutMs: 100, settleMs: 10, stepMs: 100 })) as Result;
     expect(result.pass).toBe(false);
     expect(checks(result)[0]).toMatch(/^rendered: /);

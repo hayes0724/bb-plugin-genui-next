@@ -9,6 +9,7 @@
 // its source instead.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { vi } from "vitest";
 
 /** The probes' sleep helper, and the shortened one the tests use by default. */
 export const SLEEP = "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));";
@@ -58,4 +59,36 @@ export function runInPage<A extends unknown[], R>(fn: ((...args: A) => R) | stri
     throw new Error(`the evaluate callback does not rebuild from its source, as Puppeteer would send it: ${(error as Error).message}`);
   }
   return rebuilt(...args);
+}
+
+/** The clocks a probe, its page scripts and a stub read: all faked by onFakeClock. */
+const CLOCKS = ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance", "requestAnimationFrame", "cancelAnimationFrame"] as const;
+/** One animation frame of the fake clock. */
+const FRAME_MS = 16;
+
+/**
+ * Runs `start` (a probe's run, with its stub) on a fake clock, one animation frame at a time until it
+ * settles, and gives back what it returned or threw. The stub's scheduled frames and writes, the
+ * probe's sleeps and polls and a page script's animation-frame samples come in the same order
+ * however loaded the host is, so nothing passes or fails by timing. The real clock is back after.
+ */
+export async function onFakeClock(start: () => Promise<string>): Promise<string> {
+  vi.useFakeTimers({ toFake: [...CLOCKS] });
+  try {
+    // Its outcome is taken as it comes, so a probe that refuses its params rejects here, not the loop.
+    let outcome: { value: string } | { error: unknown } | null = null;
+    start().then(
+      (value) => (outcome = { value }),
+      (error: unknown) => (outcome = { error }),
+    );
+    for (let frames = 0; outcome === null; frames += 1) {
+      if (frames > 100_000) throw new Error("onFakeClock: the probe never settled");
+      await vi.advanceTimersByTimeAsync(FRAME_MS);
+    }
+    const done = outcome as { value: string } | { error: unknown };
+    if ("error" in done) throw done.error;
+    return done.value;
+  } finally {
+    vi.useRealTimers();
+  }
 }

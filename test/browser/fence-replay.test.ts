@@ -6,7 +6,8 @@
 // Chromium or the fence itself.
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadProbe, runInPage } from "./probe-harness";
+import { BB, replyPage } from "./bb-page";
+import { loadProbe, onFakeClock, runInPage } from "./probe-harness";
 
 const BASE = "http://127.0.0.1:41000";
 const DAEMON = "http://127.0.0.1:41001";
@@ -33,7 +34,17 @@ const source = (box: Box, notes: string[], busy = false) =>
   `<div data-gnx-fence-frame="" ${busy ? 'aria-busy="true"' : ""} ${sized(box)}><div data-gnx-fence="" data-gnx-fence-state="source"><ul data-gnx-fence-notes="">${notes
     .map((note) => `<li>${note}</li>`)
     .join("")}</ul><pre>code</pre></div></div>`;
-const thread = (...frames: string[]) => `<div class="thread-scrollbar">${frames.join("")}</div>`;
+/** A reply's fence frames, shown in a captured thread page where BB mounts a fence (replyPage). */
+const thread = (...frames: string[]) => frames.join("");
+/**
+ * Shows a reply's frames: the captured thread page loads once per navigation, and then, as BB
+ * redraws a fence in place, only the fence mount changes.
+ */
+const display = (frames: string) => {
+  const mount = document.querySelector(BB.fenceMount!.css);
+  if (mount === null) replyPage(frames);
+  else mount.innerHTML = frames;
+};
 const record = (key: string, heights: Array<[number, number]>) => localStorage.setItem(PREFIX + key, JSON.stringify({ v: 1, at: 1, code: "1:a", heights, state: {} }));
 
 // ---- The stub browser. ------------------------------------------------------
@@ -66,14 +77,17 @@ function stubBrowser(script: Script) {
   const timers: ReturnType<typeof setTimeout>[] = [];
   const onCard: Array<() => void> = [];
   const control: Page = {
-    show: (html) => void (document.body.innerHTML = html),
+    show: (html) => display(html),
     after: (ms, fn) => void timers.push(setTimeout(fn, ms)),
     showEach: (pages) => {
-      const start = Date.now();
+      // Each page's delay counts from the first frame's mount, as the probe measures it: the first
+      // display loads the whole thread page.
+      let start = Date.now();
       const sampled = () => ((window as { __gnxSamples?: unknown[] }).__gnxSamples ?? []).length;
       const entry = (i: number) => (typeof pages[i] === "string" ? [0, pages[i]] : pages[i]) as [number, string];
       const step = (i: number) => {
-        document.body.innerHTML = entry(i)[1];
+        display(entry(i)[1]);
+        if (i === 0) start = Date.now();
         if (i + 1 === pages.length) return;
         const before = sampled();
         const wait = () => {
@@ -131,10 +145,14 @@ const OTHER = "fedcba9876543210";
 const OWN = `${BASE}/api/v1/plugin-app-assets/${HASH}`;
 const PARAMS = { path: "/projects/p/threads/t", bundleHash: HASH, timeoutMs: 400, quietMs: 10_000, holdMs: 400, reserveMs: 300 };
 let stops: Array<() => void> = [];
+/**
+ * Runs the probe on a fake clock (onFakeClock): the script's timed frames, the probe's holds and
+ * windows and its sampler's animation frames come in the same order however loaded the host is.
+ */
 async function run(step: string, script: Script, params: Partial<typeof PARAMS> = {}) {
   const stub = stubBrowser(script);
   stops.push(stub.stop);
-  const result = JSON.parse(await loadProbe("fence-replay")(stub.browser, BASE, { ...PARAMS, ...params, step })) as Result;
+  const result = JSON.parse(await onFakeClock(() => loadProbe("fence-replay")(stub.browser, BASE, { ...PARAMS, ...params, step }))) as Result;
   return { result, stub };
 }
 const checks = (result: Result) => result.failures.map((f) => f.check);
@@ -196,7 +214,7 @@ describe("fence-replay probe: settle", () => {
 
 /** A settled end thread on screen, as the settle step leaves it. */
 function settledPage() {
-  document.body.innerHTML = thread(rendered({ h: 120 }), rendered({ h: 90 }, true));
+  replyPage(thread(rendered({ h: 120 }), rendered({ h: 90 }, true)));
   record("m1#openui-lang#0", [[700, 120]]);
 }
 
@@ -321,13 +339,19 @@ describe("fence-replay probe: reload", () => {
   });
 
   it("fails before reloading when the card was never settled", async () => {
-    document.body.innerHTML = thread(rendered({ h: 120 }));
+    replyPage(thread(rendered({ h: 120 })));
     const { result } = await run("reload", { goto: () => {} });
     expect(checks(result)).toEqual(["the card is rendered and settled before the reload"]);
   });
 });
 
 describe("fence-replay probe: delayed", () => {
+  it("fails when the card shows with no source before it", async () => {
+    settledPage();
+    const { result } = await run("delayed", { goto: (page) => page.showEach([thread(reserved({ h: 120 })), [300, thread(rendered({ h: 120 }))]]) });
+    expect(checks(result)).toContain("the card replaces the source once the read returns");
+  });
+
   /** The page reads the active set through fetch, as BB's plugin RPC does. */
   const read = () => void fetch(`${BASE}/api/v1/plugins/genui-next/rpc/genui.activeSet`);
 
@@ -411,8 +435,11 @@ describe("fence-replay probe: refused", () => {
 });
 
 describe("fence-replay probe: scroll", () => {
-  /** A thread whose first fence leaves the window on a wheel down and comes back on a wheel up. */
-  function scroller({ reuse = false, height = 120, during = [] as string[] } = {}): Script {
+  /**
+   * A thread whose first fence leaves the window on a wheel down and comes back on a wheel up: BB's
+   * virtualised list drops the fence's content from its mount, and draws it again.
+   */
+  function scroller({ reuse = false, height = 120, during = [] as string[], stays = false } = {}): Script {
     let node: Element | null = null;
     return {
       goto: (page) => {
@@ -421,9 +448,9 @@ describe("fence-replay probe: scroll", () => {
         record("t1#openui-lang#0", [[700, 120]]);
       },
       wheel: (page, deltaY) => {
-        const root = document.querySelector(".thread-scrollbar")!;
+        const root = document.querySelector(BB.fenceMount!.css)!;
         if (deltaY > 0) {
-          root.innerHTML = "";
+          if (!stays) root.innerHTML = "";
           during.forEach((url) => page.request(url));
         } else if (root.childElementCount === 0) {
           if (reuse && node !== null) {
@@ -434,6 +461,11 @@ describe("fence-replay probe: scroll", () => {
       },
     };
   }
+
+  it("fails when scrolling away leaves the fence mounted", async () => {
+    const { result } = await run("scroll", scroller({ stays: true }));
+    expect(checks(result)).toContain("scrolling away unmounts the fence");
+  });
 
   it("passes when the fence comes back as a new node at its height, with only BB's own requests meanwhile", async () => {
     const { result } = await run("scroll", scroller({ during: [`${BASE}/api/v1/threads/t/timeline?before=9`, `${DAEMON}/status`] }));
