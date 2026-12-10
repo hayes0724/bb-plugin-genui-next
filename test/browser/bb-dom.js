@@ -20,6 +20,7 @@ const BB = Object.freeze({
   agentProse: { css: "[data-sidebar-swipe-selectable] [data-markdown-preview] p", in: { "message.prose": 11 } },
   scrollFooter: { css: "[data-scroll-footer]", in: { "thread.column": 1 } },
   userBubble: { css: "[data-message-column] > .ml-auto > .items-end > .rounded-xl", in: { "message.prose": "some" } },
+  copyMessage: { css: '[data-message-column] button[aria-label="Copy message"]', in: { "message.prose": 3, "composer.empty": 0 } },
   messageActions: { css: '[data-message-column] button[aria-label="Message actions"]', in: { "message.prose": "some" } },
   selectionActions: { css: '[role="group"][aria-label="Selection actions"]', in: { "selection.pill": 1, "message.prose": 0 } },
 
@@ -49,6 +50,8 @@ const BB = Object.freeze({
 
   // The sidebar's thread rows: the link is an overlay, its title is in a sibling span.
   sidebarRow: { css: "a[data-sidebar-thread-id]", attr: "data-sidebar-thread-id", in: { "sidebar.threads": "some" } },
+  // The row's title: the link itself is an empty overlay; this sibling carries the title whole as its title.
+  sidebarTitle: { css: ".bb-thread-title", in: { "sidebar.threads": 4, "composer.empty": 0 } },
   sidebarRowOf: { css: (id) => `a[data-sidebar-thread-id="${id}"]`, sample: "thr_0001", in: { "sidebar.threads": 1 } },
 
   // The composer.
@@ -57,6 +60,8 @@ const BB = Object.freeze({
   // Any contenteditable in the composer: the editor, and a mention chip's [contenteditable="false"].
   composerEditable: { css: "[data-app-composer] [contenteditable]", in: { "composer.empty": 1, "composer.chips": "some" } },
   // The composer's menu buttons, the send menu's among them.
+  // The message box's anchor: the "@" menu, above the editor; the banner stack sits outside it.
+  composerAnchor: { css: "[data-follow-up-composer-anchor]", in: { "composer.empty": 1, "mention.at": 1, "sidebar.threads": 0 } },
   followUpComposer: { css: "[data-follow-up-composer]", in: { "composer.empty": 1 } },
   promptbox: { css: "form[data-promptbox]", in: { "composer.empty": 1 } },
   promptForm: { css: "[data-app-composer] form[data-promptbox]", in: { "composer.empty": 1 } },

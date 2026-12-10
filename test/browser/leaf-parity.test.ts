@@ -10,6 +10,7 @@ import { settingsInventory } from "../../features/contract/contract";
 import { LEAF_TITLES, valueLabel } from "../../features/genui/manager-model";
 import { STYLE_DEFAULTS, STYLE_LEAF_NAMES, STYLE_LEAVES, type StyleLeaf } from "../../features/genui/schema";
 import { presetAssets, presetSections, settingsGroups } from "../../features/settings";
+import { loadProbe as loadProbeFile } from "./probe-harness";
 
 type Row = {
   path: string;
@@ -32,16 +33,8 @@ type Row = {
 type Reading = { check: string; ok: boolean; expected: unknown; actual: unknown };
 type Result = { pass: boolean; failures: { check: string }[]; rows?: Row[]; predicates?: string[]; readings?: Reading[]; holds?: boolean };
 
-/** Compiles the probe like the runner does, with its waits shortened 50 times. */
-function loadProbe(): (browser: unknown, base: string, params: unknown) => Promise<string> {
-  let source = readFileSync(join(__dirname, "leaf-parity.js"), "utf8");
-  const sleep = "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));";
-  if (!source.includes(sleep)) throw new Error("the probe's sleep helper changed; update this test");
-  source = source.replace(sleep, "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms / 50));");
-  const at = source.lastIndexOf("\nJSON.stringify(");
-  const body = `${source.slice(0, at)}\nreturn JSON.stringify(${source.slice(at + "\nJSON.stringify(".length)}`;
-  return new Function("browser", "BASE", "PARAMS", `return (async () => {${body}\n})();`) as never;
-}
+/** Compiles the probe like the runner does (bb-dom.js first), with its waits shortened 50 times. */
+const loadProbe = () => loadProbeFile("leaf-parity");
 const run = async (params: unknown, browser?: unknown): Promise<Result> => JSON.parse(await loadProbe()(browser, "http://bb.test", params)) as Result;
 
 const inventory = settingsInventory(settingsGroups, presetAssets, presetSections);
@@ -692,6 +685,22 @@ describe("the surface step", () => {
     expect(await check(['400 13px Menlo, "Iosevka Term", monospace'], "Iosevka Term")).toBe(false);
   });
 
+  it("waits for the terminal's canvas after its tab: a tab with no terminal drawn yet is no terminal", async () => {
+    document.head.innerHTML = '<style data-gnx-fonts=""></style>';
+    document.body.innerHTML = '<div id="thread-detail-timeline-panel"></div><button aria-label="Hide right panel"></button><div role="toolbar"><button><span>Terminal 1</span></button></div>';
+    (window as unknown as { __gnxProbeCanvasFonts?: string[] }).__gnxProbeCanvasFonts = ["400 13px Menlo, monospace"];
+    const stub = stubBrowser();
+    restore = stub.restore;
+    try {
+      const result = await run({ step: "surface", path: "fonts.terminal", value: null, pages: PAGES, terminalTitle: "Terminal 1", timeoutMs: 200 }, stub.browser);
+      expect(result.pass).toBe(false);
+      expect(result.failures.map((f: { check: string }) => f.check)).toContain("the terminal's tab Terminal 1 within 200 ms");
+    } finally {
+      stub.restore();
+      delete (window as unknown as { __gnxProbeCanvasFonts?: string[] }).__gnxProbeCanvasFonts;
+    }
+  });
+
   it("refuses a path with no live row, and a row's page it was not given", async () => {
     const stub = stubBrowser();
     restore = stub.restore;
@@ -711,7 +720,8 @@ describe("the selection pill", () => {
     document.head.innerHTML = '<style data-gnx-chat-style=""></style>';
     const question = '<div data-message-column=""><div class="ml-auto"><div class="items-end"><div class="rounded-xl"><div data-markdown-preview=""><p data-rect="900,60,200,20">Fixture question: show the parts.</p></div></div></div></div></div>';
     // The agent's column may hold an end-aligned box deeper down (its actions row); only the person's has one as a child.
-    const reply = '<div data-message-column=""><div data-markdown-preview=""><p data-prose="" data-rect="500,300,600,20">Fixture prose for the interface font, long enough to select a few words of it with the mouse.</p></div><div class="flex"><button class="ml-auto">More</button></div></div>';
+    // An agent's reply, as BB 0.51 renders it: its prose inside the selectable wrapper a person's message lacks.
+    const reply = '<div data-message-column=""><div data-sidebar-swipe-selectable="true"><div data-markdown-preview=""><p data-prose="" data-rect="500,300,600,20">Fixture prose for the interface font, long enough to select a few words of it with the mouse.</p></div></div><div class="flex"><button class="ml-auto">More</button></div></div>';
     // `late`: the reply renders after the question, as when the thread is still loading.
     document.body.innerHTML = question + (late ? "" : reply);
     if (late) setTimeout(() => document.body.insertAdjacentHTML("beforeend", reply), 60);

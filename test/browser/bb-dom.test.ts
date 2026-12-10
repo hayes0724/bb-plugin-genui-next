@@ -36,6 +36,8 @@ const OWN_LABELS: ReadonlyArray<{ values: string[]; file: string; fragment: stri
   { values: ["Edit Glass in Background"], file: "features/theme-view/view.tsx", fragment: "aria-label={`Edit ${row.label} in ${editor.label}`}" },
   { values: ["Glass:", "Glass: reset to the default, 0%"], file: "features/theme-view/rows.ts", fragment: "`${info.label}: reset to the default, ${text}`" },
   { values: ["Settings section"], file: "features/shell/shell.tsx", fragment: 'aria-label="Settings section"' },
+  { values: ["Use ${}"], file: "features/background/editor.tsx", fragment: "aria-label={`Use ${entry.name}`}" },
+  { values: ["Add a font"], file: "features/fonts/editor.tsx", fragment: '<form aria-label="Add a font"' },
 ];
 const ownLabels = OWN_LABELS.flatMap((own) => own.values);
 const texts = Object.values(BB).flatMap((entry) => (entry.text === undefined ? [] : [entry.text]));
@@ -44,6 +46,8 @@ const texts = Object.values(BB).flatMap((entry) => (entry.text === undefined ? [
 const HAND_DRAWN = "draws BB's DOM by hand in its stub pages (moves to fixture pages)";
 const PENDING: Readonly<Record<string, string>> = {
   "chat.js": "approvalSample inserts its own copy of BB's approval card (moves to banner.approval)",
+  "answers.test.ts": HAND_DRAWN,
+  "leaf-parity.test.ts": HAND_DRAWN,
   "catalog-agreement.test.ts": HAND_DRAWN,
   "fence-replay.test.ts": HAND_DRAWN,
   "fence-stream.test.ts": HAND_DRAWN,
