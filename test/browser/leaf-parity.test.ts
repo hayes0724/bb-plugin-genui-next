@@ -167,6 +167,8 @@ function stubBrowser(vars: Record<string, string> = {}) {
   return { browser: { getPage: async () => page }, visits, restore: () => (window.getComputedStyle = real) };
 }
 
+/** A shown icon's display, split so the plugin build's Tailwind scan does not take it for a class and add a rule to dist/app.css. */
+const INLINE_BLOCK = "inline-" + "block";
 const PAGES = { thread: "/projects/p/threads/t", newThread: "/projects/p", running: "/r", unread: "/u", approval: "/a", terminal: "/t" };
 let restore = () => {};
 // The root's font size, which a card's rem padding is read against.
@@ -365,7 +367,7 @@ describe("the surface step", () => {
   const pad = (now: string, bb: string) => `data-computed='${JSON.stringify({ "padding-left": now })}' data-computed-bb='${JSON.stringify({ "padding-left": bb })}'`;
   const finishedStep = (padding: string) =>
     `<div data-timeline-row-id="t:command:1" data-gnx-chat-work="command"><div><div class="group/timeline-row"><button data-gnx-chat-step="command" ${padding}><span><span><span data-icon="Terminal"></span><span title="Ran npm test"><span>Ran</span><span data-gnx-chat-label="code">npm test</span></span></span></span></button></div></div></div>`;
-  const runningStep = (padding: string, before: Record<string, string> = {}, iconDisplay = "inline-block") =>
+  const runningStep = (padding: string, before: Record<string, string> = {}, iconDisplay = INLINE_BLOCK) =>
     `<div data-timeline-row-id="t:command:2" data-gnx-chat-work="command" data-gnx-chat-running=""><div><div class="group/timeline-row"><button data-gnx-chat-step="command" ${padding}><span><span data-gnx-chat-icon="" data-computed-before='${JSON.stringify(before)}'><span data-icon="Terminal" data-computed='${JSON.stringify({ display: iconDisplay })}'></span><span title="Running npm run build"><span class="animate-shine">Running</span><span data-gnx-chat-label="code">npm run build</span></span></span></span></button></div></div></div>`;
   const checkOn = async (path: string, value: unknown, markup: string) => {
     document.head.innerHTML = '<style data-gnx-chat-style=""></style>';
@@ -403,8 +405,8 @@ describe("the surface step", () => {
     const table: [unknown, string, boolean][] = [
       ["drive", step(drive, "none"), true],
       ["bb", step(drive, "none"), false],
-      ["bb", step(bbOwn, "inline-block"), true],
-      ["drive", step(bbOwn, "inline-block"), false],
+      ["bb", step(bbOwn, INLINE_BLOCK), true],
+      ["drive", step(bbOwn, INLINE_BLOCK), false],
     ];
     const got = [];
     for (const [value, markup] of table) got.push(await checkOn("chat.loader", value, markup));
@@ -437,8 +439,8 @@ describe("the surface step", () => {
     };
     expect(await folded("drive", drive, "none")).toEqual([true, 1]);
     expect(await folded("bb", drive, "none")).toEqual([false, 1]);
-    expect(await folded("bb", bbOwn, "inline-block")).toEqual([true, 1]);
-    expect(await folded("drive", bbOwn, "inline-block")).toEqual([false, 1]);
+    expect(await folded("bb", bbOwn, INLINE_BLOCK)).toEqual([true, 1]);
+    expect(await folded("drive", bbOwn, INLINE_BLOCK)).toEqual([false, 1]);
   });
 
   it("the unread marker reads BB's divider by its divider:<id> key, as a live run recorded it", async () => {
@@ -610,9 +612,9 @@ describe("the surface step", () => {
     const drive = running({ "background-image": "linear-gradient(red 0px, red 0px)", "animation-name": "gnx-chat-px-a, gnx-chat-px-b" }, "none");
     const dots = running({ "background-image": "radial-gradient(closest-side, red 90%, transparent)", "animation-name": "gnx-chat-px-a" }, "none");
     const orbit = running({ "background-image": "linear-gradient(red 0px, red 0px)", "animation-name": "gnx-chat-orb-0, gnx-chat-orb-1" }, "none");
-    const bb = running({ "background-image": "none", "animation-name": "none" }, "inline-block");
+    const bb = running({ "background-image": "none", "animation-name": "none" }, INLINE_BLOCK);
     // BB's icon showing with a loader still painted beside it is not BB's own; square and round pixels at once are neither drive nor orbit.
-    const bbPainted = running({ "background-image": "linear-gradient(red 0px, red 0px)", "animation-name": "none" }, "inline-block");
+    const bbPainted = running({ "background-image": "linear-gradient(red 0px, red 0px)", "animation-name": "none" }, INLINE_BLOCK);
     const mixed = running({ "background-image": "linear-gradient(red 0px, red 0px), radial-gradient(closest-side, red 90%, transparent)", "animation-name": "gnx-chat-px-a" }, "none");
     const table: [unknown, string, boolean][] = [
       ["drive", drive, true], ["dots", drive, false], ["orbit", drive, false], ["bb", drive, false],
