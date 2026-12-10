@@ -7,8 +7,9 @@ description: Drive the GenUI Next plugin's customizations from the `bb genui-nex
 
 GenUI Next is a BB plugin for UI customizations. Each customization is a
 feature with its own `bb genui-next <feature>` command group and its own view
-on the GenUI Next settings page (Settings → Installed plugins → GenUI Next). Three
-features ship today: **background**, **chat** and **fonts**. The **theme** commands show
+on the GenUI Next settings page (Settings → Installed plugins → GenUI Next). Four
+features ship today: **background**, **chat**, **fonts** and **genui** (generative UI
+components in agent replies). The **theme** commands show
 and steer how a theme plugin's preset is applied to them; the settings page
 opens on the matching Theme view, which shows each setting's source and resets
 it.

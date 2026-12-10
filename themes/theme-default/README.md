@@ -1,7 +1,7 @@
 # GenUI Theme Template
 
 A starting point for GenUI Next themes, and a theme you can install as is: a
-teal BB palette for light and dark mode.
+teal BB palette for light and dark mode. Requires BB 0.51 or later.
 
 First install selects Sample. Colours work on their own. Install GenUI Next
 (<https://github.com/hayes0724/bb-plugin-genui-next>) for Sample's optional background.
