@@ -86,7 +86,7 @@ const STEP_LABEL = "[data-gnx-chat-label]";
 const CODE_LABEL = '[data-gnx-chat-label="code"]';
 const STEP_TREE = "[data-gnx-chat-tree]";
 /** BB's running shimmer on a running step's verb (its own class), and that row's icon. */
-const RUNNING_VERB = BB.shine.css;
+const RUNNING_VERB = BB.runningVerb.css;
 /** A running step's own verb, not a summary's that shines over it: the loader replaces that step's icon. */
 const RUNNING_STEP_VERB = `[data-gnx-chat-step]:not([data-gnx-chat-step="summary"]) ${BB.shine.css}`;
 const CARD = '[data-gnx-fence-view="core.card"]';
@@ -447,11 +447,10 @@ const pages = PARAMS.pages ?? {};
       if (typeof title !== "string") throw new Error("fonts.terminal needs PARAMS.terminalTitle");
       // The thread, its right panel, then the terminal's tab in the panel's toolbar (fonts.js openTerminalTab).
       if (!(await open("terminal", BB.timelinePanel.css))) return;
-      const panel = await until("the thread's right panel control", () => {
-        const buttons = [...document.querySelectorAll("button")].filter((button) => /^(Show|Hide) right panel/.test(button.getAttribute("aria-label") ?? ""));
-        buttons.find((button) => (button.getAttribute("aria-label") ?? "").startsWith("Show right panel"))?.click();
-        return buttons.length > 0;
-      });
+      const panel = await until("the thread's right panel control", ({ toggle, show }) => {
+        document.querySelector(show)?.click();
+        return document.querySelector(toggle) !== null;
+      }, { toggle: BB.rightPanelToggle.css, show: BB.rightPanelShow.css });
       if (panel === null) return;
       const tab = await until(`the terminal's tab ${title}`, ({ name, toolbar, canvas }) => {
         const label = [...document.querySelectorAll(`${toolbar} span`)].find((span) => span.children.length === 0 && span.textContent.trim() === name);

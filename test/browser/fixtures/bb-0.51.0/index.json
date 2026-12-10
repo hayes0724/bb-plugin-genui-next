@@ -299,10 +299,42 @@
       }
     },
     "timeline.running.open": {
-      "status": "gap",
+      "status": "capture",
       "what": "the same running turn, opened",
-      "pending": "the first capture opened a message's menu, not a step (foldedSteps matched Message actions)",
-      "reason": "pending a recapture: the first capture opened a message's menu, not a step (foldedSteps matched Message actions)"
+      "root": "[id=\"thread-detail-timeline-panel\"]",
+      "route": "/projects/proj_0001/threads/thr_0001",
+      "state": "a running turn, its first folded step opened",
+      "html": {
+        "lang": "en",
+        "class": "bb-app-shell-root",
+        "style": "--bb-frame-rail-padding: 12px; --bb-frame-rail-control-size: 24px; --bb-frame-window-lip: 8px; --bb-frame-card-radius: 8px; --bb-frame-footer-inset: 7px; --bb-title-bar-control-size: 28px; --bb-title-bar-sidebar-toggle-gap: 5px; --bb-title-bar-trailing-edge-gap: 9px;",
+        "data-bb-code-theme-dark": "pierre-dark",
+        "data-bb-code-theme-light": "pierre-light"
+      },
+      "htmlComputed": {
+        "font-family": "Inter Variable",
+        "font-size": "16px",
+        "color": "rgb(0, 0, 0)",
+        "accent-color": "auto",
+        "--background": "oklch(100% 0 0)",
+        "--foreground": "oklch(32.11% 0 0)",
+        "--canvas": "oklch(100% 0 0)",
+        "--component": "",
+        "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--font-terminal": "\"JetBrainsMono Nerd Font Mono\", \"MesloLGS NF\", \"Symbols Nerd Font Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+        "--gnx-chat-phase-650": "",
+        "--gnx-chat-phase-950": "",
+        "--gnx-chat-phase-1400": ""
+      },
+      "viewport": {
+        "width": 1400,
+        "height": 900
+      }
+    },
+    "timeline.delegation.open": {
+      "status": "gap",
+      "what": "a delegated step, opened: its own rows",
+      "reason": "not captured yet: it needs a turn that delegates, and the capture's stub agent runs commands only"
     },
     "timeline.running.chat-on": {
       "status": "capture",

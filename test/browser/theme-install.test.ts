@@ -8,6 +8,7 @@
 // a known time, and load cannot move one across a gate. Only a navigation that
 // never answers waits for real, for its timeout.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { BB, bbPage, remove } from "./bb-page";
 import { loadProbe as loadProbeFile, runInPage, SLEEP } from "./probe-harness";
 
 type Failure = { check: string };
@@ -81,10 +82,10 @@ const DEFAULT_CANVAS = "oklch(100% 0 0)";
  * `swapAfter`: the engine swaps the same image's source this long after it appears; the new source
  * loads at once but never decodes.
  */
-function threadPage({ canvasAfter, imageAfter, canvas = CANVAS.light, loaded = true, outsidePanel = false, video = false, decoded = 0, swapAfter = null }: { canvasAfter: number | null; imageAfter: number | null; canvas?: string; loaded?: boolean; outsidePanel?: boolean; video?: boolean; decoded?: number | null | "fails"; swapAfter?: number | null }) {
+function threadPage({ canvasAfter, imageAfter, canvas = CANVAS.light, loaded = true, outsidePanel = false, video = false, decoded = 0, swapAfter = null }: { canvasAfter: number | null; imageAfter: number | null; canvas?: string; loaded?: boolean | "broken"; outsidePanel?: boolean; video?: boolean; decoded?: number | null | "fails"; swapAfter?: number | null }) {
   return () => {
-    document.documentElement.className = "light";
-    document.body.innerHTML = '<div id="thread-detail-timeline-panel"></div><div id="elsewhere"></div>';
+    // The captured thread, light, without the background layer genui-next had drawn in it: this one comes when due.
+    bbPage("thread.column", [remove(".gnx-bg-layer")]);
     if (canvasAfter !== null) later(canvasAfter, () => document.documentElement.style.setProperty("--canvas", canvas));
     if (imageAfter !== null) {
       later(imageAfter, () => {
@@ -95,8 +96,9 @@ function threadPage({ canvasAfter, imageAfter, canvas = CANVAS.light, loaded = t
         media.src = "/api/v1/plugins/genui-next/http/background/media?id=abc";
         if (video) Object.defineProperty(media, "readyState", { value: loaded ? 2 : 1 });
         else {
-          Object.defineProperty(media, "complete", { value: loaded });
-          Object.defineProperty(media, "naturalWidth", { value: loaded ? 640 : 0 });
+          // A broken image is complete, with no size.
+          Object.defineProperty(media, "complete", { value: loaded !== false });
+          Object.defineProperty(media, "naturalWidth", { value: loaded === true ? 640 : 0 });
           Object.defineProperty(media, "decode", {
             value: () => {
               decodes.asked += 1;
@@ -110,7 +112,7 @@ function threadPage({ canvasAfter, imageAfter, canvas = CANVAS.light, loaded = t
           });
         }
         layer.append(media);
-        document.getElementById(outsidePanel ? "elsewhere" : "thread-detail-timeline-panel")!.append(layer);
+        (outsidePanel ? document.body : document.querySelector(BB.timelinePanel!.css)!).append(layer);
         if (swapAfter !== null) later(swapAfter, () => media.setAttribute("src", "/api/v1/plugins/genui-next/http/background/media?id=swapped"));
       });
     }
@@ -141,8 +143,7 @@ it("the probe's Date reads the virtual clock, with or without new", () => {
 });
 
 afterEach(() => {
-  document.documentElement.removeAttribute("style");
-  document.documentElement.className = "";
+  for (const name of document.documentElement.getAttributeNames()) document.documentElement.removeAttribute(name);
   document.body.innerHTML = "";
 });
 
@@ -228,6 +229,12 @@ describe("theme-install visible", () => {
     const params = { ...base, since: START, background: true, gateMs: 200, timeoutMs: 300 };
     const unloaded = await run(params, threadPage({ canvasAfter: 0, imageAfter: 0, loaded: false, video }));
     expect(unloaded.result.failures.map((f) => f.check)).toEqual(["visible: the background shows"]);
+    if (!video) {
+      clock.now = START;
+      clock.due = [];
+      const broken = await run(params, threadPage({ canvasAfter: 0, imageAfter: 0, loaded: "broken" }));
+      expect(broken.result.failures.map((f) => f.check)).toEqual(["visible: the background shows"]);
+    }
     clock.now = START;
     clock.due = [];
     const loaded = await run(params, threadPage({ canvasAfter: 0, imageAfter: 0, video }));

@@ -19,6 +19,8 @@ const BB = Object.freeze({
   // wrapper, which the person's own message doesn't have.
   agentProse: { css: "[data-sidebar-swipe-selectable] [data-markdown-preview] p", in: { "message.prose": 11 } },
   scrollFooter: { css: "[data-scroll-footer]", in: { "thread.column": 1 } },
+  // Where BB mounts genui-next's fence in a reply: the code fence's placeholder holds the plugin's root.
+  fenceMount: { css: '[data-code-fence-placeholder] [data-bb-plugin="genui-next"]', in: { "thread.column": 1, "message.prose": 1, "timeline.unread": 0, "composer.empty": 0 } },
   userBubble: { css: "[data-message-column] > .ml-auto > .items-end > .rounded-xl", in: { "message.prose": "some" } },
   copyMessage: { css: '[data-message-column] button[aria-label="Copy message"]', in: { "message.prose": 3, "composer.empty": 0 } },
   messageActions: { css: '[data-message-column] button[aria-label="Message actions"]', in: { "message.prose": "some" } },
@@ -36,14 +38,18 @@ const BB = Object.freeze({
   // The running verb: a running bundle shines twice, its header ("Running 2 commands") first and then
   // its running step, so the first match is the header, not the step.
   runningVerb: { css: "[data-timeline-row-id] .animate-shine", in: { "timeline.running": 2, "timeline.finished": 0 } },
+  // A bundle's own row, which holds its steps' rows: BB ids it <thread>:<turn>:work-summary:<first row>
+  // (markers.ts reads a row's kind from its id the same way). A running step's verb is one outside it.
+  summaryRow: { css: '[data-timeline-row-id*=":work-summary:"]', in: { "timeline.running": 1, "timeline.running.chat-on": 1, "timeline.finished": 0, "timeline.unread": 0 } },
   stepIcon: { css: "[data-icon]", attr: "data-icon", in: { "timeline.running": "some" } },
   // Every thread page holds a hidden "Working..." placeholder that shines (height and opacity 0), so a
   // shine is no sign of a running turn: a finished one has it too.
   shine: { css: ".animate-shine", in: { "timeline.running": "some", "timeline.finished": 1 } },
   rowListTop: { css: '[data-timeline-row-list="top-level"]', in: { "timeline.running": "some" } },
-  // Pending a recapture: BB renders it only inside an opened step's details, and the first capture's
-  // timeline.running.open clicked a message's menu instead (see the index's pending reason).
-  rowListNested: { css: '[data-timeline-row-list="nested"]', in: { "timeline.running.open": "some" } },
+  // A delegated step's own rows, inside its opened details. An opened command step shows only its
+  // command (timeline.running.open), so none is captured yet: timeline.delegation.open needs a turn
+  // that delegates.
+  rowListNested: { css: '[data-timeline-row-list="nested"]', in: { "timeline.delegation.open": "some", "timeline.running.open": 0 } },
   // A running turn's steps, bundled; a finished turn folds them into its summary row.
   rowListBundle: { css: '[data-timeline-row-list="bundle"]', in: { "timeline.running": 1, "timeline.finished": 0 } },
   unreadDivider: { css: '[data-timeline-window-key^="divider:"]', attr: "data-timeline-window-key", in: { "timeline.unread": 1, "timeline.running": 0 } },
@@ -53,6 +59,9 @@ const BB = Object.freeze({
   // The row's title: the link itself is an empty overlay; this sibling carries the title whole as its title.
   sidebarTitle: { css: ".bb-thread-title", in: { "sidebar.threads": 4, "composer.empty": 0 } },
   sidebarRowOf: { css: (id) => `a[data-sidebar-thread-id="${id}"]`, sample: "thr_0001", in: { "sidebar.threads": 1 } },
+  // The thread list, and one whole row (its link, title and controls): test pages copy a captured row.
+  sidebarSection: { css: "[data-sidebar-sticky-section]", in: { "sidebar.threads": 1, "composer.empty": 0 } },
+  sidebarRowBox: { css: "[data-sidebar-rename-row]", in: { "sidebar.threads": 4, "composer.empty": 0 } },
 
   // The composer.
   composer: { css: "[data-app-composer]", in: { "composer.empty": 1, newThread: 1 } },
@@ -82,6 +91,9 @@ const BB = Object.freeze({
   // found by text; a picked thread becomes a chip the editor can't edit.
   mentionHeading: { css: "[data-app-composer] *", text: "Threads", in: { "mention.at": "some", "mention.query": "some", "composer.text": 0 } },
   mentionChip: { css: '[data-app-composer] [contenteditable="false"]', in: { "composer.chips": 1, "composer.text": 0 } },
+  // The menu itself, and its rows: a button titled with what it offers (threads, then projects).
+  mentionMenu: { css: "[data-promptbox-typeahead-menu]", in: { "mention.at": 1, "mention.query": 1, "composer.empty": 0 } },
+  mentionRow: { css: "[data-promptbox-typeahead-menu] button[title]", in: { "mention.at": 3, "mention.query": 2, "composer.empty": 0 } },
 
   // Menus and dialogs, which BB renders outside the composer.
   menu: { css: '[role="menu"]', in: { "send.menu": 1, "menu.palette": 1 } },
@@ -94,6 +106,10 @@ const BB = Object.freeze({
   // Its label is "Show right panel" or "Hide right panel" with the shortcut after it; with the panel
   // open the page has both, so a probe picks the one it needs by its label.
   rightPanelToggle: { css: 'button[aria-label*="right panel"]', in: { "terminal.open": 2 } },
+  // The toggle that opens it: a thread with the panel shut shows only this one.
+  rightPanelShow: { css: 'button[aria-label^="Show right panel"]', in: { "terminal.open": 1, "thread.column": 1, "timeline.finished": 1, "composer.empty": 0 } },
+  // The open panel itself, which holds the Hide toggle, the toolbar and the terminal; a shut panel has none.
+  secondaryPanel: { css: '[id="thread-detail-secondary-panel"]', in: { "terminal.open": 1, "thread.column": 0 } },
   panelToolbar: { css: '[role="toolbar"]', in: { "terminal.open": "some" } },
   terminalCanvas: { css: ".xterm canvas", in: { "terminal.open": "some" } },
 

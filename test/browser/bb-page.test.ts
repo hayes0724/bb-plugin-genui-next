@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { attr, bbPage, computed, computedOf, from, later, remove, text } from "./bb-page.ts";
+import { attr, BB, bbOwnOf, bbPage, computed, computedOf, from, later, own, remove, replyPage, text } from "./bb-page.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "bb-page-"));
 writeFileSync(
@@ -15,12 +15,18 @@ writeFileSync(
     regions: {
       sidebar: { status: "capture", root: "nav", route: "/", state: "three threads", html: { class: "dark" }, htmlComputed: { color: "rgb(200, 200, 200)", "font-family": "Inter" } },
       timeline: { status: "capture", root: "#t", route: "/t", state: "a finished turn" },
+      "timeline.on": { status: "capture", root: "#t", route: "/t", state: "a finished turn, restyled" },
+      "timeline.short": { status: "capture", root: "#t", route: "/t", state: "another shape" },
+      "timeline.tags": { status: "capture", root: "#t", route: "/t", state: "another shape" },
       composer: { status: "gap", reason: "not captured yet" },
     },
   }),
 );
 writeFileSync(join(dir, "sidebar.html.snap"), '<nav><a data-row="thr_0001">One</a><a data-row="thr_0002">Two</a></nav>');
 writeFileSync(join(dir, "timeline.html.snap"), '<div id="t"><p class="reply">Done</p><span data-mark="check"></span></div>');
+writeFileSync(join(dir, "timeline.on.html.snap"), '<div id="t" data-gnx-x=""><p class="reply" data-computed=\'{"padding-left":"3px"}\'>Done</p><span data-mark="check"></span></div>');
+writeFileSync(join(dir, "timeline.short.html.snap"), '<div id="t"><p class="reply">Done</p></div>');
+writeFileSync(join(dir, "timeline.tags.html.snap"), '<div id="t"><p class="reply">Done</p><b></b></div>');
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 afterEach(() => {
   vi.useRealTimers();
@@ -102,5 +108,47 @@ describe("bbPage", () => {
     expect(() => page("sidebar", [computed(".gone", {})])).toThrow('bbPage: sidebar: computed(".gone") matches nothing');
     expect(() => page("sidebar", [from("timeline", ".gone", "nav")])).toThrow('bbPage: sidebar: from("timeline", ".gone") matches nothing');
     expect(() => page("sidebar", [from("timeline", ".reply", ".gone")])).toThrow('bbPage: sidebar: from(…, ".gone") matches nothing');
+    expect(() => page("sidebar", [own(".gone", "<p></p>")])).toThrow('bbPage: sidebar: own(".gone") matches nothing');
+  });
+
+  it("P8: replyPage is the captured thread page with genui-next's markup in the reply's fence mount, its captured fence gone", () => {
+    replyPage('<div data-gnx-fence="" data-gnx-x="">mine</div>');
+    expect(document.querySelectorAll("[data-gnx-fence]")).toHaveLength(1);
+    expect(document.querySelector(BB.fenceMount!.css)!.querySelector("[data-gnx-x]")!.textContent).toBe("mine");
+    expect(document.querySelector("[data-gnx-x]")!.closest(BB.messageColumn!.css)).not.toBe(null);
+  });
+
+  it("P9: each load is a fresh copy of the capture: one page's edits never reach the next load of its region", () => {
+    page("sidebar", [remove('a[data-row="thr_0002"]'), text('a[data-row="thr_0001"]', "Edited")]);
+    const root = page("sidebar");
+    expect([...root.querySelectorAll("a")].map((a) => a.textContent)).toEqual(["One", "Two"]);
+  });
+
+  it("P10: bbOwn pairs each captured element with BB's own capture of the page by document order; edits keep the pairs, added markup has none", () => {
+    const root = bbPage("timeline.on", [remove("span"), own("#t", '<i data-gnx-x="">mine</i>')], { fixtures: dir, bbOwn: "timeline" });
+    const reply = root.querySelector("p")!;
+    expect(computedOf(reply, "padding-left")).toBe("3px");
+    expect(computedOf(bbOwnOf(reply)!, "padding-left")).toBe("0px");
+    expect(bbOwnOf(reply)!.isConnected).toBe(false);
+    expect(bbOwnOf(reply)!.outerHTML).toBe('<p class="reply">Done</p>');
+    expect(bbOwnOf(root)!.id).toBe("t");
+    expect(bbOwnOf(root)!.hasAttribute("data-gnx-x")).toBe(false);
+    expect(bbOwnOf(root.querySelector("i")!)).toBe(null);
+    // A page loaded without a twin has none.
+    expect(bbOwnOf(page("timeline").querySelector("p")!)).toBe(null);
+  });
+
+  it("P11: a twin of another shape refuses: one element more or less, or another tag in its place", () => {
+    expect(() => bbPage("timeline", [], { fixtures: dir, bbOwn: "timeline.short" })).toThrow("bbPage: timeline and its twin timeline.short differ at element 2: <span> and nothing");
+    expect(() => bbPage("timeline", [], { fixtures: dir, bbOwn: "timeline.tags" })).toThrow("bbPage: timeline and its twin timeline.tags differ at element 2: <span> and <b>");
+    expect(() => bbPage("timeline.short", [], { fixtures: dir, bbOwn: "timeline" })).toThrow("bbPage: timeline.short and its twin timeline differ at element 2: nothing and <span>");
+    expect(() => bbPage("timeline", [], { fixtures: dir, bbOwn: "composer" })).toThrow("bbPage: composer is not captured");
+  });
+
+  it("P7: own appends genui-next's own markup to the first match, after what is captured there, and nowhere else", () => {
+    const root = page("sidebar", [own("a", '<span data-gnx-x="">mine</span>')]);
+    const [first, second] = [...root.querySelectorAll("a")];
+    expect(first!.innerHTML).toBe('One<span data-gnx-x="">mine</span>');
+    expect(second!.innerHTML).toBe("Two");
   });
 });

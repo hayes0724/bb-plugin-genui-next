@@ -4,17 +4,15 @@
 // are scripted. It checks the probe's own logic (the same frame, the same
 // accessible table, the kept draft, and which requests count), not BB,
 // Chromium or the fence itself.
-import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { loadProbe, runInPage } from "./probe-harness";
+import { BB, bbPage, own, remove, replyPage } from "./bb-page";
+import { loadProbe, onFakeClock, runInPage } from "./probe-harness";
 
 const BASE = "http://127.0.0.1:41000";
 const HASH = "0123456789abcdef";
 
 type Failure = { check: string };
 type Result = { pass: boolean; failures: Failure[]; table: unknown; requests: { total: number; byKind: Record<string, string[]> } | null; [key: string]: unknown };
-
-/** Compiles the probe like the runner does, with its waits shortened 50 times. */
 
 // ---- The fence, as the two views draw it. -----------------------------------
 const COLUMNS = ["Check", "Result", "Time"];
@@ -38,9 +36,10 @@ const fence = (table: string) =>
   `<div>${table}<p data-gnx-fence-view="core.text">Bound by the live check.</p></div></section>` +
   // The answers' status line, as every rendered fence has it, with React's client useId.
   `<p id="_r_0_" role="status" aria-live="polite" data-gnx-answer-status="" class="mt-1"></p></div>`;
-const THREAD = (table: string) =>
-  `<div data-message-column=""><div data-gnx-fence-frame="">${fence(table)}</div></div>` +
-  `<div data-follow-up-composer=""><div contenteditable="true" tabindex="0"></div></div>`;
+/** The fence in its frame, as genui-next mounts it in a captured BB thread. */
+const frame = (fence: string) => `<div data-gnx-fence-frame="">${fence}</div>`;
+const THREAD = (table: string, edit: (fence: string) => string = (f) => f) => () => void replyPage(frame(edit(fence(table))));
+const COMPOSER = BB.followUpEditor!.css;
 
 // ---- The accessibility tree, derived from the DOM as Chrome would name it here. ----
 const ROLE: Record<string, string> = { TABLE: "table", TR: "row", TH: "columnheader", TD: "cell" };
@@ -58,11 +57,15 @@ function ax(element: Element): AX {
 // ---- The stub browser. -------------------------------------------------------
 function stubBrowser(onGoto: () => void) {
   const errors = new Set<(error: unknown) => void>();
+  // The scheme the page was asked for: BB takes it on load, so a load keeps it.
+  let scheme: string | null = null;
+  const takeScheme = () => scheme !== null && document.documentElement.classList.toggle("dark", scheme === "dark");
   const page = {
     on: (event: string, listener: (error: unknown) => void) => event === "pageerror" && errors.add(listener),
     off: (event: string, listener: (error: unknown) => void) => errors.delete(listener),
     goto: async () => {
       onGoto();
+      takeScheme();
       await new Promise((resolve) => setTimeout(resolve, 2));
     },
     evaluate: async (fn: (...args: unknown[]) => unknown, ...args: unknown[]) => runInPage(fn, ...args),
@@ -71,7 +74,8 @@ function stubBrowser(onGoto: () => void) {
     focus: async (selector: string) => (document.querySelector(selector) as HTMLElement).focus(),
     keyboard: { type: async (text: string) => void ((document.activeElement as HTMLElement).textContent += text) },
     emulateMediaFeatures: async ([{ value }]: Array<{ value: string }>) => {
-      document.documentElement.classList.toggle("dark", value === "dark");
+      scheme = value;
+      takeScheme();
     },
     setViewport: async () => {},
   };
@@ -79,8 +83,11 @@ function stubBrowser(onGoto: () => void) {
 }
 
 const PARAMS = { path: "/projects/p/threads/t", bundleHash: HASH, timeoutMs: 300, settleMs: 50 };
+// On a fake clock the probe's waits cost no time, so they run as written rather than shortened.
+const probe = loadProbe("table-swap", { replace: [] });
+/** The probe on a fake clock: its waits and polls advance frame by frame, never on the host's speed. */
 const run = async (browser: unknown, step: string, expectView: string, extra: Record<string, unknown> = {}) =>
-  JSON.parse(await loadProbe("table-swap")(browser, BASE, { ...PARAMS, step, expect: expectView, ...extra })) as Result;
+  JSON.parse(await onFakeClock(() => probe(browser, BASE, { ...PARAMS, step, expect: expectView, ...extra }))) as Result;
 const checks = (result: Result) => result.failures.map((f) => f.check);
 /** The resources the page loaded, as its PerformanceObserver would have recorded them. */
 const loaded = (...urls: string[]) => (window as unknown as { __gnxTableSwap: { urls: string[] } }).__gnxTableSwap.urls.push(...urls);
@@ -98,7 +105,7 @@ afterEach(() => {
 
 /** A page after the before step: the grid, marked, with a draft. */
 async function before() {
-  const stub = stubBrowser(() => void (document.body.innerHTML = THREAD(grid())));
+  const stub = stubBrowser(THREAD(grid()));
   const result = await run(stub.browser, "before", "core.table");
   return { stub, result };
 }
@@ -108,22 +115,27 @@ describe("before", () => {
     const { result } = await before();
     expect(checks(result)).toEqual([]);
     expect(result.table).toEqual({ role: "table", name: "Checks", columns: COLUMNS, rows: ROWS });
-    expect(document.querySelector("[data-follow-up-composer] [contenteditable]")!.textContent).toBe("Half-written reply");
+    expect(document.querySelector(COMPOSER)!.textContent).toBe("Half-written reply");
   });
 
   it("fails when the Table shows through the other view, or an attribute is outside the allowlist", async () => {
-    const other = stubBrowser(() => void (document.body.innerHTML = THREAD(stacked())));
+    const other = stubBrowser(THREAD(stacked()));
     expect(checks(await run(other.browser, "before", "core.table"))).toContain("the Table shows through core.table, inside the message");
-    const href = stubBrowser(() => void (document.body.innerHTML = THREAD(grid().replace("<caption>", '<caption title="x">'))));
+    const href = stubBrowser(THREAD(grid().replace("<caption>", '<caption title="x">')));
     expect(checks(await run(href.browser, "before", "core.table"))).toContain("the rendered fence uses only the allowed elements and attributes");
+    const bold = stubBrowser(THREAD(grid().replace("<caption>Checks</caption>", "<caption><b>Checks</b></caption>")));
+    expect(checks(await run(bold.browser, "before", "core.table"))).toEqual(["the rendered fence uses only the allowed elements and attributes"]);
+    // A Table under the thread, in its footer, is not in the message.
+    const footer = stubBrowser(() => void bbPage("thread.column", [remove("[data-gnx-fence-frame]"), own(BB.footerColumn!.css, frame(fence(grid())))]));
+    expect(checks(await run(footer.browser, "before", "core.table"))).toContain("the Table shows through core.table, inside the message");
   });
 
   it("allows an id only on the answers' status line, and only in the form React's useId gives", async () => {
-    const elsewhere = stubBrowser(() => void (document.body.innerHTML = THREAD(grid().replace("<caption>", '<caption id="_r_1_">'))));
+    const elsewhere = stubBrowser(THREAD(grid().replace("<caption>", '<caption id="_r_1_">')));
     expect(checks(await run(elsewhere.browser, "before", "core.table"))).toContain("the rendered fence uses only the allowed elements and attributes");
-    const named = stubBrowser(() => void (document.body.innerHTML = THREAD(grid()).replace('id="_r_0_"', 'id="status"')));
+    const named = stubBrowser(THREAD(grid(), (f) => f.replace('id="_r_0_"', 'id="status"')));
     expect(checks(await run(named.browser, "before", "core.table"))).toContain("the rendered fence uses only the allowed elements and attributes");
-    const unmarked = stubBrowser(() => void (document.body.innerHTML = THREAD(grid()).replace(' data-gnx-answer-status=""', "")));
+    const unmarked = stubBrowser(THREAD(grid(), (f) => f.replace(' data-gnx-answer-status=""', "")));
     expect(checks(await run(unmarked.browser, "before", "core.table"))).toContain("the rendered fence uses only the allowed elements and attributes");
   });
 });
@@ -144,17 +156,24 @@ describe("after a swap", () => {
 
   it("fails on a new frame, a lost draft, a different table, or no swap", async () => {
     let { stub } = await before();
-    const frame = document.querySelector("[data-gnx-fence-frame]")!;
-    frame.replaceWith(Object.assign(document.createElement("div"), { innerHTML: fence(stacked()) }));
-    document.querySelector("[data-message-column] > div")!.setAttribute("data-gnx-fence-frame", "");
+    const fresh = Object.assign(document.createElement("div"), { innerHTML: fence(stacked()) });
+    fresh.setAttribute("data-gnx-fence-frame", "");
+    document.querySelector("[data-gnx-fence-frame]")!.replaceWith(fresh);
     loaded(ACTIVE_SET);
     expect(checks(await run(stub.browser, "after", "core.table-stacked"))).toContain("in the same frame node");
 
     ({ stub } = await before());
     swapTo(stacked());
-    document.querySelector("[data-follow-up-composer] [contenteditable]")!.textContent = "";
+    document.querySelector(COMPOSER)!.textContent = "";
     loaded(ACTIVE_SET);
     expect(checks(await run(stub.browser, "after", "core.table-stacked"))).toContain("the draft is still in the focused composer");
+
+    // The draft kept, but focus gone from the composer.
+    ({ stub } = await before());
+    swapTo(stacked());
+    document.querySelector<HTMLElement>(COMPOSER)!.blur();
+    loaded(ACTIVE_SET);
+    expect(checks(await run(stub.browser, "after", "core.table-stacked"))).toEqual(["the draft is still in the focused composer"]);
 
     ({ stub } = await before());
     swapTo(stacked().replace(">Build<", ">Deploy<"));
@@ -195,17 +214,17 @@ describe("after a swap", () => {
 
   it("fails without a before step on the page, and on a page error", async () => {
     const stub = stubBrowser(() => {});
-    document.body.innerHTML = THREAD(stacked());
+    THREAD(stacked())();
     expect(checks(await run(stub.browser, "after", "core.table-stacked"))).toContain("the before step ran on this page");
   });
 });
 
 describe("look", () => {
   it("asks for the scheme and checks the page took it", async () => {
-    const stub = stubBrowser(() => void (document.body.innerHTML = THREAD(stacked())));
+    const stub = stubBrowser(THREAD(stacked()));
     expect(checks(await run(stub.browser, "look", "core.table-stacked", { scheme: "dark", width: 600 }))).toEqual([]);
     expect(document.documentElement.classList.contains("dark")).toBe(true);
-    const stuck = stubBrowser(() => void (document.body.innerHTML = THREAD(grid())));
+    const stuck = stubBrowser(THREAD(grid()));
     (stuck.browser as unknown as { getPage: () => Promise<{ emulateMediaFeatures: unknown }> }).getPage().then((page) => (page.emulateMediaFeatures = async () => {}));
     document.documentElement.className = "";
     expect(checks(await run(stuck.browser, "look", "core.table", { scheme: "dark", width: 1400 }))).toEqual(["the page is dark"]);
@@ -227,9 +246,7 @@ const wide = ({ focusable = true } = {}) =>
   `<thead><tr>${WIDE_COLUMNS.map((c) => `<th scope="col">${c}</th>`).join("")}</tr></thead>` +
   `<tbody><tr>${WIDE_COLUMNS.map((c) => `<td>${c} 1</td>`).join("")}</tr><tr>${WIDE_COLUMNS.map((c) => `<td>${c} 2</td>`).join("")}</tr></tbody></table></div></div>` +
   `</div></section><p id="_r_0_" role="status" aria-live="polite" data-gnx-answer-status=""></p></div>`;
-const WIDE_THREAD = (options?: { focusable?: boolean }) =>
-  `<div data-message-column=""><div data-gnx-fence-frame="">${wide(options)}</div></div>` +
-  `<div data-follow-up-composer=""><div contenteditable="true" tabindex="0"></div></div>`;
+const WIDE_THREAD = (options?: { focusable?: boolean }) => () => void replyPage(frame(wide(options)));
 const box = (left: number, right: number) => ({ left, right, top: 0, bottom: 20, width: right - left, height: 20, x: left, y: 0, toJSON: () => ({}) }) as DOMRect;
 
 /**
@@ -237,7 +254,7 @@ const box = (left: number, right: number) => ({ left, right, top: 0, bottom: 20,
  * 300 of the table's `scrollWidth` px, its last column is the table's last 100
  * px, and ArrowRight on the focused scroller scrolls 40 px. Tab moves from the
  * focused element to the next one in the tab order.
- * The message column is the thread's scroller, 390 px wide showing `threadWidth`.
+ * The thread's scroller is 390 px wide, showing `threadWidth`.
  * `threadShift` also moves it sideways on each ArrowRight; `blurAtEnd` moves
  * focus to the composer when the grid reaches its end. `mouseFocus` focuses
  * without a keyboard focus ring; `pastEdge` keeps the last header or cell past
@@ -249,7 +266,7 @@ function layOut(
   page: Record<string, unknown>,
   { scrollWidth = 700, arrows = true, card = 330 as number | null, pageWidth = 0, pageScrollX = 0, threadShift = false, threadWidth = 390, blurAtEnd = false, mouseFocus = false, pastEdge = "" } = {},
 ) {
-  const scroller = document.querySelector<HTMLElement>('[role="group"]')!;
+  const scroller = document.querySelector<HTMLElement>('[data-gnx-fence-view="core.table"] > [role="group"]')!;
   Object.defineProperty(scroller, "clientWidth", { configurable: true, get: () => 300 });
   Object.defineProperty(scroller, "scrollWidth", { configurable: true, get: () => scrollWidth });
   scroller.getBoundingClientRect = () => box(10, 310);
@@ -266,8 +283,8 @@ function layOut(
   // No card around the grid: the titled card stays, and the grid sits after it.
   if (card === null) cardElement.after(scroller.closest('[data-gnx-fence-view="core.table"]')!);
   else cardElement.getBoundingClientRect = () => box(0, card);
-  // The thread: the message column scrolls, 390 px wide.
-  const thread = document.querySelector<HTMLElement>("[data-message-column]")!;
+  // The thread: BB's scroller, 390 px wide (jsdom computes no overflow from its classes).
+  const thread = document.querySelector<HTMLElement>(BB.threadScroller!.css)!;
   thread.style.overflowY = "auto";
   thread.getBoundingClientRect = () => box(0, 390);
   Object.defineProperty(thread, "clientWidth", { configurable: true, get: () => 390 });
@@ -288,9 +305,9 @@ function layOut(
       } else if (key === "ArrowRight" && arrows && document.activeElement === scroller) {
         scroller.scrollLeft = Math.min(scroller.scrollLeft + 40, scrollWidth - 300);
         // A page that also scrolls the message column sideways under the keys.
-        if (threadShift) document.querySelector<HTMLElement>("[data-message-column]")!.scrollLeft += 8;
+        if (threadShift) document.querySelector<HTMLElement>(BB.threadScroller!.css)!.scrollLeft += 8;
         // A page that takes focus away once the grid reaches its end.
-        if (blurAtEnd && scroller.scrollLeft === scrollWidth - 300) document.querySelector<HTMLElement>("[contenteditable]")!.focus();
+        if (blurAtEnd && scroller.scrollLeft === scrollWidth - 300) document.querySelector<HTMLElement>(COMPOSER)!.focus();
       }
     },
   };
@@ -306,7 +323,7 @@ type KeyboardRun = Parameters<typeof layOut>[1] & {
 };
 /** The keyboard step on the wide thread (or what `draw` draws), laid out by `layOut` once the page loads. */
 async function keyboardRun({ focusable = true, draw, loaded, params = { scheme: "light", width: 320 }, ...layout }: KeyboardRun = {}) {
-  const stub = stubBrowser(draw ?? (() => void (document.body.innerHTML = WIDE_THREAD({ focusable }))));
+  const stub = stubBrowser(draw ?? WIDE_THREAD({ focusable }));
   const page = await (stub.browser as unknown as { getPage: () => Promise<Record<string, unknown>> }).getPage();
   const goto = page.goto as () => Promise<void>;
   page.goto = async () => {
@@ -394,10 +411,10 @@ describe("keyboard", () => {
 
   it("fails when focus leaves the scroller, and on a table that is not the wide one", async () => {
     expect(checks(await keyboardRun({ blurAtEnd: true }))).toEqual(["focus stays on the scroller"]);
-    expect(checks(await keyboardRun({ draw: () => void (document.body.innerHTML = THREAD(grid())) }))).toEqual(["the wide table reads as Deployments, 6 columns"]);
+    expect(checks(await keyboardRun({ draw: THREAD(grid()) }))).toEqual(["the wide table reads as Deployments, 6 columns"]);
     // Deployments, but three columns.
     const threeColumns = () => {
-      for (const row of document.querySelectorAll("tr")) for (const cell of [...row.children].slice(0, 3)) cell.remove();
+      for (const row of document.querySelectorAll("[data-gnx-fence] tr")) for (const cell of [...row.children].slice(0, 3)) cell.remove();
     };
     expect(checks(await keyboardRun({ loaded: threeColumns }))).toEqual(["the wide table reads as Deployments, 6 columns"]);
   });

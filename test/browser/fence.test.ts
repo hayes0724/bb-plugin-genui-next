@@ -4,6 +4,7 @@
 // source fallback, the DOM allowlist and a request after the fence appeared),
 // not BB, Chromium or the fence itself.
 import { afterEach, describe, expect, it } from "vitest";
+import { BB, bbPage, own, remove } from "./bb-page";
 import { loadProbe, runInPage } from "./probe-harness";
 
 const BASE = "http://127.0.0.1:41000";
@@ -25,18 +26,24 @@ const CARD =
 const SOURCE =
   '<div data-gnx-fence="" data-gnx-fence-state="source"><ul role="status" data-gnx-fence-notes=""><li>UnknownWidget is not a known component.</li></ul>' +
   '<pre><code>root = UnknownWidget("x")</code></pre></div>';
-const THREAD = `<div data-message-column="">${CARD}${SOURCE}</div>`;
+/** The reply's fences: the card, then the source fallback. */
+const THREAD = `${CARD}${SOURCE}`;
 
 interface Script {
-  /** The page once navigated. */
+  /** genui-next's fences where BB mounts one in a reply. */
   html: string;
+  /** genui-next markup on the same page outside the reply's message column (the thread's footer). */
+  outside?: string;
   /** Requests the page makes while loading. */
   before?: string[];
   /** Requests the page makes after the first poll that sees a rendered fence. */
   after?: string[];
 }
 
-/** A page that shows `html` on goto and emits the scripted requests. */
+/**
+ * A captured thread page (thread.column) whose reply holds the script's fences in place of the
+ * captured one, shown on goto; it emits the scripted requests.
+ */
 function stubBrowser(script: Script) {
   const listeners = new Set<(request: unknown) => void>();
   const emit = (url: string) => {
@@ -47,7 +54,7 @@ function stubBrowser(script: Script) {
     on: (event: string, listener: (request: unknown) => void) => event === "request" && listeners.add(listener),
     off: (event: string, listener: (request: unknown) => void) => event === "request" && listeners.delete(listener),
     goto: async () => {
-      document.body.innerHTML = script.html;
+      bbPage("thread.column", [remove("[data-gnx-fence-frame]"), own(BB.fenceMount!.css, script.html), ...(script.outside === undefined ? [] : [own(BB.scrollFooter!.css, script.outside)])]);
       for (const url of script.before ?? []) emit(url);
       // networkidle2: a real load settles 500 ms after its last request.
       await new Promise((resolve) => setTimeout(resolve, 5));
@@ -99,13 +106,13 @@ describe("fence probe", () => {
   });
 
   it("fails when no fence renders", async () => {
-    const { result } = await run({ html: `<div data-message-column="">${SOURCE}</div>` });
+    const { result } = await run({ html: SOURCE });
     expect(result.pass).toBe(false);
     expect(checks(result)).toContain("the card fence rendered");
   });
 
   it("fails when the card's content is not the fence's", async () => {
-    const { result } = await run({ html: `<div data-message-column="">${CARD.replace("All good.", "Something else")}${SOURCE}</div>` });
+    const { result } = await run({ html: `${CARD.replace("All good.", "Something else")}${SOURCE}` });
     expect(checks(result)).toEqual(["the card shows the fence's title and text"]);
   });
 
@@ -133,12 +140,12 @@ describe("fence probe", () => {
   });
 
   it("fails when the unknown component's fence is not BB's source with its note", async () => {
-    const { result } = await run({ html: `<div data-message-column="">${CARD}${SOURCE.replace("UnknownWidget is not a known component.", "")}</div>` });
+    const { result } = await run({ html: `${CARD}${SOURCE.replace("UnknownWidget is not a known component.", "")}` });
     expect(checks(result)).toEqual(["the unknown component's fence shows the source with its note"]);
   });
 
   it("fails when the rendered fence is outside a message", async () => {
-    const { result } = await run({ html: `${CARD}<div data-message-column="">${SOURCE}</div>` });
+    const { result } = await run({ html: SOURCE, outside: CARD });
     expect(checks(result)).toEqual(["the card is inside a message"]);
   });
 });

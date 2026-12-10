@@ -5,6 +5,7 @@
 // whether the page was loaded again), not BB, Chromium or the fence itself.
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { replyPage } from "./bb-page";
 import { loadProbe, runInPage } from "./probe-harness";
 
 const BASE = "http://127.0.0.1:41000";
@@ -24,13 +25,17 @@ const manager = (rows: Array<[string, string]>) =>
 const rendered = (...views: string[]) => `<div data-gnx-fence="" data-gnx-fence-state="rendered">${views.map((v) => `<div data-gnx-fence-view="${v}"></div>`).join("")}</div>`;
 const standIn = (note: string) => `<div data-gnx-fence="" data-gnx-fence-state="rendered"><div data-gnx-fence-view="core.card"><div data-gnx-fence-stand-in="">${note}</div></div></div>`;
 const source = (note: string) => `<div data-gnx-fence="" data-gnx-fence-state="source"><ul data-gnx-fence-notes=""><li>${note}</li></ul><pre><code>root = x</code></pre></div>`;
-const thread = (...fences: string[]) => `<div data-message-column="">${fences.join("")}</div>`;
+/** A reply's fences, shown in a captured thread page where BB mounts a fence (replyPage). */
+const thread = (...fences: string[]) => ({ reply: fences.join("") });
+type Shown = string | { reply: string };
+/** Shows a page: a reply in the captured thread page, or genui-next's settings markup as it is. */
+const show = (page: Shown | undefined) => (typeof page === "object" ? void replyPage(page.reply) : void (document.body.innerHTML = page ?? ""));
 const MARK = "__gnxCatalogAgreementLoad";
 
 // ---- The stub browser. ------------------------------------------------------
 interface Script {
   /** What a navigation shows, by path. */
-  pages: Record<string, string>;
+  pages: Record<string, Shown>;
   /** Requests the page makes once the probe has seen a fence. */
   after?: string[];
 }
@@ -49,7 +54,7 @@ function stubBrowser(script: Script) {
       delete (window as unknown as Record<string, unknown>)[MARK];
       window.history.pushState({}, "", path);
       fenceSeen = false;
-      document.body.innerHTML = script.pages[path] ?? "";
+      show(script.pages[path]);
     },
     evaluate: async (fn: (...args: unknown[]) => unknown, ...args: unknown[]) => {
       const result = await runInPage(fn, ...args);
@@ -148,7 +153,7 @@ describe("open and look", () => {
   it("look opens the thread when the page is elsewhere, and judges the page as it is when it is there", async () => {
     const script = { pages: { [THREAD]: ten, [SETTINGS]: tabs } };
     await run({ phase: "open", path: THREAD, expect: { fences: want } }, script);
-    document.body.innerHTML = thread(rendered("core.card", "core.text"), rendered("core.table-stacked"), source("ReportsTestCountsV1 is turned off."));
+    show(thread(rendered("core.card", "core.text"), rendered("core.table-stacked"), source("ReportsTestCountsV1 is turned off.")));
     const there = await run({ phase: "look", path: THREAD, expect: { fences: [want[0], { state: "rendered", views: ["core.table-stacked"] }, want[2]] } }, script, true);
     expect(there.result.failures).toEqual([]);
     expect(there.page.navigations).toEqual([THREAD]);

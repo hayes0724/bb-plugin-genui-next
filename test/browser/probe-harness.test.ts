@@ -2,8 +2,8 @@
 // The shared probe harness: probes load as the runner loads them (bb-dom.js first), and a stub
 // page's evaluate runs its callback as Puppeteer does, rebuilt from its source in the page with only
 // its arguments, so a callback that leans on the probe's own scope fails here as it would live.
-import { describe, expect, it } from "vitest";
-import { loadProbeSource, runInPage, SLEEP, SLEEP_FAST } from "./probe-harness";
+import { describe, expect, it, vi } from "vitest";
+import { loadProbeSource, onFakeClock, runInPage, SLEEP, SLEEP_FAST } from "./probe-harness";
 
 describe("runInPage", () => {
   it("runs a callback from its source, with its arguments, in the page", () => {
@@ -48,5 +48,35 @@ describe("loadProbeSource", () => {
   it("passes extra globals by name", async () => {
     const run = loadProbeSource("const seven = EXTRA();\nJSON.stringify(seven);", { replace: [], globals: { EXTRA: () => 7 } });
     expect(JSON.parse(await run(null, "http://bb.test", {}))).toBe(7);
+  });
+});
+
+describe("onFakeClock", () => {
+  it("runs a probe on a fake clock to its end: its sleeps, Date, performance and animation frames move only with that clock", async () => {
+    const realStart = Date.now();
+    const out = await onFakeClock(async () => {
+      const t0 = performance.now();
+      const d0 = Date.now();
+      let frames = 0;
+      const tick = () => {
+        frames += 1;
+        if (frames < 1000) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+      await new Promise((resolve) => setTimeout(resolve, 10_000));
+      return JSON.stringify({ waited: performance.now() - t0, dated: Date.now() - d0, frames });
+    });
+    const { waited, dated, frames } = JSON.parse(out) as { waited: number; dated: number; frames: number };
+    expect(waited).toBeGreaterThanOrEqual(10_000);
+    expect(dated).toBeGreaterThanOrEqual(10_000);
+    // A frame every 16 ms of the fake clock: about 625 in its 10 s, however long the host took.
+    expect(frames).toBeGreaterThan(600);
+    expect(Date.now() - realStart).toBeLessThan(10_000);
+    expect(vi.isFakeTimers()).toBe(false);
+  });
+
+  it("rejects as the probe does, and leaves the real clock in place", async () => {
+    await expect(onFakeClock(async () => Promise.reject(new Error("refused")))).rejects.toThrow("refused");
+    expect(vi.isFakeTimers()).toBe(false);
   });
 });

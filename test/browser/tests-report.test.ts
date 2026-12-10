@@ -5,6 +5,7 @@
 // after the blocks showed), not BB, Chromium or the fence itself.
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { replyPage } from "./bb-page";
 import { loadProbe, runInPage } from "./probe-harness";
 
 const BASE = "http://127.0.0.1:41000";
@@ -29,7 +30,8 @@ function tableCard(source: string, { rows = 38, first = FIRST, caption = "Showin
   return card(`${text(summary)}${table}`);
 }
 const reasonCard = (source: string, reason = OUTSIDE) => card(`${text(reason)}${text(source)}`);
-const thread = (...cards: string[]) => `<div data-message-column="">${cards.join("")}</div>`;
+/** A reply's cards, shown in a captured thread page where BB mounts a fence (replyPage). */
+const thread = (...cards: string[]) => cards.join("");
 const ALL = thread(tableCard(STORAGE), tableCard(WORKSPACE), reasonCard(ESCAPE));
 
 function stubBrowser(html: string, after: string[]) {
@@ -42,7 +44,7 @@ function stubBrowser(html: string, after: string[]) {
     on: (event: string, listener: (request: unknown) => void) => event === "request" && listeners.add(listener),
     off: (event: string, listener: (request: unknown) => void) => event === "request" && listeners.delete(listener),
     goto: async () => {
-      document.body.innerHTML = html;
+      replyPage(html);
       await new Promise((resolve) => setTimeout(resolve, 5));
     },
     evaluate: async (fn: (...args: unknown[]) => { blocks: unknown[] }, ...args: unknown[]) => {
