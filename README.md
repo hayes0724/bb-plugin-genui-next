@@ -30,13 +30,14 @@ photo is credited in
 ## Quick start
 
 ```
-bb plugin install https://github.com/hayes0724/bb-plugin-genui-next --yes
+bb plugin install git:github.com/hayes0724/bb-plugin-genui-next@^0.1.0 --yes
 bb genui-next background add https://raw.githubusercontent.com/hayes0724/bb-plugin-theme-matrix/v1.0.2/assets/rain.mp4
 ```
 
-Within a few seconds the clip, a CC0 code rain from the Matrix theme, plays
-behind every thread and the New thread screen. Any https URL of a video or an
-image works the same way. Manage the library and every setting under Settings
+The first line installs the newest 0.1.x release; `bb marketplace add` with
+the [catalog](#catalog) offers the same. Within a few seconds the clip, a CC0
+code rain from the Matrix theme, plays behind every thread and the New thread
+screen. Any https URL of a video or an image works the same way. Manage the library and every setting under Settings
 → Installed plugins → GenUI Next → Background, or with
 `bb genui-next background …` (see `skills/genui-next/SKILL.md` for every
 command and setting). The plugin downloads the file to your BB server and
