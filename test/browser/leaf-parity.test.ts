@@ -296,10 +296,22 @@ function newThreadPage(edits: Edit[] = []) {
   sheets("background");
   bbPage("newThread", edits);
 }
-/** The thread's right panel open on its terminal tab, as captured. */
-function terminalPage(edits: Edit[] = []) {
+/**
+ * The thread's right panel open on its terminal tab, as captured; its toggles work as BB's do: Hide
+ * (inside the panel) shuts it, taking out the panel with its toolbar and terminal, and Show opens it.
+ * `shut` starts it shut; `hideFirst` puts Show after the panel, so Hide comes first in the page.
+ */
+function terminalPage(edits: Edit[] = [], { shut = false, hideFirst = false } = {}) {
   sheets("fonts");
   bbPage("terminal.open", edits);
+  const panel = document.querySelector(BB.secondaryPanel!.css)!;
+  const [parent, next] = [panel.parentElement!, panel.nextSibling];
+  const show = document.querySelector<HTMLElement>(BB.rightPanelShow!.css)!;
+  show.addEventListener("click", () => panel.isConnected || parent.insertBefore(panel, next));
+  panel.querySelector<HTMLElement>(BB.rightPanelToggle!.css)!.addEventListener("click", () => panel.remove());
+  if (shut) panel.remove();
+  if (hideFirst) panel.after(show);
+  return panel;
 }
 /** BB's own terminal stack, as captured, drawn by xterm. */
 const bbTerminalFont = () => `400 13px ${computedOf(document.documentElement, "--font-terminal")}`;
@@ -706,16 +718,15 @@ describe("the surface step", () => {
   });
 
   it("opens a closed right panel with its Show toggle, and leaves a Hide toggle beside it alone", async () => {
-    terminalPage();
     // Shut: the panel, with its Hide toggle, its toolbar and the terminal, is out until Show opens it.
-    const panel = document.querySelector(BB.secondaryPanel!.css)!;
-    const [parent, next] = [panel.parentElement!, panel.nextSibling];
-    panel.remove();
-    document.querySelector<HTMLElement>(BB.rightPanelShow!.css)!.addEventListener("click", () => parent.insertBefore(panel, next));
-    panel.querySelector<HTMLElement>(BB.rightPanelToggle!.css)!.addEventListener("click", () => panel.remove());
+    let panel = terminalPage([], { shut: true });
     canvasFonts([bbTerminalFont()]);
-    const { result } = await surface("fonts.terminal", null, { terminalTitle: TERMINAL });
-    expect(result).toMatchObject({ pass: true, holds: true });
+    expect((await surface("fonts.terminal", null, { terminalTitle: TERMINAL })).result).toMatchObject({ pass: true, holds: true });
+    expect(panel.isConnected).toBe(true);
+    // Open already, Hide first in the page: the probe must click Show by its label, never Hide.
+    panel = terminalPage([], { hideFirst: true });
+    canvasFonts([bbTerminalFont()]);
+    expect((await surface("fonts.terminal", null, { terminalTitle: TERMINAL })).result).toMatchObject({ pass: true, holds: true });
     expect(panel.isConnected).toBe(true);
   });
 
