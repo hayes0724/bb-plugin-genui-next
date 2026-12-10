@@ -100,6 +100,7 @@ const DOM = Object.freeze({
   divider: BB.unreadDivider.css,
   dividerAttr: BB.unreadDivider.attr,
   verb: BB.runningVerb.css,
+  summary: BB.summaryRow.css,
   iconAttr: BB.stepIcon.attr,
   sidebarAttr: BB.sidebarRow.attr,
 });
@@ -149,10 +150,13 @@ const openSidebarGroups = () =>
     }
   });
 
-/** The running step: its row, header (button), icon holder, BB's icon, verb, and the loader's computed look. */
+/**
+ * The running step: its row, header (button), icon holder, BB's icon, verb, and the loader's computed
+ * look. A running bundle's header shines first, so the verb is the first whose own row is no summary.
+ */
 const runningParts = () =>
   page.evaluate((dom) => {
-    const verb = document.querySelector(`${dom.panel} ${dom.verb}`);
+    const verb = [...document.querySelectorAll(`${dom.panel} ${dom.verb}`)].find((shine) => shine.closest(dom.row)?.matches(dom.summary) === false) ?? null;
     if (verb === null) return null;
     const row = verb.closest(dom.row);
     const box = row.firstElementChild;

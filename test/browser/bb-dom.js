@@ -38,6 +38,9 @@ const BB = Object.freeze({
   // The running verb: a running bundle shines twice, its header ("Running 2 commands") first and then
   // its running step, so the first match is the header, not the step.
   runningVerb: { css: "[data-timeline-row-id] .animate-shine", in: { "timeline.running": 2, "timeline.finished": 0 } },
+  // A bundle's own row, which holds its steps' rows: BB ids it <thread>:<turn>:work-summary:<first row>
+  // (markers.ts reads a row's kind from its id the same way). A running step's verb is one outside it.
+  summaryRow: { css: '[data-timeline-row-id*=":work-summary:"]', in: { "timeline.running": 1, "timeline.running.chat-on": 1, "timeline.finished": 0, "timeline.unread": 0 } },
   stepIcon: { css: "[data-icon]", attr: "data-icon", in: { "timeline.running": "some" } },
   // Every thread page holds a hidden "Working..." placeholder that shines (height and opacity 0), so a
   // shine is no sign of a running turn: a finished one has it too.
