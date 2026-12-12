@@ -184,12 +184,13 @@ describe("the scan's ignore lists", () => {
 
   // In a copy of the tracked files, outside git: what the checkout's own excludes (.git/info/exclude,
   // the user's global excludes) hide differs between checkouts, and ripgrep's config file is the user's.
+  // Ignore files above the copy, and a repository the temp directory sits in, do not count either.
   it.skipIf(!hasRipgrep())("lets ripgrep list every tracked file, as .rgignore puts back what .ignore leaves out", () => {
     const tracked = execFileSync("git", ["ls-files", "-z", "--cached"], { cwd: ROOT, encoding: "utf8" }).split("\0").filter((path) => path !== "" && existsSync(join(ROOT, path))).sort();
     const copy = mkdtempSync(join(tmpdir(), "gnx-rg-"));
     try {
       for (const path of tracked) cpSync(join(ROOT, path), join(copy, path));
-      const listed = execFileSync("rg", ["--no-config", "--files", "--hidden"], { cwd: copy, encoding: "utf8", maxBuffer: 1 << 24 }).split("\n").filter((path) => path !== "").sort();
+      const listed = execFileSync("rg", ["--no-config", "--no-ignore-parent", "--no-ignore-vcs", "--files", "--hidden"], { cwd: copy, encoding: "utf8", maxBuffer: 1 << 24 }).split("\n").filter((path) => path !== "").sort();
       expect(listed).toEqual(tracked);
     } finally {
       rmSync(copy, { recursive: true, force: true });

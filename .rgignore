@@ -3,7 +3,8 @@
 # every top-level path, then what .gitignore leaves out, then .git, then each of
 # .ignore's other lines, negated. scripts/scan-scope.test.ts checks it.
 # Its re-includes outrank git's local and global excludes (.git/info/exclude,
-# core.excludesFile); for git's exact view, run rg --no-ignore-dot.
+# core.excludesFile). For git's exact view, run
+# rg --files --hidden --no-ignore-dot -g '!/.git'.
 !/*
 dist/
 node_modules/
