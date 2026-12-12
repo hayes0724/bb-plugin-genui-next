@@ -166,9 +166,23 @@ genui-next reset` is the full appearance reset (see
 version 2) that lists this plugin and the themes made for it: the theme
 template (`themes/theme-default`, from this repository's `theme-default/`
 tags), Tokyo Night and Matrix. Its icons live under `docs/icons/` and its
-screenshots under `docs/screenshots/<id>/`. Users add it with
-`bb marketplace add`; every entry installs from a release range on its public
-GitHub repository. `npm run catalog` checks it; what it checks is in
+screenshots under `docs/screenshots/<id>/`. Every entry installs from a
+release range on its public GitHub repository. Add the catalog to BB with:
+
+```
+bb marketplace add git:https://github.com/hayes0724/bb-plugin-genui-next.git --subdirectory docs
+```
+
+On BB 0.51, a catalog added that way lists no screenshots: BB 0.51 shows a
+catalog's screenshots only when the catalog was added from an https manifest
+URL. BB 0.52 shows them either way. To see the screenshots on BB 0.51, add the
+manifest's URL instead:
+
+```
+bb marketplace add https://raw.githubusercontent.com/hayes0724/bb-plugin-genui-next/main/docs/marketplace.json
+```
+
+`npm run catalog` checks the catalog; what it checks is in
 [docs/DEVELOPING.md](docs/DEVELOPING.md#the-catalog-validator).
 
 ## Develop
