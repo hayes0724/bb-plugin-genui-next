@@ -1,0 +1,29 @@
+# ripgrep reads .ignore, which scopes the plugin build's Tailwind scan (see its
+# header) and leaves most of the tree out. This file puts back what git sees:
+# every top-level path, then what .gitignore leaves out, then .git, then each of
+# .ignore's other lines, negated. scripts/scan-scope.test.ts checks it.
+# Its re-includes outrank git's local and global excludes (.git/info/exclude,
+# core.excludesFile). For git's exact view, run
+# rg --files --hidden --no-ignore-dot -g '!/.git'.
+!/*
+dist/
+node_modules/
+/.git
+!*.test.ts
+!*.test.tsx
+!*.fixture.*
+!*.fixtures.*
+!*fixtures.ts
+!fixtures/
+!*-fixtures/
+!fixture-*.ts
+!test-*.ts
+!*-test-*.ts
+!testing/
+!*harness.ts
+!*.generator.ts
+!*.md
+!LICENSE*
+!/features/contract/examples/
+!/features/contract/round-trip.ts
+!/features/contract/surface.ts
