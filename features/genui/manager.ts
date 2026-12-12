@@ -21,9 +21,9 @@ import { bindingPath, componentPath, componentStylePath, DEFAULT_LIBRARIES, LIBR
 import { STYLE_DEFAULTS, STYLE_LEAF_NAMES, type StyleLeaf } from "./schema";
 import { compileSignature } from "./signature";
 
-const origin = z.enum(["builtin", "installed", "custom"]);
-export type Origin = z.infer<typeof origin>;
-const status = z.enum(["callable", "unavailable", "pack-off", "component-off", "dependency-off"]);
+export const originSchema = z.enum(["builtin", "installed", "custom"]);
+export type Origin = z.infer<typeof originSchema>;
+export const statusSchema = z.enum(["callable", "unavailable", "pack-off", "component-off", "dependency-off"]);
 const leafSchema = z.enum(STYLE_LEAF_NAMES as [StyleLeaf, ...StyleLeaf[]]);
 
 const libraryRow = z.strictObject({
@@ -31,7 +31,7 @@ const libraryRow = z.strictObject({
   name: z.string(),
   version: z.string(),
   revision: z.number().int(),
-  origin,
+  origin: originSchema,
   on: z.boolean(),
   available: z.boolean(),
   reason: z.string().nullable(),
@@ -42,14 +42,15 @@ const libraryRow = z.strictObject({
 });
 export type LibraryRow = z.infer<typeof libraryRow>;
 
-const blocker = z.strictObject({
+/** A component that is not callable and what holds it back. */
+export const blockerSchema = z.strictObject({
   id: z.string(),
   alias: z.string(),
-  status,
+  status: statusSchema,
   packId: z.string(),
   library: z.string(),
 });
-export type Blocker = z.infer<typeof blocker>;
+export type Blocker = z.infer<typeof blockerSchema>;
 
 const componentRow = z.strictObject({
   id: z.string(),
@@ -57,12 +58,12 @@ const componentRow = z.strictObject({
   packId: z.string(),
   library: z.string(),
   kind: z.enum(["native", "recipe"]),
-  origin,
+  origin: originSchema,
   purpose: z.string(),
-  status,
+  status: statusSchema,
   reason: z.string().nullable(),
   /** For `dependency-off`: the first dependency that is not callable. */
-  blocker: blocker.nullable(),
+  blocker: blockerSchema.nullable(),
   overridden: z.boolean(),
   /** The style leaves the component supports, in leaf order. */
   style: z.array(leafSchema),
@@ -96,7 +97,7 @@ export const managerAnswerSchema = z.strictObject({
 });
 export type ManagerAnswer = z.infer<typeof managerAnswerSchema>;
 
-const originOf = (packId: string, builtins: ReadonlySet<string>): Origin =>
+export const originOf = (packId: string, builtins: ReadonlySet<string>): Origin =>
   builtins.has(packId) ? "builtin" : packId === CUSTOM_PACK_ID ? "custom" : "installed";
 
 const has = (layer: Readonly<Record<string, unknown>> | null, path: string) => layer !== null && Object.prototype.hasOwnProperty.call(layer, path);
@@ -194,9 +195,9 @@ const implementationRow = z.strictObject({ id: z.string(), version: z.string(), 
 export const detailsAnswerSchema = z.strictObject({
   id: z.string(),
   signature: z.string(),
-  dependencies: z.array(z.strictObject({ id: z.string(), alias: z.string(), status })),
+  dependencies: z.array(z.strictObject({ id: z.string(), alias: z.string(), status: statusSchema })),
   /** Installed components that list this one as a dependency. */
-  dependants: z.array(z.strictObject({ id: z.string(), alias: z.string(), status })),
+  dependants: z.array(z.strictObject({ id: z.string(), alias: z.string(), status: statusSchema })),
   implementation: z.string(),
   implementations: z.array(implementationRow),
   /** The implementation the person chose, when they chose one. */

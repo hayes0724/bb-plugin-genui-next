@@ -11,7 +11,7 @@
 // Each example comes back as fence source (agent/examples.ts writes it the
 // same way for agents), or the reason it cannot be written.
 import { z } from "zod";
-import { activeSetAnswerSchema, projectActiveSet } from "./active-answer";
+import { activeSetAnswerSchema, projectActiveSet, type AnswerSource } from "./active-answer";
 import { resolveActiveSet } from "./active-set";
 import { writeExample } from "./agent/examples";
 import type { CatalogSnapshot } from "./catalog";
@@ -37,8 +37,8 @@ export type PreviewAnswer = z.infer<typeof previewAnswerSchema>;
 
 const isNode = (value: unknown): value is ExampleNode => typeof value === "object" && value !== null && typeof (value as ExampleNode).use === "string";
 
-/** Contract IDs the examples' slot values use, at any depth. */
-function usedByExamples(values: readonly Record<string, unknown>[]): string[] {
+/** Contract IDs the examples' slot values use, at any depth, in document order. */
+export function usedByExamples(values: readonly Record<string, unknown>[]): string[] {
   const found: string[] = [];
   const visit = (value: unknown) => {
     if (Array.isArray(value)) return value.forEach(visit);
@@ -70,16 +70,11 @@ export const STYLE_SAMPLE: { readonly id: string; readonly example: Example } = 
 });
 
 /**
- * The answer and examples for `id` in `catalog`, under the head's choices
- * with it and what it needs turned on. `examples` replaces the component's
- * own (the style sample).
+ * What `id` in `catalog` draws against: the head's choices with it, its
+ * dependencies (transitively), what `examples` use and their own
+ * dependencies turned on, with their libraries. In memory only.
  */
-export function projectPreview(view: GenuiView, catalog: CatalogSnapshot, id: string, examples?: readonly Example[]): PreviewAnswer {
-  const contract = catalog.contracts.get(id);
-  if (contract === undefined) return { ok: false, issues: [{ code: "unknown_component", path: "", message: `No component ${id} is installed.` }] };
-  const shown = examples ?? contract.descriptor.examples;
-
-  // Itself, its dependencies (transitively), and what its examples use, with their own dependencies.
+export function previewSource(view: GenuiView, catalog: CatalogSnapshot, id: string, examples: readonly Example[]): AnswerSource {
   const needed = new Set<string>();
   const need = (other: string) => {
     if (needed.has(other)) return;
@@ -89,20 +84,37 @@ export function projectPreview(view: GenuiView, catalog: CatalogSnapshot, id: st
     entry.descriptor.dependencies.forEach(need);
   };
   need(id);
-  usedByExamples(shown.map((example) => example.props)).forEach(need);
+  usedByExamples(examples.map((example) => example.props)).forEach(need);
+  return sourceWith(view, catalog, needed);
+}
 
+/** The head's choices with `ids` (installed in `catalog`) and their libraries turned on. In memory only. */
+export function sourceWith(view: GenuiView, catalog: CatalogSnapshot, ids: Iterable<string>): AnswerSource {
   const { appearance } = view;
   const listed = (appearance.values[LIBRARIES_PATH] as readonly string[] | undefined) ?? DEFAULT_LIBRARIES;
   const libraries = new Set(listed);
   const values: Record<string, unknown> = { ...appearance.values };
-  for (const other of needed) {
+  for (const other of ids) {
     libraries.add(catalog.contracts.get(other)!.packId);
     values[componentPath(other)] = true;
   }
   values[LIBRARIES_PATH] = [...libraries];
-
   const active = resolveActiveSet(catalog, selectionFromValues(values));
-  const answer = projectActiveSet({ appearance: { epoch: appearance.epoch, seq: appearance.seq, catalogRev: catalog.revision, values }, catalog, active }, []);
+  return { appearance: { epoch: appearance.epoch, seq: appearance.seq, catalogRev: catalog.revision, values }, catalog, active };
+}
+
+/**
+ * The answer and examples for `id` in `catalog`, under the head's choices
+ * with it and what it needs turned on. `examples` replaces the component's
+ * own (the style sample).
+ */
+export function projectPreview(view: GenuiView, catalog: CatalogSnapshot, id: string, examples?: readonly Example[]): PreviewAnswer {
+  const contract = catalog.contracts.get(id);
+  if (contract === undefined) return { ok: false, issues: [{ code: "unknown_component", path: "", message: `No component ${id} is installed.` }] };
+  const shown = examples ?? contract.descriptor.examples;
+  const source = previewSource(view, catalog, id, shown);
+  const { active } = source;
+  const answer = projectActiveSet(source, []);
   const lookup = (other: string) => {
     const entry = active.entries.get(other);
     return entry?.callable ? { alias: entry.alias, props: catalog.contracts.get(other)!.descriptor.props } : undefined;
