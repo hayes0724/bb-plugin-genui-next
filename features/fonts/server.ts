@@ -34,12 +34,10 @@ import { readLocalFont } from "./local-file";
 import {
   FONTS_CHANGED_CHANNEL,
   FONT_ROLES,
-  LIBRARY_PATH,
   fontsSettings,
   fontsSnapshotSchema,
   fontsUpdateInputSchema,
   fontsUpdateReplySchema,
-  libraryDeclarationSchema,
   libraryFaceSchema,
   type FontRole,
   type FontsSettings,
@@ -48,7 +46,7 @@ import {
   type LibraryFace,
   type RoleResolution,
 } from "./model";
-import { resolveRoles } from "./resolve";
+import { declarationsOf, resolveRoles } from "./resolve";
 import { serveFont } from "./route";
 import { listFaces } from "./store";
 
@@ -139,10 +137,9 @@ export function registerFontsServer(bb: BbPluginApi, _shared?: unknown, deps: Fo
   /** Runs inside the store's read or write transaction, so the roles resolve against that revision's library. */
   function snapshotOf(view: AppearanceView): FontsSnapshot {
     const settings = Object.fromEntries(KEYS.map((key) => [key, view.values[path(key)]])) as FontsSettings;
-    const declared = libraryDeclarationSchema.safeParse(view.values[LIBRARY_PATH]);
     const roles = resolveRoles(db, {
       roles: { sans: settings.sans, mono: settings.mono, terminal: settings.terminal },
-      declared: declared.success ? declared.data : null,
+      ...declarationsOf(view),
       pluginId: bb.pluginId,
     });
     const library = listFaces(db).map(
