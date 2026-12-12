@@ -399,18 +399,41 @@ if (STEP === "write") {
         const set = await page.evaluate(setLabelled, { scope: form, label: field, value });
         expect(`the ${field} field`, set, true, set);
       }
+      // The role fields (the leaves of the Fonts view, outside the add form): an add sets no role.
+      const roles = () => Object.fromEntries([...document.querySelectorAll('[data-gnx-leaf^="fonts."]')].map((leaf) => [leaf.getAttribute("data-gnx-leaf"), leaf.querySelector("input")?.value ?? null]));
+      const rolesBefore = await page.evaluate(roles);
       await page.evaluate((sel) => [...document.querySelectorAll(`${sel} button[type="submit"]`)].find((button) => button.textContent.trim() === "Add font")?.click(), form);
-      // The library may already hold this exact face (a theme's install promotes its faces): the
-      // editor then says so in a status, in the Designer's words ("Inter (100–900, normal) is already
-      // available", a weight range with an en dash), and that is the one other answer taken. The
-      // runner checks the face it names against the file's bytes.
-      const exists = `${family} (${weight.trim().replace(/\s+/, "–")}, ${style}) is already available`;
-      const answered = await until(`"Added ${family}." or "${exists}"`, (arg) => {
-        const said = [...document.querySelectorAll(`${arg.form} [role="status"], ${arg.form} [role="alert"]`)].map((element) => element.textContent.trim());
-        return said.includes(`Added ${arg.family}.`) ? "added" : said.includes(arg.exists) ? "exists" : null;
-      }, { form, family, exists });
+      // The add's outcome is the editor's own: its status carries data-gnx-add-outcome, "added" or
+      // "exists" (a face the library already holds, as a theme's install promotes its faces). Choosing
+      // the file cleared any earlier message, so the status seen now is this add's. Its words are
+      // checked as a row of their own, never read for the outcome.
+      const outcome = await until("the add's outcome (data-gnx-add-outcome)", (sel) => document.querySelector(`${sel} [role="status"][data-gnx-add-outcome]`)?.getAttribute("data-gnx-add-outcome") ?? null, form);
       out.family = family;
-      out.added = answered === "added" ? true : answered === "exists" ? "exists" : false;
+      out.outcome = outcome;
+      if (outcome !== null) {
+        // The face as the library stores it: a weight range's one space ("100 900"), shown with an en
+        // dash in the Designer's words ("Inter (100–900, normal) is already available").
+        const stored = weight.trim().split(/\s+/).join(" ");
+        // An add's words ("Added <family>.") say nothing the outcome does not; the runner checks the face
+        // it added through fonts.get. An exists answer's words name the face, and are checked.
+        let named = outcome === "added";
+        if (outcome === "exists") {
+          const exists = `${family} (${stored.replace(" ", "–")}, ${style}) is already available`;
+          const said = await page.evaluate((sel) => document.querySelector(`${sel} [role="status"][data-gnx-add-outcome]`)?.textContent.trim() ?? null, form);
+          const wording = expect("the status names the face already there", said === exists, exists, said);
+          // The one row marked (by its Remove button), read before any other add or remove clears the mark:
+          // the face the library returned.
+          const marked = await page.evaluate(() => [...document.querySelectorAll("li[data-gnx-face-existing]")].map((row) => row.querySelector('button[aria-label^="Remove "]')?.getAttribute("aria-label") ?? null));
+          named = expect("the library marks that face's row, and only it", marked.length === 1 && marked[0] === `Remove ${family} ${stored} ${style}`, [`Remove ${family} ${stored} ${style}`], marked) && wording;
+        } else if (outcome !== "added") {
+          expect("the add's outcome is added or exists", false, ["added", "exists"], outcome);
+        }
+        out.added = !named ? false : outcome === "added" ? true : "exists";
+        const rolesAfter = await page.evaluate(roles);
+        expect("the role fields keep their values", JSON.stringify(rolesAfter) === JSON.stringify(rolesBefore), rolesBefore, rolesAfter);
+      } else {
+        out.added = false;
+      }
     }
   } else {
     throw new Error(`PARAMS.kind must be background or font, not ${kind}`);
