@@ -336,9 +336,10 @@ describe("reports probe: open and reload", () => {
   });
 
   it.each([
-    ["BB 0.51's", "ci-info-AB12CD34.js"],
-    ["BB 0.52's", "chunk-AB12CD34.js"],
-  ])("lets its own empty orphan chunk load, by %s name", async (_bb, name) => {
+    ["BB 0.51's", "ci-info-AB12CD34.js", []],
+    ["BB 0.52's", "chunk-AB12CD34.js", []],
+    ["neither (a short hash)", "chunk-AB12CD3.js", ["no request to the plugin, its own assets, another origin or the daemon after the card shows"]],
+  ])("lets its own empty orphan chunk load, by %s name, and fails another own asset", async (_bb, name, failed) => {
     const { checks } = await run(
       { phase: "open", path: THREAD, expect: CARD },
       {
@@ -346,7 +347,7 @@ describe("reports probe: open and reload", () => {
         after: [`${BASE}/plugin-app-assets/${HASH}/chunks/${name}`],
       },
     );
-    expect(checks).toEqual([]);
+    expect(checks).toEqual(failed);
   });
 
   it("fails on the card's counts, rows, first row, label, pressed state or a stand-in nobody expected", async () => {
