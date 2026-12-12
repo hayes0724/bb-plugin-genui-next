@@ -705,7 +705,7 @@ describe.each(Object.entries(SHINE_FORMS))("the running shimmer as BB %s renders
 });
 
 describe("the running shimmer, BB 0.52's motion hook", () => {
-  it("is the hook's data-motion: another motion is no shimmer, and the attribute changing alone is checked", async () => {
+  it("is the hook's data-motion: another motion is no shimmer, the attribute changing alone is checked, and another motion changing is not", async () => {
     document.body.innerHTML = WORK_MARKUP;
     const verb = document.querySelector(`[data-timeline-row-id="${WORK_IDS.c2}"] span[title] > span`)!;
     verb.classList.remove("animate-shine");
@@ -719,6 +719,15 @@ describe("the running shimmer, BB 0.52's motion hook", () => {
     verb.setAttribute("data-motion", "sweep");
     await nextFrame();
     expect(running()).toEqual([]);
+    // Another motion in the row changing (its icon's pulse to a spin) does not check the row again.
+    verb.setAttribute("data-motion", "shine");
+    const icon = document.querySelector(`[data-timeline-row-id="${WORK_IDS.c2}"] [data-icon]`)!;
+    icon.setAttribute("data-motion", "pulse");
+    await nextFrame();
+    verb.removeAttribute(CHAT_SHINE_ATTRIBUTE);
+    icon.setAttribute("data-motion", "spin");
+    await nextFrame();
+    expect(verb.hasAttribute(CHAT_SHINE_ATTRIBUTE)).toBe(false);
   });
 });
 
