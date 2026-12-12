@@ -554,6 +554,40 @@ describe("the editors probe's write fails", () => {
     });
   });
 
+  it("on a font add the library refuses: no outcome, not added, and its alert fails the upload", async () => {
+    const refuses = async (): Promise<Record<string, unknown>> => Promise.reject(new Error("The library is full."));
+    const { browser } = await settingsPage({}, { fontAnswer: refuses });
+    const result = await run(browser, { step: "upload", kind: "font", file: fixture("theme-fixture-dusk/assets/fonts/fixture-block.ttf"), family: "Fixture Block", weight: "400", style: "normal", timeoutMs: 400 });
+    expect({ ...checks(result), added: result.added, outcome: result.outcome, alerts: result.alerts?.length }).toEqual({
+      pass: false,
+      checks: ["the add's outcome (data-gnx-add-outcome) within 400 ms", "no alert in the view"],
+      added: false,
+      outcome: null,
+      alerts: 1,
+    });
+  });
+
+  it("on a font add whose outcome is neither added nor exists: not added, and that fails", async () => {
+    // The status comes up carrying another value: rewritten as it appears, before the probe looks.
+    const other = (answer: Record<string, unknown>) => {
+      new MutationObserver((_, observer) => {
+        const status = document.querySelector('form[aria-label="Add a font"] [data-gnx-add-outcome]');
+        if (status === null) return;
+        observer.disconnect();
+        status.setAttribute("data-gnx-add-outcome", "other");
+      }).observe(document.body, { subtree: true, childList: true, attributes: true });
+      return answer;
+    };
+    const { browser } = await settingsPage({}, { fontAnswer: other });
+    const result = await run(browser, { step: "upload", kind: "font", file: fixture("theme-fixture-dusk/assets/fonts/fixture-block.ttf"), family: "Fixture Block", weight: "400", style: "normal", timeoutMs: 400 });
+    expect({ ...checks(result), added: result.added, outcome: result.outcome }).toEqual({
+      pass: false,
+      checks: ["the add's outcome is added or exists"],
+      added: false,
+      outcome: "other",
+    });
+  });
+
   it("on a font add that changes a role as well: the role fields must keep their values", async () => {
     let rpcOf: Record<string, (input: unknown) => Promise<unknown>> = {};
     const setsRole = async (answer: Record<string, unknown>) => {
