@@ -422,6 +422,22 @@ describe("the index and its freshness", () => {
     expect(appearance.revision).not.toBe(first.stamp.revision);
   });
 
+  it("one reader projects again after a change, so a fresh read shows the new state", () => {
+    const genui = service([demo(), alt], ["demo", "alt"]);
+    const handlers = galleryHandlers(genui, BUILTINS, hasView);
+    const cardOf = (answer: ReturnType<(typeof handlers)["genui.gallery"]>) => (answer.ok ? answer.components.find((c) => c.id === CARD)! : null);
+    const before = handlers["genui.gallery"]({});
+    expect(cardOf(before)!.examples.map((e) => e.state)).toEqual(["usable", "usable"]);
+
+    choose(genui, { [componentPath(TEXT)]: false });
+    const after = handlers["genui.gallery"]({});
+    expect(after.ok && before.ok && after.stamp).not.toEqual(before.ok && before.stamp);
+    expect(cardOf(after)!.examples.map((e) => [e.state, e.blockers.map((b) => b.id)])).toEqual([
+      ["preview-only", [TEXT]],
+      ["usable", []],
+    ]);
+  });
+
   it("a delayed examples answer from before a pack revision change is not current, and the server refuses its stamp", () => {
     const genui = service([demo(), alt], ["demo", "alt"]);
     const handlers = galleryHandlers(genui, BUILTINS, hasView);
