@@ -261,6 +261,7 @@ describe("the scanners", () => {
     const rendered = VERSIONS.map(({ fixtures, index }) => html(fixtures, index));
     const by = (hook: string) => rendered.map((text) => text.includes(hook.replace(/^\./, "")));
     expect(HOOKS.filter((hook) => !by(hook).some(Boolean))).toEqual([]);
+    expect(HOOKS).toEqual(expect.arrayContaining(["animate-shine", "data-motion"]));
     expect([by("animate-shine"), by("data-motion")]).toEqual([[true, false], [false, true]]);
   });
 });
