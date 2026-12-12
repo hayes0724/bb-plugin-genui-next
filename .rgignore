@@ -2,6 +2,8 @@
 # header) and leaves most of the tree out. This file puts back what git sees:
 # every top-level path, then what .gitignore leaves out, then .git, then each of
 # .ignore's other lines, negated. scripts/scan-scope.test.ts checks it.
+# Its re-includes outrank git's local and global excludes (.git/info/exclude,
+# core.excludesFile); for git's exact view, run rg --no-ignore-dot.
 !/*
 dist/
 node_modules/
