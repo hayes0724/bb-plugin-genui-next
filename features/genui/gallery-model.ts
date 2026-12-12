@@ -27,6 +27,15 @@ export type GalleryCategory = (typeof GALLERY_CATEGORIES)[number];
 export const exampleStateSchema = z.enum(["usable", "preview-only", "cannot-render"]);
 export type ExampleState = z.infer<typeof exampleStateSchema>;
 
+/**
+ * A component an example needs that is not callable now: the manager's
+ * blocker, and whether its own switch is off (its choice, or its default).
+ * The resolver's status names the first cause only, so a component in a
+ * library that is off says `pack-off` even when it is turned off as well.
+ */
+export const galleryBlockerSchema = blockerSchema.extend({ switchedOff: z.boolean() });
+export type GalleryBlocker = z.infer<typeof galleryBlockerSchema>;
+
 const exampleFields = {
   /** `<contract id>#<digest of title and props>#<occurrence>`: stays with the example through a reorder or a rebind. */
   key: z.string(),
@@ -42,7 +51,7 @@ const exampleFields = {
   file: z.string(),
   state: exampleStateSchema,
   /** For `preview-only`: every component it needs that is not callable now, in the order it needs them. */
-  blockers: z.array(blockerSchema),
+  blockers: z.array(galleryBlockerSchema),
   /** Why it is not usable; null when it is. */
   reason: z.string().nullable(),
 };

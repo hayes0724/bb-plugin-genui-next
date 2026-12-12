@@ -284,15 +284,20 @@ import`, alias `add`, is `cli.ts`).
 - **The example gallery** (`gallery-rpc.ts`, `gallery.ts`, schemas in
   `gallery-model.ts`) reads every installed example, of inactive components
   too, and writes nothing. `genui.gallery` answers index pages in the
-  manager's order. Every page carries the manager's stamp, and a later page
-  asked for at an older stamp is refused as `stale`, so the reader restarts.
+  manager's order, cut from one projection per stamp. Every page carries
+  the manager's stamp, and a later page asked for at an older stamp is
+  refused as `stale`, so the reader restarts.
   `genui.gallery.examples` answers one component's examples with their
   sources and the preview's active set. Each example's state comes from
   everything it needs: its root, the components its slots use and all their
-  dependencies. **Usable** means drawable with the actual active set and
-  written by the agents' writer with `genui_examples`' lookup. **Preview
-  only** means drawable with the manager preview's set; it names every
-  blocker and its pack. **Cannot render** gives a reason and no source.
+  dependencies. **Usable** means drawable with the actual active set as
+  replies receive it and written by the agents' writer with
+  `genui_examples`' lookup. Past the reply's size cap (`too_large`), nothing
+  is usable and each example carries that reason. **Preview only** means
+  drawable with the manager preview's set. It names every blocker with its
+  pack and whether its own switch is off, so a component that is both in a
+  library that is off and turned off itself is named for both. **Cannot
+  render** gives a reason and no source.
   Example-only children count for that example alone. An example's key is
   its contract ID, a digest of its title and props, and an occurrence
   number, so a reorder or rebind keeps it. `isCurrentExamples` drops a late

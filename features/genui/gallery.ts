@@ -10,7 +10,10 @@
 //
 // - Usable: every needed component is drawable with the actual active set,
 //   and the agents' writer (agent/examples.ts) writes it with the lookup
-//   `genui_examples` uses: callable, with a view in this version.
+//   `genui_examples` uses: callable, with a view in this version. The actual
+//   set is judged as replies receive it, capped at ACTIVE_SET_MAX_BYTES:
+//   past it every fence shows its source (`too_large`), so no example is
+//   usable and each one carries that reason.
 // - Preview only: drawable with the manager preview's hypothetical set
 //   (manager-preview.ts: the component, its dependencies and what its
 //   examples use turned on). The blockers are the needed components that
@@ -23,23 +26,28 @@
 //   "drawable with everything on", and the index decides with one set with
 //   everything on instead of one set per component. The examples answer
 //   writes sources and draws with the component's own preview set.
+//
+// The index is projected once per stamp (createGalleryIndex) and sliced into
+// pages, so following the pages does not re-project the catalog.
 // - Cannot render: a needed component is not installed or cannot be drawn
 //   even in the preview, or the writer refuses the example. Nothing is
 //   written then, and the reason says why.
 //
-// A component that fails to project marks its own examples Cannot render; it
-// does not take the rest of the index with it.
+// An example that fails to be judged is Cannot render with what went wrong;
+// it does not take the rest of the index with it.
 import { canonicalDigest } from "../shared/preview-token";
-import { projectActiveSet, type AnswerSource } from "./active-answer";
+import { ACTIVE_SET_MAX_BYTES, projectActiveSet, type AnswerSource } from "./active-answer";
 import { writeExample, type CallableLookup } from "./agent/examples";
 import type { ContractEntry } from "./catalog";
 import { GENUI_ENGINE } from "./engine";
 import { vocabularyOf } from "./fence/vocabulary";
-import type { GalleryCategory, GalleryComponent, GalleryExamplesAnswer, GalleryIndexAnswer, GalleryStamp, SourcedExample } from "./gallery-model";
+import type { GalleryBlocker, GalleryCategory, GalleryComponent, GalleryExamplesAnswer, GalleryIndexAnswer, GalleryStamp, SourcedExample } from "./gallery-model";
 import { sameStamp } from "./gallery-model";
-import { originOf, type Blocker } from "./manager";
+import { originOf } from "./manager";
 import { previewSource, sourceWith, usedByExamples } from "./manager-preview";
 import { parseContractId, type Descriptor, type Example } from "./schema";
+import type { Selection } from "./active-set";
+import { selectionFromValues } from "./selection";
 import type { GenuiView } from "./service";
 
 export interface GalleryOptions {
@@ -126,10 +134,13 @@ interface Drawable {
   has(id: string): boolean;
   lookup: CallableLookup;
   note(id: string): string | undefined;
+  /** Why nothing draws: the answer's `too_large` message, past `maxBytes`. */
+  refused: string | null;
 }
 
-function drawableOf(source: AnswerSource, hasView: (rendererKey: string) => boolean): Drawable {
-  const answer = projectActiveSet(source, [], Number.POSITIVE_INFINITY);
+function drawableOf(source: AnswerSource, hasView: (rendererKey: string) => boolean, maxBytes: number): Drawable {
+  const answer = projectActiveSet(source, [], maxBytes);
+  const refused = answer.issues.find((issue) => issue.code === "too_large")?.message ?? null;
   const vocabulary = vocabularyOf(answer, hasView);
   const aliases = new Map([...answer.callable, ...answer.recipes, ...answer.unavailable].map((entry) => [entry.id, entry.alias]));
   const has = (id: string) => {
@@ -138,6 +149,7 @@ function drawableOf(source: AnswerSource, hasView: (rendererKey: string) => bool
   };
   return {
     has,
+    refused,
     lookup: (id) => (has(id) ? { alias: aliases.get(id)!, props: source.catalog.contracts.get(id)!.descriptor.props } : undefined),
     note: (id) => {
       const alias = aliases.get(id);
@@ -167,12 +179,17 @@ function needsOf(view: GenuiView, id: string, example: Example): { needed: strin
   return { needed, missing };
 }
 
-/** "Preview if enabled: Demo is off; DemoTextV1 is off." A component held back by a dependency is named through its cause. */
-function previewReason(blockers: readonly Blocker[]): string {
+/**
+ * "Preview if enabled: Demo is off; DemoTextV1 is off." A component held
+ * back by a dependency is named through its cause; one in a library that is
+ * off and turned off itself is named for both.
+ */
+function previewReason(blockers: readonly GalleryBlocker[]): string {
   const parts: string[] = [];
+  const add = (part: string) => parts.includes(part) || parts.push(part);
   for (const blocker of blockers) {
-    const part = blocker.status === "pack-off" ? `${blocker.library} is off` : blocker.status === "component-off" ? `${blocker.alias} is off` : null;
-    if (part !== null && !parts.includes(part)) parts.push(part);
+    if (blocker.status === "pack-off") add(`${blocker.library} is off`);
+    if (blocker.switchedOff) add(`${blocker.alias} is off`);
   }
   return parts.length === 0 ? "Preview if enabled." : `Preview if enabled: ${parts.join("; ")}.`;
 }
@@ -185,9 +202,12 @@ interface Readers {
   /** A drawable set with at least the preview's components on, made on first use. */
   hypothetical: () => Drawable;
   libraryName: (packId: string) => string;
+  /** The person's choices, for a component's own switch. */
+  selection: Selection;
 }
 
-function judge({ view, actual, hypothetical, libraryName }: Readers, contract: ContractEntry, example: Example): Judged {
+function judge({ view, actual, hypothetical, libraryName, selection }: Readers, contract: ContractEntry, example: Example): Judged {
+  if (actual.refused !== null) return { state: "cannot-render", blockers: [], reason: actual.refused, source: null };
   const { needed, missing } = needsOf(view, contract.id, example);
   if (missing !== null) return { state: "cannot-render", blockers: [], reason: `${missing} is not installed`, source: null };
 
@@ -208,9 +228,10 @@ function judge({ view, actual, hypothetical, libraryName }: Readers, contract: C
 
   const blockers = needed
     .filter((id) => !actual.has(id))
-    .map((id): Blocker => {
+    .map((id): GalleryBlocker => {
       const entry = view.active.entries.get(id)!;
-      return { id, alias: entry.alias, status: entry.status, packId: entry.packId, library: libraryName(entry.packId) };
+      const switchedOff = !(selection.components[id] ?? view.catalog.contracts.get(id)!.descriptor.enabledByDefault);
+      return { id, alias: entry.alias, status: entry.status, packId: entry.packId, library: libraryName(entry.packId), switchedOff };
     });
   return { state: "preview-only", blockers, reason: previewReason(blockers), source: written.source };
 }
@@ -228,7 +249,7 @@ function projectComponent(view: GenuiView, options: GalleryOptions, actual: Draw
   const entry = active.entries.get(contract.id)!;
   const libraryName = (packId: string) => catalog.packs.get(packId)?.name ?? packId;
   const { descriptor } = contract;
-  const readers: Readers = { view, actual, hypothetical, libraryName };
+  const readers: Readers = { view, actual, hypothetical, libraryName, selection: selectionFromValues(view.appearance.values) };
 
   const ids = identities(contract.id, descriptor.examples);
   const files = suggestedFiles(descriptor);
@@ -267,29 +288,50 @@ function once<T>(make: () => T): () => T {
 
 const withoutSource = ({ source: _source, ...example }: SourcedExample) => example;
 
-/**
- * One page of the index: `limit` components from `offset`, in the manager's
- * order, with totals over the whole catalog. Refused as stale when `stamp` is
- * not the view's.
- */
-export function galleryIndex(view: GenuiView, options: GalleryOptions, page: { offset: number; limit: number; stamp?: GalleryStamp }): GalleryIndexAnswer {
-  const stamp = stampOf(view);
-  if (page.stamp !== undefined && !sameStamp(page.stamp, stamp)) return { ok: false, code: "stale", stamp };
+/** The actual set, as replies receive it. */
+const actualOf = (view: GenuiView, hasView: (rendererKey: string) => boolean) => drawableOf(view, hasView, ACTIVE_SET_MAX_BYTES);
+
+/** The whole index at one stamp. */
+interface Projection {
+  stamp: GalleryStamp;
+  totals: Extract<GalleryIndexAnswer, { ok: true }>["totals"];
+  components: GalleryComponent[];
+}
+
+function projectGallery(view: GenuiView, options: GalleryOptions): Projection {
   const hasView = options.hasView ?? engineHasView;
-  const actual = drawableOf(view, hasView);
-  const everything = once(() => drawableOf(sourceWith(view, view.catalog, view.catalog.contracts.keys()), hasView));
+  const actual = actualOf(view, hasView);
+  // Uncapped: it only says what could draw, never what a reply receives.
+  const everything = once(() => drawableOf(sourceWith(view, view.catalog, view.catalog.contracts.keys()), hasView, Number.POSITIVE_INFINITY));
   const all = [...view.active.entries.keys()].map((id) => projectComponent(view, options, actual, everything, view.catalog.contracts.get(id)!));
   const examples = all.flatMap((c) => c.examples);
   const count = (state: SourcedExample["state"]) => examples.filter((e) => e.state === state).length;
-  const end = page.offset + page.limit;
   return {
-    ok: true,
-    stamp,
+    stamp: stampOf(view),
     totals: { components: all.length, examples: examples.length, usable: count("usable"), previewOnly: count("preview-only"), cannotRender: count("cannot-render") },
-    components: all.slice(page.offset, end).map((c) => ({ ...c.row, examples: c.examples.map(withoutSource) })),
-    next: end < all.length ? end : null,
+    components: all.map((c) => ({ ...c.row, examples: c.examples.map(withoutSource) })),
   };
 }
+
+/**
+ * The index reader: one page, `limit` components from `offset`, in the
+ * manager's order, with totals over the whole catalog. Refused as stale when
+ * `stamp` is not the view's. The last projection is kept for its stamp.
+ */
+export function createGalleryIndex(options: GalleryOptions) {
+  let last: Projection | undefined;
+  return (view: GenuiView, page: { offset: number; limit: number; stamp?: GalleryStamp }): GalleryIndexAnswer => {
+    const stamp = stampOf(view);
+    if (page.stamp !== undefined && !sameStamp(page.stamp, stamp)) return { ok: false, code: "stale", stamp };
+    if (last === undefined || !sameStamp(last.stamp, stamp)) last = projectGallery(view, options);
+    const end = page.offset + page.limit;
+    return { ok: true, stamp, totals: last.totals, components: last.components.slice(page.offset, end), next: end < last.components.length ? end : null };
+  };
+}
+
+/** One index page read on its own. */
+export const galleryIndex = (view: GenuiView, options: GalleryOptions, page: { offset: number; limit: number; stamp?: GalleryStamp }): GalleryIndexAnswer =>
+  createGalleryIndex(options)(view, page);
 
 /** One component's examples with their sources, and the preview's active set a frame draws them against. */
 export function galleryExamples(view: GenuiView, id: string, options: GalleryOptions, stamp?: GalleryStamp): GalleryExamplesAnswer {
@@ -299,7 +341,7 @@ export function galleryExamples(view: GenuiView, id: string, options: GalleryOpt
   if (contract === undefined) return { ok: false, code: "unknown_component", stamp: current, message: `No component ${id} is installed.` };
   const hasView = options.hasView ?? engineHasView;
   const preview = once(() => previewSource(view, view.catalog, id, contract.descriptor.examples));
-  const projected = projectComponent(view, options, drawableOf(view, hasView), once(() => drawableOf(preview(), hasView)), contract);
+  const projected = projectComponent(view, options, actualOf(view, hasView), once(() => drawableOf(preview(), hasView, Number.POSITIVE_INFINITY)), contract);
   return {
     ok: true,
     stamp: current,

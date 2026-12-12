@@ -10,6 +10,7 @@ import { appearanceFamilies, appearancePaths } from "../appearance/paths";
 import { createAppearanceStore } from "../appearance/store";
 import { backgroundCopy } from "../background/legacy-copy";
 import { MIGRATIONS } from "../migrations";
+import { projectActiveSet } from "./active-answer";
 import { writeExample } from "./agent/examples";
 import type { CatalogEnvironment, CatalogSnapshot } from "./catalog";
 import { categoryOf, galleryExamples, galleryIndex, suggestedFiles } from "./gallery";
@@ -136,8 +137,8 @@ describe("example availability", () => {
     choose(genui, { [componentPath(CARD)]: false, [componentPath(TEXT)]: false });
     const blockers = row(genui, CARD).examples[0]!.blockers;
     expect(blockers).toEqual([
-      { id: CARD, alias: "DemoCardV1", status: "component-off", packId: "demo", library: "Demo" },
-      { id: TEXT, alias: "DemoTextV1", status: "component-off", packId: "demo", library: "Demo" },
+      { id: CARD, alias: "DemoCardV1", status: "component-off", packId: "demo", library: "Demo", switchedOff: true },
+      { id: TEXT, alias: "DemoTextV1", status: "component-off", packId: "demo", library: "Demo", switchedOff: true },
     ]);
     expect(row(genui, CARD).examples[0]!.reason).toBe("Preview if enabled: DemoCardV1 is off; DemoTextV1 is off.");
   });
@@ -186,11 +187,24 @@ describe("example availability", () => {
     const card = row(genui, CARD);
     expect(card.status).toBe("pack-off");
     expect(card.examples.map((e) => e.state)).toEqual(["preview-only", "preview-only"]);
-    expect(card.examples[0]!.blockers.map((b) => [b.id, b.status, b.library])).toEqual([
-      [CARD, "pack-off", "Demo"],
-      [TEXT, "pack-off", "Demo"],
+    expect(card.examples[0]!.blockers.map((b) => [b.id, b.status, b.library, b.switchedOff])).toEqual([
+      [CARD, "pack-off", "Demo", false],
+      [TEXT, "pack-off", "Demo", false],
     ]);
     expect(card.examples[0]!.reason).toBe("Preview if enabled: Demo is off.");
+  });
+
+  it("names a component's own switch when its library is off too, so turning the library on leaves no blocker unnamed", () => {
+    const genui = service([demo(), alt], ["demo", "alt"]);
+    choose(genui, { [componentPath(TEXT)]: false });
+    choose(genui, { [LIBRARIES_PATH]: ["alt"] });
+    const [withText, empty] = row(genui, CARD).examples;
+    expect(withText!.blockers.map((b) => [b.id, b.status, b.switchedOff])).toEqual([
+      [CARD, "pack-off", false],
+      [TEXT, "pack-off", true],
+    ]);
+    expect(withText!.reason).toBe("Preview if enabled: Demo is off; DemoTextV1 is off.");
+    expect(empty!.reason).toBe("Preview if enabled: Demo is off.");
   });
 
   it("an unwritable example keeps its title and reason and has no source", () => {
@@ -227,6 +241,54 @@ describe("example availability", () => {
       ["With text", "usable", []],
       ["Empty", "usable", []],
     ]);
+  });
+
+  it("a component list too large for replies makes no example usable, and each says why", () => {
+    // Within every published limit: 200 components, each with two optional 64-value enums.
+    const values = Array.from({ length: 64 }, (_, i) => `choice-number-${String(i).padStart(2, "0")}-of-many`);
+    const wide = pack(
+      "wide",
+      Array.from({ length: 200 }, (_, i) =>
+        component(`wide/item-${String(i).padStart(3, "0")}@1`, {
+          props: [
+            { name: "label", type: { type: "string", maxLength: 200 }, optional: false },
+            { name: "tone", type: { type: "enum", values }, optional: true },
+            { name: "shade", type: { type: "enum", values }, optional: true },
+          ],
+        }),
+      ),
+      { name: "Wide" },
+    );
+    const genui = service([wide], ["wide"]);
+    const reply = projectActiveSet(genui.read(), []);
+    expect(reply.issues.map((i) => i.code)).toContain("too_large");
+    expect(reply.callable).toEqual([]);
+    const answer = galleryIndex(genui.read(), options, { offset: 0, limit: 50 });
+    if (!answer.ok) throw new Error("stale");
+    expect(answer.totals).toEqual({ components: 200, examples: 200, usable: 0, previewOnly: 0, cannotRender: 200 });
+    const message = reply.issues.find((i) => i.code === "too_large")!.message;
+    expect(answer.components[0]!.examples[0]).toMatchObject({ state: "cannot-render", reason: message, blockers: [] });
+    const fetched = galleryExamples(genui.read(), "wide/item-000@1", options);
+    expect(fetched.ok && fetched.examples[0]).toMatchObject({ state: "cannot-render", reason: message, source: null });
+  });
+
+  it("an example that fails to be judged cannot render, and the other components' examples are unaffected", () => {
+    const genui = service([demo()], ["demo"]);
+    const view = genui.read();
+    const contracts = new Map(view.catalog.contracts);
+    const text = contracts.get(TEXT)!;
+    // A descriptor no catalog would hold: judging Text, or an example that uses it, throws.
+    contracts.set(TEXT, { ...text, descriptor: { ...text.descriptor, dependencies: null as never } });
+    const broken: GenuiView = { ...view, catalog: { ...view.catalog, contracts } };
+    const answer = galleryIndex(broken, options, { offset: 0, limit: 50 });
+    if (!answer.ok) throw new Error("stale");
+    const states = (id: string) => answer.components.find((c) => c.id === id)!.examples.map((e) => [e.title, e.state]);
+    expect(answer.components.find((c) => c.id === TEXT)!.examples[0]).toMatchObject({ state: "cannot-render", blockers: [], reason: expect.stringMatching(/^it could not be read: /) });
+    expect(states(CARD)).toEqual([
+      ["With text", "cannot-render"],
+      ["Empty", "usable"],
+    ]);
+    expect(answer.components.find((c) => c.id === TABLE)!.examples.every((e) => e.state === "usable")).toBe(true);
   });
 
   it("a callable component whose view this version lacks cannot render", () => {
@@ -278,6 +340,13 @@ describe("identity, categories and files", () => {
     const edited = [{ ...TABLE_EXAMPLES[0]!, props: { columns: ["changed"] } }, ...TABLE_EXAMPLES.slice(1)];
     genui.changeCatalog([{ op: "install", pack: demo(undefined, 2, edited) }]);
     expect(row(genui, TABLE).examples[0]!.key).not.toBe(before);
+    // The title alone counts too.
+    const props = row(genui, TABLE).examples[1]!;
+    const retitled = [edited[0]!, { ...TABLE_EXAMPLES[1]!, title: "Beta, renamed" }, ...TABLE_EXAMPLES.slice(2)];
+    genui.changeCatalog([{ op: "install", pack: demo(undefined, 3, retitled) }]);
+    const after = row(genui, TABLE).examples[1]!;
+    expect(after.digest).toBe(props.digest);
+    expect(after.key).not.toBe(props.key);
   });
 
   it("maps the built-ins by name, then the tags in order, case-insensitively, and Other last", () => {
@@ -328,7 +397,8 @@ describe("the index and its freshness", () => {
   it("pages share one stamp, and a page asked for at an older stamp says to restart", () => {
     const genui = service([demo(), alt], ["demo", "alt"]);
     const handlers = galleryHandlers(genui, BUILTINS, hasView);
-    const first = galleryIndexAnswerSchema.parse(handlers["genui.gallery"]({ limit: 2 }));
+    const raw = handlers["genui.gallery"]({ limit: 2 });
+    const first = galleryIndexAnswerSchema.parse(raw);
     if (!first.ok) throw new Error("stale");
     // The manager's order: by pack, then as each pack declares them.
     expect(first.components.map((c) => c.id)).toEqual(["alt/chip@1", CARD]);
@@ -338,6 +408,9 @@ describe("the index and its freshness", () => {
     const second = galleryIndexAnswerSchema.parse(handlers["genui.gallery"]({ stamp: first.stamp, offset: 2, limit: 2 }));
     if (!second.ok) throw new Error("stale");
     expect(second.stamp).toEqual(first.stamp);
+    // Cut from the projection made for the first page, not projected again.
+    const again = handlers["genui.gallery"]({ stamp: first.stamp, offset: 0, limit: 2 });
+    expect(again.ok && raw.ok && again.components[0]).toBe(raw.ok && raw.components[0]);
     expect(second.components.map((c) => c.id)).toEqual([TEXT, BADGE]);
     const third = handlers["genui.gallery"]({ stamp: first.stamp, offset: 4, limit: 2 });
     expect(third).toMatchObject({ ok: true, next: null, components: [{ id: TABLE }] });
