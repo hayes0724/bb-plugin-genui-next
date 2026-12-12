@@ -1,0 +1,16 @@
+# ripgrep reads .ignore, which keeps tests, scripts and fixtures out of the
+# plugin build's Tailwind scan. This file lists them back in for searches.
+# Keep it the same as .ignore's list.
+!/test/
+!/scripts/
+!*.test.ts
+!*.test.tsx
+!*.fixture.*
+!*.fixtures.*
+!*fixtures.ts
+!fixtures/
+!*-fixtures/
+!fixture-*.ts
+!test-*.ts
+!*-test-*.ts
+!testing/

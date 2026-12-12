@@ -11,6 +11,19 @@ a real build. CI's "Build scan" step installs the bb CLI from the public
 `bb-app` package, pinned to the BB version the build targets, with install
 scripts off, and runs `npm run build:scan`.
 
+### What the build reads for styles
+
+`bb plugin build` makes a Tailwind rule in `dist/app.css` for every class-like
+word in every file under the plugin root, except `dist/` and `node_modules/`,
+and a plugin cannot change its CSS entry. Its scanner honours `.ignore`, which
+git does not read, so `.ignore` lists the tests, scripts and fixtures: a change
+there cannot move `dist/`. ripgrep reads `.ignore` too, so `.rgignore` lists the
+same paths back in for searches. Keep the two lists the same.
+`scripts/scan-scope.test.ts` checks that they match. Under `npm run build:scan`
+it builds a copy of the tree, adds a word in a file under each `.ignore` line,
+and checks that `dist/` is byte-identical. A control row shows that the same
+words, in a file the build reads, each get a rule.
+
 ## Installing dependencies
 
 Install with `npm run setup`, not `npm install` or `npm ci` alone. The

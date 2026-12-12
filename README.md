@@ -191,7 +191,7 @@ bb marketplace add https://raw.githubusercontent.com/hayes0724/bb-plugin-genui-n
 npm run setup                     # npm ci, then the one allowed install script (better-sqlite3)
 npm test                          # the whole test suite (vitest)
 npm run build                     # tsc --noEmit && bb plugin build .
-npm run build:scan                # build, then check dist/ for chunks, import() and telemetry markers (CI runs it too)
+npm run build:scan                # build, then check dist/ for chunks, import(), telemetry markers and what the scan reads (CI runs it too)
 npm run paired-build              # build HEAD with and without GenUI; fail over the 400,000-byte JS budget
 npm run contract                  # regenerate contract/ after changing a settings descriptor
 npm run fixture-assets            # regenerate the fixture themes' asset bytes

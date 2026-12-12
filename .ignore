@@ -1,0 +1,24 @@
+# Paths the plugin build's Tailwind scan must not read.
+#
+# `bb plugin build` scans every file under the plugin root for class names
+# (except dist/ and node_modules/), and its CSS entry cannot be changed, so an
+# @source rule has nowhere to go. Its scanner honours this file, which git does
+# not read. Words in tests, scripts and fixtures then never reach dist/app.css.
+#
+# ripgrep reads this file too; .rgignore lists the same paths back in so
+# searches still see them. Keep the two lists the same.
+/.ignore
+/.rgignore
+/test/
+/scripts/
+*.test.ts
+*.test.tsx
+*.fixture.*
+*.fixtures.*
+*fixtures.ts
+fixtures/
+*-fixtures/
+fixture-*.ts
+test-*.ts
+*-test-*.ts
+testing/
