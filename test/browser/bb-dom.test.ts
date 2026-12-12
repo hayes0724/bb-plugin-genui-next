@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The browser probes against BB 0.51's real DOM.
+// The browser probes against BB's real DOM, 0.51's and 0.52's.
 //
 // - I rows: the fixture index, its files and the registry (bb-dom.js) agree.
 // - S rows: every registry entry matches each captured region it names, the declared number of times.
@@ -18,6 +18,8 @@ import { loadProbe } from "./probe-harness";
 const HERE = __dirname;
 const ROOT = join(HERE, "../..");
 const FIXTURES = join(HERE, "fixtures/bb-0.51.0");
+/** BB 0.52's capture: the same regions, each captured or a gap with its reason (its terminal did not open). */
+const FIXTURES_052 = join(HERE, "fixtures/bb-0.52.0");
 const read = (path: string) => readFileSync(path, "utf8");
 const PROBES = readdirSync(HERE).filter((f) => f.endsWith(".js") && f !== "bb-dom.js").sort();
 const TESTS = readdirSync(HERE).filter((f) => /\.test\.tsx?$/.test(f) && f !== "bb-dom.test.ts").sort();
@@ -25,7 +27,14 @@ const TESTS = readdirSync(HERE).filter((f) => /\.test\.tsx?$/.test(f) && f !== "
 const BB = new Function(`${read(join(HERE, "bb-dom.js"))}\nreturn BB;`)() as Record<string, Entry>;
 const COMPUTED = new Function(`${read(join(HERE, "bb-dom.js"))}\nreturn COMPUTED;`)() as Record<string, { inherited?: true; initial?: string; only?: string }>;
 type Region = { status: "capture" | "gap"; reason?: string; what: string; root?: string; context?: string; pending?: string };
-const INDEX = JSON.parse(read(join(FIXTURES, "index.json"))) as { bb: string; regions: Record<string, Region> };
+type Index = { bb: string; regions: Record<string, Region> };
+const INDEX = JSON.parse(read(join(FIXTURES, "index.json"))) as Index;
+const INDEX_052 = JSON.parse(read(join(FIXTURES_052, "index.json"))) as Index;
+/** Each captured version: its directory and its index. */
+const VERSIONS = [
+  { bb: "0.51.0", fixtures: FIXTURES, index: INDEX },
+  { bb: "0.52.0", fixtures: FIXTURES_052, index: INDEX_052 },
+] as const;
 
 /** genui-next's own labels, exactly as probes select them, each with the source that renders it. */
 const OWN_LABELS: ReadonlyArray<{ values: string[]; file: string; fragment: string }> = [
@@ -49,14 +58,23 @@ const PENDING: Readonly<Record<string, string>> = {
 };
 
 describe("the fixture index and the registry", () => {
-  it("I1: names each region once, with a status, and a file for each captured one and none else", () => {
-    const files = existsSync(FIXTURES) ? readdirSync(FIXTURES).filter((f) => f !== "index.json") : [];
-    const captured = Object.entries(INDEX.regions).filter(([, r]) => r.status === "capture").map(([name]) => fixtureFile(name));
+  it.each(VERSIONS)("I1: BB $bb's index names each region once, with a status, and a file for each captured one and none else", ({ bb, fixtures, index }) => {
+    expect(index.bb).toBe(bb);
+    const files = existsSync(fixtures) ? readdirSync(fixtures).filter((f) => f !== "index.json") : [];
+    const captured = Object.entries(index.regions).filter(([, r]) => r.status === "capture").map(([name]) => fixtureFile(name));
     expect(files.sort()).toEqual(captured.sort());
-    for (const [name, region] of Object.entries(INDEX.regions)) {
+    for (const [name, region] of Object.entries(index.regions)) {
       expect(["capture", "gap"], name).toContain(region.status);
       if (region.status === "gap") expect(region.reason, name).toMatch(/\S/);
       else expect(region.root, name).toMatch(/\S/);
+    }
+  });
+
+  it("I5: BB 0.52's index names the regions 0.51's does, each with what it shows, so one registry reads both", () => {
+    expect(Object.keys(INDEX_052.regions)).toEqual(Object.keys(INDEX.regions));
+    for (const [name, region] of Object.entries(INDEX.regions)) {
+      expect(INDEX_052.regions[name]!.what, name).toMatch(/\S/);
+      expect(INDEX_052.regions[name]!.context, name).toBe(region.context);
     }
   });
 
@@ -82,17 +100,19 @@ describe("the fixture index and the registry", () => {
   });
 });
 
-describe("S: each registry entry against BB 0.51's captured DOM", () => {
+describe.each(VERSIONS)("S: each registry entry against BB $bb's captured DOM", ({ fixtures, index }) => {
   const cases = Object.entries(BB).flatMap(([name, entry]) => Object.entries(entry.in).map(([region, count]) => ({ name, entry, region, count })));
-  const captured = cases.filter(({ region }) => INDEX.regions[region]?.status === "capture");
-  const unpinned = cases.filter(({ region }) => INDEX.regions[region]?.status !== "capture").map(({ name, region }) => `${name} in ${region}`);
+  const captured = cases.filter(({ region }) => index.regions[region]?.status === "capture");
+  const unpinned = cases.filter(({ region }) => index.regions[region]?.status !== "capture").map(({ name, region }) => `${name} in ${region}`);
   it("lists the entries whose regions are not captured yet (unpinned)", () => {
     expect(Array.isArray(unpinned)).toBe(true);
   });
   it.skipIf(captured.length === 0).each(captured.map((c) => [`${c.name} in ${c.region}`, c] as const))("%s", (_label, { entry, region, count }) => {
-    expect(regionMismatch(read(join(FIXTURES, fixtureFile(region))), entry, count)).toBeNull();
+    expect(regionMismatch(read(join(fixtures, fixtureFile(region))), entry, count)).toBeNull();
   });
+});
 
+describe("S: the registry's helpers", () => {
   it("matches a count, some, none, a function entry at its sample and label text, and reports a selector jsdom refuses", () => {
     const html = '<div id="p"><a data-row="1"></a><a data-row="2"></a><span class="shine">Running</span><button aria-label="Palette"></button></div>';
     expect(regionMismatch(html, { css: "a[data-row]", in: {} }, 2)).toBeNull();
@@ -236,9 +256,11 @@ describe("the scanners", () => {
     expect(callbackLeaks("await page.evaluate((a, b) => a, ...args);")).toEqual([]);
   });
 
-  it("R1's hooks each name something BB 0.51 renders (checked against the fixtures once captured)", () => {
-    const html = Object.entries(INDEX.regions).filter(([, r]) => r.status === "capture").map(([name]) => read(join(FIXTURES, fixtureFile(name)))).join("\n");
-    if (html === "") return;
-    expect(HOOKS.filter((hook) => !html.includes(hook.replace(/^\./, "")))).toEqual([]);
+  it("R1's hooks each name something BB 0.51 or 0.52 renders (animate-shine 0.51 only, data-motion 0.52 only)", () => {
+    const html = (fixtures: string, index: Index) => Object.entries(index.regions).filter(([, r]) => r.status === "capture").map(([name]) => read(join(fixtures, fixtureFile(name)))).join("\n");
+    const rendered = VERSIONS.map(({ fixtures, index }) => html(fixtures, index));
+    const by = (hook: string) => rendered.map((text) => text.includes(hook.replace(/^\./, "")));
+    expect(HOOKS.filter((hook) => !by(hook).some(Boolean))).toEqual([]);
+    expect([by("animate-shine"), by("data-motion")]).toEqual([[true, false], [false, true]]);
   });
 });

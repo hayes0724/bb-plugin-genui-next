@@ -1,4 +1,5 @@
-// Writes BB DOM fixtures from a capture's raw files: `npm run bb-dom-fixtures -- <raw dir>`.
+// Writes BB DOM fixtures from a capture's raw files: `npm run bb-dom-fixtures -- <raw dir> [<fixtures dir>]`,
+// into fixtures/bb-0.51.0 unless another version's directory (holding its index.json) is named.
 //
 // The raw directory is what the runner's DOM capture writes (never committed): context.json, the
 // machine's paths and names and when the capture ran, and one <region>.json per region captured, as
@@ -83,10 +84,10 @@ export function writeFixtures({ raw, fixtures = FIXTURES }: { raw: string; fixtu
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const raw = process.argv[2];
   if (raw === undefined) {
-    console.error("usage: npm run bb-dom-fixtures -- <the capture's raw directory>");
+    console.error("usage: npm run bb-dom-fixtures -- <the capture's raw directory> [<the fixtures directory, default bb-0.51.0>]");
     process.exit(2);
   }
-  const { captured, gaps } = writeFixtures({ raw });
+  const { captured, gaps } = writeFixtures({ raw, fixtures: process.argv[3] ?? FIXTURES });
   console.log(`captured: ${captured.join(", ") || "none"}`);
   console.log(`gaps: ${gaps.join(", ") || "none"}`);
 }
