@@ -123,6 +123,15 @@ describe("open and look", () => {
     expect(result.seen!.fences.map((f) => [f.state, f.views])).toEqual([["rendered", ["core.card", "core.text"]], ["rendered", ["core.table"]], ["source", []]]);
   });
 
+  it.each([
+    ["BB 0.51's", "ci-info-ABCD1234.js", []],
+    ["BB 0.52's", "chunk-ABCD1234.js", []],
+    ["neither", "chunk-ABCD123.js", ["no request to the plugin, its own assets, another origin or the daemon after the fences show"]],
+  ])("open takes the plugin's orphan chunk by %s name, and fails another own asset", async (_bb, name, failed) => {
+    const { checks } = await run({ phase: "open", path: THREAD, expect: { fences: want } }, { pages: { [THREAD]: ten }, after: [`${BASE}/plugin-app-assets/${HASH}/chunks/${name}`] });
+    expect(checks).toEqual(failed);
+  });
+
   it("open passes the backdrop's media (a video the page streams when it likes), and records it apart", async () => {
     const media = `${BASE}/api/v1/plugins/genui-next/http/background/media?id=c655640a8bf12c5199da029b`;
     const { result } = await run({ phase: "open", path: THREAD, expect: { fences: want } }, { pages: { [THREAD]: ten }, after: [media] });

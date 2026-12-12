@@ -88,7 +88,8 @@ const COMPOSER = BB.followUpEditor.css;
 const PLUGIN_HTTP = "/api/v1/plugins/genui-next/";
 const ACTIVE_SET = `${PLUGIN_HTTP}rpc/genui.activeSet`;
 const OWN_ASSETS = `/plugin-app-assets/${PARAMS.bundleHash}/`;
-const ORPHAN = /\/chunks\/ci-info-[A-Z0-9]{8}\.js$/;
+// The plugin's one empty leftover chunk: BB 0.51 names it ci-info-<id>.js, BB 0.52 chunk-<id>.js.
+const ORPHAN = /\/chunks\/(?:ci-info|chunk)-[A-Z0-9]{8}\.js$/;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // keyboard: how many ArrowRight presses at most, and how many in a row may leave the scroller where it was.
 const MAX_PRESSES = 60;

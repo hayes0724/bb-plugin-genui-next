@@ -335,12 +335,15 @@ describe("reports probe: open and reload", () => {
     expect(bare.checks).toEqual(["the summary's top is at the top of the view"]);
   });
 
-  it("lets its own empty orphan chunk load", async () => {
+  it.each([
+    ["BB 0.51's", "ci-info-AB12CD34.js"],
+    ["BB 0.52's", "chunk-AB12CD34.js"],
+  ])("lets its own empty orphan chunk load, by %s name", async (_bb, name) => {
     const { checks } = await run(
       { phase: "open", path: THREAD, expect: CARD },
       {
         html: thread(card()),
-        after: [`${BASE}/plugin-app-assets/${HASH}/chunks/ci-info-AB12CD34.js`],
+        after: [`${BASE}/plugin-app-assets/${HASH}/chunks/${name}`],
       },
     );
     expect(checks).toEqual([]);
