@@ -46,7 +46,10 @@ const capturedCard = () => {
   return document.querySelector(CARD)!;
 };
 
-it("takes BB's own card from the capture, without the capture's computed styles or BB's laid-out height", () => {
+/** Attributes that name an element by id. */
+const ID_REFERENCES = ["aria-controls", "aria-labelledby", "aria-describedby", "aria-owns", "for"];
+
+it("takes BB's own card from the capture, without the capture's computed styles, BB's run-time layout hooks or React's ids", () => {
   const captured = capturedCard();
   const host = document.createElement("template");
   host.innerHTML = approvalCard();
@@ -57,10 +60,22 @@ it("takes BB's own card from the capture, without the capture's computed styles 
   expect(all(card).map((el) => el.localName)).toEqual(all(captured).map((el) => el.localName));
   expect(card.textContent).toBe(captured.textContent);
   expect(all(card).flatMap((el) => el.getAttributeNames().filter((name) => name.startsWith("data-computed")))).toEqual([]);
+  // BB's sticky-footer hook sets both at run time: the copy has neither.
   expect(captured.getAttribute("style")).toBe("max-height: 0px;");
+  expect(captured.hasAttribute("data-sticky-footer-flex")).toBe(true);
   expect(card.hasAttribute("style")).toBe(false);
+  expect(card.hasAttribute("data-sticky-footer-flex")).toBe(false);
+  // React's ids are renamed to the probe's own, and each reference still names an element in the card.
+  const ids = (root: Element) => all(root).flatMap((el) => (el.id === "" ? [] : [el.id]));
+  expect(ids(captured).length).toBeGreaterThan(0);
+  expect(ids(card).filter((id) => !/^gnx-probe-/.test(id))).toEqual([]);
+  expect(new Set(ids(card)).size).toBe(ids(captured).length);
+  const references = (root: Element) => all(root).flatMap((el) => ID_REFERENCES.flatMap((name) => (el.getAttribute(name) ?? "").split(/\s+/).filter((id) => id !== "")));
+  expect(references(card).length).toBe(references(captured).length);
+  expect(references(card).filter((id) => !ids(card).includes(id))).toEqual([]);
   // Every other attribute is the capture's.
-  const rest = (el: Element) => el.getAttributeNames().filter((name) => !name.startsWith("data-computed") && !(el.matches(CARD) && name === "style")).map((name) => `${name}=${el.getAttribute(name)}`);
+  const changed = (el: Element, name: string) => name.startsWith("data-computed") || name === "id" || ID_REFERENCES.includes(name) || (el.matches(CARD) && (name === "style" || name === "data-sticky-footer-flex"));
+  const rest = (el: Element) => el.getAttributeNames().filter((name) => !changed(el, name)).map((name) => `${name}=${el.getAttribute(name)}`);
   expect(all(card).map(rest)).toEqual(all(captured).map(rest));
 });
 
@@ -69,6 +84,10 @@ it("puts the card in the banner stack, Tabs through its first five controls and 
   expect(controls.length).toBeGreaterThanOrEqual(5);
   bbPage("banner.approval", [remove(CARD)]);
   expect(document.querySelector(CARD)).toBeNull();
+  const stack = document.querySelector(STACK)!;
+  const others = [...stack.children];
+  const markup = others.map((el) => el.outerHTML);
+  expect(others.length).toBeGreaterThan(0);
 
   const result = await approvalSampleOf(stubPage())(approvalCard());
 
@@ -79,6 +98,9 @@ it("puts the card in the banner stack, Tabs through its first five controls and 
   expect(result!.card.marked).toBe(false);
   expect(document.querySelector(CARD)).toBeNull();
   expect(document.querySelector("[data-gnx-probe]")).toBeNull();
+  // The stack's own children are the same nodes, unchanged.
+  expect([...stack.children]).toEqual(others);
+  expect(others.map((el) => el.outerHTML)).toEqual(markup);
 });
 
 it("reports nothing on a page without a banner stack", async () => {
