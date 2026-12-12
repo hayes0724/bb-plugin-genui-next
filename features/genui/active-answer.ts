@@ -8,9 +8,11 @@
 // - `recipes`: each callable recipe's signature, its template as stored (each
 //   `use` a contract ID that is callable in the same answer, native or
 //   recipe) and its expansion, which the fence's bounds count.
-// - `unavailable`: every installed contract that is not callable, with the
-//   reason, and every removed contract the ledger still knows. A fence draws
-//   a stand-in for these instead of failing.
+// - `unavailable`: every installed contract that is not callable, with its
+//   signature and the reason, and every removed contract the ledger still
+//   knows, by its alias and ID only (the ledger keeps its descriptor), so
+//   what is removed never keeps the list past the cap. A fence draws a
+//   stand-in for these instead of failing.
 // - `style`: resolved style, delivered apart from the library, so a style
 //   edit does not rebuild it.
 // - `enabled` is reserved for genui.enabled; always true until it lands.
@@ -47,7 +49,9 @@ const answerActionSchema = z.strictObject({
 });
 export type AnswerAction = z.infer<typeof answerActionSchema>;
 
-export const UNAVAILABLE_REASONS = ["component-off", "pack-off", "dependency-off", "renderer-missing", "removed"] as const;
+/** Why an installed contract is not callable. */
+const HELD_BACK_REASONS = ["component-off", "pack-off", "dependency-off", "renderer-missing"] as const;
+export const UNAVAILABLE_REASONS = [...HELD_BACK_REASONS, "removed"] as const;
 export type UnavailableReason = (typeof UNAVAILABLE_REASONS)[number];
 
 const styleRecord = z.record(z.string(), z.string());
@@ -88,8 +92,12 @@ export const activeSetAnswerSchema = z.strictObject({
   ),
   recipes: z.array(recipeSchema),
   unavailable: z.array(
-    // library: the library that is off, for a pack-off entry only (its note names it).
-    z.strictObject({ id: z.string(), alias: z.string(), signature: signatureSchema, reason: z.enum(UNAVAILABLE_REASONS), message: z.string(), library: z.string().optional() }),
+    z.discriminatedUnion("reason", [
+      // library: the library that is off, for a pack-off entry only (its note names it).
+      z.strictObject({ id: z.string(), alias: z.string(), signature: signatureSchema, reason: z.enum(HELD_BACK_REASONS), message: z.string(), library: z.string().optional() }),
+      // A removed contract: its alias and ID, no signature.
+      z.strictObject({ id: z.string(), alias: z.string(), reason: z.literal("removed"), message: z.string() }),
+    ]),
   ),
   style: z.strictObject({ shared: styleRecord, perComponent: z.record(z.string(), styleRecord) }),
   issues: z.array(z.strictObject({ code: z.string(), message: z.string() })),
@@ -106,7 +114,8 @@ export const libraryKeyOf = (answer: ActiveSetAnswer): string =>
     answer.callable.map((c) => [c.id, c.alias, c.signature, c.rendererKey, c.actions]),
     answer.recipes.map((r) => [r.id, r.alias, r.signature, r.stateBindings, r.template, r.expansion]),
     // A pack-off entry's library is its contract's pack, fixed by the id, so it is not in the key.
-    answer.unavailable.map((u) => [u.id, u.alias, u.signature, u.reason]),
+    // A removed entry has no signature: null in its place.
+    answer.unavailable.map((u) => [u.id, u.alias, u.reason === "removed" ? null : u.signature, u.reason]),
   ]);
 
 /** The status key: whether generative UI is on, and the issues a fence shows. */
@@ -176,13 +185,7 @@ export function projectActiveSet(
   }
   for (const record of catalog.ledger.values()) {
     if (record.installed) continue;
-    unavailable.push({
-      id: record.contractId,
-      alias: record.alias,
-      signature: signatureOf(record.descriptor),
-      reason: "removed",
-      message: `${record.contractId} is no longer installed.`,
-    });
+    unavailable.push({ id: record.contractId, alias: record.alias, reason: "removed", message: `${record.contractId} is no longer installed.` });
   }
   const shared: StyleValues = { ...STYLE_DEFAULTS, ...selectionFromValues(appearance.values).style.shared };
   const answer: ActiveSetAnswer = {

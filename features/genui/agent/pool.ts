@@ -21,7 +21,7 @@ export interface PoolEntry {
 export function poolOf(context: AgentContext): PoolEntry[] {
   const { answer, source, vocabulary } = context;
   const reasons = new Map(answer.unavailable.map((u) => [u.alias, u.reason]));
-  const libraries = new Map(answer.unavailable.map((u) => [u.alias, u.library]));
+  const libraries = new Map(answer.unavailable.map((u) => [u.alias, u.reason === "removed" ? undefined : u.library]));
   const entries: PoolEntry[] = [];
   const seen = new Set<string>();
   const add = (alias: string, id: string) => {

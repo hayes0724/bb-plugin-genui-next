@@ -57,6 +57,13 @@ describe("genui_check", () => {
     expect(check(set.context, set.pool, 'root = CoreCardV1("a", [CoreTextV1("x")])', set.context.rev)).toMatchObject({ kind: "diagnostics", diagnostics: [{ rule: "stand-in" }] });
   });
 
+  it("gives a turned-off component's argument count as lang-core does (only a removed one's says it was removed)", () => {
+    const set = setOf([], [], { [componentPath("core/text@1")]: false });
+    expect(run('root = CoreCardV1("a", [CoreTextV1("x", "y")])', set).text).toBe(
+      `diagnostics ${set.context.rev} 1\nline 1, column 25: CoreTextV1: CoreTextV1 takes 1 arg(s), got 2 (1 excess dropped)`,
+    );
+  });
+
   it("refuses a call whose whole library is off with the agent's form of the note: the library named, then the command that turns it on", () => {
     const context = agentContextOf(viewOf(withBuiltins(), DEFAULT_LIBRARIES.filter((id) => id !== "interactive")).source, []);
     const set = { context, pool: poolOf(context) };
