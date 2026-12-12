@@ -7,6 +7,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "bb-0.51.0");
+/** BB 0.52.0's capture: the regions it captured cleanly, the rest gaps (its running verb shines another way). */
+export const FIXTURES_052 = join(dirname(fileURLToPath(import.meta.url)), "bb-0.52.0");
 
 /** The file name of a captured region's markup. */
 export const fixtureFile = (region: string) => `${region}.html.snap`;

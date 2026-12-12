@@ -36,15 +36,16 @@ const BB = Object.freeze({
   // first in a running thread, so a turn's own steps are these inside its bundle (rowListBundle).
   foldedSteps: { css: '[data-timeline-row-id] button[aria-expanded="false"]:not([aria-label])', in: { "timeline.running": 3, "timeline.unread": 1, "timeline.finished": 0, "message.prose": 0 } },
   // The running verb: a running bundle shines twice, its header ("Running 2 commands") first and then
-  // its running step, so the first match is the header, not the step.
-  runningVerb: { css: "[data-timeline-row-id] .animate-shine", in: { "timeline.running": 2, "timeline.finished": 0 } },
+  // its running step, so the first match is the header, not the step. BB 0.51 shines it with the class
+  // animate-shine; 0.52 with its motion hook's data-motion="shine" (and class bb-motion-shine).
+  runningVerb: { css: '[data-timeline-row-id] :is(.animate-shine, [data-motion="shine"])', in: { "timeline.running": 2, "timeline.finished": 0 } },
   // A bundle's own row, which holds its steps' rows: BB ids it <thread>:<turn>:work-summary:<first row>
   // (markers.ts reads a row's kind from its id the same way). A running step's verb is one outside it.
   summaryRow: { css: '[data-timeline-row-id*=":work-summary:"]', in: { "timeline.running": 1, "timeline.running.chat-on": 1, "timeline.finished": 0, "timeline.unread": 0 } },
   stepIcon: { css: "[data-icon]", attr: "data-icon", in: { "timeline.running": "some" } },
   // Every thread page holds a hidden "Working..." placeholder that shines (height and opacity 0), so a
   // shine is no sign of a running turn: a finished one has it too.
-  shine: { css: ".animate-shine", in: { "timeline.running": "some", "timeline.finished": 1 } },
+  shine: { css: ':is(.animate-shine, [data-motion="shine"])', in: { "timeline.running": "some", "timeline.finished": 1 } },
   rowListTop: { css: '[data-timeline-row-list="top-level"]', in: { "timeline.running": "some" } },
   // A delegated step's own rows, inside its opened details. An opened command step shows only its
   // command (timeline.running.open), so none is captured yet: timeline.delegation.open needs a turn

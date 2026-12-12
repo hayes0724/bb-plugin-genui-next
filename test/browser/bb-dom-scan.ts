@@ -9,6 +9,7 @@ export const HOOKS = Object.freeze([
   "data-app-composer",
   "bb-thread",
   "animate-shine",
+  "data-motion",
   "thread-detail-",
   "root-compose-",
   "ProseMirror",
