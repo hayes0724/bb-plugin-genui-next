@@ -16,10 +16,10 @@
 //
 // with ties broken by face id, so the choice never depends on row order.
 //
-// A system family is `declared` only while the theme that names it is active:
-// its preset layer's declaration. A fold into a plain palette keeps the
-// theme's declaration in the base, and with no theme active nothing claims the
-// family is the theme's.
+// A system family is `declared` only while the active theme's declaration,
+// its preset layer's, names it. A fold into a plain palette keeps the theme's
+// declaration in the base, and with no theme active nothing claims the family
+// is the theme's.
 //
 // The alias is per face set, not per file: a static family's Regular, Bold
 // and Italic are three files, and one alias per file would make the browser
@@ -83,7 +83,7 @@ function declarationOrder(x: RoleFace, y: RoleFace): number {
   );
 }
 
-/** A view's two declarations: the resolved one, whose files a role prefers, and the active theme's, which names its system families. */
+/** A view's two declarations: the resolved one, whose files a role prefers, and the active theme's, which alone names system families. */
 export function declarationsOf(view: Pick<AppearanceView, "values" | "layers">): { declared: LibraryDeclaration | null; themed: LibraryDeclaration | null } {
   const parse = (value: unknown) => {
     const parsed = libraryDeclarationSchema.safeParse(value);

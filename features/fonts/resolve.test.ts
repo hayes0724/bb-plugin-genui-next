@@ -53,7 +53,7 @@ describe("declarationsOf", () => {
   const menlo: LibraryDeclaration = [{ family: "Menlo", system: true }];
   const view = (values: Record<string, unknown>, preset: Record<string, unknown> | null) => ({ values, layers: { base: {}, preset, edits: {} } });
 
-  it("takes the resolved declaration for the files, and the active theme's, its preset layer's, for the system families", () => {
+  it("takes the resolved declaration for the files, and the active theme's (the preset layer's) for the system families", () => {
     expect(declarationsOf(view({ "fonts.library": menlo }, { "fonts.library": georgia }))).toEqual({ declared: menlo, themed: georgia });
   });
 
@@ -76,7 +76,7 @@ describe("resolveRoles", () => {
     });
   });
 
-  it("answers system for a family with no library face, declared when the active theme named it a system family", () => {
+  it("answers system for a family with no library face, declared when the active theme names it a system family", () => {
     const declared: LibraryDeclaration = [{ family: "Georgia", system: true }];
     expect(resolveRoles(database(), { roles: roles({ sans: "Georgia", mono: "Menlo" }), declared, themed: declared, pluginId: "genui-next" })).toMatchObject({
       sans: { kind: "system", family: "Georgia", declared: true },
