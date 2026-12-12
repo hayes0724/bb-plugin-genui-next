@@ -371,8 +371,6 @@ if (STEP === "write") {
 } else if (STEP === "upload") {
   const { kind, file } = PARAMS;
   if (typeof file !== "string" || !file.startsWith("/")) throw new Error("upload needs PARAMS.file, an absolute path");
-  /** A font upload's "already in the library" answer for its exact face, once there is one. */
-  let exists = null;
   if (kind === "background") {
     const name = PARAMS.name ?? file.slice(file.lastIndexOf("/") + 1).replace(/\.[^.]+$/, "");
     // The upload is the one new entry of its name: counted before and after, so an entry of that name
@@ -403,9 +401,10 @@ if (STEP === "write") {
       }
       await page.evaluate((sel) => [...document.querySelectorAll(`${sel} button[type="submit"]`)].find((button) => button.textContent.trim() === "Add font")?.click(), form);
       // The library may already hold this exact face (a theme's install promotes its faces): the
-      // editor then says so, by the face's family, weight and style, and that is the one other answer
-      // taken. The runner checks the face it names against the file's bytes.
-      exists = `${family} ${weight} ${style} is already in the library.`;
+      // editor then says so in a status, in the Designer's words ("Inter (100–900, normal) is already
+      // available", a weight range with an en dash), and that is the one other answer taken. The
+      // runner checks the face it names against the file's bytes.
+      const exists = `${family} (${weight.trim().replace(/\s+/, "–")}, ${style}) is already available`;
       const answered = await until(`"Added ${family}." or "${exists}"`, (arg) => {
         const said = [...document.querySelectorAll(`${arg.form} [role="status"], ${arg.form} [role="alert"]`)].map((element) => element.textContent.trim());
         return said.includes(`Added ${arg.family}.`) ? "added" : said.includes(arg.exists) ? "exists" : null;
@@ -418,9 +417,8 @@ if (STEP === "write") {
   }
   const alerts = await page.evaluate(alertsNow);
   out.alerts = alerts;
-  // An "exists" answer is the editor's own alert for that face, and only that alert is let through.
-  const unexpected = out.added === "exists" ? alerts.filter((text) => text !== exists) : alerts;
-  expect("no alert in the view", unexpected.length === 0, [], unexpected);
+  // An "exists" answer is a status, not an alert, so any alert fails the upload.
+  expect("no alert in the view", alerts.length === 0, [], alerts);
 } else if (STEP === "read") {
   const { path, label, choices, component } = PARAMS;
   if (typeof path !== "string" || typeof label !== "string") throw new Error("read needs PARAMS.path and PARAMS.label");

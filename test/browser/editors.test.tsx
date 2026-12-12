@@ -342,14 +342,23 @@ describe("the editors probe's write, at the edges", () => {
     const font = { step: "upload", kind: "font", file: fixture("theme-fixture-dusk/assets/fonts/fixture-block.ttf"), family: "Fixture Block", weight: "400", style: "normal", timeoutMs: 400 };
     expect((await run(browser, font)).added).toBe(true);
     const again = await run(browser, font);
+    // The editor says so in a polite status, in the Designer's words, so the view has no alert.
     expect({ pass: again.pass, added: again.added, alerts: again.alerts, failures: again.failures }).toEqual({
       pass: true,
       added: "exists",
-      alerts: ["Fixture Block 400 normal is already in the library."],
+      alerts: [],
       failures: [],
     });
     const { library } = (await rpc["fonts.get"]!(null)) as { library: unknown[] };
     expect(library).toHaveLength(1);
+  });
+
+  it("names a face with a weight range as the editor does, with an en dash", async () => {
+    const { browser } = await settingsPage({});
+    const font = { step: "upload", kind: "font", file: fixture("theme-fixture-dusk/assets/fonts/fixture-block.ttf"), family: "Fixture Block", weight: "100 900", style: "normal", timeoutMs: 400 };
+    expect((await run(browser, font)).added).toBe(true);
+    const again = await run(browser, font);
+    expect({ pass: again.pass, added: again.added, alerts: again.alerts, failures: again.failures }).toEqual({ pass: true, added: "exists", alerts: [], failures: [] });
   });
 
   it("leaves a switch alone when it already shows the value", async () => {
@@ -476,13 +485,13 @@ describe("the editors probe's write fails", () => {
     expect({ ...checks(result), alerts: result.alerts?.length }).toEqual({ pass: false, checks: ['the entry "notes" within 400 ms', "no alert in the view"], alerts: 1 });
   });
 
-  it("on a font the library says it holds as another face: neither added nor that face, and its alert stands", async () => {
+  it("on a font the library says it holds as another face: neither added nor that face", async () => {
     const other = (answer: Record<string, unknown>) => ({ ...answer, outcome: "exists", face: { ...(answer.face as Record<string, unknown>), weight: "700" } });
     const { browser } = await settingsPage({}, { fontAnswer: other });
     const result = await run(browser, { step: "upload", kind: "font", file: fixture("theme-fixture-dusk/assets/fonts/fixture-block.ttf"), family: "Fixture Block", weight: "400", style: "normal", timeoutMs: 400 });
     expect({ ...checks(result), added: result.added }).toEqual({
       pass: false,
-      checks: ['"Added Fixture Block." or "Fixture Block 400 normal is already in the library." within 400 ms', "no alert in the view"],
+      checks: ['"Added Fixture Block." or "Fixture Block (400, normal) is already available" within 400 ms'],
       added: false,
     });
   });
