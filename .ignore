@@ -4,9 +4,9 @@
 # The build makes a rule in dist/app.css for every class-like word in every file
 # under the plugin root (dist/ and node_modules/ aside), and a plugin cannot
 # change its CSS entry, so there is no @source rule to write. Its scanner honours
-# this file, which git does not read. The build reads only the app's and the
-# server's source, without their tests and fixtures, so a test, fixture, script
-# or doc cannot move dist. A new top-level path stays out until it is listed here.
+# this file, which git does not read. The build reads only the files the app and
+# the server import, so a test, fixture, script or doc cannot move dist. A new
+# top-level path stays out until it is listed here.
 # scripts/scan-scope.test.ts checks every line with a probe.
 #
 # ripgrep reads this file too: .rgignore puts back what git sees. Keep the two in
@@ -14,13 +14,15 @@
 
 # Nothing at the top level...
 /*
-# ...but the app's and the server's source.
+# ...but what the app and the server import.
 !/app.tsx
 !/server.ts
+!/package.json
 !/components/
 !/features/
 !/lib/
-# Inside them, tests, fixtures and test helpers stay out.
+# Inside them, tests, fixtures, test helpers and docs stay out, so the scan
+# reads only files the app and the server import.
 *.test.ts
 *.test.tsx
 *.fixture.*
@@ -32,3 +34,10 @@ fixture-*.ts
 test-*.ts
 *-test-*.ts
 testing/
+*harness.ts
+*.generator.ts
+*.md
+LICENSE*
+/features/contract/examples/
+/features/contract/round-trip.ts
+/features/contract/surface.ts

@@ -17,3 +17,10 @@ node_modules/
 !test-*.ts
 !*-test-*.ts
 !testing/
+!*harness.ts
+!*.generator.ts
+!*.md
+!LICENSE*
+!/features/contract/examples/
+!/features/contract/round-trip.ts
+!/features/contract/surface.ts

@@ -16,15 +16,16 @@ scripts off, and runs `npm run build:scan`.
 `bb plugin build` makes a Tailwind rule in `dist/app.css` for every class-like
 word in every file under the plugin root, except `dist/` and `node_modules/`,
 and a plugin cannot change its CSS entry. Its scanner honours `.ignore`, which
-git does not read. `.ignore` scopes that scan: it leaves out every top-level
-path, puts back the app's and the server's source (`app.tsx`, `server.ts`,
-`components/`, `features/`, `lib/`), and leaves out the tests, fixtures and
-test helpers inside them. A change to a test, fixture, script or doc cannot
-move `dist/`, and a new top-level path stays out until `.ignore` lists it.
+git does not read. `.ignore` scopes that scan to exactly the files the app and
+the server import. It leaves out every top-level path, and puts back the ones
+they import from (`app.tsx`, `server.ts`, `package.json`, `components/`,
+`features/`, `lib/`). It then leaves out the tests, fixtures, test helpers and
+docs inside them. A change to a test, fixture, script or doc cannot move
+`dist/`, and a new top-level path stays out until `.ignore` lists it.
 ripgrep reads `.ignore` too, so `.rgignore` puts back what git sees.
 
 `scripts/scan-scope.test.ts` checks these things:
-- every source file the app or the server imports is read;
+- every file the app or the server imports is read, and nothing else is;
 - `.rgignore` matches `.ignore`, and ripgrep lists what git lists;
 - each `.ignore` line has a probe word in a file it decides.
 
