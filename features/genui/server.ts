@@ -26,6 +26,7 @@ import { importCommand } from "./cli";
 import { genuiCommands } from "./commands";
 import { BUILTIN_PACKS } from "./engine";
 import { createImporter, exportPack, listProviders, MAX_FILE_TEXT_BYTES } from "./import";
+import { galleryHandlers, galleryRpcMethods } from "./gallery-rpc";
 import { managerHandlers, managerRpcMethods } from "./manager-rpc";
 import { PACK_FORMAT } from "./schema";
 import { createGenuiService } from "./service";
@@ -70,6 +71,7 @@ export const rpcContract = defineRpcContract({
   "genui.pack.export": { input: z.strictObject({ packId: z.string() }), output: z.strictObject({ text: z.string().nullable() }) },
   ...agentRpcMethods,
   ...managerRpcMethods,
+  ...galleryRpcMethods,
 });
 
 export function registerGenuiServer(bb: BbPluginApi): ServerFeatureRegistration {
@@ -89,6 +91,7 @@ export function registerGenuiServer(bb: BbPluginApi): ServerFeatureRegistration 
     }),
   );
   const agent = registerAgent(bb, { db, read: () => genui.read(), issues: () => genuiCatalog.builtinIssues(db) });
+  const builtins = new Set(BUILTIN_PACKS.map((pack) => pack.id));
   const json = <T>(value: T) => JSON.parse(JSON.stringify(value)) as z.core.util.JSONType;
   bb.rpc.register(rpcContract, {
     "genui.activeSet": () => projectActiveSet(genui.read(), genuiCatalog.builtinIssues(db)),
@@ -101,7 +104,8 @@ export function registerGenuiServer(bb: BbPluginApi): ServerFeatureRegistration 
     "genui.custom.remove": ({ contractId, expected, preview }) => json(genui.removeDefinition(contractId, expected, preview)),
     "genui.pack.export": ({ packId }) => ({ text: exportPack(genui.read().catalog, packId) }),
     ...agent.handlers,
-    ...managerHandlers(genui, new Set(BUILTIN_PACKS.map((pack) => pack.id))),
+    ...managerHandlers(genui, builtins),
+    ...galleryHandlers(genui, builtins),
   });
   return {
     commands: {
