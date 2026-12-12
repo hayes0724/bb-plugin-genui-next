@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1
+
+- **Chat**: the running step's loader and the shimmer band work on BB 0.52,
+  which marks a running step differently from 0.51. On 0.52 they did not show.
+
 ## 0.1.0
 
 The first public release. Requires BB 0.51 or later.
