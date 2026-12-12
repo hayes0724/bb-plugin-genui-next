@@ -18,7 +18,8 @@
 //    a prop of a native or a stand-in (not yet of a recipe), and holds only
 //    declared variables, numbers, text, + - * / and negation. A number
 //    expression goes in a number prop; text joined with + (lang-core joins
-//    when either side is text) goes in a string prop, and text is in no other
+//    when either side is text) goes in a string prop (a removed component's
+//    stand-in, which has no signature, takes either), and text is in no other
 //    operator. The walk
 //    also finds each variable's writers: callable native props in their
 //    contract's stateBindings, bound to the whole variable.
@@ -129,7 +130,8 @@ function checkExpression(root: { k: string }, declared: Record<string, unknown>)
 
 /** Why an expression of this type cannot be the value of a prop of that type, or null when it can. */
 function propTypeProblem(alias: string, prop: string, propType: string, type: Checked["type"]): string | null {
-  if (propType === type) return null;
+  // A removed alias's stand-in has no signature to check against.
+  if (propType === type || propType === "any") return null;
   const head = `${alias}'s ${prop} is a ${propType} prop: `;
   if (propType === "string") return `${head}a number is not text: join it with text, as "Total " + $a.`;
   if (propType === "number") return `${head}joined text is not a number.`;

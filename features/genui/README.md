@@ -573,12 +573,16 @@ service for rendering (`active-answer.ts`):
 - every installed contract that is not callable, with its reason
   (`component-off`, `pack-off`, `dependency-off` or `renderer-missing`;
   a `pack-off` one also names its `library`), plus removed contracts the
-  ledger knows (`removed`);
+  ledger knows (`removed`), by alias and ID only: the ledger keeps their
+  descriptors, so removing a pack, or an update that drops contracts, brings
+  the list back within the cap;
 - the resolved style, apart from the library;
 - the built-ins' issues.
 
 It carries signatures only. Past `ACTIVE_SET_MAX_BYTES` (512 KiB of JSON) the
-lists are dropped and `too_large` is reported. The 100-contract acceptance
+lists are dropped and `too_large` is reported. A contract that is only turned
+off keeps its signature, so turning components or libraries off does not
+shrink the list. The 100-contract acceptance
 catalog's answer is about 26 KB.
 
 `createGenuiService(db, store, catalog, { publish, log })` calls `publish`
@@ -618,6 +622,10 @@ never calls RPC, `fetch` or `import()`.
     Components." (the settings as labelled; a row pins the labels); the
     agent tools (`genui_catalog`, `genui_examples`, `genui_check`) add "To
     turn on the library, use `` `bb genui-next genui library enable <id>` ``."
+    A removed alias, listed without a signature, gets a stand-in that takes
+    any arguments, as many as a component may declare (16), checking none:
+    an old reply that names it shows "`<Alias>` is no longer installed." in
+    its place, whatever it passed.
 - **The pre-pass** (`fence/prepass.ts`) runs on every chunk:
   1. the scanner;
   2. unknown names refuse the whole fence;
@@ -628,7 +636,8 @@ never calls RPC, `fetch` or `import()`.
      and top-level expressions refuse. A variable or expression may only be
      the whole value of a prop of its type (the line and alias are reported
      otherwise): a number expression of a number prop, and text joined with
-     `+` (`"Level " + $level * 2 + "%"`) of a string prop. It holds only
+     `+` (`"Level " + $level * 2 + "%"`) of a string prop; a removed alias's
+     stand-in, having no signature, takes either. It holds only
      declared variables, numbers, text, `+ - * /` and negation, and text is
      in no operator but `+`. A custom recipe takes no variable or expression yet, and
      binds none;

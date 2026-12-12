@@ -2,10 +2,12 @@
 // whose pack the ledger still knows: AcmeGaugeV1(label: string), removed.
 // The app's library and the server's vocabulary read every row the same way.
 //
-// A call that fits the component's last signature stands in: nested, the
-// fence draws "AcmeGaugeV1 is no longer installed." in its place and the rest
-// around it; at the root, the fence shows its source with that note. The
-// check says the reply would show the note.
+// A call stands in, whatever its arguments: nested, the fence draws
+// "AcmeGaugeV1 is no longer installed." in its place and the rest around it;
+// at the root, the fence shows its source with that note. The check says the
+// reply would show the note. The answer carries no signature for a removed
+// component, so no argument is checked against the one it last had; what its
+// arguments hold is still read and counted.
 import { describe, expect, it } from "vitest";
 import { libraryKeyOf } from "../active-answer";
 import { checkAnswer } from "../agent/check";
@@ -61,23 +63,39 @@ describe("a call to a removed component", () => {
     expect(check).toBe(STANDS_IN(21));
   });
 
-  // Arguments its last signature does not take: the fence refuses with lang-core's or the pre-pass's reason.
+  // The answer carries no signature for a removed component, so its stand-in
+  // checks no argument: what its last signature did not take stands in too.
   it.each([
-    ["a number", "root = CoreStackV1([AcmeGaugeV1(5)])", 'AcmeGaugeV1 /label: field "/label" expects string but got number'],
-    ["a component", 'root = CoreStackV1([AcmeGaugeV1(CoreTextV1("in"))])', 'AcmeGaugeV1 /label: field "/label" expects string but got component "CoreTextV1"'],
-    ["a list", 'root = CoreStackV1([AcmeGaugeV1([CoreTextV1("a")])])', 'AcmeGaugeV1 /label: field "/label" expects string but got array'],
-    ["no arguments", "root = CoreStackV1([AcmeGaugeV1()])", 'AcmeGaugeV1 /label: missing required field "/label" — signature: AcmeGaugeV1(label*: string)'],
-    ["an argument too many", 'root = CoreStackV1([AcmeGaugeV1("x", "y")])', "AcmeGaugeV1: AcmeGaugeV1 takes 1 arg(s), got 2 (1 excess dropped)"],
-  ])("refuses the fence when given %s", (_given, code, message) => {
+    ["a number", "root = CoreStackV1([AcmeGaugeV1(5)])"],
+    ["a component", 'root = CoreStackV1([AcmeGaugeV1(CoreTextV1("in"))])'],
+    ["a list", 'root = CoreStackV1([AcmeGaugeV1([CoreTextV1("a")])])'],
+    ["no arguments", "root = CoreStackV1([AcmeGaugeV1()])"],
+    ["an argument too many", 'root = CoreStackV1([AcmeGaugeV1("x", "y")])'],
+  ])("stands in when given %s", (_given, code) => {
     const { fence, check } = read(code);
+    expect(fence).toMatchObject({ kind: "render", root: { props: { children: [{ typeName: "AcmeGaugeV1" }] } } });
+    expect(check).toBe(STANDS_IN(21));
+  });
+
+  it("stands in when given a number $variable, which writes nothing", () => {
+    const { fence, check } = read("$n = 1\nroot = CoreStackV1([AcmeGaugeV1($n)])");
+    expect(fence).toMatchObject({ kind: "render", state: { $n: 1 } });
+    expect(fence.kind === "render" && fence.writers).toEqual({});
+    expect(check).toBe(STANDS_IN(21, 2));
+  });
+
+  it("still refuses more arguments than any component may declare", () => {
+    const args = Array.from({ length: 17 }, (_, i) => `"${i}"`).join(", ");
+    const message = "AcmeGaugeV1: AcmeGaugeV1 takes 16 arg(s), got 17 (1 excess dropped)";
+    const { fence, check } = read(`root = CoreStackV1([AcmeGaugeV1(${args})])`);
     expect(fence).toEqual({ kind: "refused", diagnostics: [{ line: 1, column: 1, message, name: "AcmeGaugeV1", statement: "root" }] });
     expect(check).toBe(`line 1, column 21: ${message}`);
   });
 
-  it("refuses the fence when given a number $variable", () => {
-    const { fence, check } = read("$n = 1\nroot = CoreStackV1([AcmeGaugeV1($n)])");
-    const message = `AcmeGaugeV1's label is a string prop: a number is not text: join it with text, as "Total " + $a.`;
-    expect(fence).toEqual({ kind: "refused", diagnostics: [{ line: 2, column: 1, message, name: "AcmeGaugeV1", statement: "root" }] });
-    expect(check).toBe(`line 2, column 21: ${message}`);
+  it("still reads what its arguments hold: an unknown name refuses, a stand-in there is named, and they count toward the fence's limits", () => {
+    expect(read('root = CoreStackV1([AcmeGaugeV1(CoreTxtV1("in"))])').fence).toMatchObject({ kind: "refused", diagnostics: [{ message: "CoreTxtV1 is not a known component." }] });
+    expect(read('root = CoreStackV1([AcmeGaugeV1(AcmeGaugeV1("in"))])').check).toBe([STANDS_IN(21), STANDS_IN(33)].join("\n"));
+    const deep = Array.from({ length: 30 }).reduce<string>((inner) => `AcmeGaugeV1(${inner})`, '"x"');
+    expect(read(`root = CoreStackV1([${deep}])`).fence).toMatchObject({ kind: "refused", diagnostics: [{ message: "root has components nested more than 24 deep" }] });
   });
 });

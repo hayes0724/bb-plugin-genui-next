@@ -1,8 +1,12 @@
 // The reply component list (genui.activeSet) over a large library, through
-// the genui service as replies get it. With the 200-component wide pack on,
-// the list is past the size cap. A component or library that is only turned
-// off keeps its signature, so turning things off does not bring the list
-// back. A catalog with nothing removed projects the bytes pinned here.
+// the genui service as replies get it. A removed component is listed by its
+// alias and ID only (the ledger keeps its descriptor), so a list past the
+// size cap comes back within it once the large pack is removed or an update
+// drops most of it: the surviving components render in replies again, and
+// an old call to a removed one still names it. A component or library that
+// is only turned off keeps its signature, so turning things off does not
+// bring the list back. A catalog with nothing removed projects the same
+// bytes as before removed entries lost their signatures.
 import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
@@ -10,9 +14,11 @@ import { appearanceFamilies, appearancePaths } from "../appearance/paths";
 import { createAppearanceStore } from "../appearance/store";
 import { backgroundCopy } from "../background/legacy-copy";
 import { MIGRATIONS } from "../migrations";
-import { ACTIVE_SET_MAX_BYTES, libraryKeyOf, projectActiveSet, type ActiveSetAnswer } from "./active-answer";
+import { ACTIVE_SET_MAX_BYTES, activeSetAnswerSchema, libraryKeyOf, projectActiveSet, type ActiveSetAnswer } from "./active-answer";
 import { resolveActiveSet } from "./active-set";
+import { serverVocabulary } from "./agent/vocabulary";
 import { applyCatalogChanges, emptyCatalog } from "./catalog";
+import { prepass } from "./fence/prepass";
 import { customAnswer, RECIPES } from "./fence/fixtures";
 import { componentPath, LIBRARIES_PATH } from "./paths";
 import { createCatalogTable } from "./persist";
@@ -79,12 +85,53 @@ const reply = (genui: GenuiService) => ({
 });
 const tooLarge = (answer: ActiveSetAnswer) => answer.issues.some((i) => i.code === "too_large");
 
+/** What a fence makes of `code` under `answer`, every renderer having a view. */
+const fence = (answer: ActiveSetAnswer, code: string) => prepass(code, "closed", serverVocabulary(answer, () => true));
+
 describe("the reply component list over a large library", () => {
   it("is past the cap with the wide pack on", () => {
     const { answer, bytes } = reply(wideService());
     expect(bytes).toBeGreaterThan(ACTIVE_SET_MAX_BYTES);
     expect(tooLarge(answer)).toBe(true);
     expect(answer.callable).toEqual([]);
+  });
+
+  it("comes back within the cap once the wide pack is removed: Core renders again and an old call still names the removed component", () => {
+    const genui = wideService();
+    change(genui, [{ op: "remove", packId: "wide" }]);
+    const { answer, bytes } = reply(genui);
+    expect(bytes).toBeLessThanOrEqual(ACTIVE_SET_MAX_BYTES);
+    expect(tooLarge(answer)).toBe(false);
+    expect(answer.callable.map((c) => c.alias).sort()).toEqual(["CoreStackV1", "CoreTextV1"]);
+    // Each removed component by its alias and ID only.
+    const removed = answer.unavailable.filter((u) => u.reason === "removed");
+    expect(removed).toHaveLength(200);
+    expect(removed[0]).toEqual({ id: "wide/item-000@1", alias: "WideItem000V1", reason: "removed", message: "wide/item-000@1 is no longer installed." });
+    expect(activeSetAnswerSchema.parse(answer)).toEqual(answer);
+    expect(() => activeSetAnswerSchema.parse({ ...answer, unavailable: [{ ...removed[0], signature: { text: "WideItem000V1()", params: [] } }] })).toThrow();
+    expect(fence(answer, 'root = CoreStackV1([CoreTextV1("still here")])')).toMatchObject({ kind: "render" });
+    expect(fence(answer, 'root = CoreStackV1([WideItem000V1("old", "choice-number-07-of-many"), CoreTextV1("after")])')).toMatchObject({
+      kind: "render",
+      root: { typeName: "CoreStackV1", props: { children: [{ typeName: "WideItem000V1" }, { typeName: "CoreTextV1" }] } },
+    });
+    expect(fence(answer, 'root = WideItem199V1("old")')).toEqual({
+      kind: "refused",
+      diagnostics: [{ line: 1, column: 1, message: "WideItem199V1 is no longer installed.", name: "WideItem199V1", statement: "root" }],
+    });
+  });
+
+  it("comes back within the cap once an update drops most of the wide pack", () => {
+    const genui = wideService();
+    change(genui, [{ op: "install", pack: widePack(20, 2) }]);
+    const { answer, bytes } = reply(genui);
+    expect(bytes).toBeLessThanOrEqual(ACTIVE_SET_MAX_BYTES);
+    expect(tooLarge(answer)).toBe(false);
+    expect(answer.callable.filter((c) => c.id.startsWith("wide/"))).toHaveLength(20);
+    const removed = answer.unavailable.filter((u) => u.reason === "removed");
+    expect(removed.map((u) => u.id)).toEqual(Array.from({ length: 180 }, (_, i) => `wide/item-${String(i + 20).padStart(3, "0")}@1`));
+    expect(removed.every((u) => !("signature" in u))).toBe(true);
+    expect(fence(answer, 'root = CoreStackV1([WideItem019V1("kept", "choice-number-63-of-many")])')).toMatchObject({ kind: "render" });
+    expect(fence(answer, 'root = WideItem020V1("old")')).toMatchObject({ kind: "refused", diagnostics: [{ message: "WideItem020V1 is no longer installed." }] });
   });
 
   it("stays past the cap while the wide pack is only turned off, in part or whole", () => {

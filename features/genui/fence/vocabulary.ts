@@ -13,6 +13,9 @@
 //   by its expansion.
 // - A callable alias whose view is missing, and every unavailable alias, is a
 //   stand-in with the same signature and a note saying why it is not shown.
+//   A removed alias, whose signature the answer no longer carries, stands in
+//   for a call with any arguments: as many as a component may declare, none
+//   of them checked.
 // - Anything else is unknown; the pre-pass refuses it.
 // - A callable alias's slot takes one component or, when multiple, at most
 //   maxItems; one that lists the contracts it accepts takes only their
@@ -26,13 +29,13 @@
 import type { ElementNode, LibraryJSONSchema } from "@openuidev/lang-core";
 import { z } from "zod";
 import type { ActiveSetAnswer, AnswerRecipe, AnswerSignature, UnavailableReason } from "../active-answer";
-import type { RecipeNode } from "../schema";
+import { GENUI_LIMITS, type RecipeNode } from "../schema";
 import { validateSlot } from "../signature";
 
 /** What the pre-pass checks a $variable binding against: an alias's contract, prop types and the props it writes. */
 export interface AliasShape {
   contract: string;
-  /** Each prop's declared type (`string`, `number`, `slot`, ...). */
+  /** Each prop's declared type (`string`, `number`, `slot`, ...); `any` for a removed alias's, which takes anything. */
   params: ReadonlyMap<string, string>;
   /** The props a $variable binds two-way: the contract's stateBindings when it renders, none for a stand-in. */
   writes: ReadonlySet<string>;
@@ -114,6 +117,12 @@ export const propsOf = (signature: AnswerSignature, writes: ReadonlySet<string> 
         }),
     ),
   );
+
+/** A removed alias's positional props: as many as a component may declare. */
+const REMOVED_PARAMS = Array.from({ length: GENUI_LIMITS.maxProps }, (_, i) => `arg${i + 1}`);
+
+/** A removed alias's props schema: any argument in each place, none required. */
+const removedProps = () => z.object(Object.fromEntries(REMOVED_PARAMS.map((name) => [name, z.any().optional()])));
 
 const shapeOf = (contract: string, signature: AnswerSignature, writes: readonly string[]): AliasShape => ({
   contract,
@@ -229,6 +238,13 @@ export function vocabularyOf(answer: ActiveSetAnswer, hasView: (rendererKey: str
   }
   for (const entry of answer.unavailable) {
     if (callable.has(entry.alias) || unavailable.has(entry.alias)) continue;
+    if (entry.reason === "removed") {
+      const note = NOTES.removed(entry.alias);
+      unavailable.set(entry.alias, note);
+      shapes.set(entry.alias, { contract: entry.id, params: new Map(REMOVED_PARAMS.map((name) => [name, "any"])), writes: new Set(), textBounds: new Map() });
+      entries.push({ kind: "stand-in", alias: entry.alias, id: entry.id, props: removedProps(), description: note, note, reason: entry.reason });
+      continue;
+    }
     const note = NOTES[entry.reason](entry.alias, entry.library);
     unavailable.set(entry.alias, note);
     shapes.set(entry.alias, shapeOf(entry.id, entry.signature, []));

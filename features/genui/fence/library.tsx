@@ -12,7 +12,8 @@
 //   never what an older library drew.
 // - An unavailable alias becomes a stand-in with the same signature, so a
 //   call still parses and maps, and its view says why it is not shown. Its
-//   siblings render around it.
+//   siblings render around it. A removed alias's stand-in takes any
+//   arguments, the answer carrying no signature for it (vocabulary.ts).
 // - Anything else is unknown; the pre-pass refuses it before rendering.
 //
 // Which names are callable or stand-ins, and their prop schemas, come from
