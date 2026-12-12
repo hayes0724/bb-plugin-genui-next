@@ -25,7 +25,7 @@ import { SETTINGS_SECTION_ID } from "../../features/shell/app";
 import { loadProbe as loadProbeFile } from "./probe-harness";
 
 type Row = { path: string; elsewhere?: string; label?: string; choices?: { value: string; label: string }[]; component?: string; valuePath?: string; defaultValue: unknown; sample: unknown; setup?: string[][] };
-type Read = { pass: boolean; failures: { check: string; actual?: unknown }[]; value?: unknown; role?: string; name?: string; alerts?: string[]; used?: boolean; added?: boolean | "exists" };
+type Read = { pass: boolean; failures: { check: string; actual?: unknown }[]; value?: unknown; role?: string; name?: string; alerts?: string[]; used?: boolean; added?: boolean | "exists"; outcome?: string | null };
 
 /** Compiles a probe like the runner does (bb-dom.js first), with its waits shortened 50 times. */
 const loadProbe = (file: string) => loadProbeFile(file.replace(/\.js$/, ""));
@@ -66,11 +66,11 @@ const TYPES: Record<string, string> = { ".png": "image/png", ".ttf": "font/ttf" 
  * `projects: false` gives BB no project list; `relay: false` keeps the plugin's change signals from the page.
  * A background upload lands `landMs` after its last chunk, as a live one does, never within the probe's own look.
  * A component style write answers `styleMs` after it is asked, as a live one does: till then its select shows the old value.
- * `fontAnswer` rewrites a font add's answer (a library that names another face).
+ * `fontAnswer` rewrites a font add's answer (a library that names another face), and may act before it is given.
  */
 async function settingsPage(
   values: Record<string, unknown>,
-  { projects = true, relay: relaying = true, landMs = 100, styleMs = 0, fontAnswer = (answer: Record<string, unknown>) => answer } = {},
+  { projects = true, relay: relaying = true, landMs = 100, styleMs = 0, fontAnswer = (answer: Record<string, unknown>): Record<string, unknown> | Promise<Record<string, unknown>> => answer } = {},
 ) {
   // The BB a real page has: a project list (without one the Availability section alerts) and no other plugins.
   const list = projects ? async () => [{ id: "p", name: "Payroll" }] : async () => Promise.reject(new Error("no projects"));
@@ -90,7 +90,7 @@ async function settingsPage(
         if (method === "background.finishUpload") await landed(landMs);
         if (method === "genui.style.set") await landed(styleMs);
         const answer = await host.harness.behavior.callRpc(method, input);
-        return method === "fonts.addFromFile" ? fontAnswer(answer as Record<string, unknown>) : answer;
+        return method === "fonts.addFromFile" ? await fontAnswer(answer as Record<string, unknown>) : answer;
       },
     ]),
   );
@@ -329,7 +329,7 @@ describe("the editors probe's write, past the plain rows", () => {
   it("adds a font file and the plugin lists it", async () => {
     const { browser, rpc } = await settingsPage({});
     const result = await run(browser, { step: "upload", kind: "font", file: fixture("theme-fixture-dusk/assets/fonts/fixture-block.ttf"), family: "Fixture Block", weight: "400", style: "normal", timeoutMs: 4000 });
-    expect({ pass: result.pass, added: result.added, failures: result.failures }).toEqual({ pass: true, added: true, failures: [] });
+    expect({ pass: result.pass, added: result.added, outcome: result.outcome, failures: result.failures }).toEqual({ pass: true, added: true, outcome: "added", failures: [] });
     const sha = createHash("sha256").update(readFileSync(fixture("theme-fixture-dusk/assets/fonts/fixture-block.ttf"))).digest("hex");
     const { library } = (await rpc["fonts.get"]!(null)) as { library: { family: string; weight: string; style: string; content: string }[] };
     expect(library.map(({ family, weight, style, content }) => ({ family, weight, style, content }))).toEqual([{ family: "Fixture Block", weight: "400", style: "normal", content: `sha256:${sha}` }]);
@@ -343,9 +343,10 @@ describe("the editors probe's write, at the edges", () => {
     expect((await run(browser, font)).added).toBe(true);
     const again = await run(browser, font);
     // The editor says so in a polite status, in the Designer's words, so the view has no alert.
-    expect({ pass: again.pass, added: again.added, alerts: again.alerts, failures: again.failures }).toEqual({
+    expect({ pass: again.pass, added: again.added, outcome: again.outcome, alerts: again.alerts, failures: again.failures }).toEqual({
       pass: true,
       added: "exists",
+      outcome: "exists",
       alerts: [],
       failures: [],
     });
@@ -357,7 +358,8 @@ describe("the editors probe's write, at the edges", () => {
     const { browser } = await settingsPage({});
     const font = { step: "upload", kind: "font", file: fixture("theme-fixture-dusk/assets/fonts/fixture-block.ttf"), family: "Fixture Block", weight: "100 900", style: "normal", timeoutMs: 400 };
     expect((await run(browser, font)).added).toBe(true);
-    const again = await run(browser, font);
+    // Typed with other spacing, the face is the one stored ("100 900"), and named so.
+    const again = await run(browser, { ...font, weight: " 100  900 " });
     expect({ pass: again.pass, added: again.added, alerts: again.alerts, failures: again.failures }).toEqual({ pass: true, added: "exists", alerts: [], failures: [] });
   });
 
@@ -485,14 +487,87 @@ describe("the editors probe's write fails", () => {
     expect({ ...checks(result), alerts: result.alerts?.length }).toEqual({ pass: false, checks: ['the entry "notes" within 400 ms', "no alert in the view"], alerts: 1 });
   });
 
-  it("on a font the library says it holds as another face: neither added nor that face", async () => {
+  it("on a font the library says it holds as another face: the outcome is the editor's, but the face its status names is not this one", async () => {
     const other = (answer: Record<string, unknown>) => ({ ...answer, outcome: "exists", face: { ...(answer.face as Record<string, unknown>), weight: "700" } });
     const { browser } = await settingsPage({}, { fontAnswer: other });
     const result = await run(browser, { step: "upload", kind: "font", file: fixture("theme-fixture-dusk/assets/fonts/fixture-block.ttf"), family: "Fixture Block", weight: "400", style: "normal", timeoutMs: 400 });
-    expect({ ...checks(result), added: result.added }).toEqual({
+    expect({ ...checks(result), added: result.added, outcome: result.outcome }).toEqual({
       pass: false,
-      checks: ['"Added Fixture Block." or "Fixture Block (400, normal) is already available" within 400 ms'],
+      checks: ["the status names the face already there"],
       added: false,
+      outcome: "exists",
+    });
+  });
+
+  it("on a font the library says it holds, with an alert in the view as well: the outcome stands, and the alert fails the upload", async () => {
+    // "Any alert fails the upload" holds for an exists answer too, not only for a fresh add.
+    let calls = 0;
+    const alerting = (answer: Record<string, unknown>) => {
+      if (++calls === 2) document.body.insertAdjacentHTML("beforeend", '<p role="alert">The library could not be read.</p>');
+      return answer;
+    };
+    const { browser } = await settingsPage({}, { fontAnswer: alerting });
+    const font = { step: "upload", kind: "font", file: fixture("theme-fixture-dusk/assets/fonts/fixture-block.ttf"), family: "Fixture Block", weight: "400", style: "normal", timeoutMs: 400 };
+    expect((await run(browser, font)).pass).toBe(true);
+    const result = await run(browser, font);
+    expect({ ...checks(result), added: result.added, outcome: result.outcome, alerts: result.alerts }).toEqual({
+      pass: false,
+      checks: ["no alert in the view"],
+      added: "exists",
+      outcome: "exists",
+      alerts: ["The library could not be read."],
+    });
+  });
+
+  it("on a font the library says it holds but whose row it does not mark: not taken as that face", async () => {
+    let calls = 0;
+    const elsewhere = (answer: Record<string, unknown>) => (++calls === 2 ? { ...answer, face: { ...(answer.face as Record<string, unknown>), id: "not-in-the-library" } } : answer);
+    const { browser } = await settingsPage({}, { fontAnswer: elsewhere });
+    const font = { step: "upload", kind: "font", file: fixture("theme-fixture-dusk/assets/fonts/fixture-block.ttf"), family: "Fixture Block", weight: "400", style: "normal", timeoutMs: 400 };
+    expect((await run(browser, font)).pass).toBe(true);
+    const result = await run(browser, font);
+    expect({ ...checks(result), added: result.added, outcome: result.outcome }).toEqual({
+      pass: false,
+      checks: ["the library marks that face's row, and only it"],
+      added: false,
+      outcome: "exists",
+    });
+  });
+
+  it("on a font the library says it holds, with another face's row marked as well: not taken as that face", async () => {
+    let calls = 0;
+    const markTwo = (answer: Record<string, unknown>) => {
+      // The third add (the 400 face again): the 700 face's row comes up marked too.
+      if (++calls === 3) document.querySelector('ul[aria-label="Font library"] li:has(button[aria-label="Remove Fixture Block 700 normal"])')?.setAttribute("data-gnx-face-existing", "");
+      return answer;
+    };
+    const { browser } = await settingsPage({}, { fontAnswer: markTwo });
+    const font = { step: "upload", kind: "font", file: fixture("theme-fixture-dusk/assets/fonts/fixture-block.ttf"), family: "Fixture Block", weight: "400", style: "normal", timeoutMs: 400 };
+    expect((await run(browser, font)).pass).toBe(true);
+    expect((await run(browser, { ...font, weight: "700" })).pass).toBe(true);
+    const result = await run(browser, font);
+    expect({ ...checks(result), added: result.added, outcome: result.outcome }).toEqual({
+      pass: false,
+      checks: ["the library marks that face's row, and only it"],
+      added: false,
+      outcome: "exists",
+    });
+  });
+
+  it("on a font add that changes a role as well: the role fields must keep their values", async () => {
+    let rpcOf: Record<string, (input: unknown) => Promise<unknown>> = {};
+    const setsRole = async (answer: Record<string, unknown>) => {
+      await rpcOf["fonts.updateSettings"]!({ sans: "Fixture Block" });
+      return answer;
+    };
+    const { browser, rpc } = await settingsPage({}, { fontAnswer: setsRole });
+    rpcOf = rpc;
+    const result = await run(browser, { step: "upload", kind: "font", file: fixture("theme-fixture-dusk/assets/fonts/fixture-block.ttf"), family: "Fixture Block", weight: "400", style: "normal", timeoutMs: 400 });
+    expect({ ...checks(result), added: result.added, outcome: result.outcome }).toEqual({
+      pass: false,
+      checks: ["the role fields keep their values"],
+      added: true,
+      outcome: "added",
     });
   });
 

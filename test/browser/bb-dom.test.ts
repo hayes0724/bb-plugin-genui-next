@@ -48,6 +48,7 @@ const OWN_LABELS: ReadonlyArray<{ values: string[]; file: string; fragment: stri
   { values: ["Settings section"], file: "features/shell/shell.tsx", fragment: 'aria-label="Settings section"' },
   { values: ["Use ${}"], file: "features/background/editor.tsx", fragment: "aria-label={`Use ${entry.name}`}" },
   { values: ["Add a font"], file: "features/fonts/editor.tsx", fragment: '<form aria-label="Add a font"' },
+  { values: ["Remove "], file: "features/fonts/editor.tsx", fragment: "aria-label={`Remove ${faceLabel(face)}`}" },
 ];
 const ownLabels = OWN_LABELS.flatMap((own) => own.values);
 const texts = Object.values(BB).flatMap((entry) => (entry.text === undefined ? [] : [entry.text]));
