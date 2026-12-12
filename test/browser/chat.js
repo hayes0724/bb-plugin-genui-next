@@ -22,10 +22,13 @@
 //     chat stylesheet. Run it after `bb genui-next chat disable` on the same
 //     open page; both must be 0.
 //
-// With APPROVAL_SAMPLE = 1 it also puts a copy of BB's approval card markup in
-// the banner stack (in this page only; nothing is sent to BB), waits a frame,
+// With APPROVAL_SAMPLE set to an approval card's markup it also puts that card
+// in the banner stack (in this page only; nothing is sent to BB), waits a frame,
 // then presses Tab from the card's first control and reports each focused
-// control and its outline, and the card's text contrast.
+// control and its outline, and the card's text colour. Take BB's own card from
+// the banner.approval capture (test/browser/approval-card.ts):
+//
+//   --script "const APPROVAL_SAMPLE = $(node test/browser/approval-card.ts); const THREAD_ID = 'thr_…'; …"
 //
 // With TIMING = 1 it measures thread switches as the spec's slice 6 does: from
 // a sidebar row click to the moment the target thread's last
@@ -42,6 +45,7 @@
 if (typeof BASE !== "string" || !/^https?:\/\//.test(BASE)) throw new Error("Prefix the script with const BASE = <BB server URL>;");
 const ORIGIN = BASE;
 if (typeof PROJECT !== "string") throw new Error("Prefix the script with const PROJECT = <project id>;");
+if (typeof APPROVAL_SAMPLE !== "undefined" && typeof APPROVAL_SAMPLE !== "string") throw new Error("APPROVAL_SAMPLE is the card's markup: const APPROVAL_SAMPLE = $(node test/browser/approval-card.ts);");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const page = await browser.getPage("main");
 /** BB's hooks the report reads in the page (where BB does not exist), and the ones it counts. */
@@ -81,29 +85,21 @@ const CHAT_DOM = Object.freeze({
 });
 
 /**
- * Puts a copy of BB 0.51's approval card in the banner stack, Tabs through its
+ * Puts an approval card (`markup`, BB's own from the capture) in the banner stack, Tabs through its
  * controls and removes it. Only this page's DOM changes; the buttons do nothing.
  */
-async function approvalSample() {
-  const added = await page.evaluate((stackCss) => {
+async function approvalSample(markup) {
+  const added = await page.evaluate((stackCss, markup) => {
     const stack = document.querySelector(stackCss);
     if (!stack) return false;
-    stack.insertAdjacentHTML(
-      "beforeend",
-      `<section aria-label="Approval needed" data-testid="approval-banner" data-gnx-probe class="@container mb-2 flex min-h-0 min-w-0 max-w-full flex-col overflow-hidden rounded-lg border border-border bg-surface-recessed text-xs text-muted-foreground">
-        <div class="flex min-h-9 shrink-0 items-center gap-2 pl-3 pr-1.5 border-b border-border-hairline py-1.5">
-          <button type="button" aria-expanded="true" aria-label="Approval needed" class="flex min-h-7 min-w-0 flex-1 items-center rounded-md text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"><span class="min-w-0 text-xs font-medium text-foreground whitespace-normal">Approval needed</span></button>
-          <button type="button" aria-expanded="true" aria-label="Hide details" class="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">v</button>
-        </div>
-        <div class="min-h-0 overflow-y-auto px-3 pb-3 pt-2.5">
-          <h3 class="min-w-0 text-xs font-medium text-foreground">Run npm test</h3>
-          <div class="mt-2"><p class="text-xs text-muted-foreground">The agent wants to run a command in this workspace.</p></div>
-          <div class="mt-3 flex flex-wrap items-center gap-2"><button type="button" class="mr-auto">Deny</button><button type="button">Allow for session</button><button type="button">Allow once</button></div>
-        </div>
-      </section>`,
-    );
+    const template = document.createElement("template");
+    template.innerHTML = markup;
+    const card = template.content.firstElementChild;
+    if (!card) return false;
+    card.setAttribute("data-gnx-probe", "");
+    stack.append(card);
     return true;
-  }, BB.bannerStack.css);
+  }, BB.bannerStack.css, markup);
   if (!added) return null;
   await sleep(300);
   await page.evaluate(() => document.querySelector("[data-gnx-probe] button").focus());
@@ -131,7 +127,7 @@ async function approvalSample() {
       background: style.backgroundColor,
       boxShadow: style.boxShadow,
       marginBottom: style.marginBottom,
-      text: getComputedStyle(element.querySelector("p")).color,
+      text: getComputedStyle(element.querySelector("h3") ?? element).color,
     };
   });
   await page.evaluate(() => document.querySelector("[data-gnx-probe]")?.remove());
@@ -240,7 +236,7 @@ if (typeof TIMING === "undefined" || !TIMING) {
     (report.surfaces.promptHint === null || report.surfaces.promptHint.contrast >= 4.5) &&
     (report.surfaces.userBubble === null || report.surfaces.userBubble.textContrast >= 4.5) &&
     (report.surfaces.approvalCard === null || report.surfaces.approvalCard.textContrast >= 4.5);
-  if (typeof APPROVAL_SAMPLE !== "undefined" && APPROVAL_SAMPLE) report.approvalSample = await approvalSample();
+  if (typeof APPROVAL_SAMPLE === "string") report.approvalSample = await approvalSample(APPROVAL_SAMPLE);
   console.log(JSON.stringify(report, null, 2));
 } else {
   if (typeof TIMING_A !== "string" || typeof TIMING_B !== "string") throw new Error("Supply TIMING_A and TIMING_B thread ids.");

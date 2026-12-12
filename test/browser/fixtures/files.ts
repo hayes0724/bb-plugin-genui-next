@@ -1,8 +1,8 @@
 // Where a captured region's markup lives: fixtures/bb-<version>/<region>.html.snap, beside index.json.
 //
-// The .snap extension keeps the markup out of the plugin's stylesheet. BB's plugin build has Tailwind
-// scan every file under the plugin root for class names, skipping only ignored paths and extensions
-// such as .snap; a captured region in a .html file brings BB's own classes into dist/app.css.
+// BB's plugin build has Tailwind scan every file under the plugin root for class names, so a captured
+// region would bring BB's own classes into dist/app.css. The root .ignore keeps test/ out of that scan
+// (scripts/scan-scope.test.ts checks it), and Tailwind skips the .snap extension as well.
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
