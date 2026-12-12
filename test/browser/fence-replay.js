@@ -69,7 +69,8 @@ const LOADING = "Components are loading.";
 const ENDED = "The reply ended before this block closed.";
 const PLUGIN_HTTP = "/api/v1/plugins/genui-next/";
 const OWN_ASSETS = `/plugin-app-assets/${PARAMS.bundleHash}/`;
-const ORPHAN = /^chunks\/ci-info-[A-Z0-9]{8}\.js$/;
+// The plugin's one empty leftover chunk: BB 0.51 names it ci-info-<id>.js, BB 0.52 chunk-<id>.js.
+const ORPHAN = /^chunks\/(?:ci-info|chunk)-[A-Z0-9]{8}\.js$/;
 /** Kinds a step fails on after the card shows or while scrolling. */
 const FORBIDDEN = ["plugin", "own", "other", "daemon", "data", "blob"];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

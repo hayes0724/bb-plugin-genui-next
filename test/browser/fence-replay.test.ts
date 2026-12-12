@@ -283,10 +283,38 @@ describe("fence-replay probe: reload", () => {
       goto: (page) => {
         page.show(thread(reserved({ h: 120 })));
         page.after(150, () => page.show(thread(rendered({ h: 120 }))));
-        page.after(250, () => page.request(`${OWN}/chunks/chunk-ABCDEFGH.js`, "export{}"));
+        page.after(250, () => page.request(`${OWN}/chunks/lazy-ABCDEFGH.js`, "export{}"));
       },
     });
     expect(checks(result)).toEqual(["no request to the plugin's RPC, its own assets or another origin after the card shows"]);
+  });
+
+  it.each([
+    ["BB 0.51's", "ci-info-V6PAPRVH.js"],
+    ["BB 0.52's", "chunk-PVI4MR4D.js"],
+  ])("takes %s name for the orphan chunk: fetched empty after the card, it passes", async (_bb, name) => {
+    settledPage();
+    const { result } = await run("reload", {
+      goto: (page) => {
+        page.show(thread(reserved({ h: 120 })));
+        page.after(150, () => page.show(thread(rendered({ h: 120 }))));
+        page.after(250, () => page.request(`${OWN}/chunks/${name}`));
+      },
+    });
+    expect(checks(result)).toEqual([]);
+    expect(result.orphanFetches).toEqual([{ url: `${OWN}/chunks/${name}`, bytes: 0 }]);
+  });
+
+  it("fails a chunk of BB 0.52's name with code in it, which every chunk of that build would be named: the orphan must be empty", async () => {
+    settledPage();
+    const { result } = await run("reload", {
+      goto: (page) => {
+        page.show(thread(reserved({ h: 120 })));
+        page.after(150, () => page.show(thread(rendered({ h: 120 }))));
+        page.after(250, () => page.request(`${OWN}/chunks/chunk-ABCDEFGH.js`, "export{}"));
+      },
+    });
+    expect(checks(result)).toEqual(["every fetch of the plugin's orphan chunk is empty"]);
   });
 
   it("fails when the orphan chunk has a body, whenever it is fetched", async () => {
@@ -320,7 +348,10 @@ describe("fence-replay probe: reload", () => {
     ["outside chunks/", "ci-info-V6PAPRVH.js"],
     ["a short hash", "chunks/ci-info-V6PAPRV.js"],
     ["one under another directory", "nested/chunks/ci-info-V6PAPRVH.js"],
-  ])("does not take %s of ci-info for the orphan: fetched after the card, it fails", async (_name, file) => {
+    ["a source map of BB 0.52's name", "chunks/chunk-PVI4MR4D.js.map"],
+    ["BB 0.52's name with a short hash", "chunks/chunk-PVI4MR4.js"],
+    ["a longer name ending in BB 0.52's", "chunks/x-chunk-PVI4MR4D.js"],
+  ])("does not take %s for the orphan: fetched after the card, it fails", async (_name, file) => {
     settledPage();
     const { result } = await run("reload", {
       goto: (page) => {
@@ -474,9 +505,9 @@ describe("fence-replay probe: scroll", () => {
   });
 
   it("fails on a fetch of the plugin's own chunk, other than the orphan, while scrolling", async () => {
-    const { result } = await run("scroll", scroller({ during: [`${OWN}/chunks/chunk-ABCDEFGH.js`] }));
+    const { result } = await run("scroll", scroller({ during: [`${OWN}/chunks/lazy-ABCDEFGH.js`] }));
     expect(checks(result)).toEqual(["no request to the plugin's RPC, its own assets or another origin while scrolling"]);
-    expect(result.requestsWhileScrolling).toMatchObject({ plugin: [{ url: `${OWN}/chunks/chunk-ABCDEFGH.js`, kind: "own" }] });
+    expect(result.requestsWhileScrolling).toMatchObject({ plugin: [{ url: `${OWN}/chunks/lazy-ABCDEFGH.js`, kind: "own" }] });
   });
 
   it("fails when the same node comes back", async () => {

@@ -198,6 +198,12 @@ describe("after a swap", () => {
       [[ACTIVE_SET, `${BASE}/api/v1/plugins/genui-next/rpc/theme.get`], ["no plugin request"]],
       [[ACTIVE_SET, `${BASE}/api/v1/plugin-app-assets/${HASH}/app.js`], ["no own request"]],
       [[ACTIVE_SET, `${BASE}/api/v1/plugin-app-assets/${HASH}/chunks/ci-info-V6PAPRVH.js`], []],
+      // BB 0.52 names the same orphan chunk-<id>.js.
+      [[ACTIVE_SET, `${BASE}/api/v1/plugin-app-assets/${HASH}/chunks/chunk-PVI4MR4D.js`], []],
+      [[ACTIVE_SET, `${BASE}/api/v1/plugin-app-assets/${HASH}/chunks/chunk-PVI4MR4.js`], ["no own request"]],
+      // The orphan's name anchors: a source map of it, and its name outside chunks/, are own requests.
+      [[ACTIVE_SET, `${BASE}/api/v1/plugin-app-assets/${HASH}/chunks/chunk-PVI4MR4D.js.map`], ["no own request"]],
+      [[ACTIVE_SET, `${BASE}/api/v1/plugin-app-assets/${HASH}/other/chunk-PVI4MR4D.js`], ["no own request"]],
       [[ACTIVE_SET, "https://example.invalid/x.png"], ["no other request"]],
       [[ACTIVE_SET, "data:image/png;base64,AA=="], ["no data request"]],
     ];

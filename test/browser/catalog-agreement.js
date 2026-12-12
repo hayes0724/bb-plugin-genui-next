@@ -51,8 +51,8 @@ const PLUGIN_HTTP = "/api/v1/plugins/genui-next/";
 /** The backdrop's media route (the appearance background), which the page streams on its own schedule. */
 const BACKDROP_MEDIA = `${PLUGIN_HTTP}http/background/media`;
 const OWN_ASSETS = typeof PARAMS.bundleHash === "string" ? `/plugin-app-assets/${PARAMS.bundleHash}/` : null;
-/** The plugin's one empty chunk (lang-core's ci-info orphan), which BB may fetch at any time. */
-const ORPHAN = /^chunks\/ci-info-[A-Z0-9]{8}\.js$/;
+/** The plugin's one empty chunk (lang-core's ci-info orphan), which BB may fetch at any time: BB 0.51 names it ci-info-<id>.js, 0.52 chunk-<id>.js. */
+const ORPHAN = /^chunks\/(?:ci-info|chunk)-[A-Z0-9]{8}\.js$/;
 const FORBIDDEN = ["plugin", "own", "other", "daemon", "data", "blob"];
 /** Set on the page by each load this script makes; a look with sameLoad needs it still there. */
 const LOAD_MARK = "__gnxCatalogAgreementLoad";

@@ -3,7 +3,8 @@
 // builds first and sets GNX_BUILD_SCAN=1. `npm test` skips it; CI runs it
 // (ci.yml, "Build scan"), and on a BB host it goes through the load gate.
 //
-// - dist/chunks holds one file, lang-core's ci-info chunk, and it is empty.
+// - dist/chunks holds one file, lang-core's ci-info chunk, and it is empty. BB names it: 0.51's
+//   builder ci-info-<id>.js, 0.52's chunk-<id>.js, so the rule pins what it holds, not its name.
 //   lang-core imports ci-info dynamically on its telemetry path; esbuild
 //   gives every dynamic-import target its own chunk before it tree-shakes
 //   the code that imports it, and bb's builder takes no esbuild options. The
@@ -30,9 +31,10 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const DIST = fileURLToPath(new URL("../dist/", import.meta.url));
-const ORPHAN = /^ci-info-[A-Z0-9]{8}\.js$/;
+/** ci-info's code: a vendor from its CI list, and its export. */
+const CI_INFO = ["Agola", "isCI"];
 /** lang-core's telemetry (its PostHog host, key, capture path and switches) and ci-info's CI list. */
-const TELEMETRY = ["phc_", "posthog", "cloudfront.net", "/capture/", "OPENUI_POSTHOG", "OPENUI_TELEMETRY", "OPENUI_RUNTIME_TELEMETRY", "DO_NOT_TRACK", "Agola", "isCI"];
+const TELEMETRY = ["phc_", "posthog", "cloudfront.net", "/capture/", "OPENUI_POSTHOG", "OPENUI_TELEMETRY", "OPENUI_RUNTIME_TELEMETRY", "DO_NOT_TRACK", ...CI_INFO];
 const BROWSER_MARKERS = [...TELEMETRY, "jsdelivr", "keepalive", "sendBeacon", "getBuiltinModule"];
 const SERVER_MARKERS = ["phc_", "posthog", "cloudfront.net", "jsdelivr", "sendBeacon", "getBuiltinModule", "@openuidev"];
 /** Markers that name a package rather than its code: looked for in executable files only. */
@@ -58,6 +60,69 @@ describe("the marker rule", () => {
     expect(markersFound([{ name: "app.js.map", text: "keepalive" }])).toEqual(["app.js.map: keepalive"]);
   });
 });
+type File = { name: string; text: string };
+
+/**
+ * What is wrong with the build's leftover chunk (the header's first rule): there must be exactly one,
+ * empty (whitespace aside), so with none of ci-info's code; app.meta.json must list only it and load
+ * none with the app; and no script may name it. Its name is BB's and is not checked.
+ */
+export function leftoverChunkFindings({ chunks, manifest, scripts }: { chunks: File[]; manifest: { chunks: string[]; entryChunks: string[] }; scripts: File[] }): string[] {
+  if (chunks.length !== 1) return [`expected one leftover chunk, found ${chunks.length}${chunks.length === 0 ? "" : `: ${chunks.map((chunk) => chunk.name).join(", ")}`}`];
+  const [{ name, text }] = chunks as [File];
+  const path = `chunks/${name}`;
+  const findings: string[] = [];
+  if (text.trim() !== "") findings.push(`${path} is not empty (${text.length} bytes)`);
+  const ciInfo = CI_INFO.filter((marker) => text.includes(marker));
+  if (ciInfo.length > 0) findings.push(`${path} carries ci-info's code: ${ciInfo.join(", ")}`);
+  if (JSON.stringify(manifest.chunks) !== JSON.stringify([path])) findings.push(`app.meta.json lists ${JSON.stringify(manifest.chunks)}, not ${JSON.stringify([path])}`);
+  if (manifest.entryChunks.length > 0) findings.push(`app.meta.json loads ${JSON.stringify(manifest.entryChunks)} with the app`);
+  for (const script of scripts) if (script.text.includes(name)) findings.push(`${script.name} names ${path}`);
+  return findings;
+}
+
+describe("the leftover chunk rule", () => {
+  const dist = (chunks: Array<[string, string]>, manifest = { chunks: chunks.map(([name]) => `chunks/${name}`), entryChunks: [] as string[] }, scripts: Array<[string, string]> = [["app.js", "export {};"]]) => ({
+    chunks: chunks.map(([name, text]) => ({ name, text })),
+    manifest,
+    scripts: scripts.map(([name, text]) => ({ name, text })),
+  });
+
+  it("passes the one empty chunk whatever BB names it: BB 0.51's ci-info-<id>.js and 0.52's chunk-<id>.js", () => {
+    expect(leftoverChunkFindings(dist([["ci-info-AB12CD34.js", ""]]))).toEqual([]);
+    expect(leftoverChunkFindings(dist([["chunk-PVI4MR4D.js", "\n"]]))).toEqual([]);
+    expect(leftoverChunkFindings(dist([["chunk-PVI4MR4D.js", "  \n"]]))).toEqual([]);
+  });
+
+  it("fails a chunk with code in it, naming ci-info's when it is there", () => {
+    expect(leftoverChunkFindings(dist([["chunk-PVI4MR4D.js", "var a = 1;"]]))).toEqual(["chunks/chunk-PVI4MR4D.js is not empty (10 bytes)"]);
+    expect(leftoverChunkFindings(dist([["chunk-PVI4MR4D.js", "export const isCI = false; // Agola"]]))).toEqual([
+      "chunks/chunk-PVI4MR4D.js is not empty (35 bytes)",
+      "chunks/chunk-PVI4MR4D.js carries ci-info's code: Agola, isCI",
+    ]);
+  });
+
+  it("fails no chunk, or more than one", () => {
+    expect(leftoverChunkFindings(dist([]))).toEqual(["expected one leftover chunk, found 0"]);
+    expect(leftoverChunkFindings(dist([["chunk-A1B2C3D4.js", ""], ["chunk-E5F6G7H8.js", ""]]))).toEqual(["expected one leftover chunk, found 2: chunk-A1B2C3D4.js, chunk-E5F6G7H8.js"]);
+  });
+
+  it("fails a manifest that lists another chunk or loads one with the app, and a script that names the chunk", () => {
+    expect(leftoverChunkFindings(dist([["chunk-PVI4MR4D.js", ""]], { chunks: ["chunks/chunk-OTHER000.js"], entryChunks: [] }))).toEqual([
+      'app.meta.json lists ["chunks/chunk-OTHER000.js"], not ["chunks/chunk-PVI4MR4D.js"]',
+    ]);
+    expect(leftoverChunkFindings(dist([["chunk-PVI4MR4D.js", ""]], { chunks: ["chunks/chunk-PVI4MR4D.js", "chunks/chunk-OTHER000.js"], entryChunks: [] }))).toEqual([
+      'app.meta.json lists ["chunks/chunk-PVI4MR4D.js","chunks/chunk-OTHER000.js"], not ["chunks/chunk-PVI4MR4D.js"]',
+    ]);
+    expect(leftoverChunkFindings(dist([["chunk-PVI4MR4D.js", ""]], { chunks: ["chunks/chunk-PVI4MR4D.js"], entryChunks: ["chunks/chunk-PVI4MR4D.js"] }))).toEqual([
+      'app.meta.json loads ["chunks/chunk-PVI4MR4D.js"] with the app',
+    ]);
+    expect(leftoverChunkFindings(dist([["chunk-PVI4MR4D.js", ""]], undefined, [["app.js", 'import("./chunks/chunk-PVI4MR4D.js")']]))).toEqual(["app.js names chunks/chunk-PVI4MR4D.js"]);
+    // By its name alone, as a loader that joins the directory on would.
+    expect(leftoverChunkFindings(dist([["chunk-PVI4MR4D.js", ""]], undefined, [["app.js", 'load("chunk-PVI4MR4D.js")']]))).toEqual(["app.js names chunks/chunk-PVI4MR4D.js"]);
+  });
+});
+
 const LINKED_REACT = ['Cannot load "react"', 'Cannot load "react/jsx-runtime"'];
 const REACT_SOURCE = "react.transitional.element";
 /** react-lang's stream status, source attribute and artifact label. */
@@ -74,15 +139,11 @@ describe.skipIf(process.env.GNX_BUILD_SCAN !== "1")("the built plugin (run with 
     expect(existsSync(join(DIST, "app.js"))).toBe(true);
   });
 
-  it("emits one chunk, lang-core's ci-info orphan, and it is empty; the manifest lists only it and loads no chunk with the app", () => {
-    const chunks = files().filter((f) => f.startsWith("chunks/")).map((f) => f.slice("chunks/".length));
-    expect(chunks).toHaveLength(1);
-    expect(chunks[0]).toMatch(ORPHAN);
-    expect(read(`chunks/${chunks[0]}`).trim()).toBe("");
+  it("emits one chunk, lang-core's ci-info orphan, whatever BB names it, and it is empty; the manifest lists only it and loads no chunk with the app", () => {
+    const chunks = files().filter((f) => f.startsWith("chunks/")).map((f) => ({ name: f.slice("chunks/".length), text: read(f) }));
     const manifest = JSON.parse(read("app.meta.json")) as { chunks: string[]; entryChunks: string[] };
-    expect(manifest.chunks).toEqual([`chunks/${chunks[0]}`]);
-    expect(manifest.entryChunks).toEqual([]);
-    expect(files().filter((f) => f.endsWith(".js") && read(f).includes(chunks[0]!))).toEqual([]);
+    const scripts = files().filter((f) => f.endsWith(".js") && !f.startsWith("chunks/")).map((name) => ({ name, text: read(name) }));
+    expect(leftoverChunkFindings({ chunks, manifest, scripts })).toEqual([]);
   });
 
   it("has no dynamic import in any emitted script", () => {
