@@ -84,9 +84,9 @@ describe("a call to a removed component", () => {
     expect(check).toBe(STANDS_IN(21, 2));
   });
 
-  it("still refuses more arguments than any component may declare", () => {
+  it("still refuses more arguments than any component may declare, saying it was removed", () => {
     const args = Array.from({ length: 17 }, (_, i) => `"${i}"`).join(", ");
-    const message = "AcmeGaugeV1: AcmeGaugeV1 takes 16 arg(s), got 17 (1 excess dropped)";
+    const message = `${NOTE} No call takes more than 16 arguments.`;
     const { fence, check } = read(`root = CoreStackV1([AcmeGaugeV1(${args})])`);
     expect(fence).toEqual({ kind: "refused", diagnostics: [{ line: 1, column: 1, message, name: "AcmeGaugeV1", statement: "root" }] });
     expect(check).toBe(`line 1, column 21: ${message}`);

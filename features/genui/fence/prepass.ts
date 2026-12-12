@@ -28,11 +28,15 @@
 //    also while streaming, since more text cannot fix it) or an unavailable
 //    root refuses the fence, in that order:
 //    a root call with a bad argument reports the argument, not "no root".
+//    A call to a removed component with more arguments than any component
+//    may declare says it was removed, not lang-core's count of its
+//    stand-in's placeholder arguments.
 //    While it streams, errors more text could fix are not shown.
 import { createStreamingParser, type ElementNode, type ParseResult } from "@openuidev/lang-core";
 import { FENCE_LIMITS, scanFence, type FenceDiagnostic } from "../fence-scan";
 import type { FenceStatus } from "./library";
-import { slotProblems, type FenceVocabulary } from "./vocabulary";
+import { GENUI_LIMITS } from "../schema";
+import { NOTES, slotProblems, type FenceVocabulary } from "./vocabulary";
 
 /**
  * A refusal. Past the scanner, `line` and `column` stay 1, except a
@@ -299,7 +303,15 @@ export function prepass(code: string, status: FenceStatus, fence: FenceVocabular
     const errors = parsed.meta.errors;
     const blocking = errors.filter((e) => e.severity !== "warning" && e.code !== "no-root");
     if (blocking.length > 0) {
-      const message = (e: (typeof blocking)[number]) => `${e.component}${e.path ? ` ${e.path}` : ""}: ${e.message}`;
+      const message = (e: (typeof blocking)[number]) => {
+        // A removed alias's stand-in declares placeholder arguments, as many as any component may; lang-core's
+        // count of them says nothing about the component, so the refusal says it was removed and what no call takes.
+        const note = e.component === undefined ? undefined : fence.unavailable.get(e.component);
+        if (e.code === "excess-args" && note !== undefined && note === NOTES.removed(e.component!)) {
+          return `${note} No call takes more than ${GENUI_LIMITS.maxProps} arguments.`;
+        }
+        return `${e.component}${e.path ? ` ${e.path}` : ""}: ${e.message}`;
+      };
       return {
         kind: "refused",
         diagnostics: blocking.map((e) => ({

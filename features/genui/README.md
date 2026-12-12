@@ -625,7 +625,9 @@ never calls RPC, `fetch` or `import()`.
     A removed alias, listed without a signature, gets a stand-in that takes
     any arguments, as many as a component may declare (16), checking none:
     an old reply that names it shows "`<Alias>` is no longer installed." in
-    its place, whatever it passed.
+    its place, whatever it passed. A call with more arguments than that is
+    refused with the note and "No call takes more than 16 arguments.", not
+    lang-core's count of the stand-in's placeholders.
 - **The pre-pass** (`fence/prepass.ts`) runs on every chunk:
   1. the scanner;
   2. unknown names refuse the whole fence;
