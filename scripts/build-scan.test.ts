@@ -91,6 +91,7 @@ describe("the leftover chunk rule", () => {
   it("passes the one empty chunk whatever BB names it: BB 0.51's ci-info-<id>.js and 0.52's chunk-<id>.js", () => {
     expect(leftoverChunkFindings(dist([["ci-info-AB12CD34.js", ""]]))).toEqual([]);
     expect(leftoverChunkFindings(dist([["chunk-PVI4MR4D.js", "\n"]]))).toEqual([]);
+    expect(leftoverChunkFindings(dist([["chunk-PVI4MR4D.js", "  \n"]]))).toEqual([]);
   });
 
   it("fails a chunk with code in it, naming ci-info's when it is there", () => {
@@ -110,10 +111,15 @@ describe("the leftover chunk rule", () => {
     expect(leftoverChunkFindings(dist([["chunk-PVI4MR4D.js", ""]], { chunks: ["chunks/chunk-OTHER000.js"], entryChunks: [] }))).toEqual([
       'app.meta.json lists ["chunks/chunk-OTHER000.js"], not ["chunks/chunk-PVI4MR4D.js"]',
     ]);
+    expect(leftoverChunkFindings(dist([["chunk-PVI4MR4D.js", ""]], { chunks: ["chunks/chunk-PVI4MR4D.js", "chunks/chunk-OTHER000.js"], entryChunks: [] }))).toEqual([
+      'app.meta.json lists ["chunks/chunk-PVI4MR4D.js","chunks/chunk-OTHER000.js"], not ["chunks/chunk-PVI4MR4D.js"]',
+    ]);
     expect(leftoverChunkFindings(dist([["chunk-PVI4MR4D.js", ""]], { chunks: ["chunks/chunk-PVI4MR4D.js"], entryChunks: ["chunks/chunk-PVI4MR4D.js"] }))).toEqual([
       'app.meta.json loads ["chunks/chunk-PVI4MR4D.js"] with the app',
     ]);
     expect(leftoverChunkFindings(dist([["chunk-PVI4MR4D.js", ""]], undefined, [["app.js", 'import("./chunks/chunk-PVI4MR4D.js")']]))).toEqual(["app.js names chunks/chunk-PVI4MR4D.js"]);
+    // By its name alone, as a loader that joins the directory on would.
+    expect(leftoverChunkFindings(dist([["chunk-PVI4MR4D.js", ""]], undefined, [["app.js", 'load("chunk-PVI4MR4D.js")']]))).toEqual(["app.js names chunks/chunk-PVI4MR4D.js"]);
   });
 });
 
