@@ -6,7 +6,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { CHAT_ICON_ATTRIBUTE, CHAT_RUNNING_ATTRIBUTE, CHAT_SHINE_ATTRIBUTE, createChatMarkers, type ChatMarkers } from "../../features/chat/markers";
 import { DEFAULT_CHAT_SETTINGS } from "../../features/chat/model";
-import { BB, bbPage } from "./bb-page";
+import { attr, BB, bbPage } from "./bb-page";
 import { FIXTURES, FIXTURES_052 } from "./fixtures/files";
 
 const ROW = "[data-timeline-row-id]";
@@ -49,6 +49,17 @@ describe.each([
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     expect({ running: marked(CHAT_RUNNING_ATTRIBUTE), icon: marked(CHAT_ICON_ATTRIBUTE), shine: marked(CHAT_SHINE_ATTRIBUTE) }).toEqual({ running: [], icon: [], shine: [] });
   });
+});
+
+it("BB 0.52's running verb is its shine alone: another motion in a row (a pulse on each step's icon) is no running verb and marks nothing", () => {
+  bbPage("timeline.running", [attr(`${ROW} ${BB.stepIcon!.css}`, "data-motion", "pulse")], { fixtures: FIXTURES_052 });
+  expect(document.querySelectorAll(`${ROW} [data-motion="pulse"]`).length).toBeGreaterThan(2);
+  const verbs = [...document.querySelectorAll(BB.runningVerb!.css)];
+  expect(verbs.map((verb) => verb.getAttribute("data-motion"))).toEqual(["shine", "shine"]);
+  expect(document.querySelectorAll(`${ROW} ${BB.shine!.css}`)).toHaveLength(2);
+  markers = createChatMarkers();
+  markers.apply({ ...DEFAULT_CHAT_SETTINGS });
+  expect(marked(CHAT_RUNNING_ATTRIBUTE)).toEqual(verbs.map(rowOf));
 });
 
 it("BB 0.52's chat-on capture was taken with genui-next 0.1.0, which missed its shimmer: no row is marked running there, as 0.51's are", () => {
