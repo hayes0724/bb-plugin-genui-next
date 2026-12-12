@@ -1,8 +1,11 @@
-# ripgrep reads .ignore, which keeps tests, scripts and fixtures out of the
-# plugin build's Tailwind scan. This file lists them back in for searches.
-# Keep it the same as .ignore's list.
-!/test/
-!/scripts/
+# ripgrep reads .ignore, which scopes the plugin build's Tailwind scan (see its
+# header) and leaves most of the tree out. This file puts back what git sees:
+# every top-level path, then what .gitignore leaves out, then .git, then each of
+# .ignore's other lines, negated. scripts/scan-scope.test.ts checks it.
+!/*
+dist/
+node_modules/
+/.git
 !*.test.ts
 !*.test.tsx
 !*.fixture.*

@@ -2,21 +2,25 @@
 // class-like word in every file under the plugin root (dist/ and node_modules/
 // aside) into a rule in dist/app.css, and its CSS entry is fixed, so there is
 // no @source rule to write. Its scanner honours .ignore, which git does not
-// read: that file keeps tests, scripts and fixtures out, so a change to them
-// cannot move dist. ripgrep reads .ignore too, and .rgignore lists the same
-// paths back in for searches.
+// read: that file leaves out everything at the top level, puts back the app's
+// and the server's source, and leaves out the tests and fixtures inside it. A
+// test, fixture, script, doc or new top-level path cannot move dist. ripgrep
+// reads .ignore too, and .rgignore puts back what git sees.
 //
-// - Each .ignore line has a probe: a file only that line covers, holding a
-//   word the build gives no rule. A tree copy is built, the probes are added,
-//   and it is built again: dist must be byte-identical.
-// - The control: the same words in a file the scan reads each give a rule.
+// - Each .ignore line has a probe: a file it decides, holding a word the build
+//   gives no rule yet. A tree copy is built; the probes the lines leave out are
+//   added and it is built again, and dist must be byte-identical. Then the
+//   probes the lines put back are added, and the left-out words go in a file
+//   the scan reads (the control): every word must now have a rule, which also
+//   shows the scanner honours .ignore's negated lines.
 // - The build rows run under `npm run build:scan` (GNX_BUILD_SCAN=1) with the
-//   bb CLI; `npm test` runs the rows on the two lists only.
+//   bb CLI; `npm test` runs the rows on the two lists.
 import { execFileSync } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -26,12 +30,27 @@ export function patterns(text: string): string[] {
   return text.split("\n").map((line) => line.trim()).filter((line) => line !== "" && !line.startsWith("#"));
 }
 
-/** Each .ignore line's probe: a path only that line covers, and a word the build gives no rule. */
+/**
+ * The probes: for each .ignore line, a file it decides (and no later line overrides) and a word no
+ * file has. A line starting with "!" puts its probe back in the scan; every other line leaves it out.
+ * A probe in a file that exists is a comment line appended to it.
+ */
 const PROBES: ReadonlyArray<{ line: string; path: string; word: string }> = [
-  { line: "/.ignore", path: ".ignore", word: "saturate-150" },
-  { line: "/.rgignore", path: ".rgignore", word: "brightness-75" },
-  { line: "/test/", path: "test/scan-probe.ts", word: "transform" },
-  { line: "/scripts/", path: "scripts/scan-probe.ts", word: "inline-block" },
+  // What the top-level line leaves out: tests, scripts, docs, a new folder, a root file, the two lists.
+  { line: "/*", path: "test/scan-probe.ts", word: "transform" },
+  { line: "/*", path: "scripts/scan-probe.ts", word: "inline-block" },
+  { line: "/*", path: "docs/scan-probe.md", word: "backdrop-sepia" },
+  { line: "/*", path: "scan-probe/notes.ts", word: "skew-y-12" },
+  { line: "/*", path: "SCAN-PROBE.md", word: "hue-rotate-15" },
+  { line: "/*", path: ".ignore", word: "scale-x-75" },
+  { line: "/*", path: ".rgignore", word: "backdrop-invert" },
+  // The app's and the server's source, put back.
+  { line: "!/app.tsx", path: "app.tsx", word: "saturate-150" },
+  { line: "!/server.ts", path: "server.ts", word: "brightness-75" },
+  { line: "!/components/", path: "components/scan-probe.ts", word: "sepia-50" },
+  { line: "!/features/", path: "features/scan-probe.ts", word: "rotate-x-45" },
+  { line: "!/lib/", path: "lib/scan-probe.ts", word: "columns-7" },
+  // Tests, fixtures and test helpers inside it, left out.
   { line: "*.test.ts", path: "features/scan-probe.test.ts", word: "skew-x-12" },
   { line: "*.test.tsx", path: "features/scan-probe.test.tsx", word: "skew-y-6" },
   { line: "*.fixture.*", path: "features/scan-probe.fixture.json", word: "hue-rotate-60" },
@@ -41,26 +60,109 @@ const PROBES: ReadonlyArray<{ line: string; path: string; word: string }> = [
   { line: "*-fixtures/", path: "features/probe-fixtures/scan-probe.ts", word: "backdrop-blur-xl" },
   { line: "fixture-*.ts", path: "features/fixture-probe.ts", word: "scale-z-50" },
   { line: "test-*.ts", path: "features/test-probe.ts", word: "mix-blend-hue" },
-  { line: "*-test-*.ts", path: "features/probe-test-library.ts", word: "decoration-wavy" },
-  { line: "testing/", path: "themes/testing/scan-probe.ts", word: "tracking-tighter" },
+  { line: "*-test-*.ts", path: "lib/probe-test-library.ts", word: "decoration-wavy" },
+  { line: "testing/", path: "components/testing/scan-probe.ts", word: "tracking-tighter" },
 ];
+const OUT = PROBES.filter((probe) => !probe.line.startsWith("!"));
+const READ = PROBES.filter((probe) => probe.line.startsWith("!"));
+const words = (probes: ReadonlyArray<{ word: string }>) => probes.map((probe) => probe.word);
 
 /** The probe words with a rule in a stylesheet. */
-export function wordsWithRules(css: string, words: readonly string[]): string[] {
-  return words.filter((word) => new RegExp(`\\.${word}[\\s{,:)]`).test(css));
+export function wordsWithRules(css: string, list: readonly string[]): string[] {
+  return list.filter((word) => new RegExp(`\\.${word}[\\s{,:)]`).test(css));
 }
 
 const read = (path: string) => readFileSync(join(ROOT, path), "utf8");
 
+function hasRipgrep(): boolean {
+  try {
+    execFileSync("rg", ["--version"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** A glob of .ignore's as a regular expression: `*` is any run within one path segment. */
+const globPattern = (glob: string) => new RegExp(`^${glob.replace(/[.+^${}()|[\]\\?]/g, "\\$&").replace(/\*/g, "[^/]*")}$`);
+
+/**
+ * Whether .ignore's `lines` leave `path` (from the root, with "/") out of the scan, by gitignore's
+ * rules: the last line matching a path decides it, a path under a left-out directory is out, a line
+ * ending in "/" matches directories only, and a line with a leading "/" is matched from the root
+ * where any other is matched against the path's last segment. Those are the forms .ignore uses.
+ */
+export function leftOut(lines: readonly string[], path: string): boolean {
+  const parts = path.split("/");
+  for (let depth = 1; depth <= parts.length; depth += 1) {
+    const isDirectory = depth < parts.length;
+    let out = false;
+    for (const line of lines) {
+      const negated = line.startsWith("!");
+      let glob = negated ? line.slice(1) : line;
+      const directoryOnly = glob.endsWith("/");
+      if (directoryOnly) glob = glob.slice(0, -1);
+      if (directoryOnly && !isDirectory) continue;
+      const anchored = glob.startsWith("/");
+      if (anchored) glob = glob.slice(1);
+      if (glob.includes("/")) throw new Error(`leftOut: a line with an inner "/" (${line}) is not a form it reads`);
+      if (globPattern(glob).test(anchored ? parts.slice(0, depth).join("/") : parts[depth - 1]!)) out = !negated;
+    }
+    if (out) return true;
+  }
+  return false;
+}
+
+/** The repository's own source files the app and the server import, from app.tsx and server.ts, through tsconfig's resolution. */
+function shippedSource(): string[] {
+  const config = ts.parseJsonConfigFileContent(ts.readConfigFile(join(ROOT, "tsconfig.json"), ts.sys.readFile).config, ts.sys, ROOT);
+  const seen = new Set<string>();
+  const queue = [join(ROOT, "app.tsx"), join(ROOT, "server.ts")];
+  while (queue.length > 0) {
+    const file = queue.pop()!;
+    if (seen.has(file)) continue;
+    seen.add(file);
+    for (const { fileName } of ts.preProcessFile(readFileSync(file, "utf8"), true, true).importedFiles) {
+      const resolved = ts.resolveModuleName(fileName, file, config.options, ts.sys).resolvedModule?.resolvedFileName;
+      if (resolved !== undefined && resolved.startsWith(ROOT) && !resolved.includes("/node_modules/") && /\.[jt]sx?$/.test(resolved)) queue.push(resolved);
+    }
+  }
+  return [...seen].map((file) => file.slice(ROOT.length)).sort();
+}
+
 describe("the scan's ignore lists", () => {
-  it("lists in .rgignore every .ignore path but the two lists themselves, each negated", () => {
-    const ignored = patterns(read(".ignore")).filter((line) => line !== "/.ignore" && line !== "/.rgignore");
-    expect(patterns(read(".rgignore"))).toEqual(ignored.map((line) => `!${line}`));
+  it("has .rgignore put back every top-level path, leave out what .gitignore does and .git, then put back each other .ignore line", () => {
+    const inside = patterns(read(".ignore")).filter((line) => line !== "/*" && !line.startsWith("!"));
+    expect(patterns(read(".rgignore"))).toEqual(["!/*", ...patterns(read(".gitignore")), "/.git", ...inside.map((line) => `!${line}`)]);
   });
 
-  it("has one probe for each .ignore line, each with its own word", () => {
-    expect(PROBES.map((probe) => probe.line)).toEqual(patterns(read(".ignore")));
-    expect(new Set(PROBES.map((probe) => probe.word)).size).toBe(PROBES.length);
+  it("has a probe for each .ignore line and none for a line it lacks, each with its own word", () => {
+    expect([...new Set(PROBES.map((probe) => probe.line))]).toEqual(patterns(read(".ignore")));
+    expect(new Set(words(PROBES)).size).toBe(PROBES.length);
+  });
+
+  it("reads every source file the app and the server import, and its lines put back only their top-level paths", () => {
+    const lines = patterns(read(".ignore"));
+    const shipped = shippedSource();
+    expect(shipped).toContain("features/chat/markers.ts");
+    expect(shipped.filter((path) => leftOut(lines, path))).toEqual([]);
+    const tops = [...new Set(shipped.map((path) => (path.includes("/") ? `/${path.split("/")[0]}/` : `/${path}`)))].sort();
+    expect(lines.filter((line) => line.startsWith("!")).map((line) => line.slice(1)).sort()).toEqual(tops);
+  });
+
+  it("reads gitignore's rules as the build's scanner does on each probe (the build rows show the scanner's side)", () => {
+    const lines = patterns(read(".ignore"));
+    expect(OUT.filter((probe) => !leftOut(lines, probe.path)).map((probe) => probe.path)).toEqual([]);
+    expect(READ.filter((probe) => leftOut(lines, probe.path)).map((probe) => probe.path)).toEqual([]);
+    // A path under a left-out directory stays out, whatever a later line says of the path itself.
+    expect(leftOut(["/*", "!*.ts"], "docs/a.ts")).toBe(true);
+    expect(leftOut(["/*", "!/docs/"], "docs/a.ts")).toBe(false);
+    expect(leftOut(["fixtures/"], "features/fixtures")).toBe(false);
+  });
+
+  it.skipIf(!hasRipgrep())("lets ripgrep list what git lists", () => {
+    const list = (command: string, args: string[]) => execFileSync(command, args, { cwd: ROOT, encoding: "utf8" }).split("\n").filter((path) => path !== "").sort();
+    expect(list("rg", ["--files", "--hidden"])).toEqual(list("git", ["ls-files", "--cached", "--others", "--exclude-standard"]));
   });
 
   it("finds a word's rule, and not a longer class's", () => {
@@ -96,30 +198,34 @@ describe.skipIf(process.env.GNX_BUILD_SCAN !== "1")("the plugin build's scan (ru
     before = build(tree);
   });
 
-  it("starts from a dist with no rule for any probe word", () => {
-    expect(wordsWithRules(before["app.css"] ?? "", PROBES.map((probe) => probe.word))).toEqual([]);
-  });
-
   afterAll(() => {
     if (tree !== "") rmSync(tree, { recursive: true, force: true });
   });
 
-  it("leaves dist byte-identical when a word is added under each .ignore line", () => {
-    for (const { path, word } of PROBES) {
+  const add = (probes: ReadonlyArray<{ path: string; word: string }>) => {
+    for (const { path, word } of probes) {
       const file = join(tree, path);
       mkdirSync(dirname(file), { recursive: true });
-      if (existsSync(file)) appendFileSync(file, `# ${word}\n`);
+      if (existsSync(file)) appendFileSync(file, `${/\.tsx?$/.test(path) ? "//" : "#"} ${word}\n`);
       else writeFileSync(file, `export const probe = "${word}";\n`);
     }
+  };
+
+  it("starts from a dist with no rule for any probe word", () => {
+    expect(wordsWithRules(before["app.css"] ?? "", words(PROBES))).toEqual([]);
+  });
+
+  it("leaves dist byte-identical when a word is added in each place the lines leave out", () => {
+    add(OUT);
     const after = build(tree);
-    expect(wordsWithRules(after["app.css"] ?? "", PROBES.map((probe) => probe.word))).toEqual([]);
+    expect(wordsWithRules(after["app.css"] ?? "", words(OUT))).toEqual([]);
     expect(Object.keys(after)).toEqual(Object.keys(before));
     expect(Object.keys(after).filter((path) => after[path] !== before[path])).toEqual([]);
   });
 
-  it("gives each word a rule from a file the scan reads (the control)", () => {
-    const words = PROBES.map((probe) => probe.word);
-    writeFileSync(join(tree, "features/scan-probe.ts"), `export const probe = "${words.join(" ")}";\n`);
-    expect(wordsWithRules(build(tree)["app.css"] ?? "", words)).toEqual(words);
+  it("gives a rule to each word in a place the lines put back, and to each left-out word in a file the scan reads (the control)", () => {
+    add(READ);
+    writeFileSync(join(tree, "features/scan-control.ts"), `export const probe = "${words(OUT).join(" ")}";\n`);
+    expect(wordsWithRules(build(tree)["app.css"] ?? "", words(PROBES))).toEqual(words(PROBES));
   });
 });

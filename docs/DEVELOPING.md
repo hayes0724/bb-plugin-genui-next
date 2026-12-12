@@ -16,13 +16,22 @@ scripts off, and runs `npm run build:scan`.
 `bb plugin build` makes a Tailwind rule in `dist/app.css` for every class-like
 word in every file under the plugin root, except `dist/` and `node_modules/`,
 and a plugin cannot change its CSS entry. Its scanner honours `.ignore`, which
-git does not read, so `.ignore` lists the tests, scripts and fixtures: a change
-there cannot move `dist/`. ripgrep reads `.ignore` too, so `.rgignore` lists the
-same paths back in for searches. Keep the two lists the same.
-`scripts/scan-scope.test.ts` checks that they match. Under `npm run build:scan`
-it builds a copy of the tree, adds a word in a file under each `.ignore` line,
-and checks that `dist/` is byte-identical. A control row shows that the same
-words, in a file the build reads, each get a rule.
+git does not read. `.ignore` scopes that scan: it leaves out every top-level
+path, puts back the app's and the server's source (`app.tsx`, `server.ts`,
+`components/`, `features/`, `lib/`), and leaves out the tests, fixtures and
+test helpers inside them. A change to a test, fixture, script or doc cannot
+move `dist/`, and a new top-level path stays out until `.ignore` lists it.
+ripgrep reads `.ignore` too, so `.rgignore` puts back what git sees.
+
+`scripts/scan-scope.test.ts` checks these things:
+- every source file the app or the server imports is read;
+- `.rgignore` matches `.ignore`, and ripgrep lists what git lists;
+- each `.ignore` line has a probe word in a file it decides.
+
+Under `npm run build:scan` it builds a copy of the tree twice: before and after
+adding the probes the lines leave out. `dist/` must be byte-identical. It then
+adds the probes the lines put back, and puts the left-out words in a file the
+scan reads. Every word must then get a rule.
 
 ## Installing dependencies
 
