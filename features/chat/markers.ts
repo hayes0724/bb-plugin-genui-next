@@ -96,9 +96,13 @@ const isUnreadDivider = (node: Node | null): boolean =>
 /** A timeline row; its id names the row's kind. */
 const TIMELINE_ROW = "[data-timeline-row-id]";
 const ROW_ID = "data-timeline-row-id";
-/** BB's running shimmer, on the verb in a running row's header. */
+/**
+ * BB's running shimmer, on the verb in a running row's header: BB 0.51's class, or BB 0.52's motion
+ * hook, data-motion="shine" (set with its class bb-motion-shine, and dropped with it).
+ */
 const SHINE = "animate-shine";
-const RUNNING = `.${SHINE}`;
+const MOTION = "data-motion";
+const RUNNING = `.${SHINE}, [${MOTION}="shine"]`;
 const HAS_SHINE = /(^|\s)animate-shine(\s|$)/;
 /** BB 0.51's work kinds that render as rows. Approvals, questions, forms and workflows are cards. */
 const WORK_KINDS = new Set([
@@ -584,8 +588,10 @@ export function createChatMarkers(options: ChatMarkersOptions = {}): ChatMarkers
         workQueued.add(target);
         return target;
       }
-      // A class change matters only when BB's shimmer comes or goes.
-      if (HAS_SHINE.test(record.oldValue ?? "") === target.classList.contains(SHINE)) return null;
+      // A class or motion change matters only when BB's shimmer comes or goes, in either form.
+      if (record.attributeName === MOTION) {
+        if ((record.oldValue === "shine") === (target.getAttribute(MOTION) === "shine")) return null;
+      } else if (HAS_SHINE.test(record.oldValue ?? "") === target.classList.contains(SHINE)) return null;
     }
     const row = workRowAround(target);
     if (row !== null) workQueued.add(row);
@@ -627,7 +633,7 @@ export function createChatMarkers(options: ChatMarkersOptions = {}): ChatMarkers
     observer.observe(
       document.body ?? document.documentElement,
       watchingWork
-        ? { childList: true, subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ["class", ROW_ID] }
+        ? { childList: true, subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ["class", MOTION, ROW_ID] }
         : { childList: true, subtree: true },
     );
   }

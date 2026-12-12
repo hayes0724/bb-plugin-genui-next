@@ -635,6 +635,93 @@ describe("running step marks", () => {
   });
 });
 
+/**
+ * BB's two forms of the running shimmer on a verb: 0.51's class, and 0.52's motion hook, whose
+ * data-motion="shine" and class bb-motion-shine BB sets and drops together (seen in BB 0.52's client).
+ */
+const SHINE_FORMS = {
+  "0.51": {
+    on: (verb: Element) => verb.classList.add("animate-shine"),
+    off: (verb: Element) => verb.classList.remove("animate-shine"),
+  },
+  "0.52": {
+    on: (verb: Element) => {
+      verb.classList.add("bb-motion-shine");
+      verb.setAttribute("data-motion", "shine");
+    },
+    off: (verb: Element) => {
+      verb.classList.remove("bb-motion-shine");
+      verb.removeAttribute("data-motion");
+    },
+  },
+} as const;
+
+describe.each(Object.entries(SHINE_FORMS))("the running shimmer as BB %s renders it", (_, form) => {
+  const verbOf = (id: string) => document.querySelector(`[data-timeline-row-id="${id}"] span[title] > span`)!;
+  const parts = () => ({
+    running: running(),
+    icon: [...document.querySelectorAll(`[${CHAT_ICON_ATTRIBUTE}]`)].map((element) => element.closest("[data-timeline-row-id]")!.getAttribute("data-timeline-row-id")),
+    shine: [...document.querySelectorAll(`[${CHAT_SHINE_ATTRIBUTE}]`)].map((element) => element.closest("[data-timeline-row-id]")!.getAttribute("data-timeline-row-id")),
+  });
+  beforeEach(() => {
+    // The fixture's steps with no verb shining; each row puts BB's form on the ones it runs.
+    document.body.innerHTML = WORK_MARKUP;
+    verbOf(WORK_IDS.c2).classList.remove("animate-shine");
+  });
+
+  it("marks a step running, its icon holder for the loader and its verb for the shimmer, from its own header", async () => {
+    form.on(verbOf(WORK_IDS.c2));
+    markers = createChatMarkers(WORK);
+    markers.apply(settings());
+    expect(parts()).toEqual({ running: [WORK_IDS.c2], icon: [WORK_IDS.c2], shine: [WORK_IDS.c2] });
+  });
+
+  it("follows the shimmer as it goes from one step and comes to another", async () => {
+    form.on(verbOf(WORK_IDS.c2));
+    markers = createChatMarkers(WORK);
+    markers.apply(settings());
+    form.off(verbOf(WORK_IDS.c2));
+    await nextFrame();
+    expect(parts()).toEqual({ running: [], icon: [], shine: [] });
+    form.on(verbOf(WORK_IDS.c1));
+    await nextFrame();
+    expect(parts()).toEqual({ running: [WORK_IDS.c1], icon: [WORK_IDS.c1], shine: [WORK_IDS.c1] });
+  });
+
+  it("checks a verb again only when its shimmer comes or goes, not on another class change", async () => {
+    form.on(verbOf(WORK_IDS.c2));
+    markers = createChatMarkers(WORK);
+    markers.apply(settings());
+    // A mark taken away by hand shows whether the row was checked again.
+    verbOf(WORK_IDS.c2).removeAttribute(CHAT_SHINE_ATTRIBUTE);
+    verbOf(WORK_IDS.c2).classList.add("opacity-70");
+    await nextFrame();
+    expect(parts().shine).toEqual([]);
+    form.off(verbOf(WORK_IDS.c2));
+    form.on(verbOf(WORK_IDS.c2));
+    await nextFrame();
+    expect(parts().shine).toEqual([WORK_IDS.c2]);
+  });
+});
+
+describe("the running shimmer, BB 0.52's motion hook", () => {
+  it("is the hook's data-motion: another motion is no shimmer, and the attribute changing alone is checked", async () => {
+    document.body.innerHTML = WORK_MARKUP;
+    const verb = document.querySelector(`[data-timeline-row-id="${WORK_IDS.c2}"] span[title] > span`)!;
+    verb.classList.remove("animate-shine");
+    verb.setAttribute("data-motion", "pulse");
+    markers = createChatMarkers(WORK);
+    markers.apply(settings());
+    expect(running()).toEqual([]);
+    verb.setAttribute("data-motion", "shine");
+    await nextFrame();
+    expect(running()).toEqual([WORK_IDS.c2]);
+    verb.setAttribute("data-motion", "sweep");
+    await nextFrame();
+    expect(running()).toEqual([]);
+  });
+});
+
 describe("unread marker", () => {
   const DIVIDER = '[data-timeline-window-key^="divider:"]';
   /** A timeline: BB's window items as siblings, the divider just before the first unread row. */
