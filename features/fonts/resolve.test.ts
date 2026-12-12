@@ -8,7 +8,7 @@ import { assetIdentity } from "../contract/digest";
 import { MIGRATIONS } from "../migrations";
 import { addFontBytes } from "./library";
 import type { LibraryDeclaration } from "./model";
-import { faceSetAlias, resolveRoles } from "./resolve";
+import { declarationsOf, faceSetAlias, resolveRoles } from "./resolve";
 import type { ContentAddress } from "./store";
 import { otf, ttf, woff, woff2 } from "./test-helpers";
 
@@ -48,27 +48,56 @@ function add(
 
 const roles = (values: Partial<Record<"sans" | "mono" | "terminal", string | null>>) => ({ sans: null, mono: null, terminal: null, ...values });
 
+describe("declarationsOf", () => {
+  const georgia: LibraryDeclaration = [{ family: "Georgia", system: true }];
+  const menlo: LibraryDeclaration = [{ family: "Menlo", system: true }];
+  const view = (values: Record<string, unknown>, preset: Record<string, unknown> | null) => ({ values, layers: { base: {}, preset, edits: {} } });
+
+  it("takes the resolved declaration for the files, and the active theme's, its preset layer's, for the system families", () => {
+    expect(declarationsOf(view({ "fonts.library": menlo }, { "fonts.library": georgia }))).toEqual({ declared: menlo, themed: georgia });
+  });
+
+  it("names no theme's declaration with no preset layer, as after a fold into a plain palette", () => {
+    expect(declarationsOf(view({ "fonts.library": georgia }, null))).toEqual({ declared: georgia, themed: null });
+    expect(declarationsOf(view({ "fonts.library": georgia }, {}))).toEqual({ declared: georgia, themed: null });
+  });
+
+  it("reads a declaration that fails its schema as none", () => {
+    expect(declarationsOf(view({ "fonts.library": [{ family: "Georgia" }] }, { "fonts.library": "Georgia" }))).toEqual({ declared: null, themed: null });
+  });
+});
+
 describe("resolveRoles", () => {
   it("answers bb for a role with no family", () => {
-    expect(resolveRoles(database(), { roles: roles({}), declared: null, pluginId: "genui-next" })).toEqual({
+    expect(resolveRoles(database(), { roles: roles({}), declared: null, themed: null, pluginId: "genui-next" })).toEqual({
       sans: { kind: "bb" },
       mono: { kind: "bb" },
       terminal: { kind: "bb" },
     });
   });
 
-  it("answers system for a family with no library face, declared when the theme named it a system family", () => {
+  it("answers system for a family with no library face, declared when the active theme named it a system family", () => {
     const declared: LibraryDeclaration = [{ family: "Georgia", system: true }];
-    expect(resolveRoles(database(), { roles: roles({ sans: "Georgia", mono: "Menlo" }), declared, pluginId: "genui-next" })).toMatchObject({
+    expect(resolveRoles(database(), { roles: roles({ sans: "Georgia", mono: "Menlo" }), declared, themed: declared, pluginId: "genui-next" })).toMatchObject({
       sans: { kind: "system", family: "Georgia", declared: true },
       mono: { kind: "system", family: "Menlo", declared: false },
+    });
+  });
+
+  it("answers a system family only the resolved declaration names, with no active theme naming it, as not declared", () => {
+    // After a switch to a plain palette the fold keeps the theme's declaration in the base, and no theme is active.
+    const declared: LibraryDeclaration = [{ family: "Georgia", system: true }];
+    expect(resolveRoles(database(), { roles: roles({ sans: "Georgia" }), declared, themed: null, pluginId: "genui-next" }).sans).toEqual({
+      kind: "system",
+      family: "Georgia",
+      declared: false,
     });
   });
 
   it("answers the library faces of a family under one alias, matching the family as CSS does, without case", () => {
     const db = database();
     const content = add(db, { family: "JetBrains Mono", weight: "100 800", bytes: woff2(900, 1) });
-    const resolved = resolveRoles(db, { roles: roles({ mono: "jetbrains mono" }), declared: null, pluginId: "genui-next" });
+    const resolved = resolveRoles(db, { roles: roles({ mono: "jetbrains mono" }), declared: null, themed: null, pluginId: "genui-next" });
     expect(resolved.mono).toEqual({
       kind: "library",
       family: "jetbrains mono",
@@ -82,7 +111,7 @@ describe("resolveRoles", () => {
     const regular = add(db, { family: "Inter", weight: 400, bytes: ttf(600, 1) });
     const bold = add(db, { family: "Inter", weight: 700, bytes: ttf(600, 2) });
     const italic = add(db, { family: "Inter", weight: 400, style: "italic", bytes: ttf(600, 3) });
-    const resolved = resolveRoles(db, { roles: roles({ sans: "Inter" }), declared: null, pluginId: "genui-next" }).sans;
+    const resolved = resolveRoles(db, { roles: roles({ sans: "Inter" }), declared: null, themed: null, pluginId: "genui-next" }).sans;
     if (resolved.kind !== "library") throw new Error(resolved.kind);
     expect(resolved.faces.map((face) => [face.weight, face.style, face.content])).toEqual([
       ["400", "normal", regular],
@@ -99,7 +128,7 @@ describe("resolveRoles", () => {
     // A static 100 would sort before the range by weight alone.
     const variable = add(db, { family: "Mono", weight: "100 900", bytes: woff2(500, 1) });
     const thin = add(db, { family: "Mono", weight: 100, bytes: woff2(500, 2) });
-    const resolved = resolveRoles(db, { roles: roles({ mono: "Mono" }), declared: null, pluginId: "genui-next" }).mono;
+    const resolved = resolveRoles(db, { roles: roles({ mono: "Mono" }), declared: null, themed: null, pluginId: "genui-next" }).mono;
     if (resolved.kind !== "library") throw new Error(resolved.kind);
     expect(resolved.faces.map((face) => face.content)).toEqual([variable, thin]);
   });
@@ -107,13 +136,13 @@ describe("resolveRoles", () => {
   it("gives two roles naming one family the same alias", () => {
     const db = database();
     add(db, { family: "Fira Code", bytes: woff(500, 1) });
-    const resolved = resolveRoles(db, { roles: roles({ mono: "Fira Code", terminal: "Fira Code" }), declared: null, pluginId: "genui-next" });
+    const resolved = resolveRoles(db, { roles: roles({ mono: "Fira Code", terminal: "Fira Code" }), declared: null, themed: null, pluginId: "genui-next" });
     expect(resolved.mono).toEqual(resolved.terminal);
   });
 
   describe("which face wins for one family, weight and style", () => {
     const winner = (db: Database.Database, declared: LibraryDeclaration | null) => {
-      const resolved = resolveRoles(db, { roles: roles({ sans: "Inter" }), declared, pluginId: "genui-next" }).sans;
+      const resolved = resolveRoles(db, { roles: roles({ sans: "Inter" }), declared, themed: null, pluginId: "genui-next" }).sans;
       if (resolved.kind !== "library") throw new Error(resolved.kind);
       expect(resolved.faces).toHaveLength(1);
       return resolved.faces[0]!.content;

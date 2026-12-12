@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { assetIdentity } from "../contract/digest";
 import { MAX_FONT_FILES } from "../fonts/format";
 import { addFontBytes } from "../fonts/library";
-import { resolveRoles } from "../fonts/resolve";
+import { declarationsOf, resolveRoles } from "../fonts/resolve";
 import { listFaces } from "../fonts/store";
 import { woff2 } from "../fonts/test-helpers";
 import { disposeFixtures, loadFixture, type FixtureSupplier } from "./fixture-supplier";
@@ -228,7 +228,7 @@ describe("a theme's fonts", () => {
     const head = w.head();
     const roles = resolveRoles(w.db, {
       roles: { sans: "Dawn Sans", mono: "Georgia", terminal: null },
-      declared: head.values["fonts.library"] as never,
+      ...declarationsOf(head),
       pluginId: "genui-next",
     });
     expect(roles.sans).toMatchObject({ kind: "library", faces: [{ content: assetIdentity(SANS), weight: "100 900" }] });

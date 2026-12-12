@@ -15,7 +15,7 @@ import type { AppearanceView } from "../appearance/store";
 import { MAX_LIBRARY_ENTRIES } from "../background/model";
 import { withContent } from "../background/content-store";
 import { assetIdentity } from "../contract/digest";
-import { resolveRoles } from "../fonts/resolve";
+import { declarationsOf, resolveRoles } from "../fonts/resolve";
 import { woff2 } from "../fonts/test-helpers";
 import { disposeFixtures, loadFixture, type FixtureSupplier } from "./fixture-supplier";
 import { cleanupWorlds, settle, world, type World, type WorldOptions } from "./harness";
@@ -227,18 +227,21 @@ describe("transitions (T1–T9)", () => {
     await s.dawn.reload();
     await start(s, s.A);
     expect(leaf(s.w.head(), "fonts.mono")).toEqual({ value: absent, source: "preset" });
+    const active = resolveRoles(s.w.db, { roles: { sans: null, mono: absent, terminal: null }, ...declarationsOf(s.w.head()), pluginId: "genui-next" });
+    expect(active.mono).toEqual({ kind: "system", family: absent, declared: true });
     await select(s, "default");
     const head = s.w.head();
     expect(head.activation).toBeNull();
     expect(leaf(head, "fonts.mono")).toEqual({ value: absent, source: "base" });
     expect(head.layers.base["fonts.library"]).toEqual([{ family: absent, system: true }]);
     // The folded head still asks for the theme's system family; only the device falls back, when it draws.
+    // With no theme active, nothing claims the family is the theme's.
     const roles = resolveRoles(s.w.db, {
       roles: { sans: head.values["fonts.sans"] as string | null, mono: head.values["fonts.mono"] as string | null, terminal: null },
-      declared: head.values["fonts.library"] as never,
+      ...declarationsOf(head),
       pluginId: "genui-next",
     });
-    expect(roles.mono).toEqual({ kind: "system", family: absent, declared: true });
+    expect(roles.mono).toEqual({ kind: "system", family: absent, declared: false });
   });
 
   it("Retry with a second asset slot (fonts): only the failed asset is read again; the other answers from its memo", async () => {

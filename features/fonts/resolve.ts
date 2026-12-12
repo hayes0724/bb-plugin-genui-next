@@ -16,6 +16,11 @@
 //
 // with ties broken by face id, so the choice never depends on row order.
 //
+// A system family is `declared` only while the theme that names it is active:
+// its preset layer's declaration. A fold into a plain palette keeps the
+// theme's declaration in the base, and with no theme active nothing claims the
+// family is the theme's.
+//
 // The alias is per face set, not per file: a static family's Regular, Bold
 // and Italic are three files, and one alias per file would make the browser
 // draw every weight from the first. It is derived from the set's content and
@@ -25,7 +30,8 @@ import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { canonicalJson } from "../contract/digest";
 import type { FontFormat, FontStyle } from "./format";
-import { FONT_ROLES, fontFileUrl, type FontRole, type LibraryDeclaration, type RoleFace, type RoleResolution } from "./model";
+import type { AppearanceView } from "../appearance/store";
+import { FONT_ROLES, LIBRARY_PATH, fontFileUrl, libraryDeclarationSchema, type FontRole, type LibraryDeclaration, type RoleFace, type RoleResolution } from "./model";
 
 /** One face of a set, as the alias is derived from it. */
 export interface AliasFace {
@@ -77,7 +83,21 @@ function declarationOrder(x: RoleFace, y: RoleFace): number {
   );
 }
 
-function resolveFamily(db: Database.Database, family: string, declared: LibraryDeclaration | null, pluginId: string): RoleResolution {
+/** A view's two declarations: the resolved one, whose files a role prefers, and the active theme's, which names its system families. */
+export function declarationsOf(view: Pick<AppearanceView, "values" | "layers">): { declared: LibraryDeclaration | null; themed: LibraryDeclaration | null } {
+  const parse = (value: unknown) => {
+    const parsed = libraryDeclarationSchema.safeParse(value);
+    return parsed.success ? parsed.data : null;
+  };
+  return { declared: parse(view.values[LIBRARY_PATH]), themed: parse(view.layers.preset?.[LIBRARY_PATH] ?? null) };
+}
+
+interface Declarations {
+  declared: LibraryDeclaration | null;
+  themed: LibraryDeclaration | null;
+}
+
+function resolveFamily(db: Database.Database, family: string, { declared, themed }: Declarations, pluginId: string): RoleResolution {
   const candidates = db
     .prepare(
       `SELECT f.id, f.content_hash AS content, f.weight, f.style, file.format, f.origin, f.created_at AS createdAt
@@ -86,7 +106,7 @@ function resolveFamily(db: Database.Database, family: string, declared: LibraryD
     )
     .all(family) as Candidate[];
   if (candidates.length === 0) {
-    const named = (declared ?? []).some((entry) => "system" in entry && lower(entry.family) === lower(family));
+    const named = (themed ?? []).some((entry) => "system" in entry && lower(entry.family) === lower(family));
     return { kind: "system", family, declared: named };
   }
   const preferred = declaredContents(declared, family);
@@ -113,17 +133,17 @@ function resolveFamily(db: Database.Database, family: string, declared: LibraryD
   return { kind: "library", family, alias: faceSetAlias(faces), faces };
 }
 
-/** Each role's resolution. Call inside the read or write transaction whose view gave `roles` and `declared`. */
+/** Each role's resolution. Call inside the read or write transaction whose view gave `roles` and the declarations (declarationsOf). */
 export function resolveRoles(
   db: Database.Database,
-  input: { roles: Readonly<Record<FontRole, string | null>>; declared: LibraryDeclaration | null; pluginId: string },
+  input: { roles: Readonly<Record<FontRole, string | null>>; pluginId: string } & Declarations,
 ): Record<FontRole, RoleResolution> {
   const byFamily = new Map<string, RoleResolution>();
   const resolve = (family: string | null): RoleResolution => {
     if (family === null) return { kind: "bb" };
     const known = byFamily.get(family);
     if (known !== undefined) return known;
-    const resolution = resolveFamily(db, family, input.declared, input.pluginId);
+    const resolution = resolveFamily(db, family, input, input.pluginId);
     byFamily.set(family, resolution);
     return resolution;
   };

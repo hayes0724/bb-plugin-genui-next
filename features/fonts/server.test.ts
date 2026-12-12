@@ -11,7 +11,7 @@ import type Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import plugin from "../../server";
 import { APPEARANCE_CHANGED_CHANNEL } from "../appearance/model";
-import { ensureAppearanceHead } from "../appearance/server";
+import { ensureAppearanceHead, openAppearanceStore } from "../appearance/server";
 import { fetchStub, lookupStub, ok } from "../background/test-helpers";
 import { assetIdentity } from "../contract/digest";
 import { runMigrations } from "../migrations";
@@ -257,6 +257,17 @@ describe("fonts server: RPC", () => {
     // The stray character is caught by the base64 check, not the font's.
     expect((await refusal(rpc(host, "addFromFile", rows[1]![0]))).message).toBe("The file did not arrive intact. Choose it again.");
     expect((await rpc(host, "get")).library).toEqual([]);
+  });
+
+  it("reads a system family the base declares, with no theme active, as not declared by the theme, in the RPC and the CLI", async () => {
+    // As after a switch from a theme to a plain palette: the fold keeps the theme's declaration and its role in the base.
+    const host = await load();
+    const store = openAppearanceStore(host.bb);
+    store.transact((tx) => tx.write({ expected: null, set: { "fonts.library": [{ family: "Georgia", system: true }], "fonts.sans": "Georgia" }, cause: "edit" }));
+    const view = store.read();
+    expect([view.activation, view.layers.preset, view.sources["fonts.library"]]).toEqual([null, null, "base"]);
+    expect((await rpc(host, "get")).roles.sans).toEqual({ kind: "system", family: "Georgia", declared: false });
+    expect((await run(host, "status")).stdout).toContain("sans: Georgia (base) → system font\n");
   });
 
   it("removes a face in a new seq, and the role naming it falls to the device", async () => {
